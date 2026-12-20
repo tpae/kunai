@@ -1,0 +1,189 @@
+//! Content links: latest, by number, permanent, short alias. A request that
+//! accepts `text/html` gets the page; anything else gets the exact bytes as
+//! `text/plain`. `/raw` forces raw.
+//!
+//! Cache rules:
+//! * a request that carries a key (`?k=`) is `no-store`, always;
+//! * negotiated URLs (no `/raw`) are `private` with `Vary: Accept`, because
+//!   shared caches such as Cloudflare's ignore `Vary` and would mix up the
+//!   page and the raw text;
+//! * `/raw` of a fixed version is public and immutable; `/raw` of the latest
+//!   link gets 30 seconds.
+
+use crate::api::{IMMUTABLE, now};
+use crate::db::{PinRow, VersionRow};
+use crate::error::{ApiError, ApiResult};
+use crate::pages::{self, PageCtx};
+use crate::state::AppState;
+use axum::extract::{Path, RawQuery, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use kunai_core::cids;
+use kunai_core::pinid::PinId;
+use kunai_core::records::Signed;
+use kunai_core::verify;
+
+enum Want {
+    Latest(String),
+    Number(String, u64),
+    Version(String),
+}
+
+fn wants_html(h: &HeaderMap) -> bool {
+    h.get(header::ACCEPT).and_then(|v| v.to_str().ok()).is_some_and(|a| a.contains("text/html"))
+}
+
+/// Extract `k` from the raw query string. The value is a secret: it is
+/// never logged, stored, or echoed into a cacheable response.
+fn key_from_query(q: &Option<String>) -> ApiResult<(bool, Option<[u8; 32]>)> {
+    let Some(q) = q else { return Ok((false, None)) };
+    for part in q.split('&') {
+        if let Some(v) = part.strip_prefix("k=") {
+            let k = kunai_core::util::key_from_b64url(v).map_err(|_| ApiError::bad("the key in this link is malformed").plain())?;
+            return Ok((true, Some(k)));
+        }
+    }
+    Ok((false, None))
+}
+
+fn resolve(s: &AppState, want: &Want) -> ApiResult<(PinRow, VersionRow, bool)> {
+    let nf = || ApiError::not_found("pin").plain();
+    let (pin, v, fixed) = match want {
+        Want::Latest(p) => {
+            let p = PinId::parse(p).map_err(|e| ApiError::from(e).plain())?.to_string();
+            let row = s.db.pin(&p)?.ok_or_else(nf)?;
+            let v = s.db.version_by_n(&p, row.latest_n)?.ok_or_else(nf)?;
+            (row, v, false)
+        }
+        Want::Number(p, n) => {
+            let p = PinId::parse(p).map_err(|e| ApiError::from(e).plain())?.to_string();
+            let row = s.db.pin(&p)?.ok_or_else(nf)?;
+            let v = s.db.version_by_n(&p, *n)?.ok_or_else(|| ApiError::not_found("version").plain())?;
+            (row, v, true)
+        }
+        Want::Version(c) => {
+            let c = cids::parse(c).map_err(|e| ApiError::from(e).plain())?.to_string();
+            let v = s.db.version_by_cid(&c)?.ok_or_else(|| ApiError::not_found("version").plain())?;
+            let row = s.db.pin(&v.pin)?.ok_or_else(nf)?;
+            (row, v, true)
+        }
+    };
+    Ok((pin, v, fixed))
+}
+
+async fn serve(s: AppState, want: Want, query: Option<String>, headers: HeaderMap, force_raw: bool) -> ApiResult<Response> {
+    let (has_key, key) = key_from_query(&query)?;
+    let html = !force_raw && wants_html(&headers);
+    let (pin, v, fixed) = resolve(&s, &want)?;
+    if pin.removed || v.removed {
+        return Err(ApiError::gone("this version was removed by its author").plain());
+    }
+    if s.db.denied(&[&pin.id, &v.cid, &v.content_cid])? {
+        return Err(ApiError::denied().plain());
+    }
+    let versions = s.db.versions(&pin.id)?;
+    let content = s.store.get_block(&v.content_cid).await?.ok_or_else(|| ApiError::gone("content is no longer stored").plain())?;
+    let vbytes = s.store.get_block(&v.cid).await?.ok_or_else(|| ApiError::internal("missing version record"))?;
+    let pid = PinId::parse(&pin.id).map_err(ApiError::from)?;
+    let record = verify::verify_version(&pid, &cids::parse(&v.cid)?, &vbytes)?;
+
+    let opened = if !pin.private {
+        Some(verify::open_public(&record, &content)?)
+    } else if let Some(k) = key {
+        let hbytes = s.store.get_block(&pin.head_cid).await?.ok_or_else(|| ApiError::internal("missing head record"))?;
+        let head = kunai_core::records::HeadRecord::decode_verified(&cids::parse(&pin.head_cid)?, &hbytes)?;
+        match verify::open_version(&head, &k, &record, &content) {
+            Ok(o) => Some(o),
+            Err(_) => {
+                let mut e = ApiError::new(StatusCode::FORBIDDEN, "key", "This link's key does not open this pin. It may have been revoked.").plain();
+                e.status = StatusCode::FORBIDDEN;
+                return Err(e);
+            }
+        }
+    } else {
+        None
+    };
+
+    let mut res = if html {
+        pages::pin_page(&s, PageCtx {
+            pin: &pin,
+            version: &v,
+            versions: &versions,
+            opened: opened.as_ref(),
+            server_decrypted: has_key,
+        })
+    } else {
+        let Some(o) = opened else {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "key",
+                "This pin is private. Its link needs the key: add ?k=<key> to the URL.",
+            )
+            .plain());
+        };
+        let mut r = o.text.into_response();
+        let h = r.headers_mut();
+        h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"));
+        h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+        r
+    };
+    let h = res.headers_mut();
+    let hv = |s: String| HeaderValue::from_str(&s).unwrap_or(HeaderValue::from_static(""));
+    h.insert("kunai-pin", hv(pin.id.clone()));
+    h.insert("kunai-version", hv(v.cid.clone()));
+    let number = if v.n == pin.latest_n { format!("{}; latest", v.n) } else { format!("{}; latest={}", v.n, pin.latest_n) };
+    h.insert("kunai-number", hv(number));
+    h.insert("kunai-content", hv(v.content_cid.clone()));
+    h.insert("kunai-permalink", hv(s.url(&format!("/v/{}", v.cid))));
+    h.insert("kunai-labels", HeaderValue::from_static(""));
+    let cache = if has_key {
+        "no-store"
+    } else if !force_raw {
+        "private, max-age=60"
+    } else if fixed {
+        IMMUTABLE
+    } else {
+        "public, max-age=30"
+    };
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    if !force_raw {
+        h.insert(header::VARY, HeaderValue::from_static("Accept"));
+    }
+    let _ = now();
+    Ok(res)
+}
+
+pub async fn latest(State(s): State<AppState>, Path(pin): Path<String>, RawQuery(q): RawQuery, h: HeaderMap) -> ApiResult<Response> {
+    serve(s, Want::Latest(pin), q, h, false).await
+}
+pub async fn latest_raw(State(s): State<AppState>, Path(pin): Path<String>, RawQuery(q): RawQuery, h: HeaderMap) -> ApiResult<Response> {
+    serve(s, Want::Latest(pin), q, h, true).await
+}
+pub async fn number(State(s): State<AppState>, Path((pin, n)): Path<(String, u64)>, RawQuery(q): RawQuery, h: HeaderMap) -> ApiResult<Response> {
+    serve(s, Want::Number(pin, n), q, h, false).await
+}
+pub async fn number_raw(State(s): State<AppState>, Path((pin, n)): Path<(String, u64)>, RawQuery(q): RawQuery, h: HeaderMap) -> ApiResult<Response> {
+    serve(s, Want::Number(pin, n), q, h, true).await
+}
+pub async fn permanent(State(s): State<AppState>, Path(cid): Path<String>, RawQuery(q): RawQuery, h: HeaderMap) -> ApiResult<Response> {
+    serve(s, Want::Version(cid), q, h, false).await
+}
+pub async fn permanent_raw(State(s): State<AppState>, Path(cid): Path<String>, RawQuery(q): RawQuery, h: HeaderMap) -> ApiResult<Response> {
+    serve(s, Want::Version(cid), q, h, true).await
+}
+
+/// Instance-local short alias: redirects to the latest link. The query
+/// string is carried over (a `?k=` key is used for nothing else); browsers
+/// carry a `#k=` fragment across the redirect themselves.
+pub async fn alias(State(s): State<AppState>, Path(alias): Path<String>, RawQuery(q): RawQuery) -> ApiResult<Response> {
+    let pin = s.db.alias(&alias)?.ok_or_else(|| ApiError::not_found("alias").plain())?;
+    let mut loc = format!("/p/{pin}");
+    if let Some(q) = &q {
+        loc.push('?');
+        loc.push_str(q);
+    }
+    let mut r = (StatusCode::FOUND, [(header::LOCATION, loc)]).into_response();
+    let cache = if q.as_deref().is_some_and(|q| q.contains("k=")) { "no-store" } else { "public, max-age=300" };
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    Ok(r)
+}

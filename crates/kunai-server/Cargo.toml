@@ -1,0 +1,26 @@
+[package]
+name = "kunai-server"
+description = "kunai HTTP API, pages, storage, Kubo client, IPNS republisher and rate limits"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+kunai-core.workspace = true
+anyhow.workspace = true
+axum.workspace = true
+tokio.workspace = true
+rusqlite.workspace = true
+object_store.workspace = true
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "multipart", "json", "query"] }
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+futures.workspace = true
+bytes.workspace = true
+clap.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+kunai-cli.workspace = true

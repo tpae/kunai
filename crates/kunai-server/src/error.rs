@@ -1,0 +1,82 @@
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use serde_json::json;
+
+/// An API error. Always `no-store`; JSON for API routes, plain text otherwise.
+#[derive(Debug)]
+pub struct ApiError {
+    pub status: StatusCode,
+    pub code: &'static str,
+    pub message: String,
+    pub extra: Option<serde_json::Value>,
+    pub plain: bool,
+}
+
+pub type ApiResult<T> = Result<T, ApiError>;
+
+impl ApiError {
+    pub fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
+        ApiError { status, code, message: message.into(), extra: None, plain: false }
+    }
+    pub fn bad(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, "bad_request", message)
+    }
+    pub fn not_found(what: &str) -> Self {
+        Self::new(StatusCode::NOT_FOUND, "not_found", format!("{what} not found"))
+    }
+    pub fn conflict(message: impl Into<String>, extra: serde_json::Value) -> Self {
+        let mut e = Self::new(StatusCode::CONFLICT, "conflict", message);
+        e.extra = Some(extra);
+        e
+    }
+    pub fn gone(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::GONE, "removed", message)
+    }
+    pub fn denied() -> Self {
+        Self::new(StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS, "denied", "this content is not available on this instance")
+    }
+    pub fn internal(e: impl std::fmt::Display) -> Self {
+        tracing::error!("internal error: {e}");
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "internal error")
+    }
+    pub fn plain(mut self) -> Self {
+        self.plain = true;
+        self
+    }
+}
+
+impl From<kunai_core::Error> for ApiError {
+    fn from(e: kunai_core::Error) -> Self {
+        use kunai_core::Error::*;
+        let (status, code) = match &e {
+            Decrypt(_) => (StatusCode::FORBIDDEN, "key"),
+            TooLarge(_) => (StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
+            Signature(_) => (StatusCode::BAD_REQUEST, "signature"),
+            Hash(_) => (StatusCode::BAD_REQUEST, "hash"),
+            _ => (StatusCode::BAD_REQUEST, "invalid"),
+        };
+        ApiError::new(status, code, e.to_string())
+    }
+}
+
+impl From<anyhow::Error> for ApiError {
+    fn from(e: anyhow::Error) -> Self {
+        ApiError::internal(e)
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let mut r = if self.plain {
+            (self.status, format!("{}\n", self.message)).into_response()
+        } else {
+            let mut body = json!({ "error": self.code, "message": self.message });
+            if let Some(x) = self.extra {
+                body["current"] = x;
+            }
+            (self.status, axum::Json(body)).into_response()
+        };
+        r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        r
+    }
+}

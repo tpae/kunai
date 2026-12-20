@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kunai-core", "tools/kunai-tools"]
+members = ["crates/kunai-core", "crates/kunai-server", "crates/kunai-cli", "tools/kunai-tools"]
 
 [workspace.package]
 version = "0.1.0"
@@ -27,6 +27,16 @@ similar = "3"
 anyhow = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "blocking", "multipart", "json", "query"] }
 clap = { version = "4.6", features = ["derive", "env"] }
+kunai-cli = { path = "crates/kunai-cli" }
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
+object_store = { version = "0.14", features = ["aws"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+futures = "0.3"
+bytes = "1"
+tempfile = "3"
 
 [profile.release]
 lto = "thin"

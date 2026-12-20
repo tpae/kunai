@@ -138,3 +138,112 @@ was done instead. Each entry: what the spec said, what was done, and why.
   negative tests check that bad records do not resolve.
 - The kunai server verifies every IPNS record itself before handing it to
   Kubo, so this does not matter in production.
+
+## Server and CLI (milestone 3)
+
+### D18. SQLite through `rusqlite`, not `sqlx`
+- **Spec:** SQLite through `sqlx` (a suggestion).
+- **Done:** `rusqlite` 0.44 with the bundled SQLite, behind a mutex. One box,
+  short queries, no async driver needed, and no build-time database for
+  `sqlx`'s checked queries. `u64` columns need rusqlite's `fallible_uint` feature.
+
+### D19. The server enforces the current epoch for new private versions
+- **Spec:** every version is encrypted with "the content key of the epoch it
+  was published in".
+- **Done:** a private version is accepted only if its `enc.epoch` equals the
+  head's current generation. Otherwise a client could keep publishing under a
+  pre-revocation key, and "versions published after it are out of reach"
+  would not hold.
+
+### D20. Cache rules, and why negotiated URLs are not shared-cacheable
+- **Spec:** permanent links and public blocks immutable; latest links short
+  and purged on publish; keyed requests `no-store`; page or raw chosen by
+  `Accept` on the same URL.
+- **Problem:** Cloudflare ignores `Vary: Accept` on standard plans, so caching
+  a negotiated URL lets a browser receive raw text or `curl` receive HTML.
+- **Done:**
+  - any request carrying `?k=`: `no-store`, always (pages, raw and alias redirects);
+  - negotiated URLs (`/p/…`, `/p/…/v/n`, `/v/…`): `private, max-age=60`, `Vary: Accept`;
+  - `/raw` of a fixed version (`/v/<cid>/raw`, `/p/<id>/v/<n>/raw`) and
+    `/api/v1/blocks/<cid>`: `public, max-age=31536000, immutable`;
+  - `/p/<id>/raw`: `public, max-age=30`;
+  - `/api/v1/pins/<id>` and `/api/v1/ipns/<id>`: `public, max-age=5`;
+  - errors: `no-store`.
+  Cloudflare purge (latest URLs on publish; removed URLs on unpin and deny) is
+  implemented but **untested** (no Cloudflare account): set `KUNAI_CF_ZONE` and
+  `KUNAI_CF_TOKEN`.
+
+### D21. Superseded head records are always unpinned
+- **Spec:** on revoke, "the server pins [the new head] and unpins the old head record".
+- **Done:** every new head (publish or revoke) unpins and deletes the
+  previous one. Only the current head record is hosted, so the wrapped keys of
+  earlier generations are not handed out by kunai after a revoke.
+
+### D22. What unpin removes
+- **Spec:** unpin "removes blocks from R2 and Kubo for one version or the
+  whole pin. The version number stays in history as removed."
+- **Done:**
+  - one version: only its **content** block is removed. The signed version
+    record stays so `prev` can still be walked and verified; history marks the
+    version as removed and its links return 410;
+  - the whole pin: every block, the stored IPNS record and its aliases are
+    removed, the republisher stops, links return 410. A removed pin cannot be
+    published to again (409/410), so its key cannot be reused on this instance.
+  - Public titles stay in the version record of an unpinned version. They were
+    signed into it; removing them would break the chain.
+- Unpinning also runs Kubo's `block/rm`, so the node stops providing it.
+
+### D23. Pin index allocation across devices
+- **Spec:** the keychain stores "the next pin index"; nothing prevents two
+  devices from deriving the same index.
+- **Done:** a client takes the next local index, checks
+  `GET /api/v1/pins/<id>` (404 means free) and publishes. The server refuses
+  version 1 for a pin that already exists (409), and the client moves to the
+  next index. Two devices racing therefore cannot both own one pin; at worst
+  an index is skipped. The CLI keeps its counter in `~/.config/kunai/state.json`
+  and finds the index of a pin it owns by deriving up to 4096 past it.
+
+### D24. Status codes
+- 201 new pin; 200 new version, idempotent repeat, or revoke.
+- 409 conflict: stale `prev`, non-increasing `seq`, or version 1 of an
+  existing pin. The body's `current` names the head to rebase on.
+- 403 private content without a key, or with a key that does not open it.
+- 410 removed by its author. 451 denylisted. 429 rate limited.
+- 503 if a block cannot be pinned in Kubo (nothing is indexed).
+
+### D25. IPNS put failures do not fail a publish
+- **Spec:** the server publishes the IPNS record on publish.
+- **Done:** blocks must be pinned or the publish fails. A failed `routing/put`
+  (for example, an empty DHT routing table right after start) is logged and
+  left to the 12-hour republisher; kunai serves latest links from its index anyway.
+
+### D26. Denylist mechanics
+- **Spec:** the operator can block a CID or a pin from being served or re-published.
+- **Done:** `kunai-server deny <pin|cid> [--reason]`, `allow`, `denylist`.
+  Denying also unpins from Kubo (so the IPFS network stops fetching it from
+  this node) and skips the pin in the republisher. `KUNAI_DENY_PURGE=1` also
+  deletes the blocks from the block store. Denied content returns 451.
+
+### D27. Recovery commands
+- **Spec:** a recovery table (index from blocks, bucket from Kubo, Kubo from
+  the bucket).
+- **Done:** `kunai-server reindex`, `restore-store`, `resync-kubo`. The latest
+  signed IPNS record of each pin is also written to the block store as
+  `ipns/<pin id>`, which is what `reindex` starts from. All three are covered by
+  `scripts/m3-e2e.sh`.
+
+### D28. Short aliases
+- **Spec:** instance-local alias that redirects to the latest link.
+- **Done:** `POST /api/v1/alias {"pin": "<id>"}` returns a random base36 alias
+  (anyone can alias any live pin; it reveals nothing that the pin ID does not).
+  The redirect carries the query string over, so `/s/<alias>?k=<key>` works and
+  is `no-store`; browsers carry a `#k=` fragment across redirects themselves.
+  The server never stores a key with an alias.
+
+### D29. Unpin command clock window
+- **Spec:** "the timestamp is within five minutes".
+- **Done:** within five minutes either side of the server clock.
+
+### D30. Kubo version
+- **Spec:** Kubo 0.39 or newer.
+- **Done:** tests use `ipfs/kubo:v0.41.0` (Docker Hub), run with `--offline`.

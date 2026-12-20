@@ -39,3 +39,43 @@ the pin decrypted locally, the pre-revocation link key fails, and version 3
 cannot be read with anything from before the revoke.
 
 `exit-test.json` holds the link keys of a throwaway test pin. Delete it after.
+
+## IPNS measurement (milestone 2)
+
+Also **not run** here. It decides whether IPNS is a headline feature or a
+best-effort extra (spec, "Validation plan" item 2 and "Open decisions").
+
+Needs the same kind of server as the exit test. Optionally, a second Kubo
+node on a different network with its RPC reachable from the first server
+(over a VPN or SSH tunnel; never expose Kubo RPC publicly).
+
+```bash
+scripts/ipns-measure.sh setup
+tmux new -s ipns 'scripts/ipns-measure.sh run'   # runs for 7 days
+scripts/ipns-measure.sh summary                  # any time, also mid-run
+```
+
+What `run` does, every 15 minutes (`KUNAI_INTERVAL`), for 7 days (`KUNAI_DURATION`):
+
+- Probes each test pin through `https://ipfs.io`, `https://dweb.link` and
+  `https://trustless-gateway.link` (`/ipns/<name>?format=ipns-record`),
+  through delegated routing at `https://delegated-ipfs.dev`, and through the
+  second Kubo node if `KUNAI_RESOLVER_KUBO` is set (`name/resolve --nocache`).
+  Every record that comes back is verified with kunai-core.
+- Re-puts the same signed records every 12 hours, as kunai-server does.
+- Publishes a new version of each pin every 24 hours, to measure how long
+  outside resolvers take to see an update.
+
+`summary` prints, per resolver: how often it resolved, how often it returned
+the newest sequence, latency percentiles, and how long updates took to show.
+
+How to read it:
+
+- Resolution above ~99% with freshness close behind: keep IPNS as a headline
+  feature.
+- Frequent failures or stale results: follow the spec's fallback. Keep
+  signing and publishing records, and describe the signed version chain
+  (fetched from any kunai instance) as the guarantee.
+
+Send back `ipns-measure/probes.csv` and the summary output.
+`ipns-measure/state.json` contains a throwaway seed for the test pins only.

@@ -6,10 +6,10 @@
 //! every hash and signature with kunai-core, and decrypts locally.
 //! `interop` checks CID parity and record acceptance against Kubo's RPC.
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
 use kunai_core::build::{Draft, prepare_publish, prepare_revoke};
-use kunai_core::cids::{self, Cid};
+use kunai_core::cids;
 use kunai_core::fetch::{self, Source};
 use kunai_core::keys::Seed;
 use kunai_core::lang::meta_for;
@@ -19,9 +19,9 @@ use kunai_core::records::Signed;
 use kunai_core::util::{b64url, key_from_b64url};
 use kunai_core::verify;
 use kunai_core::wire::PublishBody;
-use reqwest::blocking::{Client, multipart};
+use kunai_tools::{Gateway, Kubo};
 use serde::{Deserialize, Serialize};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Parser)]
 struct Cli {
@@ -84,100 +84,6 @@ fn unhex(s: &str) -> Vec<u8> {
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
 }
 
-struct Kubo {
-    url: String,
-    http: Client,
-}
-
-impl Kubo {
-    fn new(url: &str) -> Self {
-        Kubo { url: url.trim_end_matches('/').to_string(), http: Client::builder().timeout(Duration::from_secs(120)).build().unwrap() }
-    }
-    fn post_file(&self, path: &str, query: &[(&str, &str)], bytes: &[u8]) -> Result<serde_json::Value> {
-        let form = multipart::Form::new().part("file", multipart::Part::bytes(bytes.to_vec()).file_name("data"));
-        let r = self.http.post(format!("{}/api/v0/{path}", self.url)).query(query).multipart(form).send()?;
-        let status = r.status();
-        let body = r.text()?;
-        if !status.is_success() {
-            bail!("kubo {path}: {status}: {body}");
-        }
-        Ok(serde_json::from_str(&body).unwrap_or(serde_json::Value::String(body)))
-    }
-    fn post(&self, path: &str, query: &[(&str, &str)]) -> Result<Vec<u8>> {
-        let r = self.http.post(format!("{}/api/v0/{path}", self.url)).query(query).send()?;
-        let status = r.status();
-        let body = r.bytes()?.to_vec();
-        if !status.is_success() {
-            bail!("kubo {path}: {status}: {}", String::from_utf8_lossy(&body));
-        }
-        Ok(body)
-    }
-    /// Put and pin a block; return the CID Kubo computed.
-    fn block_put(&self, codec: &str, bytes: &[u8]) -> Result<String> {
-        let v = self.post_file("block/put", &[("cid-codec", codec), ("mhtype", "sha2-256"), ("pin", "true")], bytes)?;
-        Ok(v["Key"].as_str().ok_or_else(|| anyhow!("no Key in {v}"))?.to_string())
-    }
-    fn ipns_put(&self, pin: &PinId, record: &[u8], offline: bool) -> Result<()> {
-        let name = format!("/ipns/{pin}");
-        let mut q = vec![("arg", name.as_str())];
-        if offline {
-            q.push(("allow-offline", "true"));
-        }
-        self.post_file("routing/put", &q, record)?;
-        Ok(())
-    }
-    fn put_body(&self, body: &PublishBody, pin: &PinId, offline: bool) -> Result<()> {
-        if let Some(c) = &body.content {
-            let got = self.block_put("raw", c)?;
-            ensure!(got == cids::raw_cid(c).to_string(), "content CID mismatch: kubo {got}");
-        }
-        if let Some(v) = &body.version {
-            let got = self.block_put("dag-cbor", v)?;
-            ensure!(got == cids::cbor_cid(v).to_string(), "version CID mismatch: kubo {got}");
-        }
-        let got = self.block_put("dag-cbor", &body.head)?;
-        ensure!(got == cids::cbor_cid(&body.head).to_string(), "head CID mismatch: kubo {got}");
-        self.ipns_put(pin, &body.ipns, offline)
-    }
-}
-
-/// A trustless gateway: `?format=raw` blocks and `?format=ipns-record`.
-struct Gateway {
-    url: String,
-    http: Client,
-    wait: u64,
-}
-
-impl Gateway {
-    fn get(&self, path: &str, accept: &str) -> kunai_core::Result<Vec<u8>> {
-        let deadline = SystemTime::now() + Duration::from_secs(self.wait);
-        loop {
-            let res = self.http.get(format!("{}{path}", self.url)).header("Accept", accept).send();
-            match res {
-                Ok(r) if r.status().is_success() => {
-                    return r.bytes().map(|b| b.to_vec()).map_err(|e| kunai_core::Error::Invalid(e.to_string()));
-                }
-                Ok(r) if SystemTime::now() >= deadline => {
-                    return Err(kunai_core::Error::Invalid(format!("GET {path}: {}", r.status())));
-                }
-                Err(e) if SystemTime::now() >= deadline => return Err(kunai_core::Error::Invalid(e.to_string())),
-                _ => std::thread::sleep(Duration::from_secs(5)),
-            }
-        }
-    }
-}
-
-impl Source for Gateway {
-    fn ipns(&self, pin: &PinId) -> kunai_core::Result<Vec<u8>> {
-        self.get(&format!("/ipns/{pin}?format=ipns-record"), "application/vnd.ipfs.ipns-record")
-    }
-    fn block(&self, cid: &Cid) -> kunai_core::Result<Vec<u8>> {
-        let b = self.get(&format!("/ipfs/{cid}?format=raw"), "application/vnd.ipld.raw")?;
-        cids::check(cid, &b)?;
-        Ok(b)
-    }
-}
-
 fn publish(kubo: &str, out: &str, offline: bool) -> Result<()> {
     let k = Kubo::new(kubo);
     let seed = Seed::generate();
@@ -233,7 +139,7 @@ fn state_of(pin: &PinId, b: &PublishBody) -> Result<verify::PinState> {
 
 fn fetch_check(gateway: &str, state: &str, wait: u64) -> Result<()> {
     let s: State = serde_json::from_str(&std::fs::read_to_string(state)?)?;
-    let gw = Gateway { url: gateway.trim_end_matches('/').into(), http: Client::builder().timeout(Duration::from_secs(60)).build()?, wait };
+    let gw = Gateway::new(&gateway, wait);
     let pin = PinId::parse(&s.pin)?;
     let new_key = key_from_b64url(&s.new_link_key)?;
     let old_key = key_from_b64url(&s.old_link_key)?;

@@ -1,6 +1,6 @@
 [package]
-name = "kunai-exit-test"
-description = "Milestone 1: publish a pin straight to Kubo, then fetch, verify and decrypt it through a gateway with no kunai server"
+name = "kunai-tools"
+description = "Test tools: the milestone 1 exit test and the milestone 2 IPNS measurement"
 version.workspace = true
 edition.workspace = true
 publish = false

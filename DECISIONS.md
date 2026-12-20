@@ -340,3 +340,25 @@ was done instead. Each entry: what the spec said, what was done, and why.
   credential, which revealed which credential ids exist; and the browser test
   was flaky because it read the page before it rendered (0 failures in 10 runs
   after the fix).
+
+### D37. IPNS measurement tool: what was checked, and changes from checking it
+- **Spec:** measure how long outside resolution takes and how often it fails
+  over a week of republishing.
+- **Not done here:** the measurement itself. It needs a public IP and the
+  public IPFS network (see `scripts/README.md`).
+- **Done:** `scripts/m2-check.sh` runs the tool against a fake gateway with
+  known faults and requires its CSV to agree with the fake's own log of what
+  it served. Writing that check found four problems with the tool, all fixed
+  before any real data exists:
+  - Propagation was measured only by the regular rounds (every 15 minutes),
+    so an update read as about 0 s or about 15 min. Follow-up probes now run
+    at 10 s to 30 min after each update.
+  - Regular rounds paused during the follow-ups, so freshness was measured
+    only after propagation had finished; a slow gateway looked 100% fresh.
+    The rounds now keep their schedule.
+  - Probes ran one at a time (a bad round could outlast the interval). They
+    now run in parallel across resolvers, sequentially within one resolver.
+  - Failed publishes were not counted, and errors were grouped by URL rather
+    than by cause.
+- The CSV format changed (millisecond timestamps, a `kind` column); `summary`
+  rejects files from the old format rather than misreading them.

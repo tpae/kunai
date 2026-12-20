@@ -6,6 +6,7 @@
 | `m1-offline.sh` | Anywhere with Docker | Milestone 1 without a network: vectors, wasm32 build, Kubo interop, private pin published straight to Kubo then read back through Kubo's gateway |
 | `exit-test.sh` | **A server with a public IP** | The real exit test against public IPFS gateways |
 | `ipns-measure.sh` | **A server with a public IP**, for a week | Milestone 2: how fast and how reliably IPNS resolves from outside |
+| `m2-check.sh` | Anywhere with Docker | Milestone 2 offline: checks the measurement tool against a fake gateway with known faults, and runs `ipns-measure.sh` end to end |
 | `verify.sh 1\|2\|3\|4\|all` | Anywhere with Docker, Node and Playwright | The milestone gates: every automated check for a milestone. A milestone is done only when its gate passes |
 | `browser-test.sh` | Anywhere with Node and Playwright | Headless Chromium tests against a fresh kunai-server |
 
@@ -56,19 +57,36 @@ tmux new -s ipns 'scripts/ipns-measure.sh run'   # runs for 7 days
 scripts/ipns-measure.sh summary                  # any time, also mid-run
 ```
 
-What `run` does, every 15 minutes (`KUNAI_INTERVAL`), for 7 days (`KUNAI_DURATION`):
+What `run` does, for 7 days (`KUNAI_DURATION`):
 
-- Probes each test pin through `https://ipfs.io`, `https://dweb.link` and
-  `https://trustless-gateway.link` (`/ipns/<name>?format=ipns-record`),
-  through delegated routing at `https://delegated-ipfs.dev`, and through the
-  second Kubo node if `KUNAI_RESOLVER_KUBO` is set (`name/resolve --nocache`).
-  Every record that comes back is verified with kunai-core.
+- Every 15 minutes (`KUNAI_INTERVAL`), probes each test pin through
+  `https://ipfs.io`, `https://dweb.link` and `https://trustless-gateway.link`
+  (`/ipns/<name>?format=ipns-record`), through delegated routing at
+  `https://delegated-ipfs.dev`, and through the second Kubo node if
+  `KUNAI_RESOLVER_KUBO` is set (`name/resolve --nocache`). Every record that
+  comes back is verified with kunai-core. Resolvers are probed in parallel,
+  but each one gets the pins one at a time, so no gateway sees a burst (a
+  rate-limit response would look like an IPNS failure).
 - Re-puts the same signed records every 12 hours, as kunai-server does.
-- Publishes a new version of each pin every 24 hours, to measure how long
-  outside resolvers take to see an update.
+- Publishes a new version of each pin every 24 hours, then probes again
+  10 s, 30 s, 1, 2, 5, 10 and 30 minutes later (`KUNAI_FOLLOWUPS`) until each
+  resolver returns it. Regular rounds keep running through that window.
 
 `summary` prints, per resolver: how often it resolved, how often it returned
-the newest sequence, latency percentiles, and how long updates took to show.
+the newest sequence, latency percentiles, how long updates took to show, and
+the errors seen. `summary --json` gives the same as JSON.
+
+The propagation time is an upper bound: the update appeared somewhere between
+the previous probe and the one that saw it. With the default follow-ups, a
+time of 30 s means "between 10 s and 30 s".
+
+Before trusting a week of data, `scripts/m2-check.sh` (offline, any machine
+with Docker) checks the tool against a fake gateway with known faults: a 4 s
+propagation lag, every other request failing, 300 ms of latency, corrupted
+records, and an outage. The tool's numbers must match the fake's own log
+exactly. It also runs this script end to end. If the tool prints "skipped
+probe round", the interval is too short for the timeouts; the default
+settings cannot trigger it.
 
 How to read it:
 
@@ -78,5 +96,5 @@ How to read it:
   signing and publishing records, and describe the signed version chain
   (fetched from any kunai instance) as the guarantee.
 
-Send back `ipns-measure/probes.csv` and the summary output.
+Send back `ipns-measure/probes.csv` and the output of `summary` and `summary --json`.
 `ipns-measure/state.json` contains a throwaway seed for the test pins only.

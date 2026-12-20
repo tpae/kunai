@@ -22,16 +22,8 @@ m1() {
 }
 
 m2() {
-  step "M2: IPNS measurement tool runs offline (the real measurement is for a public server)"
-  cargo build -q -p kunai-tools --bin kunai-ipns-measure
-  M=target/debug/kunai-ipns-measure
-  scripts/kubo-offline.sh start
-  ( cd "$TMP"
-    "$OLDPWD/$M" setup --pins 2 --offline
-    "$OLDPWD/$M" run --offline --interval 2 --update 4 --republish 3 --duration 9 --gateway http://127.0.0.1:8088 --delegated http://127.0.0.1:9 --timeout 3
-    "$OLDPWD/$M" summary | tee summary.txt
-    grep -q . ipns-measure.csv )
-  scripts/kubo-offline.sh stop
+  step "M2: the IPNS measurement tool reports injected faults exactly (the real measurement is for a public server)"
+  scripts/m2-check.sh
 }
 
 m3() {

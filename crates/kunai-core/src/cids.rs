@@ -1,0 +1,50 @@
+//! CIDs: CIDv1, sha2-256. Content blocks use the `raw` codec, records use
+//! `dag-cbor`.
+
+use crate::{Error, Result};
+pub use ipld_core::cid::Cid;
+use ipld_core::cid::multihash::Multihash;
+use sha2::{Digest, Sha256};
+
+pub const RAW: u64 = 0x55;
+pub const DAG_CBOR: u64 = 0x71;
+pub const SHA2_256: u64 = 0x12;
+
+pub fn sha256(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
+pub fn cid_of(codec: u64, bytes: &[u8]) -> Cid {
+    let mh = Multihash::<64>::wrap(SHA2_256, &sha256(bytes)).expect("32-byte digest fits");
+    Cid::new_v1(codec, mh)
+}
+
+pub fn raw_cid(bytes: &[u8]) -> Cid {
+    cid_of(RAW, bytes)
+}
+
+pub fn cbor_cid(bytes: &[u8]) -> Cid {
+    cid_of(DAG_CBOR, bytes)
+}
+
+/// Check that `bytes` hash to `cid`. Only CIDv1 sha2-256 is accepted.
+pub fn check(cid: &Cid, bytes: &[u8]) -> Result<()> {
+    if cid.version() != ipld_core::cid::Version::V1 || cid.hash().code() != SHA2_256 {
+        return Err(Error::Hash(format!("unsupported CID {cid}")));
+    }
+    if cid.hash().digest() != sha256(bytes) {
+        return Err(Error::Hash(format!("bytes do not match {cid}")));
+    }
+    Ok(())
+}
+
+pub fn parse(s: &str) -> Result<Cid> {
+    let c: Cid = s.trim().parse().map_err(|e| Error::Encoding(format!("cid: {e}")))?;
+    if c.version() != ipld_core::cid::Version::V1 || c.hash().code() != SHA2_256 {
+        return Err(Error::Encoding("only CIDv1 sha2-256 is supported".into()));
+    }
+    if c.codec() != RAW && c.codec() != DAG_CBOR {
+        return Err(Error::Encoding("unsupported codec".into()));
+    }
+    Ok(c)
+}

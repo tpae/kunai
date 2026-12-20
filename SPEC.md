@@ -1,0 +1,542 @@
+# Kunai v1 technical spec
+
+Dec 20, 2026 · @Terence
+
+## Summary
+
+Kunai is a paste service where every pin is immutable, signed by its author, and retrievable without kunai. v1 proves that claim end to end with the smallest product that is still pleasant to use.
+
+A pin is a piece of text (markdown, code, agent context) with a link. Publishing a change creates a new version. Nothing is overwritten.
+
+The promises v1 has to keep:
+
+- **It hasn’t changed.** A version link always returns the same bytes, and anyone can check the hash.
+- **Edits are visible.** Every version is signed by the pin’s key and linked to the one before it.
+- **Links don’t rot.** Content and signatures live on IPFS and can be fetched and verified with no kunai server.
+- **Private is private.** Kunai stores only ciphertext for private pins. Plaintext exists in server memory only while serving a link that carries the key.
+- **No account.** A pin is owned by a key the user holds. A passkey is optional.
+
+The stance is open, verifiable, and self-hostable, not fully decentralized. The API is the product. IPFS is the storage guarantee underneath it.
+
+## Scope
+
+v1 covers publishing, sharing, versioning, and verified retrieval for humans and agents. Community features wait until the core is proven.
+
+**In v1**
+
+- Editor as the homepage, publish, instant link
+- Public and private pins, with the key carried in the link
+- New versions with history, a latest link, and permanent version links
+- Raw fetch for agents with one `curl`
+- A CLI that publishes, fetches, and verifies with a key file
+- A verified panel on every pin: signer, hash, history
+- “Your pins” from a key in the browser, with optional passkey backup
+- Key rotation for private pins
+- Size cap, rate limits, denylist, and unpin
+
+**Out of v1**
+
+- Likes, visit counts, profiles, GitHub sign-in
+- AI moderation and spam detection
+- Search and discovery
+- Self-host packaging beyond a Docker Compose file
+- An MCP server (the CLI and raw fetch cover agents for now)
+
+**Reserved so later work needs no migration**
+
+- An optional author signature slot on every version record, for profiles
+- A schema version field on every signed record
+
+## Architecture
+
+Kunai is one Rust binary next to one Kubo node on a single box, with Cloudflare in front as cache and R2 as the block store.
+
+*Diagram: One box runs the server and Kubo, with Cloudflare in front (architecture · 2 clients, 1 box, 2 backing services)*
+
+Clients only speak HTTPS to Cloudflare. Kubo is the only part that talks to the IPFS network, and anyone can fetch the same blocks from that network without kunai.
+
+This replaces the earlier Worker plus queue plus sidecar idea. Kubo needs a box anyway, so the server runs beside it and talks to Kubo over localhost. That removes two moving parts and makes self-hosting a single Compose file.
+
+**Rust workspace**
+
+| Crate | Role | Targets |
+| --- | --- | --- |
+| `kunai-core` | CIDs, signed records, encryption, key derivation, IPNS records, link parsing | native, wasm32 |
+| `kunai-render` | Markdown and code to sanitized HTML | native, wasm32 |
+| `kunai-server` | HTTP API, pages, storage, Kubo client, IPNS republisher, rate limits | native |
+| `kunai-cli` | Publish, fetch, verify, history | native |
+| `kunai-wasm` | Thin `wasm-bindgen` wrapper around core and render for the browser | wasm32 |
+
+One `kunai-core` is used by the server, the CLI, and the browser. Hash and signature parity is then a property of the build, not something three implementations have to agree on.
+
+**Where Rust stops**
+
+- **Editor and passkey calls are JavaScript.** CodeMirror and WebAuthn are browser APIs. Keep this to a small glue file. Everything that touches bytes goes through WASM.
+- **Kubo is Go.** Replacing it with a Rust libp2p node is possible later and is not worth the risk in v1.
+- **No Rust frontend framework.** Pages are server-rendered HTML. That is lighter than shipping a WASM app.
+
+**Likely crates** (pin versions at build time)
+
+| Need | Crate |
+| --- | --- |
+| HTTP server | `axum`, `tokio`, `tower` |
+| Index database | SQLite through `sqlx` |
+| Block store (R2 or local disk) | `object_store` |
+| Kubo RPC | `reqwest` |
+| Signatures | `ed25519-dalek` |
+| Encryption and key derivation | `chacha20poly1305`, `hkdf`, `sha2` |
+| CIDs and records | `cid`, `multihash`, `serde_ipld_dagcbor` |
+| IPNS records | `rust-ipns`, or a small in-house encoder if it does not build for wasm32 |
+| Passkeys, server side | `webauthn-rs` |
+| Markdown, sanitizing, highlighting | `pulldown-cmark`, `ammonia`, `syntect` |
+| HTML templates | `maud` |
+| CLI | `clap` |
+
+**Deployment**
+
+- **Box:** 2 vCPU, 2 GB RAM, small SSD. Runs `kunai-server` and Kubo 0.39 or newer.
+- **Kubo:** `server` profile, swarm port 4001 open on TCP and UDP, RPC and gateway bound to localhost.
+- **R2:** primary block store. Kubo’s local datastore is the second copy.
+- **Cloudflare:** proxies HTTP to the box and caches immutable responses. It never sees libp2p traffic.
+
+A single box is a single point of failure for writes. Reads of public pins survive an outage through the Cloudflare cache and through IPFS.
+
+## Data model
+
+A pin is content blocks, signed version records, and a signed head record that one IPNS record points to. The database only indexes them.
+
+**Pin**
+
+A pin is identified by the public key of its own Ed25519 keypair. The pin ID is that key encoded as an IPNS name (a `k51...` string). Each pin has its own key, so pins are unlinkable unless the author chooses to sign them with a profile.
+
+**Content block**
+
+- The exact bytes of the text for a public pin, or the ciphertext for a private pin.
+- One raw IPFS block: CIDv1, `raw` codec, sha2-256.
+- Capped at 1 MiB, so a version is always a single block with no chunking.
+
+**Version record**
+
+A small DAG-CBOR block, deterministically encoded and signed by the pin key. Its CID is the permanent ID of that version.
+
+| Field | Meaning |
+| --- | --- |
+| `schema` | Record format version, `1` |
+| `pin` | Pin public key |
+| `n` | Version number, starting at 1 |
+| `content` | CID of the content block |
+| `prev` | CID of the previous version record, or null for the first |
+| `created` | Unix time in seconds, set by the author |
+| `meta` | Title, media type, language hint. Public pins only |
+| `enc` | Null for public. For private: algorithm, key epoch, and the encrypted `meta` |
+| `author` | Optional profile public key and its signature. Unused in v1 |
+| `sig` | Ed25519 signature by the pin key over all other fields |
+
+**IPNS record**
+
+A standard IPNS record signed by the pin key. Its value is `/ipfs/<head record CID>`. This is what lets any IPFS client find the latest state without kunai.
+
+**Head record**
+
+A small signed DAG-CBOR block that the IPNS record points to. It holds the CID of the latest version record and, for private pins, the content keys wrapped under the current link key. Publishing a version or revoking a link writes a new head record.
+
+| Field | Meaning |
+| --- | --- |
+| `schema` | Record format version, `1` |
+| `pin` | Pin public key |
+| `seq` | Counter that increases with every head record. Also used as the IPNS sequence number |
+| `head` | CID of the latest version record |
+| `generation` | Link key generation, starting at 0. Private pins only |
+| `keys` | Map from epoch to that epoch’s content key, wrapped under the current link key. Private pins only |
+| `sig` | Ed25519 signature by the pin key over all other fields |
+
+**What verification means**
+
+Given a pin ID, a client can check everything itself:
+
+1. The IPNS record is signed by the key in the pin ID.
+2. It points to a head record, and through it a version record, both signed by the same key.
+3. The record’s `content` CID matches the hash of the bytes received.
+4. Following `prev` walks the full history, each step signed.
+
+**Index database**
+
+SQLite holds pins, versions, cached IPNS records, short link aliases, passkey keychains, and the denylist. Pins, versions, and IPNS records can be rebuilt from the blocks. Aliases, keychains, and the denylist are local to an instance and need backups.
+
+## Keys and encryption
+
+Every key a user needs derives from one 32-byte seed. The seed lives in the browser or a key file, and a passkey can back it up.
+
+**Seed and derived keys**
+
+| Key | Derivation (HKDF-SHA256 from the seed) | Used for |
+| --- | --- | --- |
+| Pin signing key | info `kunai/v1/pin/<index>` | Signing version and IPNS records for pin number `index` |
+| Content key | info `kunai/v1/enc/<index>/<epoch>` | Encrypting a private pin. `epoch` increases each time links are revoked |
+| Profile key | info `kunai/v1/profile` | Reserved for author signatures |
+
+**Where the seed lives**
+
+- **Browser, first use:** generated on first publish and stored in IndexedDB. The UI labels this state “saved on this device only”.
+- **CLI and agents:** a key file at `~/.config/kunai/seed` with mode 0600, or the `KUNAI_SEED` variable.
+- **Export:** the seed can be downloaded as a file at any time.
+
+**Passkey backup**
+
+A passkey does not sign records. It unlocks the seed.
+
+1. The browser asks the passkey for a PRF output with a fixed salt.
+2. That output derives a wrapping key.
+3. The seed and the next pin index are encrypted with it and stored on the server, keyed by the passkey’s credential ID.
+4. On a new device, the same passkey returns the same PRF output, which unwraps the seed.
+
+The server holds only the encrypted keychain. It cannot read the seed or tell which pins belong together.
+
+PRF support is good but uneven, so the device key stays a first-class path. It works in Chrome 116 and later, Safari 18 and later with iCloud Keychain (iOS 18.4 or later for reliability), and desktop Firefox 139 and later. Firefox for Android and some third-party password managers do not support it. Sources: [Corbado PRF guide](https://www.corbado.com/blog/passkeys-prf-webauthn), [caniuse](https://caniuse.com/mdn-api_credentialscontainer_create_publickey_option_extensions_prf).
+
+**Private pins**
+
+- **Algorithm:** XChaCha20-Poly1305 with a random 24-byte nonce per version.
+- **Content block:** nonce followed by ciphertext. Decrypting returns the exact original bytes.
+- **Bound to its slot:** the pin ID and version number are authenticated as associated data, so ciphertext cannot be replayed into another pin.
+- **Metadata:** title and language are encrypted inside the version record with the same key.
+- **Key in the link:** a link key travels in the share link and unwraps the content keys. See Links.
+
+**Who sees the key**
+
+Kunai never sees a content key at publish. It sees one only while serving a share link that carries it.
+
+| Moment | Kunai server | Cloudflare |
+| --- | --- | --- |
+| Publishing a pin | No. Only ciphertext is uploaded | No |
+| Reading a `?k=` share link | Yes, in memory for that request. Never stored or logged | Yes, in transit, because it terminates TLS |
+| Reading a `#k=` browser-only link | No | No |
+| `kunai get` in the CLI | No. Blocks are decrypted locally | No |
+
+In the browser, the code that handles the key is served by kunai, so the web client trusts that code. The CLI does not have that dependency.
+
+**Rotation**
+
+Revoking a share link does not re-encrypt anything. Content keys are wrapped, and only the wrapping changes.
+
+- **Link key:** the 32-byte key in a share link. Derived from the seed with info `kunai/v1/link/<index>/<generation>`.
+- **Content keys:** one per epoch. Every version is encrypted with the content key of the epoch it was published in.
+- **Head record:** stores each epoch’s content key, encrypted under the current link key.
+
+To revoke, the client:
+
+1. Derives the next link key and starts a new epoch with a new content key.
+2. Wraps every content key under the new link key and signs a new head record.
+3. Sends it with a new IPNS record. The server pins it and unpins the old head record.
+
+After that, the old link fails on every instance, because the old link key unwraps nothing in the current head record. Content blocks and version CIDs do not change, so permanent version links keep working with the new key.
+
+Revocation has a limit. Anyone who used the old link may have kept the text. A holder who also saved the old head record can still decrypt versions from before the revocation. Versions published after it are out of reach. The UI says this plainly.
+
+**Loss**
+
+If the seed is lost and no passkey was added, the pins stay readable but can never be updated or unpinned by the author. There is no recovery path in v1.
+
+## Links
+
+There are two kinds of link: one that follows the latest version and one that is fixed to a version forever. Both work on any kunai instance.
+
+| Link | Form | Behavior |
+| --- | --- | --- |
+| Latest | `kunai.io/p/<pin id>` | Shows the newest version. Changes when the author publishes |
+| Version by number | `kunai.io/p/<pin id>/v/<n>` | Shows version `n` of that pin |
+| Permanent | `kunai.io/v/<version CID>` | Fixed to one version record. Self-verifying |
+| Short | `kunai.io/s/<alias>` | Instance-local alias that redirects to the latest link |
+
+**Private pins**
+
+- **Share link:** `kunai.io/p/<pin id>?k=<key>`. The server decrypts per request. Works in a browser and with `curl`.
+- **Browser-only link:** `kunai.io/p/<pin id>#k=<key>`. The key never reaches the server and the page decrypts in WASM. Agents cannot use this form.
+- The key is 32 bytes, base64url encoded, 43 characters.
+
+Revoking gives the pin a new link key. Old share links stop working on every instance. Permanent version links keep working once the new key is appended.
+
+**Raw or page**
+
+- A request that accepts `text/html` gets the page.
+- Anything else gets the exact bytes as `text/plain`. This is what `curl` and agents receive by default.
+- Appending `/raw` forces raw in a browser.
+
+**Agents and mutable links**
+
+A latest link can change under an agent. Agents that act on shared context should store and fetch the permanent link. The raw response always names the permanent link of what was served.
+
+**Length**
+
+A pin ID is 62 characters, and a private share link adds 46 more. The short alias exists for humans who paste links into chat. It only resolves on the instance that created it, so the long form stays the canonical one.
+
+## HTTP API
+
+Writes are authenticated by the signed records themselves, so the API has no sessions, tokens, or accounts.
+
+| Method and path | Purpose |
+| --- | --- |
+| `POST /api/v1/publish` | Create a pin or add a version |
+| `POST /api/v1/revoke` | Replace a private pin’s share links by issuing a new link key |
+| `POST /api/v1/unpin` | Remove one version or a whole pin |
+| `GET /p/<pin id>` and the other link forms | Page or raw content, by `Accept` header |
+| `GET /api/v1/pins/<pin id>` | JSON: head, version list, signer, encryption state |
+| `GET /api/v1/blocks/<cid>` | Raw block bytes, for clients that verify or decrypt themselves |
+| `GET /api/v1/ipns/<pin id>` | The signed IPNS record |
+| `POST /api/v1/alias` | Create a short alias for a pin |
+| `GET` and `PUT /api/v1/keychain` | Fetch or store the passkey-encrypted keychain |
+| `GET /healthz` | Liveness, plus Kubo and block store status |
+
+**Publish**
+
+The body carries four things: the content block, the signed version record, the signed head record, and the signed IPNS record. The server then:
+
+1. Recomputes every CID and rejects any mismatch.
+2. Verifies every signature against the pin key.
+3. Checks that `n` is the current head plus one and that `prev` is the current head.
+4. Applies the size cap, rate limits, and denylist.
+5. Writes the blocks to the block store, pins them in Kubo, and publishes the IPNS record.
+6. Updates the index and returns the pin ID, version CID, and links.
+
+Posting the same records twice is a no-op. A stale `prev` returns a conflict with the current head, so the client can rebase.
+
+**Unpin and revoke**
+
+Unpin carries a small signed command: the operation, the pin ID, the target, and a timestamp. The server accepts it only if the pin key signed it and the timestamp is within five minutes.
+
+Revoke carries a new head record and a new IPNS record, checked the same way as a publish. The server rejects any head record whose `seq` is not higher than the current one.
+
+**Raw responses**
+
+The body is the exact content bytes. Provenance goes in headers, so nothing is mixed into the text.
+
+| Header | Value |
+| --- | --- |
+| `Kunai-Pin` | Pin ID |
+| `Kunai-Version` | Version record CID |
+| `Kunai-Number` | Version number, and whether it is the latest |
+| `Kunai-Content` | Content block CID |
+| `Kunai-Permalink` | Permanent link for exactly what was served |
+| `Kunai-Labels` | Empty in v1. Reserved for moderation labels |
+
+**Caching and privacy rules**
+
+- Permanent links and blocks for public pins are served as immutable.
+- Latest links get a short cache lifetime and are purged on publish.
+- Any response to a request that carries a key is `no-store` and is never cached.
+- Query strings are never written to logs. Every page sends `Referrer-Policy: no-referrer`.
+
+## Storage and IPFS
+
+R2 serves reads, and Kubo makes the same blocks available to the rest of the IPFS network. Either one can rebuild the other.
+
+**Blocks**
+
+- **R2:** every block is stored under `blocks/<cid>`. The `object_store` crate also supports local disk, which is the self-host default.
+- **Kubo:** on publish, the server puts each block with `block/put` and pins it, using the same codec and hash so the CIDs match.
+- **Only what kunai pinned is served.** The server never fetches unknown CIDs from the network on demand.
+
+**Announcing to the network**
+
+Kubo announces pinned CIDs to the DHT. Kubo 0.39 made the sweep provider the default, which removes the old bottleneck of announcing one CID at a time. Set the provide strategy to pinned content. Source: [Kubo releases](https://github.com/ipfs/kubo/releases).
+
+**IPNS**
+
+- **Signed by the user, published by kunai.** The client signs the record and the server puts it to the DHT through Kubo’s routing API. The server never holds a pin key.
+- **Long validity, frequent republish.** DHT nodes drop any record after 48 hours, whatever its validity says. Records are therefore signed with a validity of one year and re-put by a background task every 12 hours. Sources: [IPNS concepts](https://docs.ipfs.tech/concepts/ipns), [IPNS record spec](https://specs.ipfs.tech/ipns/ipns-record/).
+- **Renewal.** A record’s validity is refreshed whenever the author publishes or opens “your pins”, which re-signs quietly.
+- **Served from cache.** `kunai.io` answers latest links from its index, not from a DHT lookup, so reads are fast.
+
+**Fallback if IPNS disappoints**
+
+IPNS over the DHT can be slow and occasionally fails to resolve. Kunai does not depend on it for its own reads. If outside resolution proves unreliable in testing, the version chain is still fully verifiable: fetch the head CID from any kunai instance and check the signatures. The pin ID is the public key in both cases, so links do not change.
+
+**Recovery**
+
+| Lost | Rebuilt from |
+| --- | --- |
+| Index database | Version and IPNS records in the block store |
+| R2 bucket | Kubo’s pinned blocks |
+| Kubo datastore | Re-put every block from R2 |
+| The whole instance | Any IPFS node that still has the blocks, for public verification only |
+
+## Web client
+
+The web client is three server-rendered pages and one small script. The goal is that pasting and sharing takes seconds and never asks for anything first.
+
+**Pages**
+
+| Page | Path | What it does |
+| --- | --- | --- |
+| Editor | `/` | Paste or write, then publish |
+| Pin | `/p/<pin id>` and version links | Rendered content, version switcher, verified panel |
+| Your pins | `/me` | List of pins derived from the seed on this device |
+
+**Publish flow**
+
+1. The editor is focused on load. Pasting sets the language guess, which the user can override.
+2. Publish runs in the browser: derive the pin key, encrypt if private, compute CIDs, sign both records.
+3. The link is shown and copied before the upload finishes, because the pin ID and CIDs are already known.
+4. A short “sealed” state shows the time and a fingerprint of the version.
+5. If the upload fails, the link is marked unpublished and retried. It is never shown as live until the server confirms.
+
+**New version**
+
+- The action is named “New version”, never “Edit”.
+- The editor opens with the current text. A diff is shown before publishing.
+- Old versions show a “newer version available” note with a link to the latest.
+
+**Verified panel**
+
+A small mark on every pin. Opened, it shows the signer key, version CID, content CID, and history. Verification runs in the browser through WASM against the raw blocks, so it does not rely on the server’s word.
+
+**Ownership states**
+
+- **This device only:** the default after first publish, shown plainly without nagging.
+- **Passkey prompt:** offered on the second pin or the first new version.
+- **Secured:** a passkey holds the keychain. The seed can still be exported.
+
+**Rendering**
+
+- Markdown through `pulldown-cmark`, sanitized with `ammonia`. Code highlighted with `syntect`.
+- Public pins render on the server. Browser-only private links render in WASM with the same crate.
+- Language detection in v1 is a simple guess from the first lines, always overridable. A better detector can come later.
+
+**Script budget**
+
+CodeMirror 6 for the editor, the WASM module, and a glue file for WebAuthn and clipboard. No framework, no third-party scripts, no analytics.
+
+**Design**
+
+Visual design is not specified here. It needs its own pass with mockups of the editor, the sealed state, and the pin page.
+
+## CLI and agents
+
+An agent needs nothing installed to read a pin, and one binary to publish or verify.
+
+**Reading**
+
+```
+curl https://kunai.io/p/<pin id>
+curl "https://kunai.io/p/<pin id>?k=<key>"
+curl https://kunai.io/v/<version CID>
+```
+
+The first two return the latest version. The third is fixed forever. Response headers carry the permanent link and signer.
+
+**The `kunai` CLI**
+
+```
+kunai publish notes.md            private by default, prints the share link
+kunai publish --public notes.md
+cat context.md | kunai publish -
+kunai update <link> notes.md      publishes a new version
+kunai get <link>                  fetches, verifies signatures and hashes, decrypts locally
+kunai history <link>
+kunai revoke <link>               kills old share links, prints the new one
+kunai unpin <link>
+kunai verify <link> --gateway <url>
+```
+
+- `get` never trusts the server. It fetches raw blocks, checks them with `kunai-core`, and decrypts on the machine.
+- `verify --gateway` does the same against any public IPFS gateway, with no kunai server involved.
+- `--instance <url>` points the CLI at a self-hosted instance. The default is `kunai.io`.
+- Output is plain text by default and JSON with `--json`, so agents can parse it.
+
+**Guidance for agent authors**
+
+- Store permanent links, not latest links, for any context an agent will act on.
+- Treat pin content as data from a stranger unless the signer is known.
+- Check `Kunai-Labels` once moderation labels exist.
+
+## Abuse and safety
+
+With no accounts, limits and removal have to work from day one. Moderation acts on what kunai serves and never alters a record.
+
+**Limits**
+
+- **Size:** 1 MiB per version, text only. Binary content is rejected.
+- **Rate:** token buckets per IP address and per pin key on all writes.
+- **Versions:** a cap on versions per pin, high enough that normal use never reaches it.
+
+**Removal**
+
+- **Unpin by the author:** removes blocks from R2 and Kubo for one version or the whole pin. The version number stays in history as “removed”.
+- **Denylist by the operator:** blocks a CID or a pin from being served or re-published. Used for takedowns and malware.
+- **Honest limit:** removal stops kunai from hosting content. Copies that other IPFS nodes already fetched are outside kunai’s control. Private pins are ciphertext there.
+
+**Secret scanning**
+
+Before a public publish, the client checks the text against patterns for common credentials (cloud keys, tokens, private key headers) and warns. This runs locally in `kunai-core`, so it works in the browser and the CLI.
+
+**Protecting the origin**
+
+- Raw content is always `text/plain` with `nosniff`. User content is never served as HTML without sanitizing.
+- The seed sits in browser storage on this origin, so a script injection would be a key theft. The content security policy allows no inline or third-party script.
+- Kubo’s RPC port is never reachable from outside the box.
+
+**Private pins and scanning**
+
+Kunai does not inspect private pins in v1. It could, because it sees plaintext when serving a keyed link, so this is a policy and needs to be stated publicly. See Open decisions.
+
+**Not in v1**
+
+AI moderation, spam scoring, and prompt injection labels. The `Kunai-Labels` header is reserved so they can be added without changing clients.
+
+## Validation plan
+
+The build order is riskiest first. The first milestone has no UI and proves the claim everything else rests on.
+
+1. **Core and the exit test.** Build `kunai-core` and a script that publishes a private pin to a local Kubo node. Then fetch, verify, and decrypt it through a public IPFS gateway with no kunai server. Passing means CID parity, record signing, encryption, and IPNS with user-held keys all work.
+2. **IPNS under real conditions.** Measure how long outside resolution takes and how often it fails over a week of republishing. This decides whether IPNS is a headline feature or a best-effort extra.
+3. **Server.** `kunai-server` with publish, raw fetch, unpin, block store, Kubo pinning, and the republisher. The CLI works end to end against it.
+4. **WASM and passkeys.** Compile core to wasm32 and run publish from a test page. Test passkey PRF on Safari, Chrome, iOS, and Android, including restore on a second device.
+5. **Web client.** Editor, pin page, verified panel, versions with diff, and “your pins”. This is where design time goes.
+6. **Private pin extras.** Rotation, browser-only links, and secret scanning.
+7. **Hardening.** Rate limits, denylist, cache rules, log scrubbing, backups, and a Docker Compose file for self-hosting.
+
+**What would change the plan**
+
+- **IPNS is unreliable from outside:** keep signing and publishing records, but describe the version chain as the guarantee.
+- **`rust-ipns` does not build for wasm32:** write a small encoder in core. The record format is short and specified.
+- **PRF fails on a major platform:** ship device keys plus seed export first and add passkeys per platform.
+- **`syntect` makes the WASM bundle too large:** highlight on the server only and render browser-only private pins without highlighting.
+
+## Encoding rules
+
+These are fixed so that the server, the CLI, and the browser produce identical bytes.
+
+- **Signing:** a record is signed over its deterministic DAG-CBOR encoding with the `sig` field absent. The signature is then added, and the CID is computed over the signed record.
+- **Key derivation:** HKDF-SHA256 with no salt, the info strings as written, 32 bytes out.
+- **Signing keys:** the 32-byte HKDF output is used as the Ed25519 secret seed.
+- **Pin ID:** the standard IPNS name form. CIDv1, `libp2p-key` codec, identity multihash of the protobuf-encoded public key, base36.
+- **Encrypted values:** a 24-byte nonce followed by ciphertext and tag. This applies to content blocks, encrypted metadata, and wrapped keys.
+- **Associated data for content:** the pin public key followed by the version number as 8 bytes, big-endian.
+- **Associated data for wrapped keys:** the pin public key followed by the epoch as 8 bytes, big-endian.
+- **Keys in URLs:** base64url without padding.
+- **Publish and revoke bodies:** one DAG-CBOR map with a byte field for each block and record.
+
+Test vectors for each rule belong in `kunai-core` before any server code is written.
+
+## Open decisions
+
+Default visibility is decided: pins are private by default, with the key in the link. Five choices are still open, and the spec assumes the recommended option for each.
+
+| Decision | Assumed here | Alternative |
+| --- | --- | --- |
+| Default visibility | Decided: private. Public is a deliberate choice | Not taken: public by default |
+| Short aliases | Included, instance-local | Long links only, which keeps every link portable |
+| Role of IPNS | Published for every pin, decided after milestone 2 | Drop it and rely on the signed version chain |
+| Scanning private pins | Never in v1 | Scan on report only |
+| License | Not chosen | A permissive license, or a copyleft one that covers hosted forks |
+| Language detection | Simple guess, user can override | Ship a real detector in v1 |
+
+**Checked before writing**
+
+Kubo’s sweep provider, IPNS record lifetimes, and passkey PRF support were checked against current sources on the date above. Crate choices are from general knowledge and need a version check when the workspace is created.
+
+- [Kubo releases](https://github.com/ipfs/kubo/releases)
+- [IPNS concepts, IPFS docs](https://docs.ipfs.tech/concepts/ipns)
+- [IPNS record spec](https://specs.ipfs.tech/ipns/ipns-record/)
+- [Corbado PRF guide](https://www.corbado.com/blog/passkeys-prf-webauthn)
+- [rust-ipns on docs.rs](https://docs.rs/crate/rust-ipns/latest)

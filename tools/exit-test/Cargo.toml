@@ -1,0 +1,14 @@
+[package]
+name = "kunai-exit-test"
+description = "Milestone 1: publish a pin straight to Kubo, then fetch, verify and decrypt it through a gateway with no kunai server"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+kunai-core.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,170 @@
+//! Client-side builders for publish, revoke and unpin. Everything here runs
+//! on the author's device: the seed and pin keys never leave it.
+
+use crate::cids::{Cid, raw_cid};
+use crate::crypto::{ALG, ad_content, ad_meta, ad_wrap, seal};
+use crate::ipns::{DEFAULT_TTL_NS, DEFAULT_VALIDITY_SECS, IpnsRecord};
+use crate::keys::Seed;
+use crate::pinid::PinId;
+use crate::records::{Command, Enc, HeadRecord, Meta, Signed, VersionRecord, WrappedKey, to_cbor};
+use crate::verify::{PinState, check_text};
+use crate::wire::{CommandBody, PublishBody};
+use crate::{Error, MAX_PRIVATE_TEXT, MAX_PUBLIC_TEXT, Result, SCHEMA};
+
+pub struct Draft<'a> {
+    pub text: &'a [u8],
+    pub meta: Meta,
+    pub private: bool,
+}
+
+/// A publish ready to send. Its links are known before the upload.
+#[derive(Debug, Clone)]
+pub struct Prepared {
+    pub body: PublishBody,
+    pub pin: PinId,
+    pub n: u64,
+    pub version_cid: Cid,
+    pub content_cid: Cid,
+    pub head_cid: Cid,
+    pub seq: u64,
+    /// The share key for private pins. Goes in the link, nowhere else.
+    pub link_key: Option<[u8; 32]>,
+    pub generation: Option<u64>,
+}
+
+fn wrapped_keys(seed: &Seed, index: u64, pin: &[u8; 32], generation: u64) -> Vec<WrappedKey> {
+    let lk = seed.link_key(index, generation);
+    (0..=generation)
+        .map(|epoch| WrappedKey {
+            epoch,
+            key: seal(&lk, &ad_wrap(pin, epoch, generation), &seed.content_key(index, epoch)),
+        })
+        .collect()
+}
+
+fn ipns_for(seed: &Seed, index: u64, head: &Cid, seq: u64, now: u64) -> Vec<u8> {
+    IpnsRecord::sign(&seed.pin_key(index), head, seq, now + DEFAULT_VALIDITY_SECS, DEFAULT_TTL_NS).encode()
+}
+
+/// Build the four parts of a publish: content block, version record, head
+/// record and IPNS record. `prev` is the verified current state of the pin,
+/// or `None` for a new pin.
+pub fn prepare_publish(seed: &Seed, index: u64, prev: Option<&PinState>, draft: &Draft, now: u64) -> Result<Prepared> {
+    let key = seed.pin_key(index);
+    let pin = key.pin_id();
+    let pk = *pin.public();
+    check_text(draft.text)?;
+    let limit = if draft.private { MAX_PRIVATE_TEXT } else { MAX_PUBLIC_TEXT };
+    if draft.text.len() > limit {
+        return Err(Error::TooLarge(format!("text is over {limit} bytes")));
+    }
+    if let Some(p) = prev {
+        if p.pin != pin {
+            return Err(Error::Invalid("state belongs to another pin".into()));
+        }
+        if p.private != draft.private {
+            return Err(Error::Invalid("a pin cannot change between public and private".into()));
+        }
+    }
+    let n = prev.map_or(1, |p| p.latest_n + 1);
+    let seq = prev.map_or(1, |p| p.seq + 1);
+    let generation = if draft.private { Some(prev.and_then(|p| p.generation).unwrap_or(0)) } else { None };
+
+    let (content, meta, enc) = match generation {
+        None => (draft.text.to_vec(), Some(draft.meta.clone()), None),
+        Some(g) => {
+            let ck = seed.content_key(index, g);
+            let content = seal(&ck, &ad_content(&pk, n), draft.text);
+            let sealed_meta = seal(&ck, &ad_meta(&pk, n), &to_cbor(&draft.meta));
+            (content, None, Some(Enc { alg: ALG.into(), epoch: g, meta: sealed_meta }))
+        }
+    };
+    let content_cid = raw_cid(&content);
+    let version = VersionRecord {
+        schema: SCHEMA,
+        pin: pk.to_vec(),
+        n,
+        content: content_cid,
+        prev: prev.map(|p| p.version),
+        created: now,
+        meta,
+        enc,
+        author: None,
+        sig: vec![],
+    }
+    .sign_with(&key);
+    let (version_cid, version_bytes) = version.to_block();
+    let head = HeadRecord {
+        schema: SCHEMA,
+        pin: pk.to_vec(),
+        seq,
+        head: version_cid,
+        generation,
+        keys: generation.map(|g| wrapped_keys(seed, index, &pk, g)),
+        sig: vec![],
+    }
+    .sign_with(&key);
+    let (head_cid, head_bytes) = head.to_block();
+    let ipns = ipns_for(seed, index, &head_cid, seq, now);
+    Ok(Prepared {
+        body: PublishBody { schema: SCHEMA, content: Some(content), version: Some(version_bytes), head: head_bytes, ipns },
+        pin,
+        n,
+        version_cid,
+        content_cid,
+        head_cid,
+        seq,
+        link_key: generation.map(|g| seed.link_key(index, g)),
+        generation,
+    })
+}
+
+/// Revoke share links: start a new generation and epoch, wrap every
+/// content key under the new link key, sign a new head and IPNS record.
+/// No content is re-encrypted.
+pub fn prepare_revoke(seed: &Seed, index: u64, state: &PinState, now: u64) -> Result<Prepared> {
+    let key = seed.pin_key(index);
+    let pin = key.pin_id();
+    if state.pin != pin {
+        return Err(Error::Invalid("state belongs to another pin".into()));
+    }
+    let g = state.generation.ok_or_else(|| Error::Invalid("only private pins have share links".into()))? + 1;
+    let pk = *pin.public();
+    let seq = state.seq + 1;
+    let head = HeadRecord {
+        schema: SCHEMA,
+        pin: pk.to_vec(),
+        seq,
+        head: state.version,
+        generation: Some(g),
+        keys: Some(wrapped_keys(seed, index, &pk, g)),
+        sig: vec![],
+    }
+    .sign_with(&key);
+    let (head_cid, head_bytes) = head.to_block();
+    let ipns = ipns_for(seed, index, &head_cid, seq, now);
+    Ok(Prepared {
+        body: PublishBody { schema: SCHEMA, content: None, version: None, head: head_bytes, ipns },
+        pin,
+        n: state.latest_n,
+        version_cid: state.version,
+        content_cid: state.version, // unchanged; not meaningful for a revoke
+        head_cid,
+        seq,
+        link_key: Some(seed.link_key(index, g)),
+        generation: Some(g),
+    })
+}
+
+/// A signed unpin command for one version (by record CID) or the whole pin.
+pub fn prepare_unpin(seed: &Seed, index: u64, target: Option<Cid>, now: u64) -> CommandBody {
+    let key = seed.pin_key(index);
+    let cmd = Command { schema: SCHEMA, op: "unpin".into(), pin: key.public().to_vec(), target, ts: now, sig: vec![] }
+        .sign_with(&key);
+    CommandBody { schema: SCHEMA, command: cmd.encode() }
+}
+
+/// Find the derivation index of a pin, scanning `0..limit`.
+pub fn find_index(seed: &Seed, pin: &PinId, limit: u64) -> Option<u64> {
+    (0..limit).find(|i| &seed.pin_key(*i).pin_id() == pin)
+}

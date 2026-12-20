@@ -1,0 +1,27 @@
+[package]
+name = "kunai-core"
+description = "CIDs, signed records, encryption, key derivation, IPNS records and link parsing for kunai"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_bytes.workspace = true
+serde_ipld_dagcbor.workspace = true
+ipld-core.workspace = true
+ed25519-dalek.workspace = true
+chacha20poly1305.workspace = true
+hkdf.workspace = true
+sha2.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+thiserror.workspace = true
+regex-lite.workspace = true
+similar.workspace = true
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { workspace = true, features = ["wasm_js"] }
+
+[dev-dependencies]
+serde_json.workspace = true

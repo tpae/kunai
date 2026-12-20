@@ -1,0 +1,31 @@
+/* Plain and minimal on purpose; visual design is a separate pass. */
+:root { color-scheme: light dark; --muted: #777; --line: #8884; --ok: #2a7; --warn: #c80; --bad: #c33; }
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.5 system-ui, sans-serif; }
+header.top { display: flex; gap: 1rem; align-items: baseline; padding: .6rem 1rem; border-bottom: 1px solid var(--line); }
+header.top .brand { font-weight: 700; text-decoration: none; color: inherit; }
+header.top nav { margin-left: auto; }
+main { max-width: 60rem; margin: 0 auto; padding: 1rem; }
+.row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: .5rem 0; }
+#title { flex: 1; min-width: 12rem; }
+input[type=text], select, textarea, button, .button { font: inherit; padding: .35rem .6rem; border: 1px solid var(--line); border-radius: 4px; background: transparent; color: inherit; }
+button, .button { cursor: pointer; }
+button:disabled { opacity: .5; cursor: default; }
+textarea#text { width: 100%; min-height: 60vh; font: 13px/1.45 ui-monospace, monospace; }
+#editor-mount:not(:empty) + textarea#text { display: none; }
+#editor-mount .cm-editor { min-height: 60vh; border: 1px solid var(--line); border-radius: 4px; font-size: 13px; }
+pre, code { font: 13px/1.45 ui-monospace, monospace; }
+pre.content, .rendered pre { overflow-x: auto; padding: .75rem; border: 1px solid var(--line); border-radius: 4px; }
+.muted { color: var(--muted); }
+.ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+#sealed, .panel { border: 1px solid var(--line); border-radius: 4px; padding: .75rem 1rem; margin: 1rem 0; }
+.link { font: 13px ui-monospace, monospace; word-break: break-all; }
+#warnings { color: var(--warn); }
+.diff { font: 13px/1.4 ui-monospace, monospace; white-space: pre-wrap; border: 1px solid var(--line); border-radius: 4px; padding: .5rem; max-height: 40vh; overflow: auto; }
+.diff .add { background: #2a72; } .diff .del { background: #c332; }
+table { border-collapse: collapse; width: 100%; } td, th { text-align: left; padding: .3rem .5rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+.meta-bar { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: baseline; margin-bottom: .5rem; }
+.meta-bar h1 { font-size: 1.2rem; margin: 0; }
+details.verified summary { cursor: pointer; }
+.notice { border-left: 3px solid var(--warn); padding: .3rem .75rem; margin: .5rem 0; }
+.rendered img { max-width: 100%; }

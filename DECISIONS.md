@@ -247,3 +247,81 @@ was done instead. Each entry: what the spec said, what was done, and why.
 ### D30. Kubo version
 - **Spec:** Kubo 0.39 or newer.
 - **Done:** tests use `ipfs/kubo:v0.41.0` (Docker Hub), run with `--offline`.
+
+## Milestone 4: WASM and passkeys
+
+### D31. Passkey keychain endpoints (the spec leaves these undesigned)
+- **Spec:** the seed is stored on the server encrypted under a key derived
+  from a passkey's PRF output; the endpoints are not specified.
+- **Done:** one resource, `/api/v1/keychain`, with no accounts and no server
+  sessions. The server never verifies a WebAuthn assertion: the passkey's
+  job is to produce the PRF output, and possession of that output is proved
+  with a signature.
+  - The browser asks the passkey for PRF with salt `kunai/v1/keychain`, and
+    derives two keys from the output with HKDF-SHA256: a wrap key (info
+    `kunai/v1/keychain/wrap`) and an Ed25519 auth key (info
+    `kunai/v1/keychain/auth`).
+  - The keychain plaintext (seed and the next free index) is sealed with
+    XChaCha20-Poly1305 under the wrap key, AD `kunai/v1/keychain`‖credential id.
+  - `PUT` takes a DAG-CBOR `KeychainPut {schema, credential, auth_key, data,
+    version, ts, sig}`, signed with the auth key over domain
+    `kunai/v1/keychain-put\0`. The first write for a credential id fixes its
+    auth key (trust on first write). Later writes must be signed by that key
+    and carry `version = stored + 1` (compare-and-swap; 409 otherwise).
+  - `GET` carries `Kunai-Credential`, `Kunai-Time` and `Kunai-Signature`
+    (signature over `kunai/v1/keychain-get\0`‖ts as u64 BE‖credential id).
+    The time must be within 300 seconds of the server clock. A wrong
+    signature and an unknown credential both return 401, so the endpoint does
+    not reveal which credential ids exist.
+  - Both are rate-limited per IP and are `no-store`.
+- **Why:** the server stores only ciphertext plus a public key, so it never
+  holds the seed or anything that decrypts it. Without the signature on GET
+  anyone who learned a credential id could download the ciphertext to attack
+  offline; with it, they also need the PRF output.
+- **Limitation:** trust on first write means that whoever first writes a
+  credential id owns that slot. Credential ids are random and chosen by the
+  authenticator, so squatting one in advance needs the id, which only leaks
+  after the passkey is used here. Not tested beyond the browser listed in
+  REPORT.md.
+
+### D32. The keychain is written once; new devices find pins by scanning
+- **Spec:** "your pins" are found from the keychain.
+- **Done:** the keychain is written when the passkey is created and not on
+  every publish. A device that restores from a passkey probes
+  `GET /api/v1/pins/<id>` for indices 0, 1, 2, … and stops after 20 unused
+  indices in a row (`GAP_LIMIT`). Unpinned pins still count as used, so the
+  scan steps over them.
+- **Why:** writing the keychain on every publish would need the passkey
+  (a user prompt) on every publish, which the spec does not want. The cost:
+  the server sees a burst of lookups for pin IDs from one IP, which links
+  those pins to one person for an observer of server logs. The spec already
+  concedes that the operator can link pins through the IPs that publish them.
+  If someone leaves a gap of more than 20 unused indices (only possible through
+  the CLI's `--index`), the restore will not find pins past the gap; the CLI can
+  still reach them.
+
+### D33. Browser storage of the seed
+- **Spec:** the seed stays in the browser.
+- **Done:** IndexedDB (`kunai` database), with `navigator.storage.persist()`
+  requested. Safari can still evict it after seven days without a visit,
+  which is why the UI asks for a passkey or a seed export before the second
+  pin. The seed export is the CLI's text format, so `kunai key import` reads it.
+
+### D34. WASM build and parity
+- **Done:** `crates/kunai-wasm` wraps kunai-core with wasm-bindgen 0.2.130.
+  `scripts/build-web.sh` builds it and runs wasm-bindgen into
+  `crates/kunai-server/static/`, and the generated files are committed so the
+  server builds without the wasm toolchain. The core vectors run under wasm32
+  with `wasm-bindgen-test` (`cargo test -p kunai-core --target
+  wasm32-unknown-unknown --test vectors`), which proves the browser computes
+  the same bytes, CIDs and signatures as the native build.
+- **Why commit the generated files:** a self-hoster should not need
+  wasm-bindgen-cli at exactly the right version to build the server.
+
+### D35. Browser glue is plain ES modules
+- **Spec:** small JavaScript glue only.
+- **Done:** `static/kunai.js` (IndexedDB, fetch, WebAuthn, clipboard) and
+  `static/app.js` (page controllers) without a bundler. Every cryptographic
+  operation, every record, every CID, and every verification happens in WASM.
+  The CSP is `script-src 'self' 'wasm-unsafe-eval'`, which the browser test
+  checks by failing on any console error.

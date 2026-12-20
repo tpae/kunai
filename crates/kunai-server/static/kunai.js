@@ -1,0 +1,413 @@
+// kunai browser glue. Everything that touches bytes goes through the WASM
+// module (kunai-core); this file only moves bytes between the network,
+// IndexedDB, WebAuthn and the page. No framework, no third-party code.
+
+import init, * as K from './kunai_wasm.js';
+
+export { K };
+export const ready = init({ module_or_path: new URL('./kunai_wasm_bg.wasm', import.meta.url) });
+export const now = () => Math.floor(Date.now() / 1000);
+export const GAP_LIMIT = 20;
+
+// --- IndexedDB key-value store ------------------------------------------------
+
+function idb() {
+  return new Promise((resolve, reject) => {
+    const r = indexedDB.open('kunai', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('kv');
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+  });
+}
+
+export async function kvGet(key) {
+  const db = await idb();
+  return new Promise((resolve, reject) => {
+    const r = db.transaction('kv').objectStore('kv').get(key);
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+  });
+}
+
+export async function kvSet(key, value) {
+  const db = await idb();
+  return new Promise((resolve, reject) => {
+    const t = db.transaction('kv', 'readwrite');
+    t.objectStore('kv').put(value, key);
+    t.oncomplete = () => resolve();
+    t.onerror = () => reject(t.error);
+  });
+}
+
+// --- Network ------------------------------------------------------------------
+
+async function ok(r) {
+  if (r.ok) return r;
+  let msg = `${r.status}`;
+  try { msg = (await r.json()).message || msg; } catch (_) { /* not JSON */ }
+  const e = new Error(msg);
+  e.status = r.status;
+  throw e;
+}
+
+export async function getBytes(path) {
+  const r = await ok(await fetch(path, { cache: 'no-store' }));
+  return new Uint8Array(await r.arrayBuffer());
+}
+
+export async function getJSON(path) {
+  return (await ok(await fetch(path, { cache: 'no-store' }))).json();
+}
+
+export async function postCBOR(path, body) {
+  return (await ok(await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/cbor' }, body }))).json();
+}
+
+export async function pinExists(pin) {
+  const r = await fetch(`/api/v1/pins/${pin}`, { cache: 'no-store' });
+  if (r.status === 404) return false;
+  if (r.ok || r.status === 410 || r.status === 451) return true;
+  throw new Error(`checking ${pin}: ${r.status}`);
+}
+
+// --- Seed and pins on this device ------------------------------------------------
+
+export async function getSeed() {
+  return kvGet('seed');
+}
+
+export async function ensureSeed() {
+  await ready;
+  let seed = await kvGet('seed');
+  if (!seed) {
+    seed = K.seed_new();
+    await kvSet('seed', seed);
+    // Ask the browser not to evict this origin's storage (Safari deletes
+    // script-written storage after 7 days without a visit otherwise).
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  }
+  return seed;
+}
+
+export async function localPins() {
+  return (await kvGet('pins')) || [];
+}
+
+export async function rememberPin(entry) {
+  const pins = await localPins();
+  const i = pins.findIndex((p) => p.pin === entry.pin);
+  if (i >= 0) pins[i] = { ...pins[i], ...entry }; else pins.push(entry);
+  await kvSet('pins', pins);
+}
+
+export async function forgetPin(pin) {
+  await kvSet('pins', (await localPins()).filter((p) => p.pin !== pin));
+}
+
+/// The index of a pin this seed owns.
+export async function indexOf(seed, pin) {
+  const local = (await localPins()).find((p) => p.pin === pin);
+  if (local) return local.index;
+  const next = (await kvGet('next')) || 0;
+  const i = K.find_index(seed, pin, next + 4096);
+  if (i === undefined || i === null) throw new Error('This pin was not made with the key on this device.');
+  return i;
+}
+
+// --- Verified state ---------------------------------------------------------------------
+
+/// Fetch and verify IPNS record → head record → latest version record.
+export async function fetchState(pin) {
+  await ready;
+  const ipns = await getBytes(`/api/v1/ipns/${pin}`);
+  const info = K.verify_ipns(pin, ipns, now());
+  const head = await getBytes(`/api/v1/blocks/${info.head}`);
+  const h = K.verify_head(pin, info.head, head);
+  const version = await getBytes(`/api/v1/blocks/${h.version}`);
+  const v = K.verify_version(pin, h.version, version);
+  return { ipns, head, version, info, h, v, headCid: info.head };
+}
+
+// --- Publishing ---------------------------------------------------------------------------
+
+/// Prepare a new pin. Links are known before anything is uploaded.
+export async function prepareNew(text, lang, title, priv) {
+  const seed = await ensureSeed();
+  let index = (await kvGet('next')) || 0;
+  while (await pinExists(K.pin_id(seed, index))) index++;
+  await kvSet('next', index + 1);
+  const empty = new Uint8Array();
+  const p = K.prepare_publish(seed, index, text, lang, title || undefined, priv, empty, empty, empty, now());
+  return { ...p, index, private: priv, links: linksFor(p.pin, p.version, p.link_key) };
+}
+
+export function linksFor(pin, version, key) {
+  const base = location.origin;
+  return {
+    share: K.format_link(base, pin, key || undefined, false),
+    browser: key ? K.format_link(base, pin, key, true) : null,
+    latest: `${base}/p/${pin}`,
+    permanent: `${base}/v/${version}` + (key ? `#k=${key}` : ''),
+  };
+}
+
+/// Upload a prepared publish. Retries network failures; a 409 on a new
+/// pin means another device took this index, so the caller re-prepares.
+export async function upload(p, { retries = 3 } = {}) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await postCBOR('/api/v1/publish', p.body);
+    } catch (e) {
+      if (e.status && e.status < 500 && e.status !== 429) throw e;
+      if (attempt >= retries) throw e;
+      await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
+    }
+  }
+}
+
+export async function publishNew(text, lang, title, priv, onPrepared) {
+  for (let i = 0; i < 16; i++) {
+    const p = await prepareNew(text, lang, title, priv);
+    if (onPrepared) onPrepared(p);
+    try {
+      await upload(p);
+      await rememberPin({ pin: p.pin, index: p.index, private: priv, title: title || null, created: now() });
+      return p;
+    } catch (e) {
+      if (e.status !== 409) throw e;
+    }
+  }
+  throw new Error('Could not find a free pin index.');
+}
+
+export async function publishVersion(pin, text, lang, title) {
+  const seed = await ensureSeed();
+  const index = await indexOf(seed, pin);
+  for (let i = 0; i < 3; i++) {
+    const s = await fetchState(pin);
+    const p = K.prepare_publish(seed, index, text, lang, title || undefined, s.h.private, s.ipns, s.head, s.version, now());
+    try {
+      await upload(p);
+      await rememberPin({ pin, index, private: s.h.private, title: title || null });
+      return { ...p, index, private: s.h.private, links: linksFor(pin, p.version, p.link_key) };
+    } catch (e) {
+      if (e.status !== 409) throw e; // 409: someone published in between; rebase
+    }
+  }
+  throw new Error('The pin kept changing. Try again.');
+}
+
+export async function revoke(pin) {
+  const seed = await ensureSeed();
+  const index = await indexOf(seed, pin);
+  const s = await fetchState(pin);
+  const p = K.prepare_revoke(seed, index, s.ipns, s.head, s.version, now());
+  await postCBOR('/api/v1/revoke', p.body);
+  return { ...p, links: linksFor(pin, s.h.version, p.link_key) };
+}
+
+export async function unpin(pin, versionCid) {
+  const seed = await ensureSeed();
+  const index = await indexOf(seed, pin);
+  const body = K.prepare_unpin(seed, index, versionCid || undefined, now());
+  const r = await postCBOR('/api/v1/unpin', body);
+  if (!versionCid) await forgetPin(pin);
+  return r;
+}
+
+/// The current share key of a pin this device owns, read from its head record.
+export async function currentKey(pin) {
+  const seed = await ensureSeed();
+  const index = await indexOf(seed, pin);
+  const s = await fetchState(pin);
+  return s.h.private ? K.link_key(seed, index, s.h.generation) : null;
+}
+
+/// Read a version of an owned pin (for "New version": prefill and diff).
+export async function openOwn(pin, versionCid) {
+  const seed = await ensureSeed();
+  const index = await indexOf(seed, pin);
+  const s = await fetchState(pin);
+  const cid = versionCid || s.h.version;
+  const vbytes = cid === s.h.version ? s.version : await getBytes(`/api/v1/blocks/${cid}`);
+  const v = K.verify_version(pin, cid, vbytes);
+  const content = await getBytes(`/api/v1/blocks/${v.content}`);
+  return K.open_own(seed, index, cid, vbytes, content);
+}
+
+/// Find this seed's pins on the server: derive pins 0, 1, 2, ... and stop
+/// after GAP_LIMIT unused indices in a row. The server sees these lookups.
+export async function discoverPins(seed) {
+  await ready;
+  const found = [];
+  let gap = 0;
+  for (let i = 0; gap < GAP_LIMIT; i++) {
+    const pin = K.pin_id(seed, i);
+    const r = await fetch(`/api/v1/pins/${pin}`, { cache: 'no-store' });
+    if (r.status === 404) { gap++; continue; }
+    gap = 0;
+    if (r.ok) {
+      const info = await r.json();
+      if (!info.removed) found.push({ pin, index: i, private: info.private, title: info.versions?.[0]?.title || null, created: info.created });
+    }
+  }
+  const next = found.length ? Math.max(...found.map((p) => p.index)) + 1 : 0;
+  return { found, next };
+}
+
+// --- Verification for the verified panel and browser-only links ---------------------------
+
+/// Verify a pin from raw blocks: IPNS → head → version chain → content hash.
+/// With `key` (from #k=), decrypt the selected version locally.
+export async function verifyAndOpen(pin, versionCid, key) {
+  const s = await fetchState(pin);
+  const steps = [];
+  steps.push(`IPNS record signed by ${pin.slice(0, 12)}…, sequence ${s.info.sequence}`);
+  steps.push(`Head record ${s.headCid.slice(0, 16)}… signed by the same key`);
+  // Walk the chain back to version 1, verifying each link.
+  const chain = [{ cid: s.h.version, bytes: s.version, v: s.v }];
+  while (chain[chain.length - 1].v.prev) {
+    const child = chain[chain.length - 1];
+    const cid = child.v.prev;
+    const bytes = await getBytes(`/api/v1/blocks/${cid}`);
+    const v = K.verify_version(pin, cid, bytes);
+    K.verify_link(child.cid, child.bytes, cid, bytes);
+    chain.push({ cid, bytes, v });
+  }
+  steps.push(`${chain.length} version record(s), each signed and linked to the one before`);
+  const target = chain.find((c) => c.cid === (versionCid || s.h.version));
+  if (!target) throw new Error('This version is not in the pin\'s history.');
+  let opened = null;
+  let contentOk = false;
+  try {
+    const content = await getBytes(`/api/v1/blocks/${target.v.content}`);
+    K.check_block(target.v.content, content);
+    contentOk = true;
+    steps.push(`Content ${target.v.content.slice(0, 16)}… matches its hash`);
+    if (target.v.private) {
+      if (key) {
+        opened = K.open_private(pin, key, s.headCid, s.head, target.cid, target.bytes, content);
+        steps.push('Decrypted in this browser');
+      }
+    } else {
+      opened = K.open_public(target.cid, target.bytes, content);
+    }
+  } catch (e) {
+    if (e.status === 404 || e.status === 410) steps.push('Content was removed by its author');
+    else throw e;
+  }
+  return { state: s, chain, target, opened, contentOk, steps };
+}
+
+// --- Passkey keychain -----------------------------------------------------------------------
+
+export function passkeySupported() {
+  return !!(window.PublicKeyCredential && navigator.credentials);
+}
+
+function random(n) {
+  return crypto.getRandomValues(new Uint8Array(n));
+}
+
+/// Ask a passkey for its PRF output. `credId` null lets the user pick one.
+async function prfFor(credId) {
+  await ready;
+  const a = await navigator.credentials.get({
+    publicKey: {
+      challenge: random(32),
+      allowCredentials: credId ? [{ type: 'public-key', id: credId }] : [],
+      userVerification: 'required',
+      extensions: { prf: { eval: { first: K.keychain_salt() } } },
+    },
+  });
+  const r = a.getClientExtensionResults();
+  if (!r.prf || !r.prf.results || !r.prf.results.first) {
+    throw new Error('This passkey or browser does not support the PRF extension, so it cannot hold your key. Export the key file instead.');
+  }
+  return { id: new Uint8Array(a.rawId), prf: new Uint8Array(r.prf.results.first) };
+}
+
+/// Create a passkey and store this device's seed, encrypted under it.
+export async function passkeyCreate() {
+  await ready;
+  const seed = await ensureSeed();
+  const cred = await navigator.credentials.create({
+    publicKey: {
+      rp: { name: 'kunai' },
+      user: { id: random(16), name: 'kunai key', displayName: 'kunai key' },
+      challenge: random(32),
+      pubKeyCredParams: [{ type: 'public-key', alg: -8 }, { type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+      authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
+      extensions: { prf: { eval: { first: K.keychain_salt() } } },
+    },
+  });
+  const ext = cred.getClientExtensionResults();
+  if (!ext.prf || ext.prf.enabled === false) {
+    throw new Error('This passkey does not support the PRF extension, so it cannot hold your key. Your key stays on this device; you can export it as a file.');
+  }
+  const id = new Uint8Array(cred.rawId);
+  // Some browsers return the PRF output at creation; others only on use.
+  const prf = ext.prf.results && ext.prf.results.first ? new Uint8Array(ext.prf.results.first) : (await prfFor(id)).prf;
+  const next = (await kvGet('next')) || 0;
+  const body = K.keychain_put(prf, id, seed, next, 0, now());
+  const r = await ok(await fetch('/api/v1/keychain', { method: 'PUT', body }));
+  const { version } = await r.json();
+  await kvSet('passkey', { credential: K.b64url_encode(id), version, created: now() });
+  return { credential: K.b64url_encode(id) };
+}
+
+/// On a new device: pick a passkey, fetch the keychain, unwrap the seed.
+export async function passkeyRestore() {
+  const { id, prf } = await prfFor(null);
+  const ts = now();
+  const r = await fetch('/api/v1/keychain', {
+    cache: 'no-store',
+    headers: {
+      'Kunai-Credential': K.b64url_encode(id),
+      'Kunai-Time': String(ts),
+      'Kunai-Signature': K.keychain_get_signature(prf, id, ts),
+    },
+  });
+  if (r.status === 404) throw new Error('No kunai key is stored with this passkey on this instance.');
+  await ok(r);
+  const { data, version } = await r.json();
+  const kc = K.keychain_open(prf, id, K.b64url_decode(data));
+  const existing = await kvGet('seed');
+  if (existing && K.seed_to_text(existing) !== K.seed_to_text(kc.seed)) {
+    const pins = await localPins();
+    if (pins.length) throw new Error('This device already has a different key with pins. Export it before restoring another one.');
+  }
+  await kvSet('seed', kc.seed);
+  await kvSet('passkey', { credential: K.b64url_encode(id), version, restored: now() });
+  const { found, next } = await discoverPins(kc.seed);
+  await kvSet('next', Math.max(next, kc.next));
+  await kvSet('pins', found);
+  return { pins: found.length };
+}
+
+export async function ownership() {
+  const [seed, passkey, pins] = await Promise.all([kvGet('seed'), kvGet('passkey'), localPins()]);
+  if (!seed) return { state: 'none', pins };
+  return { state: passkey ? 'secured' : 'device', passkey, pins };
+}
+
+export async function exportSeed() {
+  await ready;
+  const seed = await ensureSeed();
+  return K.seed_to_text(seed);
+}
+
+export async function importSeed(text) {
+  await ready;
+  const seed = K.seed_from_text(text.trim());
+  const pins = await localPins();
+  const existing = await kvGet('seed');
+  if (existing && pins.length && K.seed_to_text(existing) !== K.seed_to_text(seed)) {
+    throw new Error('This device already has a different key with pins. Export it before importing another one.');
+  }
+  await kvSet('seed', seed);
+  const { found, next } = await discoverPins(seed);
+  await kvSet('next', next);
+  await kvSet('pins', found);
+  return { pins: found.length };
+}

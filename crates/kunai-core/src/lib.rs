@@ -11,6 +11,7 @@ pub mod diff;
 pub mod error;
 pub mod fetch;
 pub mod ipns;
+pub mod keychain;
 pub mod keys;
 pub mod lang;
 pub mod links;

@@ -49,7 +49,8 @@ fn fx() -> Fx {
 }
 
 /// Rule: key derivation is HKDF-SHA256, no salt, the info strings as written, 32 bytes out.
-#[test]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn rule_key_derivation() {
     let f = fx();
     for (info, expected) in f.v["hkdf"].as_object().unwrap() {
@@ -60,14 +61,16 @@ fn rule_key_derivation() {
 }
 
 /// Rule: the 32-byte HKDF output is the Ed25519 secret seed.
-#[test]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn rule_signing_keys() {
     let f = fx();
     assert_eq!(h(&f.pk), s(&f.v["pin_public"]));
 }
 
 /// Rule: pin ID is CIDv1, libp2p-key, identity multihash of the protobuf key, base36.
-#[test]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn rule_pin_id() {
     let f = fx();
     let id = f.seed.pin_key(f.index).pin_id();
@@ -78,7 +81,8 @@ fn rule_pin_id() {
 }
 
 /// Rule: keys in URLs are base64url without padding (43 characters).
-#[test]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn rule_keys_in_urls() {
     let f = fx();
     let k = f.seed.link_key(f.index, 0);
@@ -95,7 +99,8 @@ fn rule_keys_in_urls() {
 }
 
 /// Rules: associated data for content, metadata and wrapped keys.
-#[test]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn rule_associated_data() {
     let f = fx();
     assert_eq!(h(&ad_content(&f.pk, 1)), s(&f.v["ad"]["content_n1"]));
@@ -105,7 +110,8 @@ fn rule_associated_data() {
 }
 
 /// Rule: encrypted values are a 24-byte nonce followed by ciphertext and tag.
-#[test]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn rule_encrypted_values() {
     let f = fx();
     let p = &f.v["private"];
@@ -145,7 +151,8 @@ fn public_version(f: &Fx) -> VersionRecord {
 
 /// Rule: a record is signed over its deterministic DAG-CBOR encoding with
 /// `sig` absent; the CID is computed over the signed record.
-#[test]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn rule_signing_and_cids() {
     let f = fx();
     let p = &f.v["public"];
@@ -172,7 +179,8 @@ fn rule_signing_and_cids() {
     assert!(verify::verify_version(&pin, &cids::cbor_cid(&bad), &bad).is_err());
 }
 
-#[test]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn rule_private_records() {
     let f = fx();
     let p = &f.v["private"];
@@ -228,7 +236,8 @@ fn rule_private_records() {
 }
 
 /// IPNS record: V1+V2 signatures, canonical data, 100-year validity.
-#[test]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn rule_ipns_record() {
     let f = fx();
     let key = f.seed.pin_key(f.index);
@@ -247,7 +256,8 @@ fn rule_ipns_record() {
 }
 
 /// Rule: publish and revoke bodies are one DAG-CBOR map with a byte field per part.
-#[test]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn rule_bodies() {
     let f = fx();
     let body = PublishBody {
@@ -276,7 +286,8 @@ fn rule_bodies() {
 }
 
 /// Non-canonical encodings and unknown fields are rejected.
-#[test]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn strict_decoding() {
     let f = fx();
     let v = public_version(&f);
@@ -289,7 +300,8 @@ fn strict_decoding() {
 }
 
 /// End-to-end with the builders: publish, new version, revoke, publish again.
-#[test]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn builder_round_trip() {
     let seed = Seed::generate();
     let idx = 3;
@@ -337,7 +349,8 @@ fn builder_round_trip() {
     assert!(verify::open_with_content_key(&v3, &ck0, c3).is_err(), "epoch 0 content key");
 }
 
-#[test]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn size_caps() {
     let seed = Seed::generate();
     let meta = Meta { title: None, mime: "text/plain".into(), lang: None };
@@ -350,7 +363,8 @@ fn size_caps() {
     assert!(prepare_publish(&seed, 0, None, &Draft { text: b"a\0b", meta, private: false }, 1).is_err());
 }
 
-#[test]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn link_forms() {
     let f = fx();
     let pin = f.seed.pin_key(f.index).pin_id();
@@ -364,7 +378,8 @@ fn link_forms() {
     assert!(links::parse("https://kunai.io/x/y").is_err());
 }
 
-#[test]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn secret_scan() {
     let hits = kunai_core::scan::scan("ok\nAKIAABCDEFGHIJKLMNOP\n-----BEGIN OPENSSH PRIVATE KEY-----\n");
     assert_eq!(hits.iter().map(|h| (h.kind, h.line)).collect::<Vec<_>>(), vec![("AWS access key ID", 2), ("Private key", 3)]);

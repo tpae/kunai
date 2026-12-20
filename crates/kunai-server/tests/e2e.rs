@@ -374,3 +374,47 @@ fn reindex_rebuilds_the_index() {
     let l = links::format(&srv.base, &Target::Latest(b.pin), b.link_key.as_ref(), false);
     assert_eq!(http().get(&l).send().unwrap().text().unwrap(), "b1");
 }
+
+#[test]
+fn keychain_endpoints() {
+    use kunai_core::keychain::{KeychainKeys, KeychainPut, open, seal, sign_get};
+    let srv = start(|_| {});
+    let c = http();
+    let now = kunai_cli::now();
+    let prf = [42u8; 32];
+    let keys = KeychainKeys::from_prf(&prf).unwrap();
+    let cred = b"credential-123".to_vec();
+    let seed = Seed::generate();
+    let put = |p: &KeychainPut| c.put(format!("{}/api/v1/keychain", srv.base)).body(p.encode()).send().unwrap();
+    let get = |k: &KeychainKeys, ts: u64| {
+        c.get(format!("{}/api/v1/keychain", srv.base))
+            .header("Kunai-Credential", b64url(&cred))
+            .header("Kunai-Time", ts.to_string())
+            .header("Kunai-Signature", b64url(&sign_get(k, &cred, ts)))
+            .send()
+            .unwrap()
+    };
+    assert_eq!(get(&keys, now).status(), 404);
+    let r = put(&KeychainPut::new(&keys, &cred, seal(&keys, &cred, seed.as_bytes(), 3), 0, now));
+    assert_eq!(r.status(), 201);
+    // Read it back and unwrap the seed, as a second device would.
+    let r = get(&keys, now);
+    assert_eq!((r.status().as_u16(), h(&r, "cache-control")), (200, "no-store"));
+    let v: serde_json::Value = r.json().unwrap();
+    let data = kunai_core::util::from_b64url(v["data"].as_str().unwrap()).unwrap();
+    let kc = open(&keys, &cred, &data).unwrap();
+    assert_eq!((kc.seed.as_slice(), kc.next), (seed.as_bytes().as_slice(), 3));
+    // Another passkey can neither read nor replace it.
+    let other = KeychainKeys::from_prf(&[7u8; 32]).unwrap();
+    assert_eq!(get(&other, now).status(), 401);
+    assert_eq!(put(&KeychainPut::new(&other, &cred, seal(&other, &cred, &[0; 32], 0), 1, now)).status(), 401);
+    assert_eq!(put(&KeychainPut::new(&other, &cred, seal(&other, &cred, &[0; 32], 0), 0, now)).status(), 401);
+    // A stale signature is refused.
+    assert_eq!(get(&keys, now - 1000).status(), 401);
+    // Compare-and-swap: writing from an old version conflicts.
+    assert_eq!(put(&KeychainPut::new(&keys, &cred, seal(&keys, &cred, seed.as_bytes(), 4), 1, now)).status(), 200);
+    let r = put(&KeychainPut::new(&keys, &cred, seal(&keys, &cred, seed.as_bytes(), 9), 1, now));
+    assert_eq!(r.status(), 409);
+    let v: serde_json::Value = r.json().unwrap();
+    assert_eq!(v["current"]["version"], 2);
+}

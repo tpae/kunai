@@ -1,6 +1,6 @@
 [package]
 name = "kunai-wasm"
-description = "Thin wasm-bindgen wrapper around kunai-core and kunai-render for the browser"
+description = "Thin wasm-bindgen wrapper around kunai-core for the browser"
 version.workspace = true
 edition.workspace = true
 publish = false

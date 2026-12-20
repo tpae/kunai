@@ -52,8 +52,10 @@ pub async fn get(
     let ts: u64 = header(&headers, "kunai-time")?.parse().map_err(|_| ApiError::bad("bad time"))?;
     let sig = from_b64url(header(&headers, "kunai-signature")?)?;
     let cred_s = b64url(&cred);
+    // Unknown credential and bad signature look the same, so the endpoint
+    // does not reveal which credential ids exist.
     let Some((auth, data, version)) = row(&s, &cred_s)? else {
-        return Err(ApiError::not_found("keychain"));
+        return Err(unauthorized());
     };
     let auth: [u8; 32] = auth.try_into().map_err(|_| ApiError::internal("stored auth key"))?;
     verify_get(&auth, &cred, ts, &sig, now()).map_err(|_| unauthorized())?;

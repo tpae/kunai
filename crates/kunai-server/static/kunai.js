@@ -368,7 +368,7 @@ export async function passkeyRestore() {
       'Kunai-Signature': K.keychain_get_signature(prf, id, ts),
     },
   });
-  if (r.status === 404) throw new Error('No kunai key is stored with this passkey on this instance.');
+  if (r.status === 401) throw new Error('No kunai key is stored with this passkey on this instance.');
   await ok(r);
   const { data, version } = await r.json();
   const kc = K.keychain_open(prf, id, K.b64url_decode(data));

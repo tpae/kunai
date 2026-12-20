@@ -6,7 +6,8 @@
 | `m1-offline.sh` | Anywhere with Docker | Milestone 1 without a network: vectors, wasm32 build, Kubo interop, private pin published straight to Kubo then read back through Kubo's gateway |
 | `exit-test.sh` | **A server with a public IP** | The real exit test against public IPFS gateways |
 | `ipns-measure.sh` | **A server with a public IP**, for a week | Milestone 2: how fast and how reliably IPNS resolves from outside |
-| `test-all.sh` | Anywhere with Docker | Every automated test in the repository |
+| `verify.sh 1\|2\|3\|4\|all` | Anywhere with Docker, Node and Playwright | The milestone gates: every automated check for a milestone. A milestone is done only when its gate passes |
+| `browser-test.sh` | Anywhere with Node and Playwright | Headless Chromium tests against a fresh kunai-server |
 
 ## The real exit test (milestone 1)
 

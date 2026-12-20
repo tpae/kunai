@@ -305,7 +305,9 @@ was done instead. Each entry: what the spec said, what was done, and why.
 - **Done:** IndexedDB (`kunai` database), with `navigator.storage.persist()`
   requested. Safari can still evict it after seven days without a visit,
   which is why the UI asks for a passkey or a seed export before the second
-  pin. The seed export is the CLI's text format, so `kunai key import` reads it.
+  pin. (That prompt is milestone 5 work; at the end of milestone 4 the passkey
+  is offered only on `/me`.) The seed export is the CLI's text format, so
+  `kunai key import` reads it.
 
 ### D34. WASM build and parity
 - **Done:** `crates/kunai-wasm` wraps kunai-core with wasm-bindgen 0.2.130.
@@ -323,5 +325,18 @@ was done instead. Each entry: what the spec said, what was done, and why.
 - **Done:** `static/kunai.js` (IndexedDB, fetch, WebAuthn, clipboard) and
   `static/app.js` (page controllers) without a bundler. Every cryptographic
   operation, every record, every CID, and every verification happens in WASM.
-  The CSP is `script-src 'self' 'wasm-unsafe-eval'`, which the browser test
-  checks by failing on any console error.
+  The CSP is `script-src 'self' 'wasm-unsafe-eval'`. The browser test fails
+  on any console error, which includes CSP violations. It ignores two kinds
+  that the test causes on purpose: WebAuthn's NotAllowedError and 404s from
+  pin-index probing.
+
+### D36. Milestone gates
+- **Done:** `scripts/verify.sh 1|2|3|4|all` runs every check for a milestone
+  under `set -euo pipefail`, and a milestone is not done until its gate
+  passes. Re-running the gates after milestone 4 found and fixed:
+  `scripts/m1-offline.sh` and `scripts/exit-test.sh` still built a package
+  named `kunai-exit-test`, which had been folded into `kunai-tools`, so both
+  failed; the keychain GET returned 404 rather than 401 for an unknown
+  credential, which revealed which credential ids exist; and the browser test
+  was flaky because it read the page before it rendered (0 failures in 10 runs
+  after the fix).

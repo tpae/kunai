@@ -57,9 +57,16 @@ const cli = process.env.KUNAI_CLI;
   assert.strictEqual(creds.credentials.length, 1);
 
   // Simulate a new device: wipe this origin's IndexedDB, keep the passkey.
-  await page.evaluate(() => new Promise((res) => { const r = indexedDB.deleteDatabase('kunai'); r.onsuccess = r.onerror = r.onblocked = () => res(); }));
+  // Delete from a page with no open connection, and wait for real success:
+  // a delete that is "blocked" by an open connection has not happened yet.
+  await page.goto(base + '/healthz');
+  const del = await page.evaluate(() => new Promise((res) => {
+    const r = indexedDB.deleteDatabase('kunai');
+    r.onsuccess = () => res('deleted'); r.onerror = () => res('error'); r.onblocked = () => res('blocked');
+  }));
+  assert.strictEqual(del, 'deleted');
   await page.goto(base + '/me');
-  assert.match(await page.textContent('#ownership'), /not published anything/);
+  await page.waitForFunction(() => /not published anything/.test(document.querySelector('#ownership').textContent), null, { timeout: 10000 });
   await page.click('#passkey-restore');
   await page.waitForFunction(() => document.querySelector('#key-status').textContent.length > 0, { timeout: 20000 });
   const rs = await page.textContent('#key-status');
@@ -85,7 +92,11 @@ const cli = process.env.KUNAI_CLI;
   });
   const msg = await page.evaluate(async () => { try { await (await import('/static/kunai.js')).passkeyRestore(); return 'restored'; } catch (e) { return e.message; } });
   assert.notStrictEqual(msg, 'restored');
-  console.log('ok   another passkey cannot restore it:', msg.slice(0, 80));
+  // This fails inside WebAuthn (the new authenticator has no credential for
+  // this site), so it never reaches the server. The server-side check, a GET
+  // or PUT signed by another passkey's keys gets 401, is in the server's
+  // keychain_endpoints test.
+  console.log('ok   a different authenticator has no credential to restore with:', msg.slice(0, 60));
 
   assert.deepStrictEqual(errors.filter((e) => !/NotAllowedError|status of 404/.test(e)), [], 'no console errors (including CSP violations)');
   await browser.close();

@@ -394,7 +394,7 @@ fn keychain_endpoints() {
             .send()
             .unwrap()
     };
-    assert_eq!(get(&keys, now).status(), 404);
+    assert_eq!(get(&keys, now).status(), 401);
     let r = put(&KeychainPut::new(&keys, &cred, seal(&keys, &cred, seed.as_bytes(), 3), 0, now));
     assert_eq!(r.status(), 201);
     // Read it back and unwrap the seed, as a second device would.

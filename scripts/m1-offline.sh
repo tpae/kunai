@@ -10,7 +10,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo test -p kunai-core --quiet
 cargo build -p kunai-core --target wasm32-unknown-unknown --quiet
-cargo build -p kunai-exit-test --quiet
+cargo build -p kunai-tools --bin kunai-exit-test --quiet
 scripts/kubo-offline.sh start
 trap 'scripts/kubo-offline.sh stop' EXIT
 T=target/debug/kunai-exit-test

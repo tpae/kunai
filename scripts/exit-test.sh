@@ -11,7 +11,7 @@
 # Copy exit-test.json to the machine that runs fetch.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cargo build --release -p kunai-exit-test --quiet
+cargo build --release -p kunai-tools --bin kunai-exit-test --quiet
 T=target/release/kunai-exit-test
 KUBO=${KUNAI_KUBO_API:-http://127.0.0.1:5001}
 case "${1:-}" in

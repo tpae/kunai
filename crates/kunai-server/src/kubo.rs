@@ -114,15 +114,19 @@ impl Kubo {
     /// Pin a version's root tree recursively (its blocks are already in
     /// Kubo). With the previous version's root, `pin/update` moves a copy
     /// of that pin, walking only what differs; the previous pin stays.
+    /// The same root again is pinned already.
     pub async fn pin_root(&self, root: &str, prev: Option<&str>) -> Result<()> {
-        if let Some(p) = prev {
-            if p != root && self.pin_type(p).await?.as_deref() == Some("recursive") {
+        if let Some(p) = prev
+            && self.pin_type(p).await?.as_deref() == Some("recursive")
+        {
+            if p != root {
                 return match self.call("pin/update", &[("arg", p), ("arg", root), ("unpin", "false")], None).await {
                     // Another pin, or an earlier try of this publish, pinned it.
                     Err(e) if e.to_string().contains("already recursively pinned") => Ok(()),
                     r => r.map(|_| ()),
                 };
             }
+            return Ok(());
         }
         self.call("pin/add", &[("arg", root), ("recursive", "true")], None).await.map(|_| ())
     }

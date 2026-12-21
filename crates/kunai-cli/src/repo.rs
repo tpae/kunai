@@ -458,9 +458,11 @@ pub enum FileNode {
     Symlink(Vec<u8>),
 }
 
+type Built = (Child, Vec<(Cid, Vec<u8>)>);
+
 #[derive(Default)]
 struct DirNode {
-    files: std::collections::BTreeMap<String, FileNode>,
+    files: std::collections::BTreeMap<String, Built>,
     dirs: std::collections::BTreeMap<String, DirNode>,
 }
 
@@ -468,45 +470,50 @@ struct DirNode {
 /// files. Every block of the version is returned; `missing` then finds
 /// the ones the pin lacks.
 pub fn build_files(files: &std::collections::BTreeMap<String, FileNode>, seal: Option<&Sealing>) -> Result<TreeDraft> {
-    let mut root = DirNode::default();
+    use kunai_core::tree;
+    let mut summary = Summary::default();
+    let mut list = vec![];
     for (path, node) in files {
-        let segs = kunai_core::tree::segments(path)?;
+        let segs = tree::segments(path)?;
         let (last, dirs) = segs.split_last().ok_or_else(|| anyhow!("empty path"))?;
+        list.push((dirs.to_vec(), last.to_string(), node));
+        summary.files += 1;
+        match node {
+            FileNode::File { data, .. } => {
+                summary.largest = summary.largest.max(data.len() as u64);
+                summary.bytes += data.len() as u64;
+            }
+            FileNode::Symlink(t) => summary.bytes += t.len() as u64,
+        }
+    }
+    let built = crate::par::map(&list, |(_, n, f)| match f {
+        FileNode::File { data, exec } => tree::build_file(n, data, *exec, seal),
+        FileNode::Symlink(t) => tree::build_symlink(n, t, seal),
+    });
+    let mut root = DirNode::default();
+    for ((dirs, last, _), b) in list.into_iter().zip(built) {
         let mut d = &mut root;
         for s in dirs {
             d = d.dirs.entry(s.to_string()).or_default();
         }
-        d.files.insert(last.to_string(), node.clone());
+        let (c, blocks) = b?;
+        d.files.insert(last, (c, blocks.into_iter().collect()));
     }
     let mut blocks = HashMap::new();
-    let mut summary = Summary::default();
-    let root = build_dir_node("", &root, seal, &mut blocks, &mut summary)?;
+    let root = build_dir_node("", root, seal, &mut blocks)?;
     Ok(TreeDraft { root, blocks, summary })
 }
 
-fn build_dir_node(name: &str, d: &DirNode, seal: Option<&Sealing>, out: &mut HashMap<Cid, Vec<u8>>, sum: &mut Summary) -> Result<Child> {
-    use kunai_core::tree;
+fn build_dir_node(name: &str, d: DirNode, seal: Option<&Sealing>, out: &mut HashMap<Cid, Vec<u8>>) -> Result<Child> {
     let mut children = vec![];
-    for (n, f) in &d.files {
-        let (c, bl) = match f {
-            FileNode::File { data, exec } => {
-                sum.largest = sum.largest.max(data.len() as u64);
-                sum.bytes += data.len() as u64;
-                tree::build_file(n, data, *exec, seal)?
-            }
-            FileNode::Symlink(t) => {
-                sum.bytes += t.len() as u64;
-                tree::build_symlink(n, t, seal)?
-            }
-        };
-        sum.files += 1;
+    for (_, (c, bl)) in d.files {
         out.extend(bl);
         children.push(c);
     }
-    for (n, sub) in &d.dirs {
-        children.push(build_dir_node(n, sub, seal, out, sum)?);
+    for (n, sub) in d.dirs {
+        children.push(build_dir_node(&n, sub, seal, out)?);
     }
-    let (c, bl) = tree::build_dir(name, children, seal)?;
+    let (c, bl) = kunai_core::tree::build_dir(name, children, seal)?;
     out.extend(bl);
     Ok(c)
 }

@@ -15,7 +15,7 @@ kunai-cli.workspace = true
 anyhow.workspace = true
 reqwest.workspace = true
 serde_json.workspace = true
-flate2 = "1"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 sha1 = "0.11"
 
 [dev-dependencies]

@@ -18,6 +18,7 @@ use axum::body::Bytes;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use futures::{StreamExt, TryStreamExt};
 use kunai_core::cids::{self, Cid};
 use kunai_core::git::{BlobHasher, blob_id};
 use kunai_core::pinid::PinId;
@@ -420,7 +421,6 @@ struct Upload {
 
 impl Upload {
     async fn next(&mut self) -> ApiResult<Option<Bytes>> {
-        use futures::StreamExt;
         let late = || ApiError::new(StatusCode::REQUEST_TIMEOUT, "timeout", "the upload stood still or took too long; run it again to resume");
         let by = self.until.min(tokio::time::Instant::now() + self.idle);
         match tokio::time::timeout_at(by, self.body.next()).await {
@@ -652,7 +652,18 @@ struct Walker<'a> {
     /// Blocks visited.
     done: HashSet<Cid>,
     new: Vec<NewBlock>,
+    /// Blocks read ahead of their turn, taken by [`Walker::read`].
+    ahead: HashMap<Cid, Vec<u8>>,
 }
+
+/// Blocks looked up and read together by the walk, and the bytes of them
+/// held at once. Reads are concurrent; checks stay in order.
+const AHEAD_BLOCKS: usize = 512;
+const AHEAD_BYTES: u64 = 32 << 20;
+/// Block-store reads in flight for one publish.
+const READS: usize = 32;
+/// `block/put` requests in flight for one publish.
+const PUTS: usize = 4;
 
 fn not_uploaded(cid: &Cid) -> ApiError {
     ApiError::new(
@@ -684,7 +695,60 @@ impl Walker<'_> {
         Ok(self.memo.contains_key(cid) || db::stats(&self.s.db.conn(), &cid.to_string(), self.private)?.is_some())
     }
 
-    async fn read(&self, cid: &Cid) -> ApiResult<Vec<u8>> {
+    /// Look up the next queued blocks in one go and read, concurrently, the
+    /// ones the walk will open. Only a head start: what is missing or
+    /// refused is left for the walk to find in its turn. Returns how many
+    /// queued blocks it covered.
+    async fn read_ahead(&mut self, queue: &VecDeque<(Cid, bool)>, done: &HashSet<Cid>) -> ApiResult<usize> {
+        self.ahead.clear();
+        let mut want = vec![];
+        let mut covered = 0;
+        {
+            let c = self.s.db.conn();
+            let mut bytes = 0u64;
+            for (cid, force) in queue.iter().take(AHEAD_BLOCKS) {
+                if bytes >= AHEAD_BYTES {
+                    break;
+                }
+                let k = cid.to_string();
+                if !self.seen.contains_key(cid) {
+                    let seen = match db::held_size(&c, &self.pin, &k)? {
+                        Some(size) => Seen { new: false, size },
+                        None => match db::staged_size(&c, &self.pin, &k)? {
+                            Some(size) => Seen { new: true, size: Some(size) },
+                            None => break,
+                        },
+                    };
+                    self.seen.insert(*cid, seen);
+                }
+                covered += 1;
+                let seen = &self.seen[cid];
+                if done.contains(cid) {
+                    continue;
+                }
+                let tree = cid.codec() == cids::DAG_CBOR;
+                if *force || (seen.new && tree) || !(self.memo.contains_key(cid) || db::stats(&c, &k, self.private)?.is_some()) {
+                    bytes += seen.size.unwrap_or(MAX_BLOCK as u64);
+                    want.push(*cid);
+                }
+            }
+        }
+        want.sort();
+        want.dedup();
+        let store = &self.s.store;
+        let got: Vec<(Cid, Option<Bytes>)> = futures::stream::iter(want)
+            .map(|cid| async move { anyhow::Ok((cid, store.get_block(&cid.to_string()).await?)) })
+            .buffer_unordered(READS)
+            .try_collect()
+            .await?;
+        self.ahead.extend(got.into_iter().filter_map(|(c, b)| Some((c, b?.to_vec()))));
+        Ok(covered)
+    }
+
+    async fn read(&mut self, cid: &Cid) -> ApiResult<Vec<u8>> {
+        if let Some(b) = self.ahead.remove(cid) {
+            return Ok(b);
+        }
         match self.s.store.get_block(&cid.to_string()).await? {
             Some(b) => Ok(b.to_vec()),
             None => Err(ApiError::new(
@@ -705,7 +769,13 @@ impl Walker<'_> {
     async fn collect(&mut self, root: &Cid) -> ApiResult<()> {
         let mut queue: VecDeque<(Cid, bool)> = VecDeque::from([(*root, false)]);
         let mut done = std::mem::take(&mut self.done);
-        while let Some((cid, force)) = queue.pop_front() {
+        let mut until_ahead = 0usize;
+        while !queue.is_empty() {
+            if until_ahead == 0 {
+                until_ahead = self.read_ahead(&queue, &done).await?.max(1);
+            }
+            until_ahead -= 1;
+            let Some((cid, force)) = queue.pop_front() else { break };
             let is_new = self.admit(&cid)?.new;
             if done.contains(&cid) && !(force && cid.codec() == cids::DAG_CBOR && !self.trees.contains_key(&cid)) {
                 continue;
@@ -914,6 +984,7 @@ pub async fn check_trees(s: &AppState, pin: &str, private: bool, roots: &[Cid]) 
         memo: HashMap::new(),
         done: HashSet::new(),
         new: vec![],
+        ahead: HashMap::new(),
     };
     let mut out = vec![];
     for root in roots {
@@ -955,51 +1026,61 @@ pub fn hold_tree(tx: &rusqlite::Transaction, pin: &str, private: bool, roots: &[
     Ok(())
 }
 
+fn kubo_failed(e: String) -> ApiError {
+    tracing::error!("kubo: {e}");
+    ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "ipfs", "pinning on IPFS failed; try again")
+}
+
+/// Read some blocks from the store and put them into Kubo in one request.
+async fn put_batch(s: &AppState, k: &crate::kubo::Kubo, t: std::time::Duration, codec: &str, keys: Vec<String>) -> ApiResult<()> {
+    let reads: Vec<_> = keys.iter().map(|key| s.store.get_block(key)).collect();
+    let got: Vec<Option<Bytes>> = futures::stream::iter(reads).buffered(READS / PUTS).try_collect().await?;
+    let mut blocks = Vec::with_capacity(keys.len());
+    for (key, b) in keys.iter().zip(&got) {
+        let b = b.as_ref().ok_or_else(|| ApiError::internal(format!("staged block {key} vanished")))?;
+        blocks.push((key.clone(), &b[..]));
+    }
+    match tokio::time::timeout(t, k.put_blocks(codec, &blocks)).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(kubo_failed(format!("block/put: {e}"))),
+        Err(_) => Err(kubo_failed("block/put timed out".into())),
+    }
+}
+
 /// Put the new blocks of tree versions into Kubo in batches, then pin each
 /// root recursively, oldest first (from the previous version's pin when
 /// there is one, so only what differs is walked).
 pub async fn kubo_tree(s: &AppState, walk: &Walk, roots: &[Cid], prev_root: Option<&str>) -> ApiResult<()> {
     let Some(k) = &s.kubo else { return Ok(()) };
-    let fail = |e: String| {
-        tracing::error!("kubo: {e}");
-        ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "ipfs", "pinning on IPFS failed; try again")
-    };
     let t = std::time::Duration::from_secs(s.cfg.kubo_write_timeout_secs);
-    async fn flush(k: &crate::kubo::Kubo, name: &str, t: std::time::Duration, batch: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
-        let refs: Vec<(String, &[u8])> = batch.iter().map(|(c, b)| (c.clone(), b.as_slice())).collect();
-        match tokio::time::timeout(t, k.put_blocks(name, &refs)).await {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => return Err(format!("block/put: {e}")),
-            Err(_) => return Err("block/put timed out".into()),
-        }
-        batch.clear();
-        Ok(())
-    }
+    // Batches are made up from the sizes the walk found, then read and sent
+    // a few at a time, so memory stays bounded.
+    let mut batches: Vec<(&str, Vec<String>)> = vec![];
     for codec in [cids::RAW, cids::DAG_CBOR] {
         let name = if codec == cids::RAW { "raw" } else { "dag-cbor" };
-        let mut batch: Vec<(String, Vec<u8>)> = vec![];
-        let mut bytes = 0usize;
+        let mut batch = vec![];
+        let mut bytes = 0u64;
         for b in walk.new.iter().filter(|b| b.cid.codec() == codec) {
-            let key = b.cid.to_string();
-            let data = s.store.get_block(&key).await?.ok_or_else(|| ApiError::internal(format!("staged block {key} vanished")))?;
-            bytes += data.len();
-            batch.push((key, data.to_vec()));
+            batch.push(b.cid.to_string());
+            bytes += b.size;
             if batch.len() >= 256 || bytes >= 16 << 20 {
-                flush(k, name, t, &mut batch).await.map_err(fail)?;
+                batches.push((name, std::mem::take(&mut batch)));
                 bytes = 0;
             }
         }
         if !batch.is_empty() {
-            flush(k, name, t, &mut batch).await.map_err(fail)?;
+            batches.push((name, batch));
         }
     }
+    let puts: Vec<_> = batches.into_iter().map(|(name, keys)| put_batch(s, k, t, name, keys)).collect();
+    futures::stream::iter(puts).buffer_unordered(PUTS).try_collect::<Vec<()>>().await?;
     let mut prev = prev_root.map(str::to_string);
     for root in roots {
         let root = root.to_string();
         match tokio::time::timeout(t * 4, k.pin_root(&root, prev.as_deref())).await {
             Ok(Ok(())) => {}
-            Ok(Err(e)) => return Err(fail(format!("pin {root}: {e}"))),
-            Err(_) => return Err(fail(format!("pin {root}: timed out"))),
+            Ok(Err(e)) => return Err(kubo_failed(format!("pin {root}: {e}"))),
+            Err(_) => return Err(kubo_failed(format!("pin {root}: timed out"))),
         }
         prev = Some(root);
     }

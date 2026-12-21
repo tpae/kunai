@@ -10,30 +10,34 @@ pub struct Finding {
     pub line: usize,
 }
 
-const PATTERNS: &[(&str, &str)] = &[
-    ("AWS access key ID", r"\b(AKIA|ASIA)[0-9A-Z]{16}\b"),
-    ("AWS secret access key", r"(?i)aws_secret_access_key\s*[:=]\s*[A-Za-z0-9/+=]{40}"),
-    ("Azure storage key", r"AccountKey=[A-Za-z0-9+/]{86}=="),
-    ("GitHub token", r"\b(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,})\b"),
-    ("GitLab token", r"\bglpat-[A-Za-z0-9_\-]{20,}\b"),
-    ("Slack token", r"\bxox[abposr]-[A-Za-z0-9-]{10,}\b"),
-    ("Slack webhook", r"https://hooks\.slack\.com/services/[A-Za-z0-9/]+"),
-    ("Google API key", r"\bAIza[0-9A-Za-z_\-]{35}\b"),
-    ("Stripe secret key", r"\b(sk|rk)_live_[0-9A-Za-z]{20,}\b"),
-    ("Anthropic API key", r"\bsk-ant-[A-Za-z0-9_\-]{20,}"),
-    ("OpenAI API key", r"\bsk-(proj-|svcacct-|admin-)?[A-Za-z0-9_\-]{32,}"),
-    ("Hugging Face token", r"\bhf_[A-Za-z0-9]{34,}\b"),
-    ("npm token", r"\bnpm_[A-Za-z0-9]{36}\b"),
-    ("PyPI token", r"\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_\-]{50,}"),
-    ("SendGrid API key", r"\bSG\.[A-Za-z0-9_\-]{22}\.[A-Za-z0-9_\-]{43}\b"),
-    ("DigitalOcean token", r"\bdo[por]_v1_[a-f0-9]{64}\b"),
-    ("Shopify token", r"\bshp(at|ca|pa|ss)_[a-fA-F0-9]{32}\b"),
-    ("Private key", r"-----BEGIN ([A-Z]+ )?PRIVATE KEY( BLOCK)?-----"),
-    ("JSON web token", r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
-    ("Password in URL", r"[a-z][a-z0-9+.-]*://[^\s:/@]+:([^\s:/@]{3,})@"),
-    ("Kunai key", r"kunai-seed-v1:[A-Za-z0-9_-]{43}|(?i)KUNAI_SEED\s*[=:]\s*[A-Za-z0-9_-]{43}"),
+/// (kind, literals, pattern). Every match of the pattern contains one of
+/// the literals, in either case: only lines with one are matched against
+/// it (see [`candidates`]).
+#[rustfmt::skip]
+const PATTERNS: &[(&str, &[&str], &str)] = &[
+    ("AWS access key ID", &["AKIA", "ASIA"], r"\b(AKIA|ASIA)[0-9A-Z]{16}\b"),
+    ("AWS secret access key", &["aws_secret_access_key"], r"(?i)aws_secret_access_key\s*[:=]\s*[A-Za-z0-9/+=]{40}"),
+    ("Azure storage key", &["AccountKey="], r"AccountKey=[A-Za-z0-9+/]{86}=="),
+    ("GitHub token", &["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"], r"\b(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,})\b"),
+    ("GitLab token", &["glpat-"], r"\bglpat-[A-Za-z0-9_\-]{20,}\b"),
+    ("Slack token", &["xoxa-", "xoxb-", "xoxp-", "xoxo-", "xoxs-", "xoxr-"], r"\bxox[abposr]-[A-Za-z0-9-]{10,}\b"),
+    ("Slack webhook", &["hooks.slack.com"], r"https://hooks\.slack\.com/services/[A-Za-z0-9/]+"),
+    ("Google API key", &["AIza"], r"\bAIza[0-9A-Za-z_\-]{35}\b"),
+    ("Stripe secret key", &["k_live_"], r"\b(sk|rk)_live_[0-9A-Za-z]{20,}\b"),
+    ("Anthropic API key", &["sk-ant-"], r"\bsk-ant-[A-Za-z0-9_\-]{20,}"),
+    ("OpenAI API key", &["sk-"], r"\bsk-(proj-|svcacct-|admin-)?[A-Za-z0-9_\-]{32,}"),
+    ("Hugging Face token", &["hf_"], r"\bhf_[A-Za-z0-9]{34,}\b"),
+    ("npm token", &["npm_"], r"\bnpm_[A-Za-z0-9]{36}\b"),
+    ("PyPI token", &["pypi-"], r"\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_\-]{50,}"),
+    ("SendGrid API key", &["SG."], r"\bSG\.[A-Za-z0-9_\-]{22}\.[A-Za-z0-9_\-]{43}\b"),
+    ("DigitalOcean token", &["dop_v1_", "doo_v1_", "dor_v1_"], r"\bdo[por]_v1_[a-f0-9]{64}\b"),
+    ("Shopify token", &["shpat_", "shpca_", "shppa_", "shpss_"], r"\bshp(at|ca|pa|ss)_[a-fA-F0-9]{32}\b"),
+    ("Private key", &["PRIVATE KEY"], r"-----BEGIN ([A-Z]+ )?PRIVATE KEY( BLOCK)?-----"),
+    ("JSON web token", &["eyJ"], r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
+    ("Password in URL", &["://"], r"[a-z][a-z0-9+.-]*://[^\s:/@]+:([^\s:/@]{3,})@"),
+    ("Kunai key", &["kunai-seed-v1:", "kunai_seed"], r"kunai-seed-v1:[A-Za-z0-9_-]{43}|(?i)KUNAI_SEED\s*[=:]\s*[A-Za-z0-9_-]{43}"),
     // Not a credential, but it hands a private pin to everyone who reads this one.
-    ("Kunai private link with its key", r"/(p|v|s)/[A-Za-z0-9]+(/v/[0-9]+)?(/raw)?[?#&]k=[A-Za-z0-9_-]{43}"),
+    ("Kunai private link with its key", &["?k=", "#k=", "&k="], r"/(p|v|s)/[A-Za-z0-9]+(/v/[0-9]+)?(/raw)?[?#&]k=[A-Za-z0-9_-]{43}"),
 ];
 
 /// A finding of the first kind makes a finding of the second on the same
@@ -42,7 +46,7 @@ const SUBSUMES: &[(&str, &str)] = &[("Anthropic API key", "OpenAI API key")];
 
 fn compiled() -> &'static Vec<(&'static str, Regex)> {
     static R: OnceLock<Vec<(&'static str, Regex)>> = OnceLock::new();
-    R.get_or_init(|| PATTERNS.iter().map(|(k, p)| (*k, Regex::new(p).expect("valid pattern"))).collect())
+    R.get_or_init(|| PATTERNS.iter().map(|(k, _, p)| (*k, Regex::new(p).expect("valid pattern"))).collect())
 }
 
 /// Passwords that mark a URL as an example, not a credential.
@@ -74,7 +78,89 @@ fn keep(kind: &str, re: &Regex, line: &str, following: &[&str]) -> bool {
     }
 }
 
+/// A literal as found by its first two bytes, lowercase.
+struct Literals {
+    /// For each pair of bytes, whether a literal starts with it.
+    starts: Vec<bool>,
+    /// (literal in lowercase, index of its pattern)
+    all: Vec<(Vec<u8>, usize)>,
+}
+
+fn literals() -> &'static Literals {
+    static L: OnceLock<Literals> = OnceLock::new();
+    L.get_or_init(|| {
+        let all: Vec<(Vec<u8>, usize)> =
+            PATTERNS.iter().enumerate().flat_map(|(i, (_, ls, _))| ls.iter().map(move |l| (l.to_ascii_lowercase().into_bytes(), i))).collect();
+        let mut starts = vec![false; 1 << 16];
+        for (l, _) in &all {
+            for a in [l[0], l[0].to_ascii_uppercase()] {
+                for b in [l[1], l[1].to_ascii_uppercase()] {
+                    starts[(a as usize) << 8 | b as usize] = true;
+                }
+            }
+        }
+        Literals { starts, all }
+    })
+}
+
+/// Where a pattern may match: (offset of a literal, bit set of patterns),
+/// in one pass over the text. Files are mostly free of all of them, and a
+/// pass costs far less than matching every pattern on every line.
+fn candidates(text: &[u8]) -> Vec<(usize, u32)> {
+    let l = literals();
+    let mut out = vec![];
+    for (i, w) in text.windows(2).enumerate() {
+        if !l.starts[(w[0] as usize) << 8 | w[1] as usize] {
+            continue;
+        }
+        let rest = &text[i..];
+        let hit = l.all.iter().filter(|(t, _)| rest.len() >= t.len() && rest[..t.len()].eq_ignore_ascii_case(t)).fold(0u32, |m, (_, p)| m | 1 << p);
+        if hit != 0 {
+            out.push((i, hit));
+        }
+    }
+    out
+}
+
 pub fn scan(text: &str) -> Vec<Finding> {
+    let found = candidates(text.as_bytes());
+    if found.is_empty() {
+        return vec![];
+    }
+    let mut out = Vec::new();
+    let mut found = found.into_iter().peekable();
+    let (mut at, mut number) = (0, 0);
+    while let Some(&(first, _)) = found.peek() {
+        // On to the line that holds the next literal.
+        number += text.as_bytes()[at..first].iter().filter(|b| **b == b'\n').count();
+        let start = text[..first].rfind('\n').map_or(0, |n| n + 1);
+        let end = text[first..].find('\n').map_or(text.len(), |n| first + n);
+        let mut may = 0;
+        while let Some((_, m)) = found.next_if(|(o, _)| *o < end) {
+            may |= m;
+        }
+        let line = text[start..].lines().next().unwrap_or("");
+        let following: Vec<&str> = text.get(end + 1..).unwrap_or("").lines().take(4).collect();
+        let kinds: Vec<&'static str> = compiled()
+            .iter()
+            .enumerate()
+            .filter(|(i, (k, re))| may & 1 << i != 0 && re.is_match(line) && keep(k, re, line, &following))
+            .map(|(_, (k, _))| *k)
+            .collect();
+        for k in &kinds {
+            if SUBSUMES.iter().any(|(a, b)| b == k && kinds.contains(a)) {
+                continue;
+            }
+            out.push(Finding { kind: k, line: number + 1 });
+        }
+        at = first;
+    }
+    out
+}
+
+/// Every pattern on every line, without the search for literals.
+#[cfg(test)]
+fn scan_all(text: &str) -> Vec<Finding> {
     let mut out = Vec::new();
     let lines: Vec<&str> = text.lines().collect();
     for (i, line) in lines.iter().enumerate() {
@@ -95,7 +181,7 @@ pub fn scan(text: &str) -> Vec<Finding> {
 
 #[cfg(test)]
 mod tests {
-    use super::scan;
+    use super::{PATTERNS, scan, scan_all};
 
     fn kinds(t: &str) -> Vec<&'static str> {
         scan(t).into_iter().map(|f| f.kind).collect()
@@ -138,7 +224,7 @@ mod tests {
             assert_eq!(kinds(text), vec![*want], "{text}");
         }
         // Every pattern has a case.
-        for (k, _) in super::PATTERNS {
+        for (k, _, _) in PATTERNS {
             assert!(cases.iter().any(|(_, w)| w == k), "no case for {k}");
         }
     }
@@ -171,6 +257,31 @@ mod tests {
         for t in quiet {
             assert!(scan(t).is_empty(), "false positive on {t}: {:?}", scan(t));
         }
+    }
+
+    /// Searching for literals first finds exactly what trying every
+    /// pattern on every line finds: on every case, cut in many
+    /// places, with other line ends and in the middle of a text.
+    #[test]
+    fn literals_miss_nothing() {
+        let r = |c: char, n: usize| c.to_string().repeat(n);
+        let mut cases: Vec<String> = PATTERNS.iter().flat_map(|(_, ls, _)| ls.iter()).flat_map(|l| [r('a', 86), r('A', 40), r('7', 64), r('f', 32)].map(|t| format!("x {l}{t}= {t}"))).collect();
+        cases.push(format!("AWS_Secret_Access_Key: {}\r\nkunai_SEED : {}\r\n", r('a', 40), r('k', 43)));
+        cases.push(format!("AccountKey={}==\n\nSG.{}.{}\neyJ{}.eyJ{}.{}", r('A', 86), r('s', 22), r('g', 43), r('a', 12), r('b', 12), r('c', 12)));
+        cases.push(format!("-----BEGIN RSA PRIVATE KEY-----\r\n\r\nMIIEow{}\n-----BEGIN PRIVATE KEY-----", r('A', 58)));
+        cases.push(format!("postgres://app:hunter22@db/app sk-ant-{} https://k.io/p/k51?k={}", r('Z', 40), r('K', 43)));
+        let mut found = 0;
+        for c in &cases {
+            // Every other byte of the mixed texts, fewer of the generated ones.
+            for i in (0..=c.len()).step_by(if c.starts_with("x ") { 13 } else { 2 }) {
+                for t in [c[..i].to_string(), c[i..].to_string(), format!("{}\n{}", &c[..i], &c[i..]), format!("é\n\n{}\n{c}\r\nend\n", &c[i..])] {
+                    let want = scan_all(&t);
+                    found += want.len();
+                    assert_eq!(scan(&t), want, "{t:?}");
+                }
+            }
+        }
+        assert!(found > 1000, "{found}");
     }
 
     #[test]

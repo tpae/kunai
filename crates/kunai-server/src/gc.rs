@@ -160,8 +160,9 @@ pub async fn delete_freed(s: &AppState, budget: usize) -> Result<bool> {
     Ok(batch.len() >= budget)
 }
 
-/// Remove deleted blocks from Kubo: blocks pinned directly (records and
-/// single-file content) one by one, repository blocks in batches. A block
+/// Remove deleted blocks from Kubo, in batches: Kubo walks every pinned
+/// tree for each delete request, however many blocks it names. Blocks
+/// pinned directly (records and single-file content) are unpinned first. A block
 /// Kubo refuses to delete (still pinned) is unpinned and deleted on its
 /// own; any failure is queued in `kubo_unpins` for retry.
 async fn kubo_delete(s: &AppState, blocks: Vec<(String, bool, bool)>) {
@@ -169,8 +170,9 @@ async fn kubo_delete(s: &AppState, blocks: Vec<(String, bool, bool)>) {
     let mut batch = vec![];
     for (cid, direct, remove) in blocks {
         if direct || !remove {
-            crate::api::kubo_unpin(s, &cid, remove).await;
-        } else {
+            crate::api::kubo_unpin(s, &cid, false).await;
+        }
+        if remove {
             batch.push(cid);
         }
     }

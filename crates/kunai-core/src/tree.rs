@@ -198,7 +198,7 @@ fn check_order<'a>(names: impl Iterator<Item = &'a str>) -> Result<()> {
 #[derive(Clone, Copy)]
 pub enum Access<'a> {
     Public,
-    Private { pin: [u8; 32], keys: &'a dyn Fn(u64) -> Result<[u8; 32]> },
+    Private { pin: [u8; 32], keys: &'a (dyn Fn(u64) -> Result<[u8; 32]> + Sync) },
 }
 
 impl Access<'_> {

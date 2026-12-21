@@ -166,14 +166,19 @@ fn versions_cost_what_changed() {
     let d2 = draft(&files, None);
     let (r0, w0, _) = counters(&srv);
     let rows0 = q(&srv, "SELECT count(*) FROM held WHERE pin = ?1", &pin.to_string());
+    let head1 = inst.pin_info(&pin).unwrap()["head"].as_str().unwrap().to_string();
     let p2 = update(&inst, &seed, &pin, &files).unwrap();
     let (r1, w1, _) = counters(&srv);
+    // The head record it replaced is refused at once; the background loop
+    // deletes the bytes (D119).
+    assert!(inst.block(&kunai_core::cids::parse(&head1).unwrap()).is_err(), "the old head is still served");
+    assert!(stored(&srv, &head1));
     assert_eq!(p2.sent.blocks, 4, "only the changed file and the trees above it are uploaded");
     assert!(p2.sent.asked <= 4 + 3 * 15, "the client asked about {} blocks", p2.sent.asked);
     // Writes: 4 staged blocks, the version record and the head record.
     assert_eq!(w1 - w0, 6, "server writes");
-    // Reads: the 4 new blocks, the previous version record, and the
-    // previous head deleted after it (no read): a fixed handful.
+    // Reads: the 4 new blocks and the previous version record: a fixed
+    // handful.
     // (and, with Kubo, the 4 new blocks again for its batch import).
     // The client's own reads of the head and version records through the
     // block API count here too.
@@ -192,7 +197,13 @@ fn versions_cost_what_changed() {
     // Unpin version 2 (the middle one): only blocks no other version uses go.
     let only_v2: HashSet<String> = all_cids(&d2).into_iter().filter(|c| !all_cids(&d1).contains(c) && !all_cids(&d3).contains(c)).collect();
     assert_eq!(only_v2.len(), 4);
-    let (r0, _, x0) = counters(&srv);
+    // First what the two updates left to delete: the heads they replaced.
+    let (_, _, x0) = counters(&srv);
+    gc(&srv);
+    let (r0, _, x1) = counters(&srv);
+    assert_eq!(x1 - x0, 2, "one replaced head record per update");
+    assert!(!stored(&srv, &head1));
+    let x0 = x1;
     kunai_cli::unpin(&inst, &seed, &pin, Some(2)).unwrap();
     gc(&srv);
     let (r1, _, x1) = counters(&srv);

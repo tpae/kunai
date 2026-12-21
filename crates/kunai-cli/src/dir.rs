@@ -80,40 +80,44 @@ pub fn read_dir(root: &Path, use_ignore: bool) -> Result<(BTreeMap<String, FileN
 /// Possible secrets in the text files: (path, line, kind). Every file of
 /// valid UTF-8 without NUL bytes is scanned, whatever its size.
 pub fn scan_files(files: &BTreeMap<String, FileNode>) -> Vec<(String, usize, String)> {
-    let mut out = vec![];
-    for (p, f) in files {
-        let FileNode::File { data, .. } = f else { continue };
+    let files: Vec<_> = files.iter().collect();
+    let found = crate::par::map(&files, |(p, f)| {
+        let FileNode::File { data, .. } = f else { return vec![] };
         if data.contains(&0) {
-            continue;
+            return vec![];
         }
-        let Ok(text) = std::str::from_utf8(data) else { continue };
-        for h in kunai_core::scan::scan(text) {
-            out.push((p.clone(), h.line, h.kind.to_string()));
-        }
-    }
-    out
+        let Ok(text) = std::str::from_utf8(data) else { return vec![] };
+        kunai_core::scan::scan(text).into_iter().map(|h| (p.to_string(), h.line, h.kind.to_string())).collect()
+    });
+    found.into_iter().flatten().collect()
 }
 
 // ---------------------------------------------------------------- building an update
 
 #[derive(Default)]
-struct DirNode {
-    files: BTreeMap<String, FileNode>,
-    dirs: BTreeMap<String, DirNode>,
+struct DirNode<'a> {
+    /// Files with their git blob IDs.
+    files: BTreeMap<String, (&'a FileNode, Oid)>,
+    dirs: BTreeMap<String, DirNode<'a>>,
     /// Git tree ID and size, computed locally.
     sum: Option<(Oid, u64)>,
 }
 
-fn tree_of(files: &BTreeMap<String, FileNode>) -> Result<DirNode> {
+fn tree_of(files: &BTreeMap<String, FileNode>) -> Result<DirNode<'_>> {
+    let list: Vec<_> = files.iter().collect();
+    let ids = crate::par::map(&list, |(_, f)| match f {
+        FileNode::File { data, .. } => git::blob_id(data),
+        FileNode::Symlink(t) => git::blob_id(t),
+    });
     let mut root = DirNode::default();
-    for (path, node) in files {
+    for ((path, node), id) in list.into_iter().zip(ids) {
         let segs = tree::segments(path)?;
         let (last, dirs) = segs.split_last().ok_or_else(|| anyhow!("empty path"))?;
         let mut d = &mut root;
         for s in dirs {
             d = d.dirs.entry(s.to_string()).or_default();
         }
-        d.files.insert(last.to_string(), node.clone());
+        d.files.insert(last.to_string(), (node, id));
     }
     Ok(root)
 }
@@ -129,9 +133,9 @@ fn file_kind(n: &FileNode, private: bool) -> (Kind, bool, &[u8]) {
 fn summarize(d: &mut DirNode, private: bool) -> Result<(Oid, u64)> {
     let dummy = kunai_core::cids::raw_cid(b"");
     let mut children = vec![];
-    for (n, f) in &d.files {
+    for (n, (f, id)) in &d.files {
         let (kind, exec, bytes) = file_kind(f, private);
-        let git = git::blob_id(bytes).to_vec();
+        let git = id.to_vec();
         children.push(Child { entry: tree::Entry { name: n.clone(), kind, size: bytes.len() as u64, exec, git, epoch: None }, cid: dummy });
     }
     for (n, sub) in d.dirs.iter_mut() {
@@ -193,13 +197,13 @@ fn build_against(
         None => HashMap::new(),
     };
     let mut children = vec![];
-    for (n, f) in &d.files {
+    for (n, (f, id)) in &d.files {
         let (kind, exec, bytes) = file_kind(f, private);
         if let Some(o) = old_children.get(n)
             && o.entry.kind == kind
             && o.entry.exec == exec
             && o.entry.size == bytes.len() as u64
-            && o.entry.git == git::blob_id(bytes)
+            && o.entry.git == id
         {
             children.push(o.clone());
             continue;

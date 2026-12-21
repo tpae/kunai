@@ -425,6 +425,7 @@ fn incoming(s: &AppState, head: &Head, v: BatchVersion) -> ApiResult<Incoming> {
 /// Check and commit one or more versions under one head, all or nothing.
 /// `size` is the request's size, for the pin's byte budget.
 async fn commit(s: &AppState, head: Head, versions: Vec<BatchVersion>, size: usize) -> ApiResult<Response> {
+    let started = std::time::Instant::now();
     // 1-2. Recompute every CID and verify every signature against the pin key.
     let pin = head.pin;
     let vs: Vec<Incoming> = versions.into_iter().map(|v| incoming(s, &head, v)).collect::<ApiResult<_>>()?;
@@ -556,6 +557,7 @@ async fn commit(s: &AppState, head: Head, versions: Vec<BatchVersion>, size: usi
     //    keeps them just as well.
     let keys = ids.iter().flat_map(|(v, c)| [format!("cid:{v}"), format!("cid:{c}")]).chain([format!("cid:{hs}")]);
     let block_locks = s.locks.lock_all(keys).await;
+    let checked = started.elapsed();
     if let Some(w) = &walk {
         let prev_root = prev_row.as_ref().filter(|v| v.tree && !v.removed).map(|v| v.content_cid.clone());
         repo::kubo_tree(s, w, &roots, prev_root.as_deref()).await?;
@@ -570,6 +572,7 @@ async fn commit(s: &AppState, head: Head, versions: Vec<BatchVersion>, size: usi
     put_ipns(s, &pin, &head.ipns).await?;
 
     // 6. Index.
+    let stored = started.elapsed();
     let t = now();
     {
         let mut c = s.db.conn();
@@ -615,11 +618,15 @@ async fn commit(s: &AppState, head: Head, versions: Vec<BatchVersion>, size: usi
     }
     drop(block_locks);
     drop(_pin_lock);
+    tracing::debug!(
+        "publish: checked in {checked:?}, blocks to Kubo and records stored in {:?}, indexed in {:?}",
+        stored - checked,
+        started.elapsed() - stored
+    );
     announce(s, &pin, &head.ipns);
-    // The previous head record is superseded; stop hosting it.
-    if row.is_some() {
-        crate::gc::delete_freed(s, 64).await?;
-    }
+    // The previous head record is no longer served (its row is gone). Its
+    // bytes are deleted by the background loop, within a minute: Kubo walks
+    // every pinned tree to delete even one block, so publishes share a walk.
     purge_head_change(s, &pin_s, row.as_ref().map(|r| r.head_cid.as_str()));
     Ok(published(s, &pin_s, last.record.n, &last_vs, &last_cs, &hs, if row.is_some() { StatusCode::OK } else { StatusCode::CREATED }))
 }

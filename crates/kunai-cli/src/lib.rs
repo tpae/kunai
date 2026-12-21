@@ -21,6 +21,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub mod car;
 pub mod dir;
 pub mod pace;
+pub mod par;
 pub mod repo;
 
 pub const DEFAULT_INSTANCE: &str = "https://kunai.io";

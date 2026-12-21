@@ -68,6 +68,11 @@ impl GitDb {
         Ok(Some((parts[1].to_string(), body)))
     }
 
+    /// Whether the answer of [`GitDb::has`] is known without asking git.
+    pub fn asked(&self, oid: &Oid) -> bool {
+        self.known.contains_key(oid)
+    }
+
     /// Whether the repository has an object. Answers are remembered.
     pub fn has(&mut self, oid: &Oid) -> Result<bool> {
         if let Some(&k) = self.known.get(oid) {
@@ -83,22 +88,33 @@ impl GitDb {
         Ok(have)
     }
 
-    /// The type and size of an object, or `None` if the repository lacks it.
-    pub fn info(&mut self, oid: &Oid) -> Result<Option<(String, u64)>> {
-        writeln!(self.input, "info {}", hex(oid))?;
-        self.input.flush()?;
-        let mut line = String::new();
-        self.output.read_line(&mut line)?;
-        let parts: Vec<&str> = line.trim_end().split(' ').collect();
-        if parts.len() == 2 && parts[1] == "missing" {
-            self.known.insert(*oid, false);
-            return Ok(None);
+    /// Look up many objects in one go: requests are written a few hundred
+    /// at a time (few enough to fit a pipe, so neither side waits for the
+    /// other), not one round trip each. Returns the sizes of those present.
+    pub fn look_up(&mut self, oids: &[Oid]) -> Result<HashMap<Oid, u64>> {
+        let mut sizes = HashMap::new();
+        for chunk in oids.chunks(500) {
+            for o in chunk {
+                writeln!(self.input, "info {}", hex(o))?;
+            }
+            self.input.flush()?;
+            for o in chunk {
+                let mut line = String::new();
+                self.output.read_line(&mut line)?;
+                let parts: Vec<&str> = line.trim_end().split(' ').collect();
+                match parts[..] {
+                    [_, "missing"] => {
+                        self.known.insert(*o, false);
+                    }
+                    [_, _, size] => {
+                        sizes.insert(*o, size.parse()?);
+                        self.known.insert(*o, true);
+                    }
+                    _ => bail!("git cat-file: unexpected answer {line:?}"),
+                }
+            }
         }
-        if parts.len() != 3 {
-            bail!("git cat-file: unexpected answer {line:?}");
-        }
-        self.known.insert(*oid, true);
-        Ok(Some((parts[1].to_string(), parts[2].parse()?)))
+        Ok(sizes)
     }
 
     /// Mark objects as present (written into the pack being made).

@@ -244,7 +244,7 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
             (c, None)
         }
     };
-    let mut memo: HashMap<Oid, Summary> = HashMap::new();
+    let mut stats = TreeStats::default();
     let mut drafts: Vec<Draft> = vec![];
     for (oid, c) in &commits {
         let mut changes = vec![];
@@ -265,7 +265,7 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
                 short(&root.entry.oid())
             );
         }
-        let summary = tree_stats(&mut db, &c.tree, &mut memo)?;
+        let summary = stats.of(&mut db, &c.tree)?;
         let title = title_of(&c.fields.message);
         // Catch what the builder refuses (a version record over the record
         // cap) before anything is sent.
@@ -659,33 +659,76 @@ fn diff(
     Ok(())
 }
 
-/// Files, bytes and the largest file of a git tree, for the plan check.
-fn tree_stats(db: &mut GitDb, oid: &Oid, memo: &mut HashMap<Oid, Summary>) -> Result<Summary> {
-    if let Some(s) = memo.get(oid) {
-        return Ok(*s);
-    }
-    let mut s = Summary::default();
-    for e in read_tree(db, oid)? {
-        match e.mode.as_str() {
-            "40000" => {
-                let sub = tree_stats(db, &e.oid, memo)?;
-                s.files += sub.files;
-                s.bytes += sub.bytes;
-                s.largest = s.largest.max(sub.largest);
+/// Files, bytes and the largest file of git trees, for the plan check.
+/// A subtree or blob several commits share is read or looked up once.
+#[derive(Default)]
+struct TreeStats {
+    done: HashMap<Oid, Summary>,
+    sizes: HashMap<Oid, u64>,
+}
+
+impl TreeStats {
+    fn of(&mut self, db: &mut GitDb, root: &Oid) -> Result<Summary> {
+        // The trees not seen before, parents first, then the sizes of
+        // their blobs in one go.
+        let mut trees: Vec<(Oid, Vec<TreeEntry>)> = vec![];
+        let mut queued = HashSet::from([*root]);
+        let mut stack = vec![*root];
+        let mut blobs = vec![];
+        while let Some(oid) = stack.pop() {
+            if self.done.contains_key(&oid) {
+                continue;
             }
-            "160000" => {}
-            m => {
-                let (_, size) = db.info(&e.oid)?.ok_or_else(|| anyhow!("blob {} is missing", short(&e.oid)))?;
-                s.files += 1;
-                s.bytes += size;
-                if m != "120000" {
-                    s.largest = s.largest.max(size);
+            let entries = read_tree(db, &oid)?;
+            for e in &entries {
+                match e.mode.as_str() {
+                    "40000" => {
+                        if queued.insert(e.oid) {
+                            stack.push(e.oid);
+                        }
+                    }
+                    "160000" => {}
+                    _ => {
+                        if !self.sizes.contains_key(&e.oid) && queued.insert(e.oid) {
+                            blobs.push(e.oid);
+                        }
+                    }
+                }
+            }
+            trees.push((oid, entries));
+        }
+        self.sizes.extend(db.look_up(&blobs)?);
+        let trees: HashMap<Oid, Vec<TreeEntry>> = trees.into_iter().collect();
+        self.sum(&trees, root)
+    }
+
+    fn sum(&mut self, trees: &HashMap<Oid, Vec<TreeEntry>>, oid: &Oid) -> Result<Summary> {
+        if let Some(s) = self.done.get(oid) {
+            return Ok(*s);
+        }
+        let mut s = Summary::default();
+        for e in trees.get(oid).ok_or_else(|| anyhow!("tree {} was not read", short(oid)))? {
+            match e.mode.as_str() {
+                "40000" => {
+                    let sub = self.sum(trees, &e.oid)?;
+                    s.files += sub.files;
+                    s.bytes += sub.bytes;
+                    s.largest = s.largest.max(sub.largest);
+                }
+                "160000" => {}
+                m => {
+                    let size = *self.sizes.get(&e.oid).ok_or_else(|| anyhow!("blob {} is missing", short(&e.oid)))?;
+                    s.files += 1;
+                    s.bytes += size;
+                    if m != "120000" {
+                        s.largest = s.largest.max(size);
+                    }
                 }
             }
         }
+        self.done.insert(*oid, s);
+        Ok(s)
     }
-    memo.insert(*oid, s);
-    Ok(s)
 }
 
 /// Signed POSTs to the instance, paced: a rate-limited request waits as

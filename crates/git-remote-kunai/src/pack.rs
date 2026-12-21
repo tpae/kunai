@@ -50,6 +50,13 @@ fn header(kind: Kind, size: u64) -> Vec<u8> {
     out
 }
 
+/// One object as a pack holds it: its header and its compressed bytes.
+pub fn packed(kind: Kind, body: &[u8]) -> Result<Vec<u8>> {
+    let mut z = ZlibEncoder::new(header(kind, body.len() as u64), Compression::fast());
+    z.write_all(body)?;
+    Ok(z.finish()?)
+}
+
 impl PackWriter {
     pub fn create(path: &Path) -> Result<Self> {
         let f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(path).with_context(|| format!("creating {}", path.display()))?;
@@ -65,9 +72,14 @@ impl PackWriter {
 
     /// One object whose bytes are all in memory.
     pub fn add(&mut self, kind: Kind, body: &[u8]) -> Result<()> {
-        let mut w = self.object(kind, body.len() as u64)?;
-        w.write(body)?;
-        w.finish()
+        self.add_packed(&packed(kind, body)?)
+    }
+
+    /// One object made by [`packed`].
+    pub fn add_packed(&mut self, object: &[u8]) -> Result<()> {
+        self.out.as_mut().expect("pack is open").write_all(object)?;
+        self.count += 1;
+        Ok(())
     }
 
     /// One object written in pieces; `size` must be its exact length.
@@ -96,7 +108,8 @@ impl PackWriter {
         let sum: [u8; 20] = h.finalize().into();
         f.seek(SeekFrom::End(0))?;
         f.write_all(&sum)?;
-        f.sync_all()?;
+        // Not synced: this is a temporary file, and git index-pack writes and
+        // syncs its own copy.
         Ok(self.path.clone())
     }
 }

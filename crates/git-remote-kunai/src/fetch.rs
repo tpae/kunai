@@ -385,6 +385,7 @@ impl Writer<'_> {
             let mut got = fetch_many(self.blocks, &want)?;
             self.count(&got);
             let mut next = vec![];
+            let mut opened = Vec::with_capacity(level.len());
             for (root, job) in level {
                 let bytes = got.get(&job.cid).cloned().ok_or_else(|| anyhow!("block {} not fetched", job.cid))?;
                 let node = tree::open_node(&self.access, &job.cid, &bytes, job.epoch)?;
@@ -408,6 +409,14 @@ impl Writer<'_> {
                 } else {
                     node.children
                 };
+                opened.push((root, job, children));
+            }
+            // Which of the objects this level names git has, asked in one go.
+            let mut ask: Vec<Oid> = opened.iter().flat_map(|(_, _, cs)| cs).map(|c| c.entry.oid()).filter(|o| !self.db.asked(o)).collect();
+            ask.sort_unstable();
+            ask.dedup();
+            self.db.look_up(&ask)?;
+            for (root, job, children) in opened {
                 let entries: Vec<GitEntry> = children
                     .iter()
                     .map(|c| {
@@ -471,10 +480,14 @@ impl Writer<'_> {
             let cids: Vec<Cid> = small[i..j].iter().map(|c| c.cid).collect();
             let got = fetch_many(self.blocks, &cids)?;
             self.count(&got);
-            for c in &small[i..j] {
+            // Verified, opened and compressed in parallel; written in order.
+            let access = self.access;
+            let objects = kunai_cli::par::map(&small[i..j], |c| -> Result<Vec<u8>> {
                 let mut src = |cid: &Cid| got.get(cid).cloned().ok_or_else(|| kunai_core::Error::Invalid(format!("block {cid} not fetched")));
-                let data = tree::read_file(&self.access, &mut src, c)?;
-                self.pack.add(ObjKind::Blob, &data)?;
+                pack::packed(ObjKind::Blob, &tree::read_file(&access, &mut src, c)?)
+            });
+            for o in objects {
+                self.pack.add_packed(&o?)?;
             }
             i = j;
         }

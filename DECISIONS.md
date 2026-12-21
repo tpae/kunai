@@ -175,6 +175,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   a fake Cloudflare API (D57); the real API is untested (no account).
 
 ### D21. Superseded head records are always unpinned
+- Since D119 a publish leaves the deletion to the background loop.
 - **Spec:** on revoke, "the server pins [the new head] and unpins the old head record".
 - **Done:** every new head (publish or revoke) unpins and deletes the
   previous one. Only the current head record is hosted, so the wrapped keys of
@@ -1793,3 +1794,50 @@ was done instead. Each entry: what the spec said, what was done, and why.
   lock. The git helper splits a longer push.
 - A push of several commits therefore succeeds or fails as a whole up to
   that size; before, it could stop between commits.
+
+### D117. The secret scan looks for literals first
+- Profiling the medium repository showed the client-side scan taking about
+  75 of the 87 seconds of a first public publish: eleven patterns tried on
+  every line by a small regex engine (chosen for the size of the wasm).
+- Every pattern needs one of a few fixed strings. One pass over the text
+  finds the lines holding one, and only those lines meet that pattern's
+  regex. The rules and the findings are unchanged; a test compares the two
+  methods on every case, cut and altered in many places.
+- Files are scanned, hashed and built on all cores in the CLI. The browser
+  runs the same scan on one.
+
+### D118. The publish check reads ahead
+- The walk still checks blocks one at a time and in order. What changed is
+  that it looks up and reads the next blocks of its queue together (up to
+  512 blocks or 32 MiB, 32 reads at once), and that new blocks go to Kubo in
+  four requests at a time. A block missing from the head start is found
+  missing at its turn, with the same error as before.
+- A version with the same tree as the one before it is no longer pinned
+  again: Kubo walked the whole tree to find nothing to do.
+
+### D119. Replaced head records are deleted in the background
+- **Before (D21):** a publish deleted the head record it replaced before
+  answering. Kubo's `block/rm` first walks every pinned tree to see whether
+  the block is in use, so each publish cost time in proportion to
+  everything the node pins (0.15 s with one medium repository).
+- **Now:** the publish removes the pin's row for it, so kunai stops serving
+  it at once, and queues the bytes. The background loop deletes them within a
+  minute, many in one request and one walk. The queue survives a restart.
+  Until then a peer can still fetch that record from Kubo by CID.
+- Unpinning a whole pin had the same cost once per record. All blocks a step
+  deletes, records included, now go in one request. Blocks Kubo refuses
+  (another pinned tree on the node uses them) are still retried one by one.
+- A revoke still deletes the old head before it answers: there the point is
+  that the old wrapped keys go away. So does an unpin.
+
+### D120. The git helper's local work
+- Push asked git for the size of every file in the tree, one question and
+  answer at a time, to check the plan limits: 17,000 round trips for a
+  ten-file change. Questions now go out 500 at a time, and so do the
+  "does git have this object" ones of a fetch.
+- Objects are verified, opened and compressed on all cores and written in
+  order. The compressor is zlib-rs, a Rust port of zlib-ng, at the same
+  level (1) as before.
+- The temporary pack is no longer synced to disk. `git index-pack` reads it,
+  hashes every object again, and writes and syncs its own copy; the
+  temporary one is deleted.

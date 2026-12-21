@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Milestone gates. Each gate must pass before work on the next milestone
-# starts. Usage: scripts/verify.sh 1|2|3|4|5|6|all
+# starts. Usage: scripts/verify.sh 1|2|3|4|5|6|7|all
 # Requires Docker (offline Kubo), the wasm32 target, wasm-bindgen-cli, Node
 # with Playwright, and the Python venv for the reference vectors
 # (KUNAI_VECTOR_PYTHON, see crates/kunai-core/vectors/gen_vectors.py).
@@ -89,11 +89,26 @@ m6() {
   scripts/browser-test.sh tests/browser/m6-private.cjs
 }
 
+m7() {
+  step "M7: hardening: rate limits before parsing, IPv6 by /64, trusted client-IP header, keys never cached on any route,"
+  step "    slow clients cut off, connection cap, denylist on every path, Cloudflare purges, backup and restore"
+  cargo test -q -p kunai-server --test e2e -- invalid_writes client_address keys_on_any_route slow_clients connections_over \
+    cloudflare_purges denylist_covers backup_and_restore
+  step "M7: the whole server suite against offline Kubo (IPNS puts now run outside the write lock)"
+  scripts/kubo-offline.sh start
+  KUNAI_TEST_KUBO=http://127.0.0.1:5001 KUNAI_TEST_GATEWAY=http://127.0.0.1:8088 cargo test -q -p kunai-server
+  scripts/kubo-offline.sh stop
+  step "M7: Docker image (set KUNAI_BUILD_CA behind a TLS-intercepting proxy)"
+  scripts/docker-build.sh >/dev/null
+  step "M7: self-host stack with Docker Compose: exposure, non-root, restart, backup and restore, logs"
+  scripts/m7-compose.sh
+}
+
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"; scripts/kubo-offline.sh stop >/dev/null 2>&1 || true' EXIT
 case "${1:-all}" in
-  1) m1 ;; 2) m2 ;; 3) m3 ;; 4) m4 ;; 5) m5 ;; 6) m6 ;;
-  all) m1; m2; m3; m4; m5; m6 ;;
-  *) echo "usage: $0 1|2|3|4|5|6|all" >&2; exit 2 ;;
+  1) m1 ;; 2) m2 ;; 3) m3 ;; 4) m4 ;; 5) m5 ;; 6) m6 ;; 7) m7 ;;
+  all) m1; m2; m3; m4; m5; m6; m7 ;;
+  *) echo "usage: $0 1|2|3|4|5|6|7|all" >&2; exit 2 ;;
 esac
 echo; echo "verify ${1:-all}: passed"

@@ -1,4 +1,4 @@
-//! Operator commands: denylist and recovery.
+//! Operator commands: denylist, recovery, backup and restore.
 //!
 //! | Lost             | Rebuilt by                                   |
 //! | ---------------- | -------------------------------------------- |
@@ -28,37 +28,55 @@ fn normalize(target: &str) -> Result<String> {
 /// Denylist a pin or CID. It stops being served or accepted for publishing,
 /// is unpinned from Kubo so the network stops fetching it from here, and
 /// with `KUNAI_DENY_PURGE=1` is also deleted from the block store.
+/// Denying a version record also denies its content block: the version CID
+/// is what an operator sees in a `/v/<cid>` link, and the text is in the
+/// content block.
 pub async fn deny(cfg: Config, target: &str, reason: &str) -> Result<()> {
     let s = AppState::open(cfg).await?;
     let t = normalize(target)?;
-    s.db.conn().execute(
-        "INSERT OR REPLACE INTO denylist (target, reason, created) VALUES (?1, ?2, ?3)",
-        params![t, reason, now()],
-    )?;
+    let mut targets = vec![t.clone()];
+    if let Some(v) = s.db.version_by_cid(&t)? {
+        targets.push(v.content_cid.clone());
+    }
+    for x in &targets {
+        s.db.conn().execute(
+            "INSERT OR REPLACE INTO denylist (target, reason, created) VALUES (?1, ?2, ?3)",
+            params![x, if x == &t { reason.to_string() } else { format!("content of {t}: {reason}") }, now()],
+        )?;
+    }
     let purge = std::env::var("KUNAI_DENY_PURGE").is_ok_and(|v| v == "1");
+    let mut urls = vec![];
     let blocks: Vec<String> = if PinId::parse(&t).is_ok() {
+        for v in s.db.versions(&t)? {
+            urls.extend(crate::api::version_urls(&s, &t, &v));
+        }
+        urls.extend(crate::api::latest_urls(&s, &t));
         s.db.blocks_of(&t)?.into_iter().map(|(c, _)| c).collect()
     } else {
-        vec![t.clone()]
+        if let Some(v) = s.db.version_by_cid(&t)? {
+            urls.extend(crate::api::version_urls(&s, &v.pin, &v));
+            urls.extend(crate::api::latest_urls(&s, &v.pin));
+        } else if let Some((pin, _)) = s.db.block(&t)? {
+            urls.extend(crate::api::latest_urls(&s, &pin));
+        }
+        targets.clone()
     };
     for c in &blocks {
+        urls.push(s.url(&format!("/api/v1/blocks/{c}")));
         if purge {
             drop_block(&s, c).await;
         } else if let Some(k) = &s.kubo {
             k.unpin(c).await.ok();
         }
     }
-    let mut urls = vec![];
-    for c in &blocks {
-        urls.push(s.url(&format!("/api/v1/blocks/{c}")));
-        urls.push(s.url(&format!("/v/{c}/raw")));
-    }
-    if PinId::parse(&t).is_ok() {
-        urls.push(s.url(&format!("/p/{t}/raw")));
-    }
-    s.purge(urls);
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    println!("denied {t} ({} block(s) {})", blocks.len(), if purge { "deleted" } else { "unpinned from Kubo" });
+    let failed = s.purge_now(urls).await;
+    println!(
+        "denied {} ({} block(s) {}){}",
+        targets.join(" and "),
+        blocks.len(),
+        if purge { "deleted" } else { "unpinned from Kubo" },
+        if failed > 0 { format!("; {failed} Cloudflare purge request(s) failed, see the log") } else { String::new() }
+    );
     Ok(())
 }
 
@@ -167,9 +185,21 @@ pub async fn resync_kubo(cfg: Config) -> Result<()> {
 pub async fn restore_store(cfg: Config) -> Result<()> {
     let s = AppState::open(cfg).await?;
     let k = s.kubo.clone().context("KUNAI_KUBO_API is not set")?;
-    let mut n = 0;
-    for (cid, _, _) in s.db.all_blocks()? {
-        let b = k.get_block(&cid).await?;
+    let (mut n, mut missing, mut denied) = (0, 0, 0);
+    for (cid, pin, _) in s.db.all_blocks()? {
+        if s.db.denied(&[&pin, &cid])? {
+            denied += 1;
+            continue;
+        }
+        // Kubo's local copy only: never fetched from the network.
+        let b = match k.get_block(&cid).await {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("not in Kubo: {cid} ({e})");
+                missing += 1;
+                continue;
+            }
+        };
         cids::check(&cids::parse(&cid)?, &b)?;
         s.store.put_block(&cid, &b).await?;
         n += 1;
@@ -177,6 +207,120 @@ pub async fn restore_store(cfg: Config) -> Result<()> {
     for p in s.db.live_pins()? {
         s.store.put_ipns(&p.id, &p.ipns).await?;
     }
-    println!("restored {n} blocks from Kubo into the block store");
+    println!("restored {n} blocks from Kubo into the block store; {missing} not in Kubo, {denied} denied and skipped");
+    if missing > 0 {
+        bail!("{missing} block(s) could not be restored");
+    }
+    Ok(())
+}
+
+/// Write a backup to `dir`: a consistent snapshot of the index database
+/// (the only copy of aliases, keychains and the denylist), then every block
+/// and IPNS record the snapshot refers to. Safe while the server runs.
+/// Blocks are immutable, so a block already in `dir` is not copied again:
+/// running it nightly into the same directory is incremental.
+pub async fn backup(cfg: Config, dir: &str) -> Result<()> {
+    let s = AppState::open(cfg).await?;
+    let root = std::path::Path::new(dir);
+    std::fs::create_dir_all(root.join("store/blocks"))?;
+    std::fs::create_dir_all(root.join("store/ipns"))?;
+    // 1. The database first, so every block it names exists below (blocks
+    //    published after the snapshot are copied too, and are harmless).
+    let tmp = root.join("kunai.db.tmp");
+    let _ = std::fs::remove_file(&tmp);
+    s.db.conn().execute("VACUUM INTO ?1", [tmp.to_str().context("backup path is not UTF-8")?])?;
+    std::fs::rename(&tmp, root.join("kunai.db"))?;
+    // 2. Blocks, checked against their CIDs on the way.
+    let (mut copied, mut kept, mut missing) = (0, 0, 0);
+    for (cid, _, _) in s.db.all_blocks()? {
+        let path = root.join("store/blocks").join(&cid);
+        if path.exists() {
+            kept += 1;
+            continue;
+        }
+        match s.store.get_block(&cid).await? {
+            Some(b) => {
+                cids::check(&cids::parse(&cid)?, &b)?;
+                write_atomic(&path, &b)?;
+                copied += 1;
+            }
+            None => missing += 1, // unpinned or denied with purge
+        }
+    }
+    // 3. The latest IPNS record of each pin (these change; always rewritten).
+    let mut ipns = 0;
+    for (name, rec) in s.store.list_ipns().await? {
+        let pin = PinId::parse(&name)?.to_string();
+        write_atomic(&root.join("store/ipns").join(pin), &rec)?;
+        ipns += 1;
+    }
+    let summary = format!("kunai backup\ncreated {}\nblocks copied {copied}, already present {kept}, not in store {missing}\nipns records {ipns}\n", now());
+    std::fs::write(root.join("BACKUP.txt"), &summary)?;
+    print!("{summary}");
+    Ok(())
+}
+
+fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// Restore a backup written by `backup` into the configured data directory
+/// and block store. Run it with the server stopped. Refuses to replace an
+/// existing index database unless `force` is set. Kubo is not touched: run
+/// `resync-kubo` afterwards to pin everything there again.
+pub async fn restore(cfg: Config, dir: &str, force: bool) -> Result<()> {
+    let root = std::path::Path::new(dir);
+    let db_src = root.join("kunai.db");
+    if !db_src.exists() {
+        bail!("{} has no kunai.db; is it a kunai backup?", root.display());
+    }
+    std::fs::create_dir_all(&cfg.data)?;
+    let db_dst = std::path::Path::new(&cfg.data).join("kunai.db");
+    if db_dst.exists() && !force {
+        bail!("{} exists; stop the server and pass --force to replace it", db_dst.display());
+    }
+    for ext in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{ext}", db_dst.display()));
+    }
+    std::fs::copy(&db_src, &db_dst)?;
+    let s = AppState::open(cfg).await?;
+    let (mut blocks, mut ipns) = (0, 0);
+    for e in std::fs::read_dir(root.join("store/blocks"))? {
+        let e = e?;
+        let name = e.file_name().into_string().map_err(|_| anyhow::anyhow!("bad file name in backup"))?;
+        let Ok(cid) = cids::parse(&name) else { continue }; // leftovers such as *.tmp
+        let b = std::fs::read(e.path())?;
+        cids::check(&cid, &b).with_context(|| format!("{name} in the backup is corrupt"))?;
+        s.store.put_block(&cid.to_string(), &b).await?;
+        blocks += 1;
+    }
+    for e in std::fs::read_dir(root.join("store/ipns"))? {
+        let e = e?;
+        let name = e.file_name().into_string().map_err(|_| anyhow::anyhow!("bad file name in backup"))?;
+        let Ok(pin) = PinId::parse(&name) else { continue };
+        let rec = std::fs::read(e.path())?;
+        verify::verify_ipns(&pin, &rec, now()).with_context(|| format!("IPNS record of {pin} in the backup does not verify"))?;
+        s.store.put_ipns(&pin.to_string(), &rec).await?;
+        ipns += 1;
+    }
+    println!("restored the index, {blocks} blocks and {ipns} IPNS records; run resync-kubo to pin them in Kubo again");
+    Ok(())
+}
+
+pub async fn healthcheck(cfg: Config) -> Result<()> {
+    let port = cfg.bind.rsplit(':').next().context("KUNAI_BIND has no port")?;
+    let r = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(4))
+        .no_proxy()
+        .build()?
+        .get(format!("http://127.0.0.1:{port}/healthz"))
+        .send()
+        .await?;
+    if !r.status().is_success() {
+        bail!("healthz answered {}", r.status());
+    }
     Ok(())
 }

@@ -17,13 +17,14 @@ async function newUser(browser) {
   await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
   const errors = [];
   const requests = [];
+  const bodies = [];
   ctx.on('page', (p) => {
     p.on('console', (m) => { if (m.type() === 'error' && !EXPECTED.test(m.text())) errors.push(m.text()); });
     p.on('pageerror', (e) => errors.push(String(e)));
   });
-  ctx.on('request', (r) => requests.push(r.url()));
+  ctx.on('request', (r) => { requests.push(r.url()); bodies.push(Buffer.concat([Buffer.from(r.url()), r.postDataBuffer() || Buffer.alloc(0)])); });
   const page = await ctx.newPage();
-  return { ctx, page, errors, requests };
+  return { ctx, page, errors, requests, bodies };
 }
 
 async function typeInto(page, text) {
@@ -253,6 +254,26 @@ const cli = (args, input, env = {}) => execFileSync(process.env.KUNAI_CLI, args,
   await C.page.waitForSelector('#share-links');
   assert.strictEqual(await C.page.$eval('#share-latest', (s) => s.textContent), newShare);
   ok('a bare base64url key file (pre-prefix format) imports; that device sees the current share link');
+
+  // Nothing secret left the author's browser in any request, URL or body:
+  // not the seed (raw, base64url or as text), not a pin signing key, not a
+  // content key. Keys are derived here the way kunai-core does (HKDF-SHA256,
+  // no salt). Link keys are left out: a share link the author opens carries
+  // one by design.
+  const crypto = require('crypto');
+  const seedRaw = Buffer.from(seedText.replace('kunai-seed-v1:', ''), 'base64url');
+  const hk = (info) => Buffer.from(crypto.hkdfSync('sha256', seedRaw, Buffer.alloc(0), info, 32));
+  const secrets = [seedRaw, Buffer.from(seedText), Buffer.from(seedRaw.toString('base64url'))];
+  for (let i = 0; i < 6; i++) {
+    secrets.push(hk(`kunai/v1/pin/${i}`));
+    for (let e = 0; e < 3; e++) secrets.push(hk(`kunai/v1/enc/${i}/${e}`));
+  }
+  for (const k of secrets.slice(3)) secrets.push(Buffer.from(k.toString('base64url')));
+  assert(A.bodies.length > 50 && A.bodies.some((b) => b.length > 1000), 'author requests were recorded');
+  for (const s of secrets) assert(!A.bodies.some((b) => b.includes(s)), 'a request from the author carried a seed or key');
+  ok(`no seed, pin key or content key in any of the author's ${A.bodies.length} requests (URLs and bodies)`);
+  // The check can see a key: the derivation matches the link key in the share link.
+  assert.strictEqual(hk('kunai/v1/link/0/0').toString('base64url'), key);
 
   for (const u of [A, B, C]) assert.deepStrictEqual(u.errors, []);
   ok('no unexpected console errors');

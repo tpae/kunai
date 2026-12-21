@@ -10,7 +10,7 @@ use kunai_core::lang::meta_for;
 use kunai_core::links::{self, Target};
 use kunai_core::pinid::PinId;
 use kunai_core::util::b64url;
-use kunai_server::{AppState, Config, router};
+use kunai_server::{AppState, Config};
 use reqwest::blocking::Client;
 use std::io::Write;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -60,7 +60,7 @@ fn start(tweak: impl FnOnce(&mut Config)) -> Server {
         rt.block_on(async move {
             let st = AppState::open(c).await.unwrap();
             let l = tokio::net::TcpListener::from_std(l).unwrap();
-            axum::serve(l, router(st).into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap();
+            kunai_server::serve(l, st).await.unwrap();
         });
     });
     for _ in 0..100 {
@@ -519,4 +519,316 @@ fn pin_pages() {
         assert_eq!(r.status(), 200);
         assert!(r.text().unwrap().contains(&format!("/static/{build}/app.js")));
     }
+}
+
+// --- Milestone 7: hardening ----------------------------------------------------------------
+
+fn garbage_publish(c: &Client, base: &str, ip: Option<&str>) -> u16 {
+    let mut r = c.post(format!("{base}/api/v1/publish")).body(vec![0xa1u8; 1000]);
+    if let Some(ip) = ip {
+        r = r.header("x-real-ip", ip);
+    }
+    r.send().unwrap().status().as_u16()
+}
+
+#[test]
+fn invalid_writes_cost_a_token() {
+    let srv = start(|c| {
+        c.rate_ip_burst = 3.0;
+        c.rate_ip_per_min = 0.0001;
+    });
+    let c = http();
+    let codes: Vec<u16> = (0..4).map(|_| garbage_publish(&c, &srv.base, None)).collect();
+    assert_eq!(codes, vec![400, 400, 400, 429], "garbage must be limited before it is parsed");
+    for path in ["revoke", "unpin"] {
+        assert_eq!(c.post(format!("{}/api/v1/{path}", srv.base)).body(vec![1u8; 10]).send().unwrap().status(), 429);
+    }
+    let r = c.post(format!("{}/api/v1/alias", srv.base)).json(&serde_json::json!({ "pin": "x" })).send().unwrap();
+    assert_eq!(r.status(), 429);
+}
+
+#[test]
+fn client_address_from_a_trusted_header_and_ipv6_by_64() {
+    assert_eq!(kunai_server::api::bucket_key("2001:db8:1:2:aaaa::1".parse().unwrap()), "2001:db8:1:2::/64");
+    assert_eq!(kunai_server::api::bucket_key("::ffff:192.0.2.7".parse().unwrap()), "192.0.2.7");
+    assert_eq!(kunai_server::api::bucket_key("192.0.2.7".parse().unwrap()), "192.0.2.7");
+    let srv = start(|c| {
+        c.rate_ip_burst = 2.0;
+        c.rate_ip_per_min = 0.0001;
+        c.client_ip_header = Some("x-real-ip".into());
+    });
+    let c = http();
+    // Three addresses in one /64 share a bucket of two.
+    let same: Vec<u16> = ["2001:db8::1", "2001:db8::2", "2001:db8::3"].iter().map(|ip| garbage_publish(&c, &srv.base, Some(ip))).collect();
+    assert_eq!(same, vec![400, 400, 429]);
+    // Another /64 and an IPv4 client have their own.
+    assert_eq!(garbage_publish(&c, &srv.base, Some("2001:db8:0:1::1")), 400);
+    assert_eq!(garbage_publish(&c, &srv.base, Some("192.0.2.1")), 400);
+    // Without the header option, the header is ignored: everyone here is 127.0.0.1.
+    let srv = start(|c| {
+        c.rate_ip_burst = 2.0;
+        c.rate_ip_per_min = 0.0001;
+    });
+    let codes: Vec<u16> = ["192.0.2.1", "192.0.2.2", "192.0.2.3"].iter().map(|ip| garbage_publish(&c, &srv.base, Some(ip))).collect();
+    assert_eq!(codes, vec![400, 400, 429]);
+}
+
+#[test]
+fn keys_on_any_route_are_never_cached() {
+    let srv = start(|_| {});
+    let inst = Instance::new(&srv.base);
+    let p = kunai_cli::publish_new(&inst, &Seed::generate(), b"public\n", meta_for("text", None), false).unwrap();
+    let c = http();
+    let key = "A".repeat(43);
+    let page = c.get(&srv.base).send().unwrap().text().unwrap();
+    let app = page.split('"').find(|s| s.starts_with("/static/") && s.ends_with("/app.js")).unwrap().to_string();
+    for (path, cached) in [
+        (format!("/api/v1/blocks/{}", p.content), "public, max-age=31536000, immutable"),
+        (format!("/api/v1/pins/{}", p.pin), "public, max-age=5"),
+        (format!("/api/v1/ipns/{}", p.pin), "public, max-age=5"),
+        (app.clone(), "public, max-age=31536000, immutable"),
+    ] {
+        let r = c.get(format!("{}{path}", srv.base)).send().unwrap();
+        assert_eq!(h(&r, "cache-control"), cached, "{path} without a key");
+        for q in [format!("?k={key}"), format!("?x=1&k={key}"), "?k".to_string()] {
+            let r = c.get(format!("{}{path}{q}", srv.base)).send().unwrap();
+            assert_eq!(h(&r, "cache-control"), "no-store", "{path}{q}");
+        }
+    }
+    // A parameter that merely ends in k is not a key.
+    let r = c.get(format!("{}/api/v1/blocks/{}?bk=1", srv.base, p.content)).send().unwrap();
+    assert_eq!(h(&r, "cache-control"), "public, max-age=31536000, immutable");
+}
+
+#[test]
+fn slow_clients_are_cut_off() {
+    use std::io::Read;
+    use std::time::{Duration, Instant};
+    let srv = start(|c| {
+        c.header_timeout_secs = 1;
+        c.request_timeout_secs = 2;
+    });
+    let addr = srv.base.trim_start_matches("http://").to_string();
+    // Slowloris: headers that never end.
+    let mut s = std::net::TcpStream::connect(&addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    s.write_all(b"GET /healthz HTTP/1.1\r\nHost: x\r\nX-Slow: ").unwrap();
+    let t = Instant::now();
+    let mut buf = Vec::new();
+    let _ = s.read_to_end(&mut buf);
+    assert!(t.elapsed() < Duration::from_secs(5), "header timeout not applied: {:?}", t.elapsed());
+    // A body that never arrives: the request times out with 408.
+    let mut s = std::net::TcpStream::connect(&addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    s.write_all(b"POST /api/v1/publish HTTP/1.1\r\nHost: x\r\nContent-Length: 100000\r\n\r\npartial").unwrap();
+    let t = Instant::now();
+    let mut buf = [0u8; 64];
+    let n = s.read(&mut buf).unwrap();
+    assert!(String::from_utf8_lossy(&buf[..n]).starts_with("HTTP/1.1 408"), "{}", String::from_utf8_lossy(&buf[..n]));
+    assert!(t.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn connections_over_the_cap_are_refused() {
+    use std::io::Read;
+    use std::time::Duration;
+    let srv = start(|c| c.max_connections = 2);
+    let addr = srv.base.trim_start_matches("http://").to_string();
+    // start() made one request already; its keep-alive connection is gone with its client.
+    std::thread::sleep(Duration::from_millis(200));
+    let _a = std::net::TcpStream::connect(&addr).unwrap();
+    let _b = std::net::TcpStream::connect(&addr).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    let mut c = std::net::TcpStream::connect(&addr).unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let _ = c.write_all(b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n");
+    let mut buf = [0u8; 16];
+    // Closed by the server at once: end of stream or a reset, not a timeout.
+    match c.read(&mut buf) {
+        Ok(0) => {}
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted) => {}
+        other => panic!("third connection was not refused: {other:?}"),
+    }
+    drop((_a, _b));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(http().get(format!("{}/healthz", srv.base)).send().unwrap().status(), 200);
+}
+
+/// A fake Cloudflare API that records every purge request.
+fn fake_cloudflare() -> (String, Arc<Mutex<Vec<String>>>) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    l.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    let s2 = seen.clone();
+    std::thread::spawn(move || {
+        tokio::runtime::Runtime::new().unwrap().block_on(async move {
+            let app = axum::Router::new().route(
+                "/client/v4/zones/{zone}/purge_cache",
+                axum::routing::post(move |axum::extract::Path(zone): axum::extract::Path<String>, headers: axum::http::HeaderMap, body: axum::Json<serde_json::Value>| {
+                    let s2 = s2.clone();
+                    async move {
+                        assert_eq!(zone, "zone1");
+                        assert_eq!(headers.get("authorization").unwrap(), "Bearer tok");
+                        for f in body["files"].as_array().unwrap() {
+                            s2.lock().unwrap().push(f.as_str().unwrap().to_string());
+                        }
+                        axum::Json(serde_json::json!({ "success": true }))
+                    }
+                }),
+            );
+            axum::serve(tokio::net::TcpListener::from_std(l).unwrap(), app).await.unwrap();
+        });
+    });
+    (url, seen)
+}
+
+fn wait_for(seen: &Arc<Mutex<Vec<String>>>, want: &[String]) -> Vec<String> {
+    for _ in 0..100 {
+        let got = seen.lock().unwrap().clone();
+        if want.iter().all(|w| got.contains(w)) {
+            return got;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let got = seen.lock().unwrap().clone();
+    panic!("missing purges: {:?}\ngot: {got:?}", want.iter().filter(|w| !got.contains(w)).collect::<Vec<_>>());
+}
+
+#[test]
+fn cloudflare_purges_cover_every_cached_url() {
+    let (cf, seen) = fake_cloudflare();
+    let srv = start(|c| {
+        c.cf_zone = Some("zone1".into());
+        c.cf_token = Some("tok".into());
+        c.cf_api = cf.clone();
+    });
+    let b = &srv.base;
+    let inst = Instance::new(b);
+    let seed = Seed::generate();
+    let p1 = kunai_cli::publish_new(&inst, &seed, b"one\n", meta_for("text", None), false).unwrap();
+    let pin = PinId::parse(&p1.pin).unwrap();
+    let head1 = inst.pin_info(&pin).unwrap()["head"].as_str().unwrap().to_string();
+    let p2 = kunai_cli::update(&inst, &seed, &pin, b"two\n", None).unwrap();
+    let latest = |pin: &str| vec![format!("{b}/p/{pin}/raw"), format!("{b}/api/v1/pins/{pin}"), format!("{b}/api/v1/ipns/{pin}")];
+    let mut want = latest(&p1.pin);
+    want.push(format!("{b}/api/v1/blocks/{head1}"));
+    wait_for(&seen, &want);
+    // Unpinning version 1: every URL that served its bytes.
+    seen.lock().unwrap().clear();
+    kunai_cli::unpin(&inst, &seed, &pin, Some(1)).unwrap();
+    let v1 = [format!("{b}/v/{}/raw", p1.version), format!("{b}/p/{}/v/1/raw", p1.pin), format!("{b}/api/v1/blocks/{}", p1.version), format!("{b}/api/v1/blocks/{}", p1.content)];
+    wait_for(&seen, &v1);
+    // Denying (an operator command, which must not exit before the purge is sent).
+    seen.lock().unwrap().clear();
+    rt().block_on(kunai_server::admin::deny(srv.cfg.clone(), &p2.version, "test")).unwrap();
+    let got = seen.lock().unwrap().clone();
+    for w in [format!("{b}/v/{}/raw", p2.version), format!("{b}/p/{}/v/2/raw", p2.pin), format!("{b}/api/v1/blocks/{}", p2.content), format!("{b}/p/{}/raw", p2.pin)] {
+        assert!(got.contains(&w), "deny did not purge {w}: {got:?}");
+    }
+    // Whole pin.
+    seen.lock().unwrap().clear();
+    kunai_cli::unpin(&inst, &seed, &pin, None).unwrap();
+    let mut want = latest(&p1.pin);
+    want.extend([format!("{b}/v/{}/raw", p2.version), format!("{b}/p/{}/v/2/raw", p2.pin), format!("{b}/api/v1/blocks/{}", p2.content)]);
+    wait_for(&seen, &want);
+}
+
+#[test]
+fn denylist_covers_every_path() {
+    let srv = start(|_| {});
+    let b = srv.base.clone();
+    let inst = Instance::new(&b);
+    let seed = Seed::generate();
+    let c = http();
+    let code = |u: String| c.get(&u).send().unwrap().status().as_u16();
+    let p1 = kunai_cli::publish_new(&inst, &seed, b"first\n", meta_for("text", Some("Title one".into())), false).unwrap();
+    let pin = PinId::parse(&p1.pin).unwrap();
+    let p2 = kunai_cli::update(&inst, &seed, &pin, b"second\n", None).unwrap();
+    let alias = inst.alias(&pin).unwrap();
+
+    // Deny version 1 by its version CID: its content goes with it.
+    rt().block_on(kunai_server::admin::deny(srv.cfg.clone(), &p1.version, "takedown")).unwrap();
+    for u in [format!("{b}/v/{}", p1.version), format!("{b}/v/{}/raw", p1.version), format!("{b}/p/{}/v/1", p1.pin), format!("{b}/p/{}/v/1/raw", p1.pin), format!("{b}/api/v1/blocks/{}", p1.version), format!("{b}/api/v1/blocks/{}", p1.content)] {
+        assert_eq!(code(u.clone()), 451, "{u}");
+    }
+    assert_eq!(code(format!("{b}/p/{}/raw", p1.pin)), 200, "version 2 is not denied");
+    let info = inst.pin_info(&pin).unwrap();
+    let v1 = info["versions"].as_array().unwrap().iter().find(|v| v["n"] == 1).unwrap();
+    assert_eq!((v1["denied"].as_bool(), v1["title"].is_null()), (Some(true), true), "{v1}");
+
+    // Deny the whole pin: nothing of it is served, nothing new is accepted.
+    rt().block_on(kunai_server::admin::deny(srv.cfg.clone(), &p1.pin, "takedown")).unwrap();
+    for u in [format!("{b}/p/{}", p1.pin), format!("{b}/p/{}/raw", p1.pin), format!("{b}/v/{}/raw", p2.version), format!("{b}/api/v1/pins/{}", p1.pin), format!("{b}/api/v1/ipns/{}", p1.pin), format!("{b}/api/v1/blocks/{}", p2.content)] {
+        assert_eq!(code(u.clone()), 451, "{u}");
+    }
+    let r = reqwest::blocking::get(&alias).unwrap();
+    assert_eq!(r.status(), 451, "alias");
+    assert!(kunai_cli::update(&inst, &seed, &pin, b"third\n", None).is_err());
+    let r = c.post(format!("{b}/api/v1/alias")).json(&serde_json::json!({ "pin": p1.pin })).send().unwrap();
+    assert_eq!(r.status(), 451, "new alias for a denied pin");
+
+    // Revoking a denied private pin is refused too.
+    let q = kunai_cli::publish_new(&inst, &seed, b"private\n", meta_for("text", None), true).unwrap();
+    let qpin = PinId::parse(&q.pin).unwrap();
+    // Signed before the deny (a client that already had the state), posted after.
+    let (index, state, _, _) = kunai_cli::owned_state(&inst, &seed, &qpin).unwrap();
+    let rv = kunai_core::build::prepare_revoke(&seed, index, &state, kunai_cli::now()).unwrap();
+    rt().block_on(kunai_server::admin::deny(srv.cfg.clone(), &q.pin, "takedown")).unwrap();
+    let r = c.post(format!("{b}/api/v1/revoke")).body(rv.body.encode()).send().unwrap();
+    assert_eq!(r.status(), 451, "revoke of a denied pin");
+}
+
+#[test]
+fn backup_and_restore() {
+    let srv = start(|_| {});
+    let b = srv.base.clone();
+    let inst = Instance::new(&b);
+    let seed = Seed::generate();
+    let p = kunai_cli::publish_new(&inst, &seed, b"keep me\n", meta_for("text", None), true).unwrap();
+    let pin = PinId::parse(&p.pin).unwrap();
+    kunai_cli::update(&inst, &seed, &pin, b"keep me too\n", None).unwrap();
+    let alias = inst.alias(&pin).unwrap();
+    let pubp = kunai_cli::publish_new(&inst, &seed, b"public\n", meta_for("text", None), false).unwrap();
+    rt().block_on(kunai_server::admin::deny(srv.cfg.clone(), &pubp.pin, "test")).unwrap();
+    let info_before = inst.pin_info(&pin).unwrap();
+
+    // Backup while the server runs, twice: the second run copies nothing new.
+    let bk = tempfile::tempdir().unwrap();
+    let dir = bk.path().to_str().unwrap().to_string();
+    rt().block_on(kunai_server::admin::backup(srv.cfg.clone(), &dir)).unwrap();
+    rt().block_on(kunai_server::admin::backup(srv.cfg.clone(), &dir)).unwrap();
+    let summary = std::fs::read_to_string(bk.path().join("BACKUP.txt")).unwrap();
+    assert!(summary.contains("blocks copied 0,"), "{summary}");
+
+    // Restore into an empty instance.
+    let srv2_dir = tempfile::tempdir().unwrap();
+    let mut cfg2 = srv.cfg.clone();
+    cfg2.data = srv2_dir.path().to_str().unwrap().to_string();
+    rt().block_on(kunai_server::admin::restore(cfg2.clone(), &dir, false)).unwrap();
+    assert!(rt().block_on(kunai_server::admin::restore(cfg2.clone(), &dir, false)).is_err(), "restore over an existing index needs --force");
+    // A corrupted block in the backup is caught.
+    let victim = std::fs::read_dir(bk.path().join("store/blocks")).unwrap().next().unwrap().unwrap().path();
+    let good = std::fs::read(&victim).unwrap();
+    std::fs::write(&victim, b"tampered").unwrap();
+    assert!(rt().block_on(kunai_server::admin::restore(cfg2.clone(), &dir, true)).is_err());
+    std::fs::write(&victim, good).unwrap();
+    rt().block_on(kunai_server::admin::restore(cfg2.clone(), &dir, true)).unwrap();
+
+    let srv2 = start(move |c| c.data = cfg2.data.clone());
+    let b2 = srv2.base.clone();
+    let inst2 = Instance::new(&b2);
+    let info_after = inst2.pin_info(&pin).unwrap();
+    for k in ["head", "version", "latest", "seq", "generation", "versions"] {
+        assert_eq!(info_before[k], info_after[k], "{k}");
+    }
+    let l = links::parse(&p.link.replace(&b, &b2)).unwrap();
+    assert_eq!(kunai_cli::get(&inst2, &b2, &l).unwrap().text, "keep me too\n");
+    // Aliases and the denylist live only in the database: both came back.
+    let a2 = alias.replace(&b, &b2);
+    assert_eq!(http().get(&a2).send().unwrap().status(), 302);
+    assert_eq!(http().get(format!("{b2}/p/{}/raw", pubp.pin)).send().unwrap().status(), 451);
+    // And the owner can keep publishing on the restored instance.
+    kunai_cli::update(&inst2, &seed, &pin, b"after restore\n", None).unwrap();
+    drop(srv2_dir);
 }

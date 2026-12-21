@@ -23,6 +23,10 @@ clap.workspace = true
 maud = "0.28"
 kunai-render = { workspace = true, features = ["highlight"] }
 sha2.workspace = true
+hyper = "1"
+hyper-util = { version = "0.1", features = ["server-auto", "tokio", "http1", "http2", "service"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["timeout"] }
 
 [dev-dependencies]
 tempfile.workspace = true

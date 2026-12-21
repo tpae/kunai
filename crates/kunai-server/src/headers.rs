@@ -15,6 +15,10 @@ pub async fn security(req: Request, next: Next) -> Response {
     // Path only. The query string may carry a link key and is never logged.
     let path = req.uri().path().to_string();
     let had_query = req.uri().query().is_some();
+    // A link key in the query, on any route, makes the response uncacheable
+    // (handlers that read keys set no-store themselves; this covers the rest,
+    // such as a key pasted onto a block or asset URL).
+    let has_key = req.uri().query().is_some_and(|q| q.split('&').any(|p| p == "k" || p.starts_with("k=")));
     let started = Instant::now();
     let mut res = next.run(req).await;
     let h = res.headers_mut();
@@ -26,7 +30,7 @@ pub async fn security(req: Request, next: Next) -> Response {
     set(h, header::CONTENT_SECURITY_POLICY, CSP);
     set(h, header::X_FRAME_OPTIONS, "DENY");
     set(h, HeaderName::from_static("cross-origin-opener-policy"), "same-origin");
-    if !h.contains_key(header::CACHE_CONTROL) {
+    if has_key || !h.contains_key(header::CACHE_CONTROL) {
         set(h, header::CACHE_CONTROL, "no-store");
     }
     tracing::info!(

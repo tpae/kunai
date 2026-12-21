@@ -24,27 +24,48 @@ pub fn now() -> u64 {
 
 pub const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 
-/// The client address for rate limiting.
+/// The client's rate-limit key: its address, or the /64 network for IPv6
+/// (one host usually holds a whole /64, so per-address buckets would be
+/// free to multiply). The address comes from a trusted proxy header when
+/// one is configured, else from the connection.
 pub fn client_ip(s: &AppState, headers: &HeaderMap, addr: Option<SocketAddr>) -> String {
-    if s.cfg.trust_cloudflare {
-        if let Some(v) = headers.get("cf-connecting-ip").and_then(|v| v.to_str().ok()) {
-            return v.to_string();
-        }
+    let header = s.cfg.client_ip_header.as_deref().or(s.cfg.trust_cloudflare.then_some("cf-connecting-ip"));
+    let from_header = header
+        .and_then(|h| headers.get(h))
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<std::net::IpAddr>().ok());
+    match from_header.or(addr.map(|a| a.ip())) {
+        Some(ip) => bucket_key(ip),
+        None => "unknown".into(),
     }
-    addr.map(|a| a.ip().to_string()).unwrap_or_else(|| "unknown".into())
 }
 
-fn rate_limit(s: &AppState, ip: &str, pin: Option<&PinId>) -> ApiResult<()> {
-    let limited = || ApiError::new(StatusCode::TOO_MANY_REQUESTS, "rate_limited", "too many writes, slow down");
-    if !s.limits.ip.take(ip) {
-        return Err(limited());
+pub fn bucket_key(ip: std::net::IpAddr) -> String {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.to_string(),
+        std::net::IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => v4.to_string(),
+            None => {
+                let s = v6.segments();
+                format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+            }
+        },
     }
-    if let Some(p) = pin {
-        if !s.limits.pin.take(&p.to_string()) {
-            return Err(limited());
-        }
-    }
-    Ok(())
+}
+
+fn limited() -> ApiError {
+    ApiError::new(StatusCode::TOO_MANY_REQUESTS, "rate_limited", "too many writes, slow down")
+}
+
+/// Per address: taken before any parsing or signature checking, so
+/// requests that fail verification still cost a token.
+pub fn limit_ip(s: &AppState, ip: &str) -> ApiResult<()> {
+    if s.limits.ip.take(ip) { Ok(()) } else { Err(limited()) }
+}
+
+/// Per pin key: taken once the pin is known.
+fn limit_pin(s: &AppState, pin: &PinId) -> ApiResult<()> {
+    if s.limits.pin.take(&pin.to_string()) { Ok(()) } else { Err(limited()) }
 }
 
 /// A verified head record and IPNS record that point at each other.
@@ -90,9 +111,11 @@ async fn put_block(s: &AppState, cid: &Cid, bytes: &[u8]) -> ApiResult<()> {
     s.store.put_block(&c, bytes).await?;
     if let Some(k) = &s.kubo {
         let codec = if cid.codec() == cids::RAW { "raw" } else { "dag-cbor" };
-        k.put_block(&c, codec, bytes)
-            .await
-            .map_err(|e| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "ipfs", format!("pinning failed: {e}")))?;
+        k.put_block(&c, codec, bytes).await.map_err(|e| {
+            // The error names Kubo's internal URL; it is logged, not returned.
+            tracing::error!("kubo block/put {c}: {e}");
+            ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "ipfs", "pinning on IPFS failed; try again")
+        })?;
     }
     Ok(())
 }
@@ -111,17 +134,45 @@ pub async fn drop_block(s: &AppState, cid: &str) {
 
 async fn put_ipns(s: &AppState, pin: &PinId, record: &[u8]) -> ApiResult<()> {
     s.store.put_ipns(&pin.to_string(), record).await?;
-    if let Some(k) = &s.kubo {
-        // A failure here is not fatal: the republisher retries every cycle.
-        if let Err(e) = k.put_ipns(&pin.to_string(), record).await {
-            tracing::warn!("ipns put for {pin} failed, will retry: {e}");
-        }
+    if let Some(k) = s.kubo.clone() {
+        // A DHT put can take tens of seconds; it runs after the response, not
+        // under the write lock. A failure is not fatal: the republisher
+        // re-puts every cycle, and Kubo keeps the record with the highest
+        // sequence if two puts race.
+        let (pin, record) = (pin.to_string(), record.to_vec());
+        tokio::spawn(async move {
+            if let Err(e) = k.put_ipns(&pin, &record).await {
+                tracing::warn!("ipns put for {pin} failed, will retry: {e}");
+            }
+        });
     }
     Ok(())
 }
 
-fn purge_latest(s: &AppState, pin: &str) {
-    s.purge(vec![s.url(&format!("/p/{pin}/raw")), s.url(&format!("/api/v1/pins/{pin}")), s.url(&format!("/api/v1/ipns/{pin}"))]);
+/// The cached URLs that change when a pin gets a new head.
+pub fn latest_urls(s: &AppState, pin: &str) -> Vec<String> {
+    vec![s.url(&format!("/p/{pin}/raw")), s.url(&format!("/api/v1/pins/{pin}")), s.url(&format!("/api/v1/ipns/{pin}"))]
+}
+
+/// Every cached URL that serves one version's bytes: its permanent raw
+/// link, its numbered raw link, and its version and content blocks.
+pub fn version_urls(s: &AppState, pin: &str, v: &crate::db::VersionRow) -> Vec<String> {
+    vec![
+        s.url(&format!("/v/{}/raw", v.cid)),
+        s.url(&format!("/p/{pin}/v/{}/raw", v.n)),
+        s.url(&format!("/api/v1/blocks/{}", v.cid)),
+        s.url(&format!("/api/v1/blocks/{}", v.content_cid)),
+    ]
+}
+
+/// After a new head: purge the latest URLs and the superseded head block
+/// (it holds the old wrapped keys, which must stop being served).
+fn purge_head_change(s: &AppState, pin: &str, old_head: Option<&str>) {
+    let mut urls = latest_urls(s, pin);
+    if let Some(h) = old_head {
+        urls.push(s.url(&format!("/api/v1/blocks/{h}")));
+    }
+    s.purge(urls);
 }
 
 pub async fn publish(
@@ -131,6 +182,7 @@ pub async fn publish(
     body: Bytes,
 ) -> ApiResult<Response> {
     let ip = client_ip(&s, &headers, addr.map(|a| (a.0).0));
+    limit_ip(&s, &ip)?;
     let body = PublishBody::decode(&body)?;
     let (Some(content), Some(vbytes)) = (&body.content, &body.version) else {
         return Err(ApiError::bad("a publish carries content and a version record; use /api/v1/revoke to revoke"));
@@ -160,7 +212,7 @@ pub async fn publish(
         return Err(ApiError::bad(format!("a pin can have at most {} versions", s.cfg.max_versions)));
     }
     // 4. Size cap (checked by verify_content), rate limits, denylist.
-    rate_limit(&s, &ip, Some(&pin))?;
+    limit_pin(&s, &pin)?;
     let pin_s = pin.to_string();
     let (vs, cs, hs) = (version_cid.to_string(), content_cid.to_string(), head.cid.to_string());
     if s.db.denied(&[&pin_s, &vs, &cs, &hs])? {
@@ -234,7 +286,7 @@ pub async fn publish(
     if let Some(r) = &row {
         drop_block(&s, &r.head_cid).await;
     }
-    purge_latest(&s, &pin_s);
+    purge_head_change(&s, &pin_s, row.as_ref().map(|r| r.head_cid.as_str()));
     Ok(published(&s, &pin_s, version.n, &vs, &cs, &hs, if row.is_some() { StatusCode::OK } else { StatusCode::CREATED }))
 }
 
@@ -253,14 +305,18 @@ pub async fn revoke(
     body: Bytes,
 ) -> ApiResult<Response> {
     let ip = client_ip(&s, &headers, addr.map(|a| (a.0).0));
+    limit_ip(&s, &ip)?;
     let body = PublishBody::decode(&body)?;
     if body.content.is_some() || body.version.is_some() {
         return Err(ApiError::bad("a revoke carries only a head record and an IPNS record"));
     }
     let head = verify_head_and_ipns(&body)?;
     let pin_s = head.pin.to_string();
-    rate_limit(&s, &ip, Some(&head.pin))?;
+    limit_pin(&s, &head.pin)?;
     let hs = head.cid.to_string();
+    if s.db.denied(&[&pin_s, &hs, &head.record.head.to_string()])? {
+        return Err(ApiError::denied());
+    }
     let _guard = s.write_lock.lock().await;
     let r = s.db.pin(&pin_s)?.ok_or_else(|| ApiError::not_found("pin"))?;
     if r.removed {
@@ -301,7 +357,7 @@ pub async fn revoke(
     }
     // Unpin the old head record: old share links stop working here.
     drop_block(&s, &r.head_cid).await;
-    purge_latest(&s, &pin_s);
+    purge_head_change(&s, &pin_s, Some(&r.head_cid));
     Ok(Json(json!({ "pin": pin_s, "head": hs, "generation": g })).into_response())
 }
 
@@ -312,6 +368,7 @@ pub async fn unpin(
     body: Bytes,
 ) -> ApiResult<Response> {
     let ip = client_ip(&s, &headers, addr.map(|a| (a.0).0));
+    limit_ip(&s, &ip)?;
     let body = CommandBody::decode(&body)?;
     let cmd: Command = from_cbor_strict(&body.command)?;
     let pin = cmd.verify_sig()?;
@@ -321,20 +378,20 @@ pub async fn unpin(
     if now().abs_diff(cmd.ts) > 300 {
         return Err(ApiError::bad("the command's timestamp must be within five minutes of the server's clock"));
     }
-    rate_limit(&s, &ip, Some(&pin))?;
+    limit_pin(&s, &pin)?;
     let pin_s = pin.to_string();
     let _guard = s.write_lock.lock().await;
     let r = s.db.pin(&pin_s)?.ok_or_else(|| ApiError::not_found("pin"))?;
-    let mut purge = vec![];
+    let mut purge = latest_urls(&s, &pin_s);
     match cmd.target {
         None => {
             // The whole pin: every block, the IPNS record and any aliases.
-            for (cid, kind) in s.db.blocks_of(&pin_s)? {
+            for v in s.db.versions(&pin_s)? {
+                purge.extend(version_urls(&s, &pin_s, &v));
+            }
+            for (cid, _) in s.db.blocks_of(&pin_s)? {
                 drop_block(&s, &cid).await;
-                if kind == "version" {
-                    purge.push(s.url(&format!("/v/{cid}/raw")));
-                    purge.push(s.url(&format!("/api/v1/blocks/{cid}")));
-                }
+                purge.push(s.url(&format!("/api/v1/blocks/{cid}")));
             }
             s.store.delete_ipns(&pin_s).await?;
             let c = s.db.conn();
@@ -351,12 +408,9 @@ pub async fn unpin(
             let c = s.db.conn();
             c.execute("DELETE FROM blocks WHERE cid = ?1", [&v.content_cid]).map_err(ApiError::internal)?;
             c.execute("UPDATE versions SET removed = 1 WHERE cid = ?1", [&v.cid]).map_err(ApiError::internal)?;
-            purge.push(s.url(&format!("/v/{}/raw", v.cid)));
-            purge.push(s.url(&format!("/p/{pin_s}/v/{}/raw", v.n)));
-            purge.push(s.url(&format!("/api/v1/blocks/{}", v.content_cid)));
+            purge.extend(version_urls(&s, &pin_s, &v));
         }
     }
-    purge.push(s.url(&format!("/p/{pin_s}/raw")));
     s.purge(purge);
     let _ = r;
     Ok(Json(json!({ "pin": pin_s, "removed": cmd.target.map(|c| c.to_string()).unwrap_or_else(|| "pin".into()) })).into_response())
@@ -374,10 +428,14 @@ pub async fn create_alias(
     Json(req): Json<AliasReq>,
 ) -> ApiResult<Response> {
     let ip = client_ip(&s, &headers, addr.map(|a| (a.0).0));
-    rate_limit(&s, &ip, None)?;
-    let pin = PinId::parse(&req.pin)?.to_string();
+    limit_ip(&s, &ip)?;
+    let pid = PinId::parse(&req.pin)?;
+    limit_pin(&s, &pid)?;
+    let pin = pid.to_string();
     let r = s.db.pin(&pin)?.filter(|r| !r.removed).ok_or_else(|| ApiError::not_found("pin"))?;
-    let _ = r;
+    if s.db.denied(&[&pin, &r.head_cid, &r.version_cid])? {
+        return Err(ApiError::denied());
+    }
     for _ in 0..10 {
         let b: [u8; 6] = kunai_core::keys::random_bytes();
         let alias = kunai_core::util::base36_encode(&b);
@@ -396,10 +454,18 @@ pub async fn create_alias(
 pub async fn pin_info(State(s): State<AppState>, Path(pin): Path<String>) -> ApiResult<Response> {
     let pin = PinId::parse(&pin)?.to_string();
     let r = s.db.pin(&pin)?.ok_or_else(|| ApiError::not_found("pin"))?;
-    if s.db.denied(&[&pin])? {
+    if s.db.denied(&[&pin, &r.head_cid])? {
         return Err(ApiError::denied());
     }
-    let versions = s.db.versions(&pin)?;
+    let mut versions = serde_json::to_value(s.db.versions(&pin)?).map_err(ApiError::internal)?;
+    // A denied version stays in the list (the chain is public) without its title.
+    for v in versions.as_array_mut().into_iter().flatten() {
+        let cids = [v["cid"].as_str().unwrap_or_default().to_string(), v["content_cid"].as_str().unwrap_or_default().to_string()];
+        if s.db.denied(&[&cids[0], &cids[1]])? {
+            v["title"] = Value::Null;
+            v["denied"] = Value::Bool(true);
+        }
+    }
     let body = json!({
         "pin": r.id,
         "private": r.private,
@@ -438,7 +504,7 @@ pub async fn block(State(s): State<AppState>, Path(cid): Path<String>) -> ApiRes
 pub async fn ipns(State(s): State<AppState>, Path(pin): Path<String>) -> ApiResult<Response> {
     let pin = PinId::parse(&pin)?.to_string();
     let r = s.db.pin(&pin)?.filter(|r| !r.removed).ok_or_else(|| ApiError::not_found("pin"))?;
-    if s.db.denied(&[&pin])? {
+    if s.db.denied(&[&pin, &r.head_cid, &r.version_cid])? {
         return Err(ApiError::denied());
     }
     let mut res = r.ipns.into_response();

@@ -26,6 +26,14 @@ enum Cmd {
     ResyncKubo,
     /// Copy every indexed block from Kubo into the block store (after losing the bucket).
     RestoreStore,
+    /// Back up the index database, blocks and IPNS records into a directory
+    /// (incremental; safe while the server runs).
+    Backup { dir: String },
+    /// Restore a backup into the data directory and block store (server stopped).
+    Restore { dir: String, #[arg(long)] force: bool },
+    /// Exit 0 if the server on KUNAI_BIND's port answers /healthz with 200
+    /// (for container health checks).
+    Healthcheck,
 }
 
 #[tokio::main]
@@ -42,5 +50,8 @@ async fn main() -> anyhow::Result<()> {
         Cmd::Reindex => admin::reindex(cli.cfg).await,
         Cmd::ResyncKubo => admin::resync_kubo(cli.cfg).await,
         Cmd::RestoreStore => admin::restore_store(cli.cfg).await,
+        Cmd::Backup { dir } => admin::backup(cli.cfg, &dir).await,
+        Cmd::Restore { dir, force } => admin::restore(cli.cfg, &dir, force).await,
+        Cmd::Healthcheck => admin::healthcheck(cli.cfg).await,
     }
 }

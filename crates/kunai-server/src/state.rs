@@ -72,7 +72,9 @@ impl AppState {
         };
         let (mut ok, mut failed) = (0, 0);
         for p in pins {
-            if self.db.denied(&[&p.id]).unwrap_or(true) {
+            // A denied pin, or one whose head or latest version is denied,
+            // is not announced again.
+            if self.db.denied(&[&p.id, &p.head_cid, &p.version_cid]).unwrap_or(true) {
                 continue;
             }
             match kubo.put_ipns(&p.id, &p.ipns).await {
@@ -98,23 +100,35 @@ impl AppState {
         });
     }
 
-    /// Purge URLs from Cloudflare's cache, when configured. Best effort.
+    /// Purge URLs from Cloudflare's cache, when configured, in the
+    /// background. Best effort.
     pub fn purge(&self, urls: Vec<String>) {
-        let (Some(zone), Some(token)) = (self.cfg.cf_zone.clone(), self.cfg.cf_token.clone()) else { return };
-        let http = self.http.clone();
-        tokio::spawn(async move {
-            for chunk in urls.chunks(30) {
-                let r = http
-                    .post(format!("https://api.cloudflare.com/client/v4/zones/{zone}/purge_cache"))
-                    .bearer_auth(&token)
-                    .json(&serde_json::json!({ "files": chunk }))
-                    .send()
-                    .await;
-                if let Err(e) = r.and_then(|r| r.error_for_status()) {
-                    tracing::warn!("cloudflare purge failed: {e}");
-                }
+        let s = self.clone();
+        tokio::spawn(async move { s.purge_now(urls).await });
+    }
+
+    /// Purge and wait for Cloudflare's answers (for one-shot commands,
+    /// which would otherwise exit before the purge is sent). Returns the
+    /// number of failed requests; 0 when no zone is configured.
+    pub async fn purge_now(&self, mut urls: Vec<String>) -> usize {
+        let (Some(zone), Some(token)) = (self.cfg.cf_zone.clone(), self.cfg.cf_token.clone()) else { return 0 };
+        urls.sort();
+        urls.dedup();
+        let mut failed = 0;
+        for chunk in urls.chunks(30) {
+            let r = self
+                .http
+                .post(format!("{}/client/v4/zones/{zone}/purge_cache", self.cfg.cf_api.trim_end_matches('/')))
+                .bearer_auth(&token)
+                .json(&serde_json::json!({ "files": chunk }))
+                .send()
+                .await;
+            if let Err(e) = r.and_then(|r| r.error_for_status()) {
+                failed += 1;
+                tracing::warn!("cloudflare purge failed: {e}");
             }
-        });
+        }
+        failed
     }
 }
 

@@ -170,9 +170,9 @@ was done instead. Each entry: what the spec said, what was done, and why.
   - `/p/<id>/raw`: `public, max-age=30`;
   - `/api/v1/pins/<id>` and `/api/v1/ipns/<id>`: `public, max-age=5`;
   - errors: `no-store`.
-  Cloudflare purge (latest URLs on publish; removed URLs on unpin and deny) is
-  implemented but **untested** (no Cloudflare account): set `KUNAI_CF_ZONE` and
-  `KUNAI_CF_TOKEN`.
+  Cloudflare purge (latest URLs on publish; removed URLs on unpin and deny):
+  set `KUNAI_CF_ZONE` and `KUNAI_CF_TOKEN`. The purge lists are tested against
+  a fake Cloudflare API (D57); the real API is untested (no account).
 
 ### D21. Superseded head records are always unpinned
 - **Spec:** on revoke, "the server pins [the new head] and unpins the old head record".
@@ -217,6 +217,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
 - **Done:** blocks must be pinned or the publish fails. A failed `routing/put`
   (for example, an empty DHT routing table right after start) is logged and
   left to the 12-hour republisher; kunai serves latest links from its index anyway.
+  Since milestone 7 the put also runs after the response (D53).
 
 ### D26. Denylist mechanics
 - **Spec:** the operator can block a CID or a pin from being served or re-published.
@@ -307,8 +308,9 @@ was done instead. Each entry: what the spec said, what was done, and why.
   requested. Safari can still evict it after seven days without a visit,
   which is why the UI asks for a passkey or a seed export before the second
   pin. (That prompt is milestone 5 work; at the end of milestone 4 the passkey
-  is offered only on `/me`.) The seed export is the CLI's text format, so
-  `kunai key import` reads it.
+  is offered only on `/me`.) The seed export is the CLI's text format (D49):
+  the downloaded file can be used as the CLI's key file
+  (`~/.config/kunai/seed`) or as `KUNAI_SEED`. The CLI has no import command.
 
 ### D34. WASM build and parity
 - **Done:** `crates/kunai-wasm` wraps kunai-core with wasm-bindgen 0.2.130.
@@ -332,7 +334,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   pin-index probing.
 
 ### D36. Milestone gates
-- **Done:** `scripts/verify.sh 1|2|3|4|all` runs every check for a milestone
+- **Done:** `scripts/verify.sh 1|…|7|all` runs every check for a milestone
   under `set -euo pipefail`, and a milestone is not done until its gate
   passes. Re-running the gates after milestone 4 found and fixed:
   `scripts/m1-offline.sh` and `scripts/exit-test.sh` still built a package
@@ -534,3 +536,154 @@ was done instead. Each entry: what the spec said, what was done, and why.
   browser, and none of the reader's requests carries the key. This settles
   the claim D28 made without a test. Links on the page (raw, permalink,
   versions) keep the key in the fragment.
+
+### D51. Milestone 7 hardening review
+- **How:** an independent review of `kunai-server` against the spec's
+  hardening list and the four non-negotiable rules, followed by checking
+  each finding in the code before changing anything. It found 12 real
+  problems, none of which broke the four rules in normal use. Each fix has a
+  test in `crates/kunai-server/tests/e2e.rs`. Each test was shown to fail
+  with its fix reverted.
+- **Fixed:**
+  1. Writes took a rate-limit token only after decoding and signature
+     checks, so invalid requests were free. The per-address token is now
+     taken first; the per-pin token is taken once the pin is known.
+  2. IPv6 clients now get one bucket per /64 (D52).
+  3. The write lock was held across Kubo's DHT put (D53).
+  4. Denying a version CID left its content block served.
+  5. Revoke ignored the denylist.
+  6. Several cached URLs were missing from Cloudflare purges, and `deny`
+     could exit before its purge was sent (D57).
+  7. A `k=` key on a route that does not read keys (blocks, pin info,
+     assets) left the response cacheable. Now any request with a `k`
+     parameter is `no-store`, whatever the route.
+  8. Aliases could be created for a denied pin, and alias creation had no
+     per-pin limit.
+  9. There were no timeouts or connection cap (D54).
+  10. The republisher re-announced pins whose head or latest version was
+      denied. Pin info and IPNS records of such pins were served, and pin
+      info showed a denied version's title.
+  11. `restore-store` let Kubo fetch from the network, and stopped at the
+      first missing block. Now it reads Kubo's local copy only
+      (`offline=true`), skips denied blocks, and reports gaps.
+  12. Kubo error text, which names Kubo's internal URL, was returned to
+      clients. Now it is logged and the client gets a fixed message.
+- **Checked and unchanged:** key parsing in every position; `no-store` on
+  every error and redirect; logs and the database holding no keys; HTML
+  escaping; parameterized SQL; no path traversal (pin IDs and CIDs are
+  parsed before use); body limits; no SSRF (Kubo and Cloudflare URLs come
+  from config only).
+
+### D52. Client address for rate limits
+- **Spec:** token buckets per IP address.
+- **Done:** an IPv6 address counts per /64, since one host usually holds a
+  whole /64. IPv4-mapped addresses count as IPv4. Behind a reverse proxy,
+  every client would share the proxy's address and one bucket, so
+  `KUNAI_CLIENT_IP_HEADER` (for example `X-Real-IP`) names a header that the
+  proxy overwrites. `KUNAI_TRUST_CLOUDFLARE` is the same option for
+  `CF-Connecting-IP`. Both are off by default: anyone who can reach kunai
+  directly could set the header. A value that does not parse as an IP
+  address falls back to the connection's address.
+- **Not done:** there is no global cap on new aliases or keychains. Each is
+  limited per address and, for aliases, per pin. A cap on the whole
+  instance would let one client lock everyone else out of creating them.
+
+### D53. IPNS puts run after the response
+- **Spec:** publish step 5 pins the blocks and publishes the IPNS record,
+  then step 6 updates the index.
+- **Problem:** the global write lock, which keeps head checks and index
+  updates in order, was held across Kubo's `routing/put`. On the real DHT
+  that put can take tens of seconds, which would queue every write on the
+  instance behind it.
+- **Done:** blocks are still pinned in Kubo under the lock, so a publish
+  fails if pinning fails. The signed IPNS record is written to the block
+  store under the lock. The DHT put is spawned and is not awaited. D25
+  already made a failed put non-fatal; the republisher re-puts every 12
+  hours. If two puts race, Kubo keeps the record with the higher sequence.
+  Verified only against offline Kubo.
+
+### D54. Timeouts and a connection cap
+- **Spec:** silent.
+- **Problem:** `axum::serve` gives hyper no timer, so no header-read timeout
+  applies. A client sending headers one byte at a time, or a body that never
+  ends, holds its connection open indefinitely.
+- **Done:** `kunai_server::serve` is a small accept loop on hyper-util with:
+  - a 15 s header-read timeout;
+  - a 60 s timeout for the whole request (408);
+  - a cap of 1024 open connections (more are closed on accept).
+  All three are configurable. Tests cover a slowloris client, a body that
+  stops arriving, and a third connection over a cap of two.
+
+### D55. Denylist details
+- Denying a version CID also denies its content block, because the text is
+  in the content block. The operator sees the version CID in a `/v/<cid>`
+  link.
+- Pin info keeps a denied version in the list, since the chain is public
+  and signed. Its title is removed and `"denied": true` is added.
+- The denylist is checked by publish, revoke, alias creation, every read
+  route, the republisher, `resync-kubo` and `restore-store`.
+
+### D56. Self-hosting with Docker Compose
+- **Spec:** Kubo with the `server` profile, swarm port 4001 open on TCP and
+  UDP, RPC and gateway bound to localhost.
+- **Done:** `deploy/compose.yaml`, with `ipfs/kubo:v0.41.0` (D30) and
+  kunai's image.
+  - kunai runs in Kubo's network namespace (`network_mode: service:kubo`),
+    so the RPC and gateway really are bound to 127.0.0.1 and kunai still
+    reaches them. The test confirms that neither answers on the container's
+    own address.
+  - Kubo's gateway moves to 8081, because 8080 in that namespace is kunai's.
+  - `deploy/kubo-init/001-kunai.sh` runs on every Kubo start. It sets those
+    addresses, `Provide.Strategy pinned` and `Gateway.NoFetch`. The
+    gateway's NoFetch matches "only what kunai pinned is served".
+  - Published ports: kunai's 8080, on 127.0.0.1 by default, for a TLS proxy
+    in front; and 4001 on TCP and UDP.
+  - The image builds both binaries in `rust:1.97-slim-bookworm` and runs
+    them on `debian:bookworm-slim` as uid 10001. The image has no apt
+    packages: CA roots come from the build stage, and the health check is
+    `kunai-server healthcheck`. Debian's mirror is unreachable from this
+    sandbox, and the image is smaller this way too.
+  - `scripts/docker-build.sh` takes an optional proxy CA as a build secret.
+    That is how it was built here. The plain build path, with no proxy, has
+    not been run.
+- **Tested** (`scripts/m7-compose.sh`), with Kubo started `--offline` by a
+  test override:
+  - publish and read through the stack, and content pinned in its Kubo;
+  - the exposure checks above;
+  - the non-root user;
+  - restart;
+  - backup, deleting the volume, then restore;
+  - no key in the logs.
+  Kubo announcing to the real network is untested here.
+
+### D57. Cloudflare purges
+- **Done:** a pin's latest URLs are purged on publish and on revoke:
+  `/p/<id>/raw`, `/api/v1/pins/<id>` and `/api/v1/ipns/<id>`. The superseded
+  head block is purged too, so the CDN stops serving the old wrapped keys
+  (D21).
+- **One version's URLs:** `/v/<cid>/raw`, `/p/<id>/v/<n>/raw`, and its
+  version and content blocks. These are purged when that version is
+  unpinned, and for every version on a whole-pin unpin or a deny.
+- **`deny`:** it now waits for Cloudflare's answers before exiting, and
+  reports any failures.
+- **Tests:** a hidden `KUNAI_CF_API` points the server at a fake API that
+  records the requests. The tests check each list, the zone and the bearer
+  token. The real Cloudflare API is untested.
+
+### D58. Backups
+- **Spec:** "backups" is in milestone 7, with no detail.
+- **Done:** `kunai-server backup <dir>` and `kunai-server restore <dir>`.
+  - **What backup writes:** a `VACUUM INTO` snapshot of the index
+    (consistent while the server runs); then every block the snapshot
+    names, checked against its CID; then each pin's latest IPNS record. The
+    index is the only copy of aliases, keychains and the denylist.
+  - **Incremental:** blocks are immutable, so a block already in the backup
+    is not copied again.
+  - **What restore checks:** every block against its CID and every IPNS
+    record's signature before writing it. It refuses to replace an existing
+    index without `--force`, and is followed by `resync-kubo`.
+  - **Where it is tested:** in `e2e.rs` (incremental runs, a tampered block,
+    `--force`, aliases and the denylist surviving, publishing after the
+    restore) and in the Compose test (a lost data volume). Procedure:
+    `docs/self-hosting.md`.
+

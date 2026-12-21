@@ -29,6 +29,50 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
     state.spawn_republisher();
     let listener = tokio::net::TcpListener::bind(&cfg.bind).await?;
     tracing::info!("kunai listening on {} as {}", listener.local_addr()?, cfg.public_url);
-    axum::serve(listener, router(state).into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
-    Ok(())
+    serve(listener, state).await
+}
+
+/// Serve HTTP on `listener`. Unlike `axum::serve` this sets limits for
+/// clients that never finish: a header-read timeout (slowloris), a total
+/// request timeout (slow bodies), and a cap on open connections.
+pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> anyhow::Result<()> {
+    use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+    use hyper_util::server::conn::auto::Builder;
+    use hyper_util::service::TowerToHyperService;
+    use std::time::Duration;
+    use tower::ServiceExt;
+
+    let cfg = state.cfg.clone();
+    let app = router(state).layer(tower_http::timeout::TimeoutLayer::with_status_code(
+        axum::http::StatusCode::REQUEST_TIMEOUT,
+        Duration::from_secs(cfg.request_timeout_secs),
+    ));
+    let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(cfg.max_connections));
+    let header_timeout = Duration::from_secs(cfg.header_timeout_secs);
+    loop {
+        let (sock, addr) = match listener.accept().await {
+            Ok(c) => c,
+            Err(e) => {
+                // Out of file descriptors and similar: back off, keep serving.
+                tracing::warn!("accept: {e}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let Ok(slot) = slots.clone().try_acquire_owned() else {
+            drop(sock);
+            continue;
+        };
+        let svc = app.clone().map_request(move |mut req: axum::http::Request<hyper::body::Incoming>| {
+            req.extensions_mut().insert(axum::extract::ConnectInfo(addr));
+            req
+        });
+        tokio::spawn(async move {
+            let mut b = Builder::new(TokioExecutor::new());
+            b.http1().timer(TokioTimer::new()).header_read_timeout(header_timeout);
+            b.http2().timer(TokioTimer::new());
+            let _ = b.serve_connection_with_upgrades(TokioIo::new(sock), TowerToHyperService::new(svc)).await;
+            drop(slot);
+        });
+    }
 }

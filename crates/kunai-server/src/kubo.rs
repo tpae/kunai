@@ -68,8 +68,10 @@ impl Kubo {
         Ok(())
     }
 
+    /// A block Kubo already holds. `offline`: never fetch it from the
+    /// network (kunai only serves what it pinned).
     pub async fn get_block(&self, cid: &str) -> Result<Vec<u8>> {
-        let r = self.http.post(format!("{}/api/v0/block/get", self.url)).query(&[("arg", cid)]).send().await?;
+        let r = self.http.post(format!("{}/api/v0/block/get", self.url)).query(&[("arg", cid), ("offline", "true")]).send().await?;
         if !r.status().is_success() {
             bail!("kubo block/get {cid}: {}", r.status());
         }

@@ -35,11 +35,28 @@ pub struct Config {
     /// accepts connections from Cloudflare alone.
     #[arg(long, env = "KUNAI_TRUST_CLOUDFLARE", default_value_t = false)]
     pub trust_cloudflare: bool,
+    /// Take the client IP from this request header, set by a reverse proxy
+    /// in front of kunai (for example X-Real-IP). Only safe when the proxy
+    /// overwrites the header and kunai is reachable through the proxy alone.
+    #[arg(long, env = "KUNAI_CLIENT_IP_HEADER")]
+    pub client_ip_header: Option<String>,
+    /// Seconds a client may take to send a request's headers.
+    #[arg(long, env = "KUNAI_HEADER_TIMEOUT_SECS", default_value_t = 15)]
+    pub header_timeout_secs: u64,
+    /// Seconds a request may take in total, body included.
+    #[arg(long, env = "KUNAI_REQUEST_TIMEOUT_SECS", default_value_t = 60)]
+    pub request_timeout_secs: u64,
+    /// Open connections accepted at once; more are closed on accept.
+    #[arg(long, env = "KUNAI_MAX_CONNECTIONS", default_value_t = 1024)]
+    pub max_connections: usize,
     /// Cloudflare zone and API token, to purge cached URLs on publish, unpin and denylist.
     #[arg(long, env = "KUNAI_CF_ZONE")]
     pub cf_zone: Option<String>,
     #[arg(long, env = "KUNAI_CF_TOKEN", hide_env_values = true)]
     pub cf_token: Option<String>,
+    /// Cloudflare API base URL (tests point it at a fake).
+    #[arg(long, env = "KUNAI_CF_API", default_value = "https://api.cloudflare.com", hide = true)]
+    pub cf_api: String,
     /// Writes allowed per IP: burst size, and tokens refilled per minute.
     #[arg(long, env = "KUNAI_RATE_IP_BURST", default_value_t = 30.0)]
     pub rate_ip_burst: f64,
@@ -68,8 +85,13 @@ impl Config {
             kubo_api: kubo,
             republish_secs: 43_200,
             trust_cloudflare: false,
+            client_ip_header: None,
+            header_timeout_secs: 15,
+            request_timeout_secs: 60,
+            max_connections: 1024,
             cf_zone: None,
             cf_token: None,
+            cf_api: "https://api.cloudflare.com".into(),
             rate_ip_burst: 1000.0,
             rate_ip_per_min: 1000.0,
             rate_pin_burst: 1000.0,

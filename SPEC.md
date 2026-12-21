@@ -109,11 +109,13 @@ A pin is content blocks, signed version records, and a signed head record that o
 
 A pin is identified by the public key of its own Ed25519 keypair. The pin ID is that key encoded as an IPNS name (a `k51...` string). Each pin has its own key, so pins are unlinkable unless the author chooses to sign them with a profile.
 
-**Content block**
+A pin holds either a single text (a *single-file pin*, as in iteration 1) or a whole repository (a *repository pin*, see [Repositories](#repositories)). Each version of a repository pin is a snapshot of the whole tree.
+
+**Content block** (single-file pins)
 
 - The exact bytes of the text for a public pin, or the ciphertext for a private pin.
 - One raw IPFS block: CIDv1, `raw` codec, sha2-256.
-- Capped at 1 MiB, so a version is always a single block with no chunking.
+- Capped at 1 MiB, so a single-file version is always one block. Repositories split large files into chunks instead.
 
 **Version record**
 
@@ -124,10 +126,13 @@ A small DAG-CBOR block, deterministically encoded and signed by the pin key. Its
 | `schema` | Record format version, `1` |
 | `pin` | Pin public key |
 | `n` | Version number, starting at 1 |
-| `content` | CID of the content block |
+| `content` | CID of the content block of a single-file pin, else null |
+| `tree` | CID of the root tree block of a repository, else null. Exactly one of `content` and `tree` is set |
+| `origin` | Reserved: what version 1 was copied from. Only version 1 may set it. Verifiers accept and ignore it; instances refuse records that set it. Null |
+| `parents` | Reserved: further parents of a merge, a non-empty list of distinct version record CIDs not repeating `prev`. Verifiers accept and ignore it; instances refuse records that set it. Null |
 | `prev` | CID of the previous version record, or null for the first |
 | `created` | Unix time in seconds, set by the author |
-| `meta` | Title, media type, language hint. Public pins only |
+| `meta` | Title, media type, language hint, and the version as a git commit (`git`). Public pins only |
 | `enc` | Null for public. For private: algorithm, key epoch, and the encrypted `meta` |
 | `author` | Optional profile public key and its signature. Unused in v1 |
 | `sig` | Ed25519 signature by the pin key over all other fields |
@@ -156,12 +161,88 @@ Given a pin ID, a client can check everything itself:
 
 1. The IPNS record is signed by the key in the pin ID.
 2. It points to a head record, and through it a version record, both signed by the same key.
-3. The record’s `content` CID matches the hash of the bytes received.
+3. The record’s `content` CID matches the hash of the bytes received; for a repository, every block on the path read is checked from the `tree` root down (see [Verifying a path](#verifying-a-path)).
 4. Following `prev` walks the full history, each step signed.
+5. `meta.git.id` is the git commit of the version’s files, whose parent is the previous version’s commit. A reader recomputes it whenever it has the data (the whole text, or the root tree and the previous record) and rejects a mismatch.
+
+**Metadata** (`meta`, sealed into `enc.meta` for private pins)
+
+| Field | Meaning |
+| --- | --- |
+| `title` | Title, or null |
+| `mime` | `text/markdown` or `text/plain` for a single file; `inode/directory` for a repository |
+| `lang` | Language hint for code, such as `rust`; null for prose and repositories |
+| `git` | `{id, author, committer, headers, message}`: `id` is the 20-byte SHA-1 commit ID and always written. The other four are the raw bytes of the commit fields when the version came from git, or all null; then they are synthesized (see [Versions as git commits](#versions-as-git-commits)) |
 
 **Index database**
 
 SQLite holds pins, versions, cached IPNS records, short link aliases, passkey keychains, and the denylist. Pins, versions, and IPNS records can be rebuilt from the blocks. Aliases, keychains, and the denylist are local to an instance and need backups.
+
+## Repositories
+
+A repository pin's version names a root **tree block**. Every directory is one DAG-CBOR tree block (or, when very large, a few; see parts below). Files are raw blocks, chunked over 1 MiB. Everything is content-addressed, so an unchanged file or directory has the same CID in every version and is stored once. There is no cap on the number of files or on total size; the only fixed size is the 1 MiB block.
+
+**Tree block**
+
+| Field | Meaning |
+| --- | --- |
+| `links` | The children's CIDs, as real IPLD links, always in the clear |
+| `entries` | Public pins: one entry per link, in the same order. Private pins: null |
+| `sealed` | Private pins: the DAG-CBOR list of entries, sealed under a content key. Public pins: null |
+
+**Entry**
+
+| Field | Meaning |
+| --- | --- |
+| `name` | One path segment (rules below) |
+| `kind` | `file`, `chunked`, `dir`, `symlink`, `gitlink` or `part` |
+| `size` | Bytes of a file or symlink target; for `dir` and `part`, the sum of the sizes beneath; 0 for `gitlink` |
+| `exec` | The executable bit; only files may set it |
+| `git` | The git object ID of the child (blob, tree or commit), 20 bytes; 20 zero bytes for a `part` |
+| `epoch` | Private pins: the key epoch the child's blocks are sealed under. Public pins: null |
+
+**Kinds** and the block a link names:
+
+| Kind | Link | Git mode |
+| --- | --- | --- |
+| `file` | One raw block with the whole file: size at most one chunk | `100644`, or `100755` with `exec` |
+| `chunked` | A chunk-list block (dag-cbor) | `100644` / `100755` |
+| `dir` | A tree block | `40000` (printed as `040000` by `git ls-tree`) |
+| `symlink` | One raw block holding the target: 1 byte to one chunk, no NUL | `120000` |
+| `gitlink` | Reserved for submodules: not followed (builders write an identity-multihash raw CID of the commit). Verifiers accept and ignore it; instances refuse it | `160000` |
+| `part` | A tree block holding a run of a large directory's entries | none |
+
+**Chunks.** The chunk size is 1 MiB (1,048,576 bytes) for public pins and 1 MiB − 40 bytes for private pins, so that a sealed chunk is still one block. A file of at most one chunk is `file`; a larger one is `chunked`. A chunk-list block is `{chunks: [CID]}`. A list over n ≤ 16384 leaves links the n raw chunks in order; over more, its links are lower chunk lists, each a full subtree of 16384^(h−1) leaves except the last, where h is the least height with 16384^h ≥ n. All chunks are full except the last. The shape follows from the size in the entry, so a reader checks it and finds the chunks of any byte range by arithmetic.
+
+**Names.** A name is 1 to 255 bytes of UTF-8 in Unicode NFC, with no `/` or NUL, and is not `.`, `..` or `.git` in any case. Names in one directory are unique ignoring case (Unicode lowercase). Clients normalize file-system names to NFC before building.
+
+**Entry order (frozen).** Entries are in strictly increasing order of the bytes of their UTF-8 names. Git's own order is applied only when computing a git tree ID.
+
+**Large directories.** A directory whose tree block would exceed 1 MiB is split into `part` entries under an index block (recursively, if the index itself is too large). A block holds only parts or no parts. A part is named by the first name in its block, its size is the sum of its entries, its git ID is zero. Verifiers accept any split whose parts are in order and named by their first entry. Builders split at content-defined points: after a name whose SHA-256 begins with a zero byte and then a byte below 64, or before an entry that would take the part over 768 KiB of encoded entries and links. Adding a name therefore rewrites one or two parts, not the directory.
+
+**Private repositories.** File, chunk and symlink blocks are sealed with XChaCha20-Poly1305 under the content key of an epoch, with associated data `kunai/v1/file ‖ pin public key ‖ epoch (u64 BE)`; a tree block's entries with `kunai/v1/tree ‖ pin public key ‖ epoch`. Neither contains a version number or a position, so an unchanged file keeps its ciphertext and CID across versions; hash links fix where each block sits. The nonce is deterministic: the first 24 bytes of HMAC-SHA256(nonce key, AD ‖ plaintext), where the nonce key is HMAC-SHA256(content key, `kunai/v1/nonce-key`). Equal files of one pin under one epoch therefore have equal blocks; nothing else repeats a nonce. Chunk lists and `links` stay in the clear; names, sizes, kinds, modes and git IDs are only in sealed entries and sealed metadata. After a revocation, new and changed blocks use the new epoch and unchanged blocks keep theirs; each entry records its child's epoch. The root tree is always sealed under the version's `enc.epoch`.
+
+**Single-file pins as trees.** A single-file pin is, for git and for tree views, a tree holding one file named `pin.<ext>` with mode `100644`. The extension is frozen by language: markdown `md`, text `txt`, rust `rs`, python `py`, javascript `js`, typescript `ts`, go `go`, json `json`, yaml `yaml`, toml `toml`, shell `sh`, html `html`, css `css`, sql `sql`, diff `diff`, c `c`, cpp `cpp`, java `java`, ruby `rb`; anything else `txt`. The language is `markdown` when `mime` is `text/markdown`, else `lang`, else `text`.
+
+### Versions as git commits
+
+Every version is also a git commit, computed by pure functions in `kunai-core::git`:
+
+- **Blob ID:** SHA-1 of `blob <size>\0` followed by the bytes; for chunked files, streamed over the chunks.
+- **Tree ID:** SHA-1 of `tree <len>\0` followed, for each entry in git order (bytewise by name, a directory compared as if its name ended in `/`), by `<mode> <name>\0<20-byte id>`.
+- **Commit ID:** SHA-1 of `commit <len>\0` followed by `tree <hex>\n`, `parent <hex>\n` for the previous version's `git.id` (none for version 1), `author <author>\n`, `committer <committer>\n`, the `headers` bytes, `\n`, and the `message` bytes.
+- **Synthesized fields** (when `meta.git` has them null): author and committer are `kunai <PIN@kunai> CREATED +0000`, with PIN the pin ID and CREATED the record's `created` in decimal; headers are empty; the message is the title followed by `\n`, or `kunai\n` when the title is null or empty.
+
+A builder computes IDs only along changed paths: each entry records its child's ID, so an unchanged subtree is never rehashed.
+
+### Verifying a path
+
+Given a version record and its root, a reader verifies any one path with only the blocks on that path:
+
+1. Each tree block's hash matches the link that named it; it decodes as canonical DAG-CBOR with no unknown fields; private entries open under the entry's (or, for the root, the record's) epoch.
+2. Each block's entries follow the rules: one per link, valid and ordered names, unique ignoring case, link codec matching the kind, `exec` only on files, `epoch` set exactly for private pins.
+3. Each directory on the path has the git tree ID and size its parent's entry claims (a split directory reads its parts for this). The root's tree ID gives the commit, checked against `meta.git.id` when the previous record is available.
+4. A file's chunks match their hashes, have the expected sizes, and together hash to the entry's blob ID. A byte range checks the hashes of the chunks it reads.
 
 ## Keys and encryption
 
@@ -515,6 +596,9 @@ These are fixed so that the server, the CLI, and the browser produce identical b
 - **Associated data for wrapped keys:** the pin public key followed by the epoch as 8 bytes, big-endian.
 - **Keys in URLs:** base64url without padding.
 - **Publish and revoke bodies:** one DAG-CBOR map with a byte field for each block and record.
+- **Associated data for repository blocks:** `kunai/v1/file` or `kunai/v1/tree`, the pin public key, and the epoch as 8 bytes, big-endian. Deterministic nonces as in [Repositories](#repositories).
+- **Tree blocks, entries, chunk lists, names and entry order:** as in [Repositories](#repositories).
+- **Git object IDs:** as in [Versions as git commits](#versions-as-git-commits).
 
 Test vectors for each rule belong in `kunai-core` before any server code is written.
 

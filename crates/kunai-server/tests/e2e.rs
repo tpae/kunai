@@ -226,7 +226,7 @@ fn end_to_end() {
     assert_eq!(c.get(&rev.link).send().unwrap().text().unwrap(), "after revoke\n");
     assert_eq!(c.get(&q.link).send().unwrap().status(), 403);
     let (_, head, v3) = fetch::latest(&inst, &qpin, kunai_cli::now()).unwrap();
-    let content = inst.block(&v3.content).unwrap();
+    let content = inst.block(&v3.body_cid()).unwrap();
     assert!(kunai_core::verify::open_version(&head, &old_key, &v3, &content).is_err());
     let ck0 = seed.content_key(kunai_cli::index_of(&seed, &qpin).unwrap(), 0);
     assert!(kunai_core::verify::open_with_content_key(&v3, &ck0, &content).is_err(), "epoch 0 key cannot read epoch 1");
@@ -862,7 +862,7 @@ fn forge_private_copy(seed: &Seed, victim_ciphertext: &[u8]) -> kunai_core::buil
     let mut p = kunai_core::build::prepare_publish(seed, 0, None, &kunai_core::build::Draft { text: b"decoy", meta: meta_for("text", None), private: true }, kunai_cli::now()).unwrap();
     let key = seed.pin_key(0);
     let mut v: VersionRecord = from_cbor_strict(p.body.version.as_ref().unwrap()).unwrap();
-    v.content = kunai_core::cids::raw_cid(victim_ciphertext);
+    v.content = Some(kunai_core::cids::raw_cid(victim_ciphertext));
     v.sig.clear();
     let v = v.sign_with(&key);
     let (vcid, vbytes) = v.to_block();
@@ -877,7 +877,7 @@ fn forge_private_copy(seed: &Seed, victim_ciphertext: &[u8]) -> kunai_core::buil
     p.body.head = hbytes;
     p.body.ipns = ipns;
     p.version_cid = vcid;
-    p.content_cid = v.content;
+    p.content_cid = v.body_cid();
     p.head_cid = hcid;
     p
 }
@@ -1118,22 +1118,10 @@ fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
     }
 }
 
-/// An index written by the milestone 7 server (schema 0, one `blocks` row
-/// per CID; made by scripts/make-index-fixture.sh) is upgraded in place on
-/// open, keeps serving everything it served, and then gets the shared-block
-/// rules right.
-#[test]
-fn migrates_an_index_from_schema_0() {
-    check_migration("index-v0");
-}
-
-/// Schema 1 (the first review fix, made by 5d13e9f) gains `pins.ipns_put`
-/// and `meta`; never-put records go first in the next republish.
-#[test]
-fn migrates_an_index_from_schema_1() {
-    check_migration("index-v1");
-}
-
+/// Fixtures of older indexes (index-v0, index-v1) were retired when the
+/// record format of schema 1 was amended in place (D73): their blocks no
+/// longer verify. Milestone B adds a fixture of the schema-2 index.
+#[allow(dead_code)]
 fn check_migration(fixture: &str) {
     let fx = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(fixture);
     let m: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(fx.join("manifest.json")).unwrap()).unwrap();

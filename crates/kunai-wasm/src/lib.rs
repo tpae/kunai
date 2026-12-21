@@ -187,7 +187,10 @@ struct VersionOut {
     cid: String,
     n: u64,
     prev: Option<String>,
+    /// The content block, or for a repository the root tree.
     content: String,
+    /// Whether the version is a repository.
+    tree: bool,
     created: u64,
     private: bool,
     epoch: Option<u64>,
@@ -200,7 +203,8 @@ fn version_out(cid: &Cid, v: &VersionRecord) -> R<VersionOut> {
         cid: cid.to_string(),
         n: v.n,
         prev: v.prev.map(|c| c.to_string()),
-        content: v.content.to_string(),
+        content: v.body_cid().to_string(),
+        tree: v.tree.is_some(),
         created: v.created,
         private: v.is_private(),
         epoch: v.enc.as_ref().map(|e| e.epoch),

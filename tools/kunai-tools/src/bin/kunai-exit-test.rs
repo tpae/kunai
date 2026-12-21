@@ -175,7 +175,7 @@ fn fetch_check(gateway: &str, state: &str, wait: u64) -> Result<()> {
             let r = fetch::read(&gw, &Target::Number(pin, n), Some(&new_key), t)?;
             ensure!(r.text == s.texts[n as usize - 1].as_bytes(), "v{n} text differs");
             ensure!(r.version_cid.to_string() == s.version_cids[n as usize - 1], "v{n} CID changed");
-            ensure!(r.version.content.to_string() == s.content_cids[n as usize - 1], "v{n} content CID changed");
+            ensure!(r.version.body_cid().to_string() == s.content_cids[n as usize - 1], "v{n} content CID changed");
         }
         Ok(())
     })())?;
@@ -201,7 +201,7 @@ fn fetch_check(gateway: &str, state: &str, wait: u64) -> Result<()> {
         let old_head = kunai_core::records::HeadRecord::decode_verified(&cids::parse(&s.old_head_cid)?, &unhex(&s.old_head_hex))?;
         let c = cids::parse(&s.version_cids[2])?;
         let v3 = verify::verify_version(&pin, &c, &gw.block(&c)?)?;
-        let content = gw.block(&v3.content)?;
+        let content = gw.block(&v3.body_cid())?;
         ensure!(verify::open_version(&old_head, &old_key, &v3, &content).is_err(), "v3 opened with old material");
         let ck0 = verify::unwrap_content_key(&old_head, &old_key, 0)?;
         ensure!(verify::open_with_content_key(&v3, &ck0, &content).is_err(), "v3 opened with epoch 0 key");

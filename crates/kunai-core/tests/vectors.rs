@@ -32,6 +32,10 @@ fn cid(v: &Value) -> Cid {
     cids::parse(s(v)).unwrap()
 }
 
+fn git_of(v: &Value) -> kunai_core::records::Git {
+    kunai_core::records::Git { id: hex(v), ..Default::default() }
+}
+
 struct Fx {
     v: Value,
     seed: Seed,
@@ -121,7 +125,7 @@ fn rule_encrypted_values() {
     let sealed = seal_with_nonce(&ck0, &n1, &ad_content(&f.pk, 1), &hex(&p["text"]));
     assert_eq!(h(&sealed), s(&p["sealed_content"]));
     assert_eq!(sealed.len(), hex(&p["text"]).len() + 40);
-    let meta = Meta { title: Some("s".into()), mime: "text/plain".into(), lang: Some("rust".into()) };
+    let meta = Meta { title: Some("s".into()), mime: "text/plain".into(), lang: Some("rust".into()), git: git_of(&p["git_commit"]) };
     assert_eq!(h(&to_cbor(&meta)), s(&p["meta_cbor"]));
     assert_eq!(h(&seal_with_nonce(&ck0, &n2, &ad_meta(&f.pk, 1), &to_cbor(&meta))), s(&p["sealed_meta"]));
     let lk0 = f.seed.link_key(f.index, 0);
@@ -138,10 +142,13 @@ fn public_version(f: &Fx) -> VersionRecord {
         schema: 1,
         pin: f.pk.to_vec(),
         n: 1,
-        content: cids::raw_cid(&text),
+        content: Some(cids::raw_cid(&text)),
+        tree: None,
+        origin: None,
+        parents: None,
         prev: None,
         created: f.created,
-        meta: Some(Meta { title: Some("hello".into()), mime: "text/markdown".into(), lang: None }),
+        meta: Some(Meta { title: Some("hello".into()), mime: "text/markdown".into(), lang: None, git: git_of(&f.v["public"]["git_commit"]) }),
         enc: None,
         author: None,
         sig: vec![],
@@ -157,7 +164,7 @@ fn rule_signing_and_cids() {
     let f = fx();
     let p = &f.v["public"];
     let v = public_version(&f);
-    assert_eq!(v.content.to_string(), s(&p["content_cid"]));
+    assert_eq!(v.content.unwrap().to_string(), s(&p["content_cid"]));
     assert_eq!(h(&v.signing_bytes()), s(&p["version_signing_bytes"]));
     let (vcid, vbytes) = v.to_block();
     assert_eq!(h(&vbytes), s(&p["version_bytes"]));
@@ -191,7 +198,10 @@ fn rule_private_records() {
         schema: 1,
         pin: f.pk.to_vec(),
         n: 1,
-        content: cids::raw_cid(&sealed_content),
+        content: Some(cids::raw_cid(&sealed_content)),
+        tree: None,
+        origin: None,
+        parents: None,
         prev: None,
         created: f.created,
         meta: None,
@@ -307,7 +317,7 @@ fn builder_round_trip() {
     let idx = 3;
     let pin = seed.pin_key(idx).pin_id();
     let now = 1_800_000_000;
-    let draft = |t: &'static [u8]| Draft { text: t, meta: Meta { title: None, mime: "text/plain".into(), lang: None }, private: true };
+    let draft = |t: &'static [u8]| Draft { text: t, meta: Meta { title: None, mime: "text/plain".into(), lang: None, git: kunai_core::git::unstamped() }, private: true };
 
     let p1 = prepare_publish(&seed, idx, None, &draft(b"one"), now).unwrap();
     let b = &p1.body;
@@ -353,7 +363,7 @@ fn builder_round_trip() {
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn size_caps() {
     let seed = Seed::generate();
-    let meta = Meta { title: None, mime: "text/plain".into(), lang: None };
+    let meta = Meta { title: None, mime: "text/plain".into(), lang: None, git: kunai_core::git::unstamped() };
     let big = vec![b'a'; kunai_core::MAX_PRIVATE_TEXT];
     let p = prepare_publish(&seed, 0, None, &Draft { text: &big, meta: meta.clone(), private: true }, 1).unwrap();
     assert_eq!(p.body.content.unwrap().len(), kunai_core::MAX_BLOCK);
@@ -407,7 +417,7 @@ fn revocations_stop_at_the_record_size_cap() {
     let seed = Seed::generate();
     let idx = 4;
     let now = 1_800_000_000;
-    let draft = Draft { text: b"x", meta: Meta { title: None, mime: "text/plain".into(), lang: None }, private: true };
+    let draft = Draft { text: b"x", meta: Meta { title: None, mime: "text/plain".into(), lang: None, git: kunai_core::git::unstamped() }, private: true };
     let p = prepare_publish(&seed, idx, None, &draft, now).unwrap();
     let b = &p.body;
     let pin = seed.pin_key(idx).pin_id();
@@ -453,4 +463,306 @@ fn instance_origins_are_canonical() {
     }
     let seed = Seed::generate();
     assert!(kunai_core::build::prepare_unpin(&seed, 0, "not a url", None, 0).is_err());
+}
+
+// ------------------------------------------------------------ repositories
+
+use kunai_core::git;
+use kunai_core::tree::{self, Access, Child, Sealing};
+use std::collections::BTreeMap;
+
+fn big_file() -> Vec<u8> {
+    (0..kunai_core::MAX_BLOCK + 1000).map(|i| ((i * 7 + 3) % 251) as u8).collect()
+}
+
+/// The demo repository of the vectors, built with kunai-core's builders.
+/// Returns the root, the named directories and every block.
+fn demo_tree(seal: Option<&Sealing>) -> (Child, BTreeMap<&'static str, Child>, BTreeMap<String, Vec<u8>>) {
+    let mut blocks = BTreeMap::new();
+    let mut keep = |(c, bs): (Child, Vec<tree::Block>)| {
+        for (cid, b) in bs {
+            blocks.insert(cid.to_string(), b);
+        }
+        c
+    };
+    let modrs = keep(tree::build_file("mod.rs", b"pub mod x;\n", false, seal).unwrap());
+    let lib = keep(tree::build_dir("lib", vec![modrs], seal).unwrap());
+    let main = keep(tree::build_file("main.rs", b"fn main() {}\n", false, seal).unwrap());
+    let src = keep(tree::build_dir("src", vec![main, lib.clone()], seal).unwrap());
+    let run = keep(tree::build_file("run.sh", b"#!/bin/sh\necho hi\n", true, seal).unwrap());
+    let bin = keep(tree::build_dir("bin", vec![run], seal).unwrap());
+    let big = keep(tree::build_file("big.bin", &big_file(), false, seal).unwrap());
+    let data = keep(tree::build_dir("data", vec![big], seal).unwrap());
+    let mut top = vec![];
+    for (n, t) in [("README.md", &b"# demo\n"[..]), ("B.txt", b"upper\n"), ("a.txt", b""), ("caf\u{e9}.txt", "caf\u{e9}\n".as_bytes())] {
+        top.push(keep(tree::build_file(n, t, false, seal).unwrap()));
+    }
+    top.push(keep(tree::build_symlink("link", b"README.md", seal).unwrap()));
+    top.extend([bin.clone(), src.clone(), data.clone()]);
+    let root = keep(tree::build_dir("", top, seal).unwrap());
+    let dirs = BTreeMap::from([("src", src), ("src/lib", lib), ("bin", bin), ("data", data)]);
+    (root, dirs, blocks)
+}
+
+fn check_tree_vectors(t: &Value, seal: Option<&Sealing>) -> (Child, BTreeMap<String, Vec<u8>>) {
+    let (root, dirs, blocks) = demo_tree(seal);
+    assert_eq!(root.cid.to_string(), s(&t["root_cid"]));
+    assert_eq!(h(&root.entry.git), s(&t["root_git"]));
+    assert_eq!(root.entry.size, t["root_size"].as_u64().unwrap());
+    for (k, d) in &dirs {
+        assert_eq!(d.cid.to_string(), s(&t["dirs"][*k]["cid"]), "{k}");
+        assert_eq!(h(&d.entry.git), s(&t["dirs"][*k]["git"]), "{k}");
+    }
+    let want = t["blocks"].as_object().unwrap();
+    assert_eq!(blocks.len(), want.len());
+    for (c, b) in &blocks {
+        let w = s(&want[c]);
+        match w.strip_prefix("sha256:") {
+            Some(d) => assert_eq!(h(&cids::sha256(b)), d, "{c}"),
+            None => assert_eq!(h(b), w, "{c}"),
+        }
+    }
+    (root, blocks)
+}
+
+/// Read every path of the demo tree back through path verification.
+fn read_back(access: &Access, root: &Child, blocks: &BTreeMap<String, Vec<u8>>) {
+    let mut src = |c: &Cid| blocks.get(&c.to_string()).cloned().ok_or(kunai_core::Error::Invalid("missing".into()));
+    let r = tree::resolve(access, &mut src, &root.cid, root.entry.epoch, "").unwrap();
+    assert_eq!(r.root_oid, root.entry.oid());
+    assert!(r.child.is_none() && r.dir.is_some());
+    for (path, want) in [
+        ("README.md", b"# demo\n".to_vec()),
+        ("src/lib/mod.rs", b"pub mod x;\n".to_vec()),
+        ("/bin/run.sh", b"#!/bin/sh\necho hi\n".to_vec()),
+        ("data/big.bin", big_file()),
+        ("a.txt", vec![]),
+        ("link", b"README.md".to_vec()),
+        ("caf\u{e9}.txt", "caf\u{e9}\n".as_bytes().to_vec()),
+    ] {
+        let r = tree::resolve(access, &mut src, &root.cid, root.entry.epoch, path).unwrap();
+        let c = r.child.unwrap();
+        assert_eq!(tree::read_file(access, &mut src, &c).unwrap(), want, "{path}");
+        if path == "bin/run.sh" || path == "/bin/run.sh" {
+            assert!(c.entry.exec);
+        }
+    }
+    let big = tree::resolve(access, &mut src, &root.cid, root.entry.epoch, "data/big.bin").unwrap().child.unwrap();
+    let range = tree::read_range(access, &mut src, &big, 1_048_000, 1_049_000).unwrap();
+    assert_eq!(range, big_file()[1_048_000..1_049_000]);
+    let dir = tree::resolve(access, &mut src, &root.cid, root.entry.epoch, "src").unwrap();
+    assert_eq!(dir.dir.unwrap().children.iter().map(|c| c.entry.name.as_str()).collect::<Vec<_>>(), ["lib", "main.rs"]);
+    assert!(tree::resolve(access, &mut src, &root.cid, root.entry.epoch, "src/nope").is_err());
+    assert!(tree::resolve(access, &mut src, &root.cid, root.entry.epoch, "README.md/x").is_err());
+    assert!(tree::resolve(access, &mut src, &root.cid, root.entry.epoch, "src/../README.md").is_err());
+}
+
+/// Rules: tree blocks, entries, entry order, chunk lists and git IDs of a
+/// public repository; the version record names the root tree.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn rule_public_tree() {
+    let f = fx();
+    let t = &f.v["tree_public"];
+    let (root, blocks) = check_tree_vectors(t, None);
+    read_back(&Access::Public, &root, &blocks);
+    let p = kunai_core::build::prepare_publish_tree(&f.seed, f.index, None, &root, Some("demo".into()), false, f.created).unwrap();
+    assert_eq!(h(p.body.version.as_ref().unwrap()), s(&t["version_bytes"]));
+    assert_eq!(p.version_cid.to_string(), s(&t["version_cid"]));
+    assert!(p.body.content.is_none());
+    let pin = f.seed.pin_key(f.index).pin_id();
+    let v = verify::verify_version(&pin, &p.version_cid, p.body.version.as_ref().unwrap()).unwrap();
+    let meta = v.meta.clone().unwrap();
+    assert_eq!(h(&meta.git.id), s(&t["commit"]));
+    assert_eq!(h(&to_cbor(&meta)), s(&t["meta_cbor"]));
+    verify::check_tree_git(&v, &meta, &root.entry.oid(), None).unwrap();
+    assert!(verify::check_tree_git(&v, &meta, &root.entry.oid(), Some(&[1; 20])).is_err(), "wrong parent");
+    assert!(verify::check_tree_git(&v, &meta, &[2; 20], None).is_err(), "wrong tree");
+}
+
+/// Rules: a private repository seals file, chunk, symlink and tree blocks
+/// under the content key with deterministic nonces and the file and tree
+/// associated data; links stay in the clear.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn rule_private_tree() {
+    let f = fx();
+    let t = &f.v["tree_private"];
+    let ck0 = f.seed.content_key(f.index, 0);
+    let seal = Sealing { pin: f.pk, epoch: 0, key: ck0 };
+    assert_eq!(kunai_core::build::sealing(&f.seed, f.index, 0).key, ck0);
+    let (root, blocks) = check_tree_vectors(t, Some(&seal));
+    let keys = |e: u64| if e == 0 { Ok(ck0) } else { Err(kunai_core::Error::Decrypt("epoch")) };
+    let access = Access::Private { pin: f.pk, keys: &keys };
+    read_back(&access, &root, &blocks);
+    assert!(tree::resolve(&Access::Public, &mut |c: &Cid| Ok(blocks[&c.to_string()].clone()), &root.cid, None, "").is_err());
+
+    // The version record: meta sealed as usual, with the tree's commit.
+    let meta: Meta = kunai_core::records::from_cbor_strict(&hex(&t["meta_cbor"])).unwrap();
+    assert_eq!(h(&meta.git.id), s(&t["commit"]));
+    let nonce: [u8; 24] = hex(&t["nonce_meta"]).try_into().unwrap();
+    let v = VersionRecord {
+        schema: 1, pin: f.pk.to_vec(), n: 1, content: None, tree: Some(root.cid), origin: None, parents: None,
+        prev: None, created: f.created, meta: None,
+        enc: Some(Enc { alg: "xchacha20poly1305".into(), epoch: 0, meta: seal_with_nonce(&ck0, &nonce, &ad_meta(&f.pk, 1), &to_cbor(&meta)) }),
+        author: None, sig: vec![],
+    }
+    .sign_with(&f.seed.pin_key(f.index));
+    let (vcid, vbytes) = v.to_block();
+    assert_eq!(h(&vbytes), s(&t["version_bytes"]));
+    assert_eq!(vcid.to_string(), s(&t["version_cid"]));
+    assert_eq!(verify::open_meta(&v, &ck0).unwrap(), meta);
+    verify::check_tree_git(&v, &meta, &root.entry.oid(), None).unwrap();
+    // No name or git ID appears in the clear in any block.
+    for b in blocks.values() {
+        for needle in [&b"README"[..], b"main.rs", &root.entry.git] {
+            assert!(!b.windows(needle.len()).any(|w| w == needle), "plaintext leaked");
+        }
+    }
+}
+
+/// Rule: associated data of file and tree blocks, and the deterministic nonce.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn rule_tree_sealing() {
+    use kunai_core::crypto::{ad_file, ad_tree, det_nonce};
+    let f = fx();
+    assert_eq!(h(&ad_file(&f.pk, 0)), s(&f.v["ad"]["file_e0"]));
+    assert_eq!(h(&ad_tree(&f.pk, 1)), s(&f.v["ad"]["tree_e1"]));
+    let ck0 = f.seed.content_key(f.index, 0);
+    assert_eq!(h(&det_nonce(&ck0, &ad_file(&f.pk, 0), b"hello")), s(&f.v["det_nonce"]));
+    // After a revocation: an unchanged file keeps its epoch-0 block, a new
+    // one is sealed under epoch 1, and each entry records its epoch.
+    let e = &f.v["tree_epochs"];
+    let s0 = Sealing { pin: f.pk, epoch: 0, key: ck0 };
+    let s1 = Sealing { pin: f.pk, epoch: 1, key: f.seed.content_key(f.index, 1) };
+    let (x0, _) = tree::build_file("x.txt", b"same bytes\n", false, Some(&s0)).unwrap();
+    let (x1, _) = tree::build_file("x.txt", b"same bytes\n", false, Some(&s1)).unwrap();
+    assert_eq!(x0.cid.to_string(), s(&e["x_e0"]));
+    assert_eq!(x1.cid.to_string(), s(&e["x_e1"]));
+    let (y, _) = tree::build_file("y.txt", b"new\n", false, Some(&s1)).unwrap();
+    let (root, _) = tree::build_dir("", vec![x0.clone(), y], Some(&s1)).unwrap();
+    assert_eq!(root.cid.to_string(), s(&e["root_e1"]));
+    assert_eq!(tree::build_file("x.txt", b"same bytes\n", false, Some(&s0)).unwrap().0, x0, "deterministic");
+}
+
+/// Rule: the shape of chunk lists, checked with a small chunk and fanout.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn rule_chunk_lists() {
+    let f = fx();
+    let c = &f.v["chunk_shape"];
+    let (chunk, fanout, len) = (c["chunk"].as_u64().unwrap() as usize, c["fanout"].as_u64().unwrap() as usize, c["data_len"].as_u64().unwrap() as usize);
+    let data: Vec<u8> = (0..len as u8).collect();
+    let (ch, blocks) = tree::build_file_with("s", &data, false, None, chunk, fanout);
+    assert_eq!(ch.entry.kind.as_str(), s(&c["kind"]));
+    assert_eq!(ch.cid.to_string(), s(&c["top"]));
+    assert_eq!(blocks.iter().filter(|b| b.0.codec() == cids::DAG_CBOR).count() as u64, c["lists"].as_u64().unwrap());
+    let map: BTreeMap<String, Vec<u8>> = blocks.into_iter().map(|(c, b)| (c.to_string(), b)).collect();
+    let mut src = |c: &Cid| Ok(map[&c.to_string()].clone());
+    let mut out = vec![];
+    tree::read_file_param(&Access::Public, &mut src, &ch, chunk, fanout, &mut |b| {
+        out.extend_from_slice(b);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(out, data);
+    let leaves = tree::chunk_leaves(&mut src, &ch.cid, len.div_ceil(chunk), 5, 9, fanout).unwrap();
+    assert_eq!(leaves, (5..9).map(|i| cids::raw_cid(&data[i * chunk..(i + 1) * chunk])).collect::<Vec<_>>());
+    assert_eq!(tree::chunk_span(3, 3), None);
+    assert_eq!(tree::chunk_span(4, 3), Some(3));
+    assert_eq!(tree::chunk_span(10, 3), Some(9));
+}
+
+/// Rule (builder convention): a directory too large for one block is split
+/// into parts at content-defined boundaries, under an index block.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn rule_large_directory() {
+    let f = fx();
+    let l = &f.v["large_dir"];
+    let (empty, eb) = tree::build_file("x", b"", false, None).unwrap();
+    let n = l["entries"].as_u64().unwrap() as usize;
+    let suffix = "x".repeat(l["name_suffix"].as_u64().unwrap() as usize);
+    let kids: Vec<Child> = (0..n)
+        .map(|i| {
+            let mut c = empty.clone();
+            c.entry.name = format!("{i:05}-{suffix}");
+            c
+        })
+        .collect();
+    let (dir, blocks) = tree::build_dir("", kids, None).unwrap();
+    assert_eq!(dir.cid.to_string(), s(&l["root"]));
+    assert_eq!(h(&dir.entry.git), s(&l["git"]));
+    let mut map: BTreeMap<String, Vec<u8>> = blocks.into_iter().map(|(c, b)| (c.to_string(), b)).collect();
+    map.extend(eb.into_iter().map(|(c, b)| (c.to_string(), b)));
+    let mut fetched = 0;
+    let mut src = |c: &Cid| {
+        fetched += 1;
+        Ok(map[&c.to_string()].clone())
+    };
+    let root = tree::load_node(&Access::Public, &mut src, &dir.cid, None).unwrap();
+    assert!(root.is_index());
+    assert_eq!(root.children.len() as u64, l["parts"].as_u64().unwrap());
+    let name = format!("04321-{suffix}");
+    let hit = tree::lookup(&Access::Public, &mut src, &root, &name).unwrap().unwrap();
+    assert_eq!(hit.entry.name, name);
+    assert!(tree::lookup(&Access::Public, &mut src, &root, "zzz").unwrap().is_none());
+    let all = tree::list_dir(&Access::Public, &mut src, &root).unwrap();
+    assert_eq!(all.len(), n);
+    assert_eq!(tree::node_summary(&Access::Public, &mut src, &root).unwrap().0, dir.entry.oid());
+}
+
+/// Rules: git object IDs (blob, tree, commit), the synthesized commit
+/// fields, and the single-file mapping to `pin.<ext>`.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn rule_git_ids() {
+    let f = fx();
+    let g = &f.v["git"];
+    assert_eq!(h(&git::blob_id(b"hello\n")), s(&g["blob_hello"]));
+    assert_eq!(h(&git::tree_id(&[])), s(&g["empty_tree"]));
+    let pin = f.seed.pin_key(f.index).pin_id().to_string();
+    let syn = git::synthesize(&pin, f.created, None);
+    let t: [u8; 20] = std::array::from_fn(|i| i as u8);
+    assert_eq!(h(&git::commit_id(&t, &[[9; 20]], &syn.author, &syn.committer, &syn.headers, &syn.message)), s(&g["commit_parent"]));
+    assert_eq!(
+        h(&git::commit_id(&t, &[], b"A U Thor <a@example.com> 1700000000 +0100", b"C O Mitter <c@example.com> 1700000001 -0500", b"encoding ISO-8859-1\n", b"subject\n\nbody\n")),
+        s(&g["commit_given"])
+    );
+    // Single-file pins: the public vector is a commit of pin.md.
+    let p = &f.v["public"];
+    let v = public_version(&f);
+    let meta = v.meta.clone().unwrap();
+    assert_eq!(git::single_file_name(&meta), s(&p["git_file"]));
+    assert_eq!(h(&git::single_file_tree(&meta, &hex(&p["text"]))), s(&p["git_tree"]));
+    verify::check_single_file_git(&v, &meta, &hex(&p["text"]), None).unwrap();
+    assert!(verify::check_single_file_git(&v, &meta, b"other", None).is_err());
+    // The builder stamps the same commit, so it reproduces the record.
+    let mut m = meta.clone();
+    m.git = git::unstamped();
+    let prep = prepare_publish(&f.seed, f.index, None, &Draft { text: &hex(&p["text"]), meta: m, private: false }, f.created).unwrap();
+    assert_eq!(h(prep.body.version.as_ref().unwrap()), s(&p["version_bytes"]));
+    // Frozen extension table.
+    for (lang, ext) in [("rust", "rs"), ("python", "py"), ("text", "txt"), ("ruby", "rb"), ("nonesuch", "txt")] {
+        let m = kunai_core::lang::meta_for(lang, None);
+        assert_eq!(git::single_file_name(&m), format!("pin.{ext}"), "{lang}");
+    }
+}
+
+/// Rule: names are one NFC path segment of at most 255 bytes, not `.`,
+/// `..` or `.git`.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn rule_names() {
+    let f = fx();
+    for (name, ok) in f.v["names"].as_object().unwrap() {
+        assert_eq!(tree::check_name(name).is_ok(), ok.as_bool().unwrap(), "{name:?}");
+    }
+    // Unique ignoring case, ordered by bytes.
+    let (a, _) = tree::build_file("Read.me", b"", false, None).unwrap();
+    let mut b = a.clone();
+    b.entry.name = "read.ME".into();
+    assert!(tree::build_dir("", vec![a.clone(), b], None).is_err());
+    assert!(tree::build_dir("", vec![a.clone(), a], None).is_err());
 }

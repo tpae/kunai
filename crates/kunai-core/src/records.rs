@@ -40,10 +40,62 @@ pub fn from_cbor_strict<T: Serialize + DeserializeOwned>(bytes: &[u8]) -> Result
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 pub struct Meta {
     pub title: Option<String>,
-    /// Media type: `text/markdown` or `text/plain`.
+    /// Media type: `text/markdown` or `text/plain` for a single-file pin,
+    /// [`TREE_MIME`] for a repository.
     pub mime: String,
-    /// Language hint for code, such as `rust`. Null for prose.
+    /// Language hint for code, such as `rust`. Null for prose and repositories.
     pub lang: Option<String>,
+    /// The version as a git commit. See [`crate::git`].
+    pub git: Git,
+}
+
+/// `meta.mime` of a repository version.
+pub const TREE_MIME: &str = "inode/directory";
+
+/// A version seen as a git commit.
+///
+/// `id` is the SHA-1 commit ID and is always written. The other four are
+/// the raw bytes of the commit's fields when the version came from git, or
+/// all null, in which case [`crate::git::synthesize`] supplies them.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+pub struct Git {
+    #[serde(with = "serde_bytes")]
+    pub id: Vec<u8>,
+    /// Author line without the `author ` prefix and newline.
+    #[serde(with = "serde_bytes")]
+    pub author: Option<Vec<u8>>,
+    /// Committer line without the `committer ` prefix and newline.
+    #[serde(with = "serde_bytes")]
+    pub committer: Option<Vec<u8>>,
+    /// Extra header lines after `committer`, each ending in a newline.
+    #[serde(with = "serde_bytes")]
+    pub headers: Option<Vec<u8>>,
+    /// Everything after the blank line.
+    #[serde(with = "serde_bytes")]
+    pub message: Option<Vec<u8>>,
+}
+
+impl Git {
+    /// The commit ID as 20 bytes.
+    pub fn id20(&self) -> Result<[u8; 20]> {
+        self.id.as_slice().try_into().map_err(|_| Error::Record("git.id must be 20 bytes".into()))
+    }
+    pub fn check_shape(&self) -> Result<()> {
+        self.id20()?;
+        let set = [&self.author, &self.committer, &self.headers, &self.message].iter().filter(|f| f.is_some()).count();
+        if set != 0 && set != 4 {
+            return Err(Error::Record("git author, committer, headers and message are all set or all null".into()));
+        }
+        if let (Some(a), Some(c), Some(h)) = (&self.author, &self.committer, &self.headers) {
+            if a.contains(&b'\n') || c.contains(&b'\n') || a.is_empty() || c.is_empty() {
+                return Err(Error::Record("git author and committer are one non-empty line".into()));
+            }
+            if !h.is_empty() && (!h.ends_with(b"\n") || h.starts_with(b"\n") || h.windows(2).any(|w| w == b"\n\n")) {
+                return Err(Error::Record("git headers are whole lines with no blank line".into()));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -74,7 +126,16 @@ pub struct VersionRecord {
     #[serde(with = "serde_bytes")]
     pub pin: Vec<u8>,
     pub n: u64,
-    pub content: Cid,
+    /// The content block of a single-file pin; null for a repository.
+    pub content: Option<Cid>,
+    /// The root tree block of a repository; null for a single-file pin.
+    pub tree: Option<Cid>,
+    /// Reserved: where version 1 was copied from. Verifiers accept and
+    /// ignore it; instances refuse records that set it.
+    pub origin: Option<Cid>,
+    /// Reserved: other parents of a merge. Verifiers accept and ignore it;
+    /// instances refuse records that set it.
+    pub parents: Option<Vec<Cid>>,
     pub prev: Option<Cid>,
     pub created: u64,
     pub meta: Option<Meta>,
@@ -209,9 +270,39 @@ signed!(VersionRecord, DOMAIN_VERSION, "version record");
 signed!(HeadRecord, DOMAIN_HEAD, "head record");
 signed!(Command, DOMAIN_COMMAND, "command");
 
+impl Meta {
+    /// Rules on metadata that hold for public and (once opened) private pins.
+    pub fn check_shape(&self, tree: bool) -> Result<()> {
+        if tree != (self.mime == TREE_MIME) {
+            return Err(Error::Record(format!("meta.mime must be {TREE_MIME} exactly when the version is a tree")));
+        }
+        if tree && self.lang.is_some() {
+            return Err(Error::Record("a tree version has no language".into()));
+        }
+        self.git.check_shape()
+    }
+}
+
 impl VersionRecord {
     pub fn is_private(&self) -> bool {
         self.enc.is_some()
+    }
+    pub fn is_tree(&self) -> bool {
+        self.tree.is_some()
+    }
+    /// The content block CID of a single-file version.
+    pub fn content_cid(&self) -> Result<Cid> {
+        self.content.ok_or_else(|| Error::Invalid("this version is a repository, not a single file".into()))
+    }
+    /// The block the version's data starts from: the content block of a
+    /// single file, or the root tree of a repository.
+    pub fn body_cid(&self) -> Cid {
+        self.content.or(self.tree).expect("check_shape: one of content and tree is set")
+    }
+    /// Whether the record uses a field kunai reserves for later (origin,
+    /// parents). Verifiers ignore them; instances refuse such records.
+    pub fn uses_reserved(&self) -> bool {
+        self.origin.is_some() || self.parents.is_some()
     }
     /// Structural rules beyond the signature.
     pub fn check_shape(&self) -> Result<()> {
@@ -221,8 +312,24 @@ impl VersionRecord {
         if (self.n == 1) != self.prev.is_none() {
             return Err(Error::Record("only version 1 has no prev".into()));
         }
-        if self.content.codec() != crate::cids::RAW {
-            return Err(Error::Record("content must be a raw block".into()));
+        match (&self.content, &self.tree) {
+            (Some(c), None) if c.codec() == crate::cids::RAW => {}
+            (None, Some(t)) if t.codec() == crate::cids::DAG_CBOR => {}
+            (Some(_), None) => return Err(Error::Record("content must be a raw block".into())),
+            (None, Some(_)) => return Err(Error::Record("tree must be a dag-cbor block".into())),
+            _ => return Err(Error::Record("exactly one of content and tree must be set".into())),
+        }
+        if self.origin.is_some() && self.n != 1 {
+            return Err(Error::Record("only version 1 may name an origin".into()));
+        }
+        if let Some(ps) = &self.parents {
+            let mut seen = std::collections::BTreeSet::new();
+            if ps.is_empty() || !ps.iter().all(|p| seen.insert(p.to_bytes())) || self.prev.is_some_and(|p| ps.contains(&p)) {
+                return Err(Error::Record("parents must be distinct, non-empty and not repeat prev".into()));
+            }
+        }
+        if let Some(m) = &self.meta {
+            m.check_shape(self.tree.is_some())?;
         }
         match (&self.meta, &self.enc) {
             (Some(_), None) | (None, Some(_)) => {}

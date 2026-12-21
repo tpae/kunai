@@ -145,7 +145,7 @@ pub async fn reindex(cfg: Config) -> Result<()> {
         let ps = pin.to_string();
         let mut rows = vec![];
         for (c, v) in &chain {
-            let present = !tombstones.contains(&(pin.to_string(), v.n)) && s.store.get_block(&v.content.to_string()).await?.is_some();
+            let present = !tombstones.contains(&(pin.to_string(), v.n)) && s.store.get_block(&v.body_cid().to_string()).await?.is_some();
             rows.push((c.to_string(), v.clone(), present));
         }
         let mut c = s.db.conn();
@@ -162,11 +162,11 @@ pub async fn reindex(cfg: Config) -> Result<()> {
             tx.execute(
                 "INSERT OR REPLACE INTO versions (pin, n, cid, content_cid, created, title, mime, lang, removed)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![ps, v.n, vc, v.content.to_string(), v.created, m.and_then(|m| m.title.clone()), m.map(|m| m.mime.clone()), m.and_then(|m| m.lang.clone()), !present],
+                params![ps, v.n, vc, v.body_cid().to_string(), v.created, m.and_then(|m| m.title.clone()), m.map(|m| m.mime.clone()), m.and_then(|m| m.lang.clone()), !present],
             )?;
             crate::db::add_ref(&tx, &vc, &ps, v.n, "version")?;
             if present {
-                crate::db::add_ref(&tx, &v.content.to_string(), &ps, v.n, "content")?;
+                crate::db::add_ref(&tx, &v.body_cid().to_string(), &ps, v.n, "content")?;
             }
             versions += 1;
         }

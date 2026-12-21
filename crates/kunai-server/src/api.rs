@@ -364,8 +364,14 @@ pub async fn publish(
     if head.record.head != version_cid {
         return Err(ApiError::bad("the head record does not point at this version"));
     }
+    if version.uses_reserved() {
+        return Err(ApiError::bad("origin and parents are reserved and must be null"));
+    }
+    if version.is_tree() {
+        return Err(ApiError::bad("this instance does not accept repository versions yet"));
+    }
     verify::verify_content(&version, content)?;
-    let content_cid = version.content;
+    let content_cid = version.body_cid();
     if version.is_private() != head.record.is_private() {
         return Err(ApiError::bad("head and version disagree on privacy"));
     }

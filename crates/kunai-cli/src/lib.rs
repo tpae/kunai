@@ -535,9 +535,8 @@ fn previous_meta(src: &dyn Source, seed: &Seed, index: u64, v: &kunai_core::reco
     match &v.enc {
         None => Ok(v.meta.clone().unwrap_or_default()),
         Some(e) => {
-            let content = src.block(&v.content)?;
-            let ck = seed.content_key(index, e.epoch);
-            Ok(verify::open_with_content_key(v, &ck, &content)?.meta)
+            let _ = src;
+            Ok(verify::open_meta(v, &seed.content_key(index, e.epoch))?)
         }
     }
 }
@@ -604,7 +603,7 @@ pub fn get(src: &dyn Source, base: &str, link: &Link) -> Result<Got> {
         n: r.n,
         latest: r.latest_n,
         version: r.version_cid.to_string(),
-        content: r.version.content.to_string(),
+        content: r.version.body_cid().to_string(),
         signer: r.pin.to_string(),
         title: r.meta.title.clone(),
         mime: r.meta.mime.clone(),
@@ -632,13 +631,13 @@ pub fn history(src: &dyn Source, pin: &PinId, key: Option<&[u8; 32]>) -> Result<
     let chain = fetch::walk(src, pin, (state.version, latest), None)?;
     let mut out = vec![];
     for (cid, v) in chain {
-        let content = src.block(&v.content).ok();
-        let title = match (&v.meta, &v.enc, key, &content) {
-            (Some(m), _, _, _) => m.title.clone(),
-            (None, Some(_), Some(k), Some(c)) => verify::open_version(&head, k, &v, c).ok().and_then(|o| o.meta.title),
+        let available = src.block(&v.body_cid()).is_ok();
+        let title = match (&v.meta, key) {
+            (Some(m), _) => m.title.clone(),
+            (None, Some(k)) => verify::version_meta(&v, &|e| verify::unwrap_content_key(&head, k, e)).ok().and_then(|m| m.title),
             _ => None,
         };
-        out.push(HistoryEntry { n: v.n, version: cid.to_string(), content: v.content.to_string(), created: v.created, title, available: content.is_some() });
+        out.push(HistoryEntry { n: v.n, version: cid.to_string(), content: v.body_cid().to_string(), created: v.created, title, available });
     }
     Ok(out)
 }

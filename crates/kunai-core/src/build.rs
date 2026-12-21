@@ -7,6 +7,8 @@ use crate::ipns::{DEFAULT_TTL_NS, DEFAULT_VALIDITY_SECS, IpnsRecord};
 use crate::keys::Seed;
 use crate::pinid::PinId;
 use crate::records::{Command, Enc, HeadRecord, Meta, Signed, VersionRecord, WrappedKey, to_cbor};
+use crate::git::{self, Oid};
+use crate::tree::{Child, Kind, Sealing};
 use crate::verify::{PinState, check_text};
 use crate::wire::{CommandBody, PublishBody};
 use crate::{Error, MAX_PRIVATE_TEXT, MAX_RECORD, MAX_PUBLIC_TEXT, Result, SCHEMA};
@@ -24,6 +26,7 @@ pub struct Prepared {
     pub pin: PinId,
     pub n: u64,
     pub version_cid: Cid,
+    /// The content block, or for a repository the root tree block.
     pub content_cid: Cid,
     pub head_cid: Cid,
     pub seq: u64,
@@ -66,6 +69,37 @@ fn ipns_for(seed: &Seed, index: u64, head: &Cid, seq: u64, now: u64) -> Vec<u8> 
 /// revoked at most this many times.
 pub const MAX_GENERATION: u64 = 744;
 
+/// The sealing new blocks of a private pin use: the content key of the
+/// pin's current generation (a new version is always sealed under the
+/// newest epoch).
+pub fn sealing(seed: &Seed, index: u64, generation: u64) -> Sealing {
+    Sealing { pin: seed.pin_key(index).public(), epoch: generation, key: seed.content_key(index, generation) }
+}
+
+/// The commit ID of the pin's latest version, the parent of the next one.
+/// The author can open a private pin's metadata with its own seed.
+pub fn parent_commit(seed: &Seed, index: u64, prev: Option<&PinState>) -> Result<Option<Oid>> {
+    let Some(p) = prev else { return Ok(None) };
+    let meta = match (&p.record.meta, &p.record.enc) {
+        (Some(m), _) => m.clone(),
+        (None, Some(e)) => crate::verify::open_meta(&p.record, &seed.content_key(index, e.epoch))?,
+        _ => return Err(Error::Record("version has neither meta nor enc".into())),
+    };
+    Ok(Some(meta.git.id20()?))
+}
+
+fn check_prev(pin: &crate::pinid::PinId, prev: Option<&PinState>, private: bool) -> Result<()> {
+    if let Some(p) = prev {
+        if &p.pin != pin {
+            return Err(Error::Invalid("state belongs to another pin".into()));
+        }
+        if p.private != private {
+            return Err(Error::Invalid("a pin cannot change between public and private".into()));
+        }
+    }
+    Ok(())
+}
+
 /// Build the four parts of a publish: content block, version record, head
 /// record and IPNS record. `prev` is the verified current state of the pin,
 /// or `None` for a new pin.
@@ -78,33 +112,93 @@ pub fn prepare_publish(seed: &Seed, index: u64, prev: Option<&PinState>, draft: 
     if draft.text.len() > limit {
         return Err(Error::TooLarge(format!("text is over {limit} bytes")));
     }
-    if let Some(p) = prev {
-        if p.pin != pin {
-            return Err(Error::Invalid("state belongs to another pin".into()));
-        }
-        if p.private != draft.private {
-            return Err(Error::Invalid("a pin cannot change between public and private".into()));
-        }
+    check_prev(&pin, prev, draft.private)?;
+    if git::is_tree_meta(&draft.meta) {
+        return Err(Error::Invalid("a single-file version cannot have the repository media type".into()));
     }
     let n = prev.map_or(1, |p| p.latest_n + 1);
-    let seq = prev.map_or(1, |p| p.seq + 1);
     let generation = if draft.private { Some(prev.and_then(|p| p.generation).unwrap_or(0)) } else { None };
+    let mut meta = draft.meta.clone();
+    let parent = parent_commit(seed, index, prev)?;
+    let tree = git::single_file_tree(&meta, draft.text);
+    git::stamp(&mut meta, &pin.to_string(), now, &tree, parent.as_ref());
+    meta.check_shape(false)?;
 
     let (content, meta, enc) = match generation {
-        None => (draft.text.to_vec(), Some(draft.meta.clone()), None),
+        None => (draft.text.to_vec(), Some(meta), None),
         Some(g) => {
             let ck = seed.content_key(index, g);
             let content = seal(&ck, &ad_content(&pk, n), draft.text);
-            let sealed_meta = seal(&ck, &ad_meta(&pk, n), &to_cbor(&draft.meta));
+            let sealed_meta = seal(&ck, &ad_meta(&pk, n), &to_cbor(&meta));
             (content, None, Some(Enc { alg: ALG.into(), epoch: g, meta: sealed_meta }))
         }
     };
     let content_cid = raw_cid(&content);
+    finish(seed, index, prev, n, generation, Some(content), content_cid, None, meta, enc, now)
+}
+
+/// Publish a repository version whose blocks were built with
+/// [`crate::tree`] (and uploaded separately): `root` is the root
+/// directory's entry and CID. A private pin's root must be sealed under the
+/// pin's current generation (see [`sealing`]).
+pub fn prepare_publish_tree(
+    seed: &Seed,
+    index: u64,
+    prev: Option<&PinState>,
+    root: &Child,
+    title: Option<String>,
+    private: bool,
+    now: u64,
+) -> Result<Prepared> {
+    let key = seed.pin_key(index);
+    let pin = key.pin_id();
+    let pk = *pin.public();
+    check_prev(&pin, prev, private)?;
+    let n = prev.map_or(1, |p| p.latest_n + 1);
+    let generation = if private { Some(prev.and_then(|p| p.generation).unwrap_or(0)) } else { None };
+    if root.entry.kind != Kind::Dir || root.entry.epoch != generation {
+        return Err(Error::Invalid("the root must be a directory sealed under the current epoch".into()));
+    }
+    let mut meta = Meta { title, mime: crate::records::TREE_MIME.into(), lang: None, git: git::unstamped() };
+    let parent = parent_commit(seed, index, prev)?;
+    git::stamp(&mut meta, &pin.to_string(), now, &root.entry.oid(), parent.as_ref());
+    meta.check_shape(true)?;
+    let (meta, enc) = match generation {
+        None => (Some(meta), None),
+        Some(g) => {
+            let sealed_meta = seal(&seed.content_key(index, g), &ad_meta(&pk, n), &to_cbor(&meta));
+            (None, Some(Enc { alg: ALG.into(), epoch: g, meta: sealed_meta }))
+        }
+    };
+    finish(seed, index, prev, n, generation, None, root.cid, Some(root.cid), meta, enc, now)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish(
+    seed: &Seed,
+    index: u64,
+    prev: Option<&PinState>,
+    n: u64,
+    generation: Option<u64>,
+    content: Option<Vec<u8>>,
+    content_cid: Cid,
+    tree: Option<Cid>,
+    meta: Option<Meta>,
+    enc: Option<Enc>,
+    now: u64,
+) -> Result<Prepared> {
+    let key = seed.pin_key(index);
+    let pin = key.pin_id();
+    let pk = *pin.public();
+    let seq = prev.map_or(1, |p| p.seq + 1);
     let version = VersionRecord {
         schema: SCHEMA,
         pin: pk.to_vec(),
         n,
-        content: content_cid,
+        content: if tree.is_some() { None } else { Some(content_cid) },
+        tree,
+        origin: None,
+        parents: None,
         prev: prev.map(|p| p.version),
         created: now,
         meta,
@@ -128,7 +222,7 @@ pub fn prepare_publish(seed: &Seed, index: u64, prev: Option<&PinState>, draft: 
     check_head(&head_bytes, generation)?;
     let ipns = ipns_for(seed, index, &head_cid, seq, now);
     Ok(Prepared {
-        body: PublishBody { schema: SCHEMA, content: Some(content), version: Some(version_bytes), head: head_bytes, ipns },
+        body: PublishBody { schema: SCHEMA, content, version: Some(version_bytes), head: head_bytes, ipns },
         pin,
         n,
         version_cid,

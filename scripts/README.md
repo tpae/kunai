@@ -12,7 +12,7 @@
 | `m6-e2e.sh` | Anywhere with Docker | Milestone 6 with the real binaries: secret refusal in `publish --public` and `update`, key file formats, share-link rotation on every link form |
 | `docker-build.sh` | Anywhere with Docker | Builds the `kunai:local` image that `deploy/compose.yaml` runs. Behind a TLS-intercepting proxy, set `KUNAI_BUILD_CA` to its CA bundle |
 | `m7-compose.sh` | Anywhere with Docker | Milestone 7: runs the Compose stack (Kubo offline) and checks exposure, the non-root user, restart, backup and restore after losing the data volume, and logs |
-| `make-index-fixture.sh <rev> <dir>` | Anywhere with git and Rust | Builds an older revision in a git worktree and writes an index it made, for migration tests. `tests/fixtures/index-v0` (schema 0) came from `e943c11`, `index-v1` (schema 1) from `5d13e9f` |
+| `make-index-fixture.sh <rev> <dir>` | Anywhere with git and Rust | Builds an older revision in a git worktree and writes an index it made, for migration tests. The index-v0 and index-v1 fixtures were retired with the record format change (DECISIONS D73) |
 | `scan-corpus.sh [max%]` | Anywhere (after a build fills the cargo registry) | Secret-scanner false positives: scans every crate source in the cargo registry plus `web/node_modules`; fails if more than 0.5% of files are flagged |
 
 ## The real exit test (milestone 1)

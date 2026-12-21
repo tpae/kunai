@@ -87,9 +87,9 @@ pub fn guess(text: &str) -> &'static str {
 /// Metadata for a language choice.
 pub fn meta_for(lang: &str, title: Option<String>) -> Meta {
     match lang {
-        "markdown" => Meta { title, mime: "text/markdown".into(), lang: None },
-        "text" | "" => Meta { title, mime: "text/plain".into(), lang: None },
-        other => Meta { title, mime: "text/plain".into(), lang: Some(other.to_string()) },
+        "markdown" => Meta { title, mime: "text/markdown".into(), lang: None, git: crate::git::unstamped() },
+        "text" | "" => Meta { title, mime: "text/plain".into(), lang: None, git: crate::git::unstamped() },
+        other => Meta { title, mime: "text/plain".into(), lang: Some(other.to_string()), git: crate::git::unstamped() },
     }
 }
 

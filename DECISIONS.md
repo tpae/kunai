@@ -1072,3 +1072,142 @@ was done instead. Each entry: what the spec said, what was done, and why.
   `tests/browser/m0-rollback.cjs`. Both failed on the code before the fix.
   The browser test fakes the restored instance with request routing (the old
   IPNS record and head block), as the earlier rollback test did.
+
+### D72. Version records of repositories, and versions as git commits
+- **Done:** schema 1 is amended in place (no instance is live). A version
+  record gains `tree`, `origin` and `parents`, always present, null when
+  unused. Exactly one of `content` (raw) and `tree` (dag-cbor) is set.
+  `origin` may be set only on version 1; `parents` must be non-empty,
+  distinct and not repeat `prev`. Verifiers accept well-formed values and
+  ignore them; instances refuse records that set either
+  (`VersionRecord::uses_reserved`).
+- **`meta.mime` of a repository** is `inode/directory` and `meta.lang` is
+  null; a single-file version may not use that type. The instructions do
+  not say what `mime` a repository has; this is the shared-mime-info name
+  for a directory, and it keeps `meta` one shape for both kinds.
+- **`meta.git`** is always present: `id` (20 bytes) is always written;
+  `author`, `committer`, `headers` and `message` are all set or all null.
+  When null they are synthesized: author and committer
+  `kunai <PIN@kunai> CREATED +0000` (PIN the `k51…` pin ID, CREATED the
+  record's `created`), headers empty, message the title plus a newline, or
+  `kunai\n` when the title is null or empty. The instructions name pin ID,
+  created time and title as the inputs; the name `kunai` and the
+  `@kunai` mail domain are the smallest ident git accepts.
+- **The commit's parent** is the previous version's `git.id`; version 1 has
+  none. The instructions list "parent" without saying which; the previous
+  version is the only one a pin has. So verifying `git.id` of version n
+  needs version n−1's metadata. Readers check it whenever that record is
+  available (`fetch::parent_commit`), and skip only that one check when it
+  is not (for example after the author unpinned it).
+- **Single-file pins** map to a tree with one file `pin.<ext>`, mode
+  100644. The frozen table is `git::EXTENSIONS`, keyed by the language
+  `lang::lang_of` gives (markdown → md, text → txt, rust → rs, …, ruby → rb;
+  anything else txt). `git.id` is computed over the plaintext, also for
+  private pins, and sealed with the rest of `meta`.
+- **Tested:** vectors (`rule_git_ids`, `rule_public_tree`,
+  `rule_private_tree`), and `git_ids_match_real_git`, which builds the same
+  files with real git (`write-tree`, `commit-tree` with the synthesized
+  ident) and compares tree, subtree, chunked blob and commit IDs, for
+  version 1, version 2 with a parent, and a single-file pin.
+
+### D73. Retired index fixtures of schemas 0 and 1
+- The fixtures `tests/fixtures/index-v0` and `index-v1` hold blocks in the
+  old record format, which the amended schema 1 rejects by design, so their
+  migration tests could no longer read anything back. With no instance
+  live there is nothing to migrate from them. They and their two tests are
+  removed; milestone B adds a fixture of the current (schema 2) index made
+  from this milestone's commit, and tests the next migration from it.
+
+### D74. Tree blocks, kinds, names and order
+- **Block:** `{links, entries, sealed}`. `links` are the children's CIDs,
+  always in the clear. Public: `entries` is the list, `sealed` null.
+  Private: `entries` null, `sealed` the DAG-CBOR list sealed under the
+  content key. One entry per link, same order.
+- **Entry:** `{name, kind, size, exec, git, epoch}`. `size` of a directory
+  is the sum of the sizes beneath it (so a listing can show it, and an
+  instance knows a public version's total without walking it); a gitlink's
+  is 0. `exec` only on files. `git` is the child's object ID. `epoch` is
+  set exactly when the pin is private.
+- **Kinds:** `file`, `chunked`, `dir`, `symlink`, `gitlink` as instructed,
+  plus `part` (D76). Link codecs are fixed by kind: raw for file and
+  symlink, dag-cbor for chunked, dir and part; a gitlink's link is not
+  followed (builders write an identity-multihash raw CID of the commit ID).
+  A symlink target is 1 byte to one chunk, with no NUL.
+- **Names:** one segment, 1–255 bytes, no `/` or NUL, in NFC, not `.` or
+  `..`, unique within a directory ignoring case. Added: `.git` in any case
+  is refused, because git itself refuses such a tree (fsck) and a clone
+  would write into its own metadata. "Ignoring case" is Unicode lowercase
+  (`str::to_lowercase`), the closest portable rule to what case-insensitive
+  file systems do.
+- **Entry order (frozen):** strictly increasing by the bytes of the UTF-8
+  name. Git's order (a directory compared as if it ended in `/`) is applied
+  only when hashing a git tree.
+- **Git modes:** 100644, 100755, `40000` for a directory, 120000, 160000.
+  The instructions say 040000; that is how `git ls-tree` prints it, but the
+  tree object holds `40000`, and the ID would not match git's otherwise.
+- **Empty directories** are allowed in the format (the empty tree is a valid
+  git tree), but `tree::apply` removes a directory its changes leave empty,
+  as git does.
+
+### D75. Private repositories: sealing and epochs
+- File, chunk and symlink blocks are sealed with associated data
+  `kunai/v1/file ‖ pin ‖ epoch`; sealed entries with `kunai/v1/tree ‖ pin
+  ‖ epoch`. No version number or position, as instructed.
+- **Deterministic nonces.** With a random nonce an unchanged file would get
+  a new ciphertext and CID in every version, so every version would upload
+  and store the whole repository again. The nonce is the first 24 bytes of
+  HMAC-SHA256(nonce key, AD ‖ plaintext), with nonce key =
+  HMAC-SHA256(content key, `kunai/v1/nonce-key`). The cost: two equal files
+  of one pin, sealed under one epoch, have equal blocks, which an instance
+  can see. Nothing else repeats a nonce. Single-file content blocks,
+  metadata and wrapped keys keep random nonces.
+- **Chunk size** is 1 MiB for public pins and 1 MiB − 40 bytes for private
+  ones, so a sealed chunk is still one block of at most 1 MiB. The
+  instructions' "≤1 MiB block" is kept exactly; the plaintext chunk is what
+  gives.
+- **Chunk lists stay in the clear** (`{chunks}`, links only). The size of a
+  file is in its entry, sealed for private pins; the number of chunks still
+  shows a private file's size to within a chunk.
+- **Epochs:** each entry records its child's epoch. After a revocation new
+  and changed blocks use the new epoch, unchanged ones keep theirs. The
+  root tree is always sealed under the version's `enc.epoch`, so a reader
+  knows the root's epoch from the record; `tree::apply` reseals the root
+  (one block) when the epoch moved even if nothing else changed.
+
+### D76. Chunk lists and large directories
+- **Chunk lists:** a file is `file` if its size is at most one chunk and
+  `chunked` otherwise. A chunk list holds at most 16384 links (about 670 KB).
+  Frozen shape: a list over n ≤ 16384 leaves links them directly; over more,
+  its children are full subtrees of 16384^(h−1) leaves, the last partial,
+  where h is the least height with 16384^h ≥ n. The shape follows from the
+  size, so a reader checks it and finds the chunks of a byte range by
+  arithmetic (`tree::chunk_leaves`). No file-size cap. The vectors check the
+  rule with a 4-byte chunk and a fanout of 3; the Python generator
+  implements the same parametric rule.
+- **Large directories:** the instructions ask for one block per directory
+  and no file-count cap; a directory of a few thousand long names does not
+  fit in 1 MiB. Such a directory is split into `part` entries under an index
+  block (recursively if the index is too large). A part entry is named by
+  the first name in its block, sums its sizes, and has a zero git ID. The
+  split points are a builder convention (a name whose SHA-256 starts with
+  `00` and a byte below 64, about one in 1024, or before 768 KiB of
+  entries), content-defined so that adding one name changes one or two
+  parts. Verifiers accept any split whose parts are in order and named by
+  their first entry. Looking up one name opens only the parts on its way;
+  computing that directory's git ID (or checking case-insensitive
+  uniqueness across it) reads all of its parts, so those costs are
+  proportional to that directory, not to the repository.
+
+### D77. Verifying one path
+- `tree::resolve` checks, from a root, only the blocks on one path: each
+  block's hash and encoding, its entries' rules, and that each directory's
+  git ID and size match the entry naming it (the root's git ID is returned
+  for the caller to check against `git.id`). `tree::read_file` checks each
+  chunk's hash and size and the file's blob ID, streamed. `read_range`
+  checks the hashes of the chunks it reads; a byte range cannot check the
+  blob ID, which covers the whole file.
+- `tree::apply` builds a new root from an old one and a list of changes,
+  reading and rewriting only the directories on changed paths; a test
+  (`updates_touch_only_changed_paths`) pins this at four reads and four new
+  tree blocks for a deep change in a 1,000-file repository, public and
+  private.

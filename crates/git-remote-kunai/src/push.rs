@@ -12,10 +12,11 @@
 //! Requests the instance rate-limits are paced and retried.
 
 use crate::Options;
-use crate::fetch::Session;
+use crate::fetch::{Listed, Session, Version};
 use crate::gitdb::GitDb;
 use crate::remote::{Blocks, InstanceBlocks, Src};
 use anyhow::{Context, Result, anyhow, bail};
+use kunai_cli::pace::{self, Patience};
 use kunai_cli::repo::Summary;
 use kunai_core::build::{self, Prepared};
 use kunai_core::cids::Cid;
@@ -25,13 +26,16 @@ use kunai_core::verify::PinState;
 use kunai_core::wire::{MAX_HAVE, MAX_STAGE_BLOCKS};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant};
 
 /// A staging request closes at this many bytes (below the request cap).
 const STAGE_BYTES: usize = 15 << 20;
 
+/// What became of one destination: pushed, and under which commit ID when
+/// that is not the one git asked for.
+pub type Pushed = std::result::Result<Option<Oid>, String>;
+
 /// Push each `[+]<src>:<dst>` spec; one result per destination.
-pub fn push(s: &mut Session, opts: &Options, specs: &[String]) -> Vec<(String, std::result::Result<(), String>)> {
+pub fn push(s: &mut Session, opts: &Options, specs: &[String]) -> Vec<(String, Pushed)> {
     let mut out = vec![];
     let mut main_done = false;
     for spec in specs {
@@ -57,6 +61,34 @@ pub fn push(s: &mut Session, opts: &Options, specs: &[String]) -> Vec<(String, s
     out
 }
 
+/// The commit `list for-push` names for main. Git compares it with what is
+/// pushed and refuses anything that does not descend from it, so when the
+/// latest version was removed it must be a commit this repository can have
+/// built on: the newest version that remains, or the removed one in a
+/// repository that still has it apart from the other.
+pub fn advertised(l: &Listed) -> Result<Option<Oid>> {
+    let latest = l.latest.commit;
+    let main = l.main.as_ref().map(|m| m.commit);
+    if main == Some(latest) {
+        return Ok(main);
+    }
+    let has_latest = GitDb::open()?.has(&latest)?;
+    Ok(match main {
+        Some(m) if !has_latest || is_ancestor(&m, &latest)? => Some(m),
+        None if !has_latest => None,
+        _ => Some(latest),
+    })
+}
+
+fn is_ancestor(a: &Oid, b: &Oid) -> Result<bool> {
+    let st = std::process::Command::new("git")
+        .args(["merge-base", "--is-ancestor", &hex(a), &hex(b)])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .context("running git merge-base")?;
+    Ok(st.success())
+}
+
 /// One commit to publish, checked and built.
 struct Draft {
     commit: Oid,
@@ -70,7 +102,7 @@ fn short(o: &Oid) -> String {
     hex(o)[..12].to_string()
 }
 
-fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<()> {
+fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<Option<Oid>> {
     let pin = s.url.pin;
     let Some((seed, index)) = s.owner.clone() else {
         bail!(
@@ -97,8 +129,17 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
     };
     let remote_head: Option<Oid> = build::parent_commit(&seed, index, state.as_ref())?;
     if remote_head == Some(new_tip) {
-        return Ok(());
+        return Ok(None);
     }
+    // When the author removed the latest version, its commit is still the
+    // parent of the next one, but a clone made since then has only the
+    // newest version that remains.
+    let removed = match &state {
+        Some(st) => inst_blocks.block(&st.record.body_cid())?.is_none(),
+        None => false,
+    };
+    let main: Option<Version> = if removed { s.newest_on_instance()? } else { None };
+    let main_commit = main.as_ref().map(|m| m.commit);
 
     // The commits to publish: from the tip back to the pin's head, first
     // parent only, refusing merges. Reaching a root without meeting the
@@ -106,7 +147,7 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
     let mut commits: Vec<(Oid, git::Commit)> = vec![];
     let mut cur = new_tip;
     loop {
-        if Some(cur) == remote_head {
+        if Some(cur) == remote_head || Some(cur) == main_commit {
             break;
         }
         let (kind, body) = db.read(&cur)?.ok_or_else(|| {
@@ -129,8 +170,14 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
             None => break,
         }
     }
-    let reached_head = commits.last().is_none_or(|(_, c)| c.parents.first().copied() == remote_head);
+    let Some((_, first)) = commits.last() else { return Ok(None) };
+    let bottom = first.parents.first().copied();
+    let reached_head = bottom.is_some() && bottom == remote_head;
+    // Commits made on the newest version that remains (or, when none
+    // does, one commit with no parent) are moved onto the removed one.
+    let moved = removed && !reached_head && bottom == main_commit && (bottom.is_some() || commits.len() == 1);
     match remote_head {
+        _ if moved => {}
         Some(h) if !reached_head => bail!(
             "{} does not build on the pin's latest version (commit {}): {}kunai accepts fast-forwards only; \
              run `git pull --rebase` (kunai rule: no force pushes, history is never rewritten)",
@@ -146,17 +193,29 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
         _ => {}
     }
     commits.reverse();
+    let mut rewritten: Vec<(Oid, Vec<u8>)> = vec![];
+    if let (true, Some(h)) = (moved, remote_head) {
+        rewritten = reparent(&mut commits, h);
+    }
+    let answer = rewritten.last().map(|(o, _)| *o);
 
     // The pin's privacy and keys.
     if let Some(st) = &state
         && !st.record.is_tree()
     {
-        return push_single(s, opts, &mut db, &seed, index, st, &commits);
+        push_single(s, opts, &mut db, &seed, index, st, &commits)?;
+        if !opts.dry_run {
+            keep_rewritten(&mut db, &rewritten, remote_head)?;
+        }
+        return Ok(answer);
     }
     let private = match &state {
         Some(st) => st.private,
-        None => std::env::var("KUNAI_PRIVATE").is_ok_and(|v| v == "1"),
+        None => new_pin_is_private(),
     };
+    if state.is_none() {
+        note(&visibility(&s.url.base, &pin, private));
+    }
     let generation = state.as_ref().and_then(|s| s.generation).or(private.then_some(0));
     let seal: Option<Sealing> = generation.map(|g| build::sealing(&seed, index, g));
     let keyf = |e: u64| -> kunai_core::Result<[u8; 32]> { Ok(seed.content_key(index, e)) };
@@ -164,21 +223,21 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
 
     // Build every version before sending anything.
     let mut blocks: HashMap<Cid, Vec<u8>> = HashMap::new();
-    let readable = match &state {
-        Some(st) => {
-            let root = st.record.tree.ok_or_else(|| anyhow!("the latest version is not a repository"))?;
-            let epoch = st.record.enc.as_ref().map(|e| e.epoch);
-            let mut src = |c: &Cid| kunai_core::fetch::Source::block(&isrc, c);
-            // A removed latest version cannot be read: build from nothing.
-            kunai_cli::repo::root_child(&access, &mut src, &root, epoch).ok()
-        }
-        None => None,
+    // The version to build from: the latest one, or the newest that
+    // remains if git has its commit, or nothing.
+    let from = match (&state, &main) {
+        (Some(st), _) if !removed => remote_head.map(|h| (&st.record, h)),
+        (_, Some(m)) if db.has(&m.commit)? => Some((&m.rec, m.commit)),
+        _ => None,
     };
-    let (mut base, mut base_tree) = match (readable, remote_head) {
-        (Some(root), Some(h)) => {
-            let t = commit_tree(&mut db, &h)?;
+    let (mut base, mut base_tree) = match from {
+        Some((rec, commit)) => {
+            let root = rec.tree.ok_or_else(|| anyhow!("version {} is not a repository", rec.n))?;
+            let mut src = |c: &Cid| kunai_core::fetch::Source::block(&isrc, c);
+            let root = kunai_cli::repo::root_child(&access, &mut src, &root, rec.enc.as_ref().map(|e| e.epoch))?;
+            let t = commit_tree(&mut db, &commit)?;
             if root.entry.oid() != t {
-                bail!("the pin's latest version does not match its commit {} (its tree differs)", short(&h));
+                bail!("version {} does not match its commit {} (its tree differs)", rec.n, short(&commit));
             }
             (root, Some(t))
         }
@@ -225,8 +284,7 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
     let candidates: Vec<Cid> = blocks.keys().copied().collect();
     let mut need = vec![];
     for chunk in candidates.chunks(MAX_HAVE) {
-        let body = build::prepare_have(&seed, index, &s.url.base, chunk, kunai_cli::now())?.encode();
-        let v = poster.post("/api/v1/have", body)?;
+        let v = poster.post("/api/v1/have", &mut || Ok(build::prepare_have(&seed, index, &s.url.base, chunk, kunai_cli::now())?.encode()))?;
         let set: HashSet<String> = ["held", "staged"]
             .iter()
             .flat_map(|k| v[*k].as_array().cloned().unwrap_or_default())
@@ -235,21 +293,20 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
         need.extend(chunk.iter().filter(|c| !set.contains(&c.to_string())).copied());
     }
     let adding: u64 = need.iter().map(|c| blocks[c].len() as u64).sum();
-    let usage = poster.post("/api/v1/usage", build::prepare_usage(&seed.pin_key(index), &s.url.base, kunai_cli::now())?.encode())?;
+    let usage = poster.post("/api/v1/usage", &mut || Ok(build::prepare_usage(&seed.pin_key(index), &s.url.base, kunai_cli::now())?.encode()))?;
     for d in &drafts {
         kunai_cli::repo::precheck(&usage, &d.summary, adding)
             .map_err(|e| anyhow!("commit {}: {e} (kunai rule: the instance's plan limits)", short(&d.commit)))?;
     }
     if opts.dry_run {
         note(&format!("dry run: {} version(s), {} block(s) to send", drafts.len(), need.len()));
-        return Ok(());
+        return Ok(answer);
     }
 
     // Upload.
     note(&format!("{} version(s): sending {} block(s), {}", drafts.len(), need.len(), kunai_cli::repo::human(adding)));
     let stage = |batch: &[(Cid, Vec<u8>)]| -> Result<()> {
-        let body = build::prepare_stage(&seed, index, &s.url.base, batch, kunai_cli::now())?.encode();
-        poster.post("/api/v1/stage", body).context("upload interrupted; run git push again to resume (staged blocks are kept for a day)")?;
+        poster.post("/api/v1/stage", &mut || Ok(build::prepare_stage(&seed, index, &s.url.base, batch, kunai_cli::now())?.encode())).context("upload interrupted; run git push again to resume (staged blocks are kept for a day)")?;
         Ok(())
     };
     let mut batch: Vec<(Cid, Vec<u8>)> = vec![];
@@ -273,7 +330,7 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
     for d in &drafts {
         let p: Prepared =
             build::prepare_publish_commit(&seed, index, prev.as_ref(), &d.root, d.title.clone(), private, Some(&d.fields), kunai_cli::now())?;
-        if let Err(v) = poster.send("/api/v1/publish", p.body.encode())? {
+        if let Err(v) = poster.send("/api/v1/publish", &mut || Ok(p.body.encode()))? {
             bail!(
                 "the pin changed while pushing (another publish reached it first: {}); run `git pull --rebase` and push again",
                 v["message"].as_str().unwrap_or("conflict")
@@ -290,6 +347,85 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
         prev = Some(st);
     }
     s.listed = None;
+    keep_rewritten(&mut db, &rewritten, remote_head)?;
+    Ok(answer)
+}
+
+/// A new pin is private, like one made with any other kunai client, unless
+/// `KUNAI_PUBLIC=1` asks for a public one. `KUNAI_PRIVATE=1` wins over it.
+fn new_pin_is_private() -> bool {
+    let set = |k: &str| std::env::var(k).is_ok_and(|v| v == "1");
+    set("KUNAI_PRIVATE") || !set("KUNAI_PUBLIC")
+}
+
+fn visibility(base: &str, pin: &kunai_core::pinid::PinId, private: bool) -> String {
+    if private {
+        format!(
+            "new pin {pin}: private. Only this key and people with its share link can read it; \
+             `kunai link {base}/p/{pin}` prints the link. (KUNAI_PUBLIC=1 makes a new pin public.)"
+        )
+    } else {
+        format!("new pin {pin}: public (KUNAI_PUBLIC=1). Anyone can read it, and it is announced to the IPFS network, which cannot be taken back")
+    }
+}
+
+/// Give the first of `commits` (oldest first) the parent `head`, and each
+/// later one the new ID of the one before it. A signature covers the
+/// parent, so it would no longer verify: it is dropped, with a notice.
+/// Returns the new objects.
+fn reparent(commits: &mut [(Oid, git::Commit)], head: Oid) -> Vec<(Oid, Vec<u8>)> {
+    let mut parent = head;
+    let mut out = vec![];
+    for (oid, c) in commits {
+        let kept = without_signature(&c.fields.headers);
+        if kept != c.fields.headers {
+            eprintln!("kunai: commit {}: its signature covers its old parent and was dropped", short(oid));
+            c.fields.headers = kept;
+        }
+        c.parents = vec![parent];
+        let f = &c.fields;
+        let body = git::commit_body(&c.tree, &c.parents, &f.author, &f.committer, &f.headers, &f.message);
+        *oid = git::oid_of("commit", &body);
+        parent = *oid;
+        out.push((*oid, body));
+    }
+    out
+}
+
+/// Commit header lines without `gpgsig` and `gpgsig-sha256` (whose
+/// continuation lines start with a space).
+fn without_signature(headers: &[u8]) -> Vec<u8> {
+    let mut out = vec![];
+    let mut dropping = false;
+    for line in headers.split_inclusive(|&b| b == b'\n') {
+        if !line.starts_with(b" ") {
+            dropping = line.starts_with(b"gpgsig ") || line.starts_with(b"gpgsig-sha256 ");
+        }
+        if !dropping {
+            out.extend_from_slice(line);
+        }
+    }
+    out
+}
+
+/// Put the commits that were moved onto a removed version into the local
+/// repository, so that git's remote-tracking branch can name the last one.
+fn keep_rewritten(db: &mut GitDb, commits: &[(Oid, Vec<u8>)], head: Option<Oid>) -> Result<()> {
+    let (Some((first, _)), Some((last, _)), Some(head)) = (commits.first(), commits.last(), head) else { return Ok(()) };
+    let has_parent = db.has(&head)?;
+    for (oid, body) in commits {
+        crate::gitdb::write_commit(oid, body)?;
+    }
+    if !has_parent {
+        crate::pack::add_shallow(&[*first])?;
+    }
+    eprintln!(
+        "kunai: the pin's latest version (commit {}) was removed by its author, so your {} commit(s) were published on top of it with \
+         new IDs, up to {}. Run `git reset --keep <remote>/main` to move your branch to them",
+        short(&head),
+        commits.len(),
+        short(last)
+    );
     Ok(())
 }
 
@@ -338,7 +474,7 @@ fn push_single(
         texts.push((*oid, text, meta.clone()));
     }
     let poster = Poster::new(&s.url.base);
-    let usage = poster.post("/api/v1/usage", build::prepare_usage(&seed.pin_key(index), &s.url.base, kunai_cli::now())?.encode())?;
+    let usage = poster.post("/api/v1/usage", &mut || Ok(build::prepare_usage(&seed.pin_key(index), &s.url.base, kunai_cli::now())?.encode()))?;
     let adding: u64 = texts.iter().map(|(_, t, _)| t.len() as u64).sum();
     for (oid, text, _) in &texts {
         let n = text.len() as u64;
@@ -354,7 +490,7 @@ fn push_single(
     for (oid, text, meta) in texts {
         let draft = build::Draft { text: &text, meta, private: state.private };
         let p = build::prepare_publish(seed, index, Some(&prev), &draft, kunai_cli::now())?;
-        if let Err(v) = poster.send("/api/v1/publish", p.body.encode())? {
+        if let Err(v) = poster.send("/api/v1/publish", &mut || Ok(p.body.encode()))? {
             bail!(
                 "the pin changed while pushing (another publish reached it first: {}); run `git pull --rebase` and push again",
                 v["message"].as_str().unwrap_or("conflict")
@@ -538,72 +674,52 @@ fn tree_stats(db: &mut GitDb, oid: &Oid, memo: &mut HashMap<Oid, Summary>) -> Re
     Ok(s)
 }
 
-/// Signed POSTs to the instance, paced: a rate-limited request waits and
-/// is sent again, with growing pauses, for up to `KUNAI_PUSH_WAIT`
-/// seconds (default 900) in all.
+/// Signed POSTs to the instance, paced: a rate-limited request waits as
+/// long as the instance asks (or growing pauses) and is sent again, for up
+/// to `KUNAI_PUSH_WAIT` seconds (default 900) in all.
 struct Poster {
     base: String,
     http: reqwest::blocking::Client,
-    max_wait: Duration,
+    patience: Patience,
 }
 
 impl Poster {
     fn new(base: &str) -> Self {
-        let max = std::env::var("KUNAI_PUSH_WAIT").ok().and_then(|v| v.parse().ok()).unwrap_or(900);
-        Poster { base: base.trim_end_matches('/').into(), http: crate::remote::client(), max_wait: Duration::from_secs(max) }
+        Poster {
+            base: base.trim_end_matches('/').into(),
+            http: crate::remote::client(),
+            patience: Patience {
+                max_wait: pace::seconds("KUNAI_PUSH_WAIT", 900),
+                retries: 4,
+                setting: "KUNAI_PUSH_WAIT",
+                advice: "run git push again later: it resumes where it stopped",
+            },
+        }
     }
 
-    fn post(&self, path: &str, body: Vec<u8>) -> Result<Value> {
-        match self.send(path, body)? {
+    /// POST a body made by `build` for every attempt: a signed command is
+    /// valid for five minutes, and a wait can be longer.
+    fn post(&self, path: &str, build: &mut dyn FnMut() -> Result<Vec<u8>>) -> Result<Value> {
+        match self.send(path, build)? {
             Ok(v) => Ok(v),
             Err(v) => bail!("409: {}", v["message"].as_str().unwrap_or("conflict")),
         }
     }
 
     /// `Ok(Err(body))` for a 409 conflict.
-    fn send(&self, path: &str, body: Vec<u8>) -> Result<std::result::Result<Value, Value>> {
+    fn send(&self, path: &str, build: &mut dyn FnMut() -> Result<Vec<u8>>) -> Result<std::result::Result<Value, Value>> {
         let url = format!("{}{path}", self.base);
-        let start = Instant::now();
-        let mut pause = Duration::from_millis(500);
-        let mut failures = 0;
-        loop {
-            let r = self.http.post(&url).header("Content-Type", "application/cbor").body(body.clone()).send();
-            let wait = match r {
-                Err(e) => {
-                    failures += 1;
-                    if failures > 4 {
-                        return Err(anyhow!("POST {path}: {e}"));
-                    }
-                    None
-                }
-                Ok(r) => {
-                    let status = r.status().as_u16();
-                    let retry_after = r.headers().get("retry-after").and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
-                    let v: Value = r.json().unwrap_or(Value::Null);
-                    match status {
-                        200..=299 => return Ok(Ok(v)),
-                        409 => return Ok(Err(v)),
-                        429 => retry_after.map(Duration::from_secs),
-                        500..=599 => {
-                            failures += 1;
-                            if failures > 4 {
-                                bail!("POST {path}: {status}: {}", v["message"].as_str().unwrap_or("server error"));
-                            }
-                            None
-                        }
-                        _ => bail!("{}", v["message"].as_str().map_or_else(|| format!("POST {path}: {status}"), String::from)),
-                    }
-                }
-            };
-            let sleep = wait.unwrap_or(pause).min(Duration::from_secs(60));
-            if start.elapsed() + sleep > self.max_wait {
-                bail!(
-                    "the instance kept refusing requests as too frequent for {} s; run git push again later: it resumes where it stopped",
-                    self.max_wait.as_secs()
-                );
-            }
-            std::thread::sleep(sleep);
-            pause = (pause * 2).min(Duration::from_secs(30));
+        let r = self
+            .patience
+            .send(&mut || Ok(self.http.post(&url).header("Content-Type", "application/cbor").body(build()?)))
+            .with_context(|| format!("POST {path}"))?;
+        let status = r.status().as_u16();
+        let v: Value = r.json().unwrap_or(Value::Null);
+        match status {
+            200..=299 => Ok(Ok(v)),
+            409 => Ok(Err(v)),
+            500..=599 => bail!("POST {path}: {status}: {}", v["message"].as_str().unwrap_or("server error")),
+            _ => bail!("{}", v["message"].as_str().map_or_else(|| format!("POST {path}: {status}"), String::from)),
         }
     }
 }

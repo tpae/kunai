@@ -146,6 +146,22 @@ impl Session {
         Ok(self.listed.as_ref())
     }
 
+    /// The newest version whose content the instance still stores, read
+    /// from the instance even when this session reads from a gateway.
+    pub fn newest_on_instance(&self) -> Result<Option<Version>> {
+        let mut s = Session {
+            url: self.url.clone(),
+            blocks: Box::new(crate::remote::InstanceBlocks::new(&self.url.base)),
+            fresh: self.fresh.clone(),
+            owner: self.owner.clone(),
+            link: self.link,
+            progress: false,
+            listed: None,
+            stats: Stats::default(),
+        };
+        Ok(s.list()?.and_then(|l| l.main.clone()))
+    }
+
     /// Fetch everything `refs/heads/main` needs that git lacks. Returns the
     /// `.keep` file of the new pack, if one was written.
     pub fn fetch(&mut self) -> Result<Option<std::path::PathBuf>> {

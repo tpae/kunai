@@ -304,12 +304,13 @@ Kubo gets a version's new blocks in batches (one `block/put` per codec and up to
 
 **Pushing.** A push needs the pin's key (the seed). Each pushed commit becomes one version, published in order; the commit's author, committer, extra headers (such as `gpgsig`) and message are stored as raw bytes in `meta.git`, so the version's commit ID is the pushed commit's ID and a clone gets the same commits back. The version's title is the commit's subject line (at most 200 characters; none if empty); `created` is the time of the publish.
 
-- **Rules.** Only `refs/heads/main`, fast-forward only. Refused, each with a message naming the rule: other branches, tags, deleting `main`, a commit that does not build on the pin's latest version (a force push included), a merge commit (more than one parent), a submodule (`160000`), any other mode than `100644`, `100755`, `120000` and `40000`, a name kunai cannot store (not UTF-8, not NFC, two names equal ignoring case, `.git`), a tree kunai would not reproduce exactly (an empty directory), a version record over the record cap, and anything over the pin's plan.
+- **Rules.** Only `refs/heads/main`, fast-forward only. Refused, each with a message naming the rule: other branches, tags, deleting `main`, a commit that builds neither on the pin's latest version nor, when that was removed, on the newest that remains (a force push included), a merge commit (more than one parent), a submodule (`160000`), any other mode than `100644`, `100755`, `120000` and `40000`, a name kunai cannot store (not UTF-8, not NFC, two names equal ignoring case, `.git`), a tree kunai would not reproduce exactly (an empty directory), a version record over the record cap, and anything over the pin's plan.
 - **Nothing from a refused push is published.** Every commit is parsed, checked and built before the first request that changes anything; the plan check covers every commit and the total bytes the pin lacks. Only then are blocks staged and the versions published.
 - **Building.** The git trees of a commit and its parent are compared by tree ID; only changed files are read from git and built into blocks, and only the directories above them are rebuilt (`tree::apply`). The built root must have the commit's tree ID.
 - **Uploading.** Through the staged upload flow: one `have` for every new block, `stage` in batches of at most 64 blocks and 15 MiB, then one `publish` per commit naming the root.
-- **Pacing and retries.** A rate-limited request (429) is sent again after its `Retry-After` or a growing pause (0.5 s doubling to 30 s), for up to `KUNAI_PUSH_WAIT` seconds in all (default 900). A push that stops partway can be run again: staged blocks stay a day, published versions are the new base, and the push continues with the commits after them.
-- **New pins.** A push to a pin that does not exist yet must be a single commit with no parent; the pin ID must be one the seed makes (any index the CLI would find). `KUNAI_PRIVATE=1` makes the new pin private. A longer history is refused: kunai does not import history; publish the files with `kunai publish <dir>` and clone the pin.
+- **Pacing and retries.** A rate-limited request (429) is signed anew and sent again after its `Retry-After`, or after a growing pause (0.5 s doubling to 30 s) without one, for up to `KUNAI_PUSH_WAIT` seconds in all (default 900); a wait that would go past that fails at once. A push that stops partway can be run again: staged blocks stay a day, published versions are the new base, and the push continues with the commits after them.
+- **New pins.** A push to a pin that does not exist yet must be a single commit with no parent; the pin ID must be one the seed makes (any index the CLI would find). The new pin is private, as with every other client; `KUNAI_PUBLIC=1` makes it public (`KUNAI_PRIVATE=1` wins over it). The push prints the new pin's visibility and, for a private pin, that `kunai link` prints its share link; the link key itself is never printed by a push. A longer history is refused: kunai does not import history; publish the files with `kunai publish <dir>` and clone the pin.
+- **After the latest version was removed**, a push still builds on it: its commit ID is in its signed record, which stays. A clone that has that commit pushes as usual. A clone made since then has only the newest version that remains, so `list for-push` names that one, and the helper gives the pushed commits the removed version's commit as their parent. Their IDs change, a signature (`gpgsig`) no longer holds and is dropped with a notice, the new commits are written to the local repository, git's remote-tracking branch names the last one, and the push says to run `git reset --keep <remote>/main`. When every version was removed, one commit with no parent is accepted in the same way.
 - **Single-file pins** (made in the browser or by publishing one file): each pushed commit must hold exactly one file, the pin's `pin.<ext>`, mode `100644`, with text the pin accepts. Its bytes become the version's text; title, media type and language stay as they were.
 
 ## Plans and accounts
@@ -470,6 +471,10 @@ The body carries the signed version record, the signed head record, the signed I
 7. Updates the index and returns the pin ID, version CID, and links.
 
 Posting the same records twice is a no-op. A stale `prev` returns a conflict with the current head, so the client can rebase.
+
+**Rate limits**
+
+Every `429` answer carries `Retry-After`: the seconds until the bucket that refused the request holds enough for it (at least 1). The CLI and the git helper wait that long and send the request again, for up to `KUNAI_WAIT` seconds per request (default 900; `KUNAI_PUSH_WAIT` for the writes of a git push), and fail at once when the wait would be longer.
 
 **Unpin and revoke**
 
@@ -647,6 +652,7 @@ kunai account                      your account's plan, limits and usage on the 
 kunai claim <link>                 link one of your pins to your account (its plan applies)
 kunai unclaim <link>
 kunai publish --account ...        link the new pin to your account (for a directory, before uploading)
+kunai link <link>                 prints the current share link of your pin; changes nothing
 kunai revoke <link>               kills old share links, prints the new one
 kunai unpin <link>
 kunai verify <link> --gateway <url>

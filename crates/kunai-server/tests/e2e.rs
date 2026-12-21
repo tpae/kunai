@@ -550,6 +550,86 @@ fn garbage_publish(c: &Client, base: &str, ip: Option<&str>) -> u16 {
     r.send().unwrap().status().as_u16()
 }
 
+/// Every 429 says when to come back, and coming back then works.
+#[test]
+fn a_429_carries_retry_after() {
+    let c = http();
+    let after = |r: reqwest::blocking::Response| -> u64 {
+        assert_eq!(r.status(), 429);
+        let h = r.headers().get("retry-after").expect("a 429 without Retry-After").to_str().unwrap().parse().unwrap();
+        assert_eq!(r.headers()["cache-control"], "no-store");
+        h
+    };
+    // Per address, writes: one token every 3 seconds.
+    let srv = start(|c| {
+        c.rate_ip_burst = 1.0;
+        c.rate_ip_per_min = 20.0;
+    });
+    let post = |path: &str| c.post(format!("{}{path}", srv.base)).body(vec![0xa1u8; 10]).send().unwrap();
+    assert_eq!(post("/api/v1/publish").status(), 400);
+    for path in ["publish", "revoke", "unpin", "have", "stage", "usage", "claim"] {
+        let s = after(post(&format!("/api/v1/{path}")));
+        assert!((1..=3).contains(&s), "{path}: {s}");
+    }
+    assert!((1..=3).contains(&after(c.get(format!("{}/api/v1/keychain", srv.base)).send().unwrap())));
+    assert!((1..=3).contains(&after(c.put(format!("{}/api/v1/keychain", srv.base)).body(vec![1u8]).send().unwrap())));
+    let s = after(post("/api/v1/publish"));
+    std::thread::sleep(std::time::Duration::from_secs(s));
+    assert_eq!(post("/api/v1/publish").status(), 400, "after the stated wait the request is let in");
+
+    // Per pin, bytes per address, bytes per pin.
+    let seed = Seed::generate();
+    let prep = |i: u64, n: usize| {
+        kunai_core::build::prepare_publish(&seed, i, None, &kunai_core::build::Draft { text: &vec![b'x'; n], meta: meta_for("text", None), private: false }, kunai_cli::now()).unwrap()
+    };
+    let publish = |srv: &Server, p: &kunai_core::build::Prepared| c.post(format!("{}/api/v1/publish", srv.base)).body(p.body.encode()).send().unwrap();
+    let srv = start(|c| {
+        c.rate_pin_burst = 1.0;
+        c.rate_pin_per_min = 1.0;
+    });
+    assert_eq!(publish(&srv, &prep(0, 1)).status(), 201);
+    assert!((55..=60).contains(&after(publish(&srv, &prep(0, 1)))));
+    let srv = start(|c| {
+        c.rate_ip_bytes_burst = 50_000.0;
+        c.rate_ip_bytes_per_min = 6_000.0;
+    });
+    assert_eq!(publish(&srv, &prep(0, 40_000)).status(), 201);
+    let s = after(publish(&srv, &prep(1, 40_000)));
+    assert!((280..=400).contains(&s), "{s}");
+    let srv = start(|c| {
+        c.rate_pin_bytes_burst = 50_000.0;
+        c.rate_pin_bytes_per_min = 6_000.0;
+    });
+    assert_eq!(publish(&srv, &prep(0, 40_000)).status(), 201);
+    let s = after(publish(&srv, &prep(0, 40_000)));
+    assert!((280..=400).contains(&s), "{s}");
+}
+
+/// The CLI waits when the instance asks it to, and says so when the wait
+/// would be longer than it may wait.
+#[test]
+fn the_cli_waits_out_a_429() {
+    let srv = start(|c| {
+        c.rate_ip_burst = 2.0;
+        c.rate_ip_per_min = 60.0;
+    });
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    for i in 0..4 {
+        kunai_cli::publish_new(&inst, &seed, format!("{i}\n").as_bytes(), meta_for("text", None), false).unwrap();
+    }
+    let srv = start(|c| {
+        c.rate_ip_burst = 1.0;
+        c.rate_ip_per_min = 0.001;
+    });
+    let inst = Instance::new(&srv.base);
+    kunai_cli::publish_new(&inst, &seed, b"a\n", meta_for("text", None), false).unwrap();
+    let t = std::time::Instant::now();
+    let e = kunai_cli::publish_new(&inst, &seed, b"b\n", meta_for("text", None), false).unwrap_err().to_string();
+    assert!(e.contains("429") && e.contains("KUNAI_WAIT"), "{e}");
+    assert!(t.elapsed().as_secs() < 5, "refused at once, not after a wait that cannot help");
+}
+
 #[test]
 fn invalid_writes_cost_a_token() {
     let srv = start(|c| {

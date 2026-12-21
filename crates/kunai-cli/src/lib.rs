@@ -12,12 +12,14 @@ use kunai_core::pinid::PinId;
 use kunai_core::records::Meta;
 use kunai_core::verify::{self, PinState};
 use reqwest::blocking::Client as Http;
+use pace::Patience;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub mod dir;
+pub mod pace;
 pub mod repo;
 
 pub const DEFAULT_INSTANCE: &str = "https://kunai.io";
@@ -297,20 +299,23 @@ impl Instance {
     }
 
     pub(crate) fn post_cbor(&self, path: &str, body: Vec<u8>) -> std::result::Result<Value, PublishError> {
-        let r = self
-            .http
-            .post(format!("{}{path}", self.base))
-            .header("Content-Type", "application/cbor")
-            .body(body)
-            .send()
-            .map_err(|e| PublishError::Other(e.into()))?;
+        self.post_signed(path, &mut || Ok(body.clone()))
+    }
+
+    /// POST a body made by `build`, which is called again for every
+    /// attempt when the instance asks to slow down.
+    pub(crate) fn post_signed(&self, path: &str, build: &mut dyn FnMut() -> Result<Vec<u8>>) -> std::result::Result<Value, PublishError> {
+        let url = format!("{}{path}", self.base);
+        let r = Patience::cli()
+            .send(&mut || Ok(self.http.post(&url).header("Content-Type", "application/cbor").body(build()?)))
+            .map_err(PublishError::Other)?;
         let status = r.status();
         let v: Value = r.json().unwrap_or(Value::Null);
         if status.as_u16() == 409 {
             return Err(PublishError::Conflict(v));
         }
         if !status.is_success() {
-            return Err(PublishError::Other(anyhow!("{status}: {}", v["message"].as_str().unwrap_or("request failed"))));
+            return Err(PublishError::Other(pace::refusal(status, &v)));
         }
         Ok(v)
     }
@@ -334,7 +339,7 @@ impl Instance {
     }
 
     pub fn pin_exists(&self, pin: &PinId) -> Result<bool> {
-        let r = self.http.get(format!("{}/api/v1/pins/{pin}", self.base)).send()?;
+        let r = self.get_paced(&format!("/api/v1/pins/{pin}"))?;
         match r.status().as_u16() {
             200 | 410 | 451 => Ok(true),
             404 => Ok(false),
@@ -343,7 +348,7 @@ impl Instance {
     }
 
     pub fn pin_info(&self, pin: &PinId) -> Result<Value> {
-        let r = self.http.get(format!("{}/api/v1/pins/{pin}", self.base)).send()?;
+        let r = self.get_paced(&format!("/api/v1/pins/{pin}"))?;
         if !r.status().is_success() {
             bail!("{}", r.status());
         }
@@ -351,7 +356,8 @@ impl Instance {
     }
 
     pub fn alias(&self, pin: &PinId) -> Result<String> {
-        let r = self.http.post(format!("{}/api/v1/alias", self.base)).json(&serde_json::json!({ "pin": pin.to_string() })).send()?;
+        let url = format!("{}/api/v1/alias", self.base);
+        let r = Patience::cli().send(&mut || Ok(self.http.post(&url).json(&serde_json::json!({ "pin": pin.to_string() }))))?;
         let status = r.status();
         let v: Value = r.json()?;
         if !status.is_success() {
@@ -362,14 +368,19 @@ impl Instance {
 
     /// Follow a short alias to its pin without following the redirect.
     pub fn resolve_alias(&self, alias: &str) -> Result<PinId> {
-        let r = self.http.get(format!("{}/s/{alias}", self.base)).send()?;
+        let r = self.get_paced(&format!("/s/{alias}"))?;
         let loc = r.headers().get("location").and_then(|v| v.to_str().ok()).ok_or_else(|| anyhow!("alias {alias} not found"))?;
         let id = loc.trim_start_matches("/p/").split(['?', '/']).next().unwrap_or_default();
         Ok(PinId::parse(id)?)
     }
 
+    fn get_paced(&self, path: &str) -> Result<reqwest::blocking::Response> {
+        let url = format!("{}{path}", self.base);
+        Patience::cli().send(&mut || Ok(self.http.get(&url)))
+    }
+
     fn get(&self, path: &str) -> kunai_core::Result<Vec<u8>> {
-        let r = self.http.get(format!("{}{path}", self.base)).send().map_err(|e| kunai_core::Error::Invalid(e.to_string()))?;
+        let r = self.get_paced(path).map_err(|e| kunai_core::Error::Invalid(e.to_string()))?;
         let status = r.status();
         if !status.is_success() {
             return Err(kunai_core::Error::Invalid(format!("GET {path}: {status}")));
@@ -404,11 +415,9 @@ impl Gateway {
         Gateway { base: base.trim_end_matches('/').to_string(), http: http() }
     }
     fn get(&self, path: &str, accept: &str) -> kunai_core::Result<Vec<u8>> {
-        let r = self
-            .http
-            .get(format!("{}{path}", self.base))
-            .header("Accept", accept)
-            .send()
+        let url = format!("{}{path}", self.base);
+        let r = Patience::cli()
+            .send(&mut || Ok(self.http.get(&url).header("Accept", accept)))
             .map_err(|e| kunai_core::Error::Invalid(e.to_string()))?;
         if !r.status().is_success() {
             return Err(kunai_core::Error::Invalid(format!("GET {path}: {}", r.status())));
@@ -544,6 +553,31 @@ fn previous_meta(src: &dyn Source, seed: &Seed, index: u64, v: &kunai_core::reco
     }
 }
 
+/// The link that opens a pin, as its owner hands it out.
+#[derive(Debug, Clone, Serialize)]
+pub struct ShareLink {
+    pub pin: String,
+    pub private: bool,
+    /// With `?k=` for a private pin.
+    pub link: String,
+    /// With `#k=`, which browsers never send; private pins only.
+    pub browser_link: Option<String>,
+}
+
+/// The current share link of a pin this seed owns: for a private pin, with
+/// the link key of its current generation.
+pub fn share_link(inst: &Instance, seed: &Seed, pin: &PinId) -> Result<ShareLink> {
+    let (index, state, _, _) = owned_state(inst, seed, pin)?;
+    let key = state.generation.map(|g| seed.link_key(index, g));
+    let target = Target::Latest(*pin);
+    Ok(ShareLink {
+        pin: pin.to_string(),
+        private: state.private,
+        link: links::format(&inst.base, &target, key.as_ref(), false),
+        browser_link: key.map(|k| links::format(&inst.base, &target, Some(&k), true)),
+    })
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Revoked {
     pub pin: String,
@@ -579,7 +613,10 @@ pub fn unpin(inst: &Instance, seed: &Seed, pin: &PinId, version: Option<u64>) ->
             Some(fetch::walk(inst, pin, (state.version, latest), Some(n))?.pop().unwrap().0)
         }
     };
-    inst.unpin(prepare_unpin(seed, index, &inst.base, target, now())?.encode())
+    inst.post_signed("/api/v1/unpin", &mut || Ok(prepare_unpin(seed, index, &inst.base, target, now())?.encode())).map_err(|e| match e {
+        PublishError::Conflict(v) => anyhow!("conflict: {v}"),
+        PublishError::Other(e) => e,
+    })
 }
 
 /// One verified version, decrypted on this machine.

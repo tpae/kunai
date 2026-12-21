@@ -84,11 +84,9 @@ pub fn run(url: &str, input: &mut dyn BufRead, output: &mut dyn Write) -> Result
             match s.list()? {
                 None => {}
                 Some(l) => {
-                    // For a push, the pin's real head: a push builds on the
-                    // latest version even when its content was removed.
-                    let v = if for_push { Some(&l.latest) } else { l.main.as_ref() };
+                    let v = if for_push { push::advertised(l)? } else { l.main.as_ref().map(|m| m.commit) };
                     if let Some(v) = v {
-                        writeln!(output, "{} refs/heads/main", kunai_core::git::hex(&v.commit))?;
+                        writeln!(output, "{} refs/heads/main", kunai_core::git::hex(&v))?;
                         writeln!(output, "@refs/heads/main HEAD")?;
                     }
                 }
@@ -120,7 +118,8 @@ pub fn run(url: &str, input: &mut dyn BufRead, output: &mut dyn Write) -> Result
             }
             for (dst, res) in push::push(&mut s, &opts, &specs) {
                 match res {
-                    Ok(()) => writeln!(output, "ok {dst}")?,
+                    Ok(None) => writeln!(output, "ok {dst}")?,
+                    Ok(Some(oid)) => writeln!(output, "ok {dst}\noption new-oid {}", kunai_core::git::hex(&oid))?,
                     Err(why) => writeln!(output, "error {dst} {}", quote(&why))?,
                 }
             }

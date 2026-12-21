@@ -109,6 +109,9 @@ enum Cmd {
         #[arg(long)]
         accept_rollback: bool,
     },
+    /// Print the current share link of a pin you own. Changes nothing: a
+    /// private pin's link is worked out from your key.
+    Link { link: String },
     /// Revoke a private pin's share links and print the new one. A pin can be
     /// revoked at most 744 times (the head record size cap).
     Revoke {
@@ -550,6 +553,12 @@ fn main() -> Result<()> {
                     );
                 }
             })
+        }
+        Cmd::Link { link } => {
+            let (l, inst) = parse_link(&link, &cli.instance)?;
+            let inst = inst.with_fresh(fresh(false));
+            let pin = pin_of(&l.target, &inst)?;
+            print(json, &share_link(&inst, &load_seed(false)?, &pin)?, |s| println!("{}", s.link))
         }
         Cmd::Revoke { link, accept_rollback } => {
             let (l, inst) = parse_link(&link, &cli.instance)?;

@@ -92,28 +92,28 @@ pub fn bucket_key(ip: std::net::IpAddr) -> String {
     }
 }
 
-fn limited() -> ApiError {
-    ApiError::new(StatusCode::TOO_MANY_REQUESTS, "rate_limited", "too many writes, slow down")
+fn limited(wait: std::time::Duration) -> ApiError {
+    ApiError::too_many("rate_limited", "too many writes, slow down", wait)
 }
 
 /// Per address: taken before any parsing or signature checking, so
 /// requests that fail verification still cost a token.
 pub fn limit_ip(s: &AppState, ip: &str) -> ApiResult<()> {
-    if s.limits.ip.take(ip) { Ok(()) } else { Err(limited()) }
+    s.limits.ip.take(ip).map_err(limited)
 }
 
-fn over_budget(per: &str) -> ApiError {
-    ApiError::new(StatusCode::TOO_MANY_REQUESTS, "byte_budget", format!("too many bytes written from this {per} recently; slow down"))
+fn over_budget(per: &str, wait: std::time::Duration) -> ApiError {
+    ApiError::too_many("byte_budget", format!("too many bytes written from this {per} recently; slow down"), wait)
 }
 
 /// Bytes per address, taken with the write count, before parsing.
 fn limit_ip_bytes(s: &AppState, ip: &str, n: usize) -> ApiResult<()> {
-    if s.limits.ip_bytes.take_n(ip, n as f64) { Ok(()) } else { Err(over_budget("address")) }
+    s.limits.ip_bytes.take_n(ip, n as f64).map_err(|w| over_budget("address", w))
 }
 
 /// Bytes per pin key.
 fn limit_pin_bytes(s: &AppState, pin: &PinId, n: usize) -> ApiResult<()> {
-    if s.limits.pin_bytes.take_n(&pin.to_string(), n as f64) { Ok(()) } else { Err(over_budget("pin")) }
+    s.limits.pin_bytes.take_n(&pin.to_string(), n as f64).map_err(|w| over_budget("pin", w))
 }
 
 /// New pins are refused while the data directory's disk is past the
@@ -125,7 +125,7 @@ pub fn disk_status(s: &AppState) -> (Option<f64>, bool) {
 
 /// Per pin key: taken once the pin is known.
 pub fn limit_pin(s: &AppState, pin: &PinId) -> ApiResult<()> {
-    if s.limits.pin.take(&pin.to_string()) { Ok(()) } else { Err(limited()) }
+    s.limits.pin.take(&pin.to_string()).map_err(limited)
 }
 
 /// A verified head record and IPNS record that point at each other.

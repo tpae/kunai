@@ -4,6 +4,7 @@
 //! or content key is ever sent anywhere.
 
 use anyhow::{Context, Result, anyhow, bail};
+use kunai_cli::pace::Patience;
 use kunai_cli::{Fresh, SeenSeqs};
 use kunai_core::cids::{self, Cid};
 use kunai_core::fetch::Source;
@@ -92,36 +93,29 @@ pub(crate) fn client() -> Client {
 enum Got {
     Bytes(Vec<u8>),
     Missing,
+    Gone,
 }
 
+/// GET with a few retries for connection errors and 5xx answers, waiting
+/// out 429 answers (`KUNAI_WAIT`); never a retry for another 4xx.
 fn get(http: &Client, url: &str, accept: Option<&str>) -> Result<Got> {
-    let mut last = None;
-    // A few retries for connection errors and 5xx answers; never for 4xx.
-    for attempt in 0..3 {
-        if attempt > 0 {
-            std::thread::sleep(Duration::from_millis(300 << attempt));
-        }
-        let mut rq = http.get(url);
-        if let Some(a) = accept {
-            rq = rq.header("Accept", a);
-        }
-        match rq.send() {
-            Err(e) => last = Some(anyhow!("GET {url}: {e}")),
-            Ok(r) => match r.status().as_u16() {
-                200 => return Ok(Got::Bytes(r.bytes().with_context(|| format!("GET {url}"))?.to_vec())),
-                404 | 410 => return Ok(Got::Missing),
-                451 => bail!("GET {url}: unavailable for legal reasons: the operator of this instance denied it"),
-                429 => {
-                    let wait = r.headers().get("retry-after").and_then(|v| v.to_str().ok()?.parse::<u64>().ok()).unwrap_or(2);
-                    std::thread::sleep(Duration::from_secs(wait.min(60)));
-                    last = Some(anyhow!("GET {url}: rate limited"));
-                }
-                s if s >= 500 => last = Some(anyhow!("GET {url}: {}", r.status())),
-                _ => bail!("GET {url}: {}", r.status()),
-            },
-        }
+    let patience = Patience { retries: 2, ..Patience::cli() };
+    let r = patience
+        .send(&mut || {
+            let rq = http.get(url);
+            Ok(match accept {
+                Some(a) => rq.header("Accept", a),
+                None => rq,
+            })
+        })
+        .with_context(|| format!("GET {url}"))?;
+    match r.status().as_u16() {
+        200 => Ok(Got::Bytes(r.bytes().with_context(|| format!("GET {url}"))?.to_vec())),
+        404 => Ok(Got::Missing),
+        410 => Ok(Got::Gone),
+        451 => bail!("GET {url}: unavailable for legal reasons: the operator of this instance denied it"),
+        _ => bail!("GET {url}: {}", r.status()),
     }
-    Err(last.unwrap())
 }
 
 /// A kunai instance's block and IPNS endpoints.
@@ -139,7 +133,7 @@ impl InstanceBlocks {
 impl Blocks for InstanceBlocks {
     fn block(&self, cid: &Cid) -> Result<Option<Vec<u8>>> {
         match get(&self.http, &format!("{}/api/v1/blocks/{cid}", self.base), None)? {
-            Got::Missing => Ok(None),
+            Got::Missing | Got::Gone => Ok(None),
             Got::Bytes(b) => {
                 cids::check(cid, &b)?;
                 Ok(Some(b))
@@ -147,14 +141,10 @@ impl Blocks for InstanceBlocks {
         }
     }
     fn ipns(&self, pin: &PinId) -> Result<Option<Vec<u8>>> {
-        let url = format!("{}/api/v1/ipns/{pin}", self.base);
-        let r = self.http.get(&url).send().with_context(|| format!("GET {url}"))?;
-        match r.status().as_u16() {
-            200 => Ok(Some(r.bytes()?.to_vec())),
-            404 => Ok(None),
-            410 => bail!("the pin {pin} was removed by its author"),
-            451 => bail!("the pin {pin} is unavailable for legal reasons on this instance"),
-            _ => bail!("GET {url}: {}", r.status()),
+        match get(&self.http, &format!("{}/api/v1/ipns/{pin}", self.base), None)? {
+            Got::Bytes(b) => Ok(Some(b)),
+            Got::Missing => Ok(None),
+            Got::Gone => bail!("the pin {pin} was removed by its author"),
         }
     }
     fn describe(&self) -> String {
@@ -177,7 +167,7 @@ impl GatewayBlocks {
 impl Blocks for GatewayBlocks {
     fn block(&self, cid: &Cid) -> Result<Option<Vec<u8>>> {
         match get(&self.http, &format!("{}/ipfs/{cid}?format=raw", self.base), Some("application/vnd.ipld.raw"))? {
-            Got::Missing => Ok(None),
+            Got::Missing | Got::Gone => Ok(None),
             Got::Bytes(b) => {
                 cids::check(cid, &b)?;
                 Ok(Some(b))
@@ -186,7 +176,7 @@ impl Blocks for GatewayBlocks {
     }
     fn ipns(&self, pin: &PinId) -> Result<Option<Vec<u8>>> {
         match get(&self.http, &format!("{}/ipns/{pin}?format=ipns-record", self.base), Some("application/vnd.ipfs.ipns-record"))? {
-            Got::Missing => Ok(None),
+            Got::Missing | Got::Gone => Ok(None),
             Got::Bytes(b) => Ok(Some(b)),
         }
     }

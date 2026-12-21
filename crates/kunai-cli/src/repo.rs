@@ -73,8 +73,7 @@ fn links_of(cid: &Cid, bytes: &[u8]) -> Vec<Cid> {
 impl Instance {
     /// Which of `cids` pin `index` holds, and which it has staged.
     pub fn have(&self, seed: &Seed, index: u64, cids: &[Cid]) -> Result<(HashSet<Cid>, HashSet<Cid>)> {
-        let body = build::prepare_have(seed, index, &self.base, cids, now())?;
-        let v = self.post_cbor("/api/v1/have", body.encode()).map_err(err)?;
+        let v = self.post_signed("/api/v1/have", &mut || Ok(build::prepare_have(seed, index, &self.base, cids, now())?.encode())).map_err(err)?;
         let set = |k: &str| -> Result<HashSet<Cid>> {
             v[k].as_array().into_iter().flatten().map(|c| Ok(kunai_core::cids::parse(c.as_str().unwrap_or_default())?)).collect()
         };
@@ -83,8 +82,7 @@ impl Instance {
 
     /// Stage one batch of blocks for pin `index`.
     pub fn stage(&self, seed: &Seed, index: u64, blocks: &[(Cid, Vec<u8>)]) -> Result<Value> {
-        let body = build::prepare_stage(seed, index, &self.base, blocks, now())?;
-        self.post_cbor("/api/v1/stage", body.encode()).map_err(err)
+        self.post_signed("/api/v1/stage", &mut || Ok(build::prepare_stage(seed, index, &self.base, blocks, now())?.encode())).map_err(err)
     }
 
     /// Plan, limits and usage of a pin (signed by its key) or of the
@@ -94,12 +92,12 @@ impl Instance {
             Some(i) => seed.pin_key(i),
             None => seed.profile_key(),
         };
-        self.post_cbor("/api/v1/usage", build::prepare_usage(&key, &self.base, now())?.encode()).map_err(err)
+        self.post_signed("/api/v1/usage", &mut || Ok(build::prepare_usage(&key, &self.base, now())?.encode())).map_err(err)
     }
 
     /// Link pin `index` to the seed's account (`claim`) or unlink it.
     pub fn claim(&self, seed: &Seed, index: u64, op: &str) -> Result<Value> {
-        self.post_cbor("/api/v1/claim", build::prepare_claim(seed, index, &self.base, op, now())?.encode()).map_err(err)
+        self.post_signed("/api/v1/claim", &mut || Ok(build::prepare_claim(seed, index, &self.base, op, now())?.encode())).map_err(err)
     }
 }
 

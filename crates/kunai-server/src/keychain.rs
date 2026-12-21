@@ -41,9 +41,7 @@ pub async fn get(
     addr: Option<Extension<ConnectInfo<SocketAddr>>>,
 ) -> ApiResult<Response> {
     let ip = client_ip(&s, &headers, addr.map(|a| (a.0).0));
-    if !s.limits.ip.take(&ip) {
-        return Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, "rate_limited", "slow down"));
-    }
+    crate::api::limit_ip(&s, &ip)?;
     let cred_s = header(&headers, "kunai-credential")?;
     let cred = from_b64url(cred_s)?;
     if cred.is_empty() || cred.len() > MAX_CREDENTIAL {
@@ -71,9 +69,7 @@ pub async fn put(
     body: Bytes,
 ) -> ApiResult<Response> {
     let ip = client_ip(&s, &headers, addr.map(|a| (a.0).0));
-    if !s.limits.ip.take(&ip) {
-        return Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, "rate_limited", "slow down"));
-    }
+    crate::api::limit_ip(&s, &ip)?;
     let p = KeychainPut::decode_verified(&body, now()).map_err(|e| match e {
         kunai_core::Error::Signature(_) => unauthorized(),
         e => e.into(),

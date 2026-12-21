@@ -432,6 +432,12 @@ fn staging_rules() {
     let (_, big2) = tree::build_file("big", &vec![8u8; 900 << 10], false, None).unwrap();
     let e = inst.stage(&seed, 1, &big2).unwrap_err().to_string();
     assert!(e.contains("upload budget on the tight plan"), "{e}");
+    // The refusal says how long the budget takes to refill: hours, here.
+    let body = kunai_core::build::prepare_stage(&seed, 1, &srv.base, &big2, kunai_cli::now()).unwrap().encode();
+    let r = reqwest::blocking::Client::new().post(format!("{}/api/v1/stage", srv.base)).body(body).send().unwrap();
+    assert_eq!(r.status(), 429);
+    let wait: u64 = r.headers().get("retry-after").expect("Retry-After").to_str().unwrap().parse().unwrap();
+    assert!(wait > 700 * 3600 && wait < 800 * 3600, "{wait}");
 }
 
 /// A private repository round-trips, survives a revocation, and no file
@@ -733,7 +739,9 @@ fn serving_repository_paths() {
     assert_eq!(r.status(), 200);
     assert_eq!(hd(&r, "cache-control"), "no-store");
     let page = r.text().unwrap();
-    assert!(page.contains("id=\"locked\"") && !page.contains("s0") && !page.contains("f0.txt"), "no names of a private repository");
+    // The pin's ID is on the page and is random: it can contain "s0".
+    let names = page.replace(&ppin.to_string(), "");
+    assert!(page.contains("id=\"locked\"") && !names.contains("s0") && !names.contains("f0.txt"), "no names of a private repository");
 }
 
 /// The `kunai` binary, built on first use.

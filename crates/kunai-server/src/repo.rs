@@ -341,17 +341,13 @@ pub async fn stage(
 
 /// Take staged bytes from the client address's budget and the pin's.
 fn take_upload(s: &AppState, ip: &str, pin: &str, p: &PlanOf, bytes: u64) -> ApiResult<()> {
-    if !s.limits.ip_upload.take_n(ip, bytes as f64) {
-        return Err(ApiError::new(
-            StatusCode::TOO_MANY_REQUESTS,
-            "upload_budget",
-            "too many bytes uploaded from this address recently; slow down",
-        ));
-    }
+    s.limits
+        .ip_upload
+        .take_n(ip, bytes as f64)
+        .map_err(|w| ApiError::too_many("upload_budget", "too many bytes uploaded from this address recently; slow down", w))?;
     if let (Some(burst), Some(rate)) = (p.plan.upload_burst, p.plan.upload_per_hour) {
-        if let Err(left) = s.limits.pin_upload.take(pin, bytes as f64, burst as f64, rate as f64) {
-            let mut e = ApiError::new(
-                StatusCode::TOO_MANY_REQUESTS,
+        if let Err((left, wait)) = s.limits.pin_upload.take(pin, bytes as f64, burst as f64, rate as f64) {
+            let mut e = ApiError::too_many(
                 "upload_budget",
                 format!(
                     "this upload of {} is over the pin's upload budget on the {} plan ({} at once, {} more per hour; {} left now). Try again later",
@@ -361,6 +357,7 @@ fn take_upload(s: &AppState, ip: &str, pin: &str, p: &PlanOf, bytes: u64) -> Api
                     human(rate),
                     human(left as u64)
                 ),
+                wait,
             );
             e.extra = Some(json!({ "limit": "upload_burst", "plan": p.name, "allowed": burst, "value": bytes }));
             return Err(e);

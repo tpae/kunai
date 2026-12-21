@@ -58,7 +58,7 @@ echo '# Notes' | kunai --instance http://localhost:8080 publish -
 
 That prints a private share link. Other commands: `kunai get <link>`,
 `kunai update <link> <file>`, `kunai verify <link> --gateway <url>`,
-`kunai revoke <link>`, `kunai history <link>`. `kunai --help` lists them all.
+`kunai link <link>`, `kunai revoke <link>`, `kunai history <link>`. `kunai --help` lists them all.
 A private pin's share link can be revoked at most 744 times; after that,
 publish the text as a new pin.
 The key file is `~/.config/kunai/seed`. Back it up: it is the only way to
@@ -78,7 +78,9 @@ git push                                         # your pins only: each commit b
 A pin's history is one line on `main`. A push is fast-forward only, one
 version per commit, with no merges, tags, other branches or submodules.
 A new pin starts from one commit with no parent: to bring a project with
-history, run `kunai publish <dir>` and clone the pin. Readers of a private
+history, run `kunai publish <dir>` and clone the pin. A new pin is private
+unless you set `KUNAI_PUBLIC=1`; `kunai link <link>` prints the share link
+of a private pin. Readers of a private
 pin set `KUNAI_LINK_KEY=<key>` (a `#k=<key>` in the URL also works, but is
 saved in `.git/config`). The owner's key file or `KUNAI_SEED` opens it and
 is needed to push. `KUNAI_GATEWAY=<url>` reads from an IPFS gateway instead

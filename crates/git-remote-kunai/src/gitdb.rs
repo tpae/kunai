@@ -8,6 +8,23 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
+/// Write one commit object into the repository, and check git gives it
+/// the same ID.
+pub fn write_commit(oid: &Oid, body: &[u8]) -> Result<()> {
+    let mut child = Command::new("git")
+        .args(["hash-object", "-t", "commit", "-w", "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("running git hash-object")?;
+    child.stdin.take().unwrap().write_all(body)?;
+    let out = child.wait_with_output()?;
+    if !out.status.success() || String::from_utf8_lossy(&out.stdout).trim() != hex(oid) {
+        bail!("git hash-object did not store commit {}", hex(oid));
+    }
+    Ok(())
+}
+
 pub struct GitDb {
     child: Child,
     input: BufWriter<ChildStdin>,

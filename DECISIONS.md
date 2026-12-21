@@ -1621,8 +1621,8 @@ was done instead. Each entry: what the spec said, what was done, and why.
 - A new pin: the URL must name a pin the seed makes (any index the CLI's
   `index_of` finds, so a user can pick a fresh index with the CLI or the
   library). Only one parentless commit is accepted, as instructed; the
-  message names `kunai publish <dir>`. `KUNAI_PRIVATE=1` makes it private;
-  a new pin pushed by git is not linked to an account (link it with
+  message names `kunai publish <dir>`. It was public unless
+  `KUNAI_PRIVATE=1` (changed by D107); a new pin pushed by git is not linked to an account (link it with
   `kunai claim`).
 - Pins made in the browser are single-file pins: the browser has no
   repository publishing. A push to one is accepted when every commit keeps
@@ -1631,6 +1631,58 @@ was done instead. Each entry: what the spec said, what was done, and why.
   single-file pin into a repository is refused: a pin keeps its kind. Tested
   end to end in headless Chromium (`tests/browser/s2-git.cjs`) with the
   browser's own key exported as text.
-- A push to a pin whose latest version was removed is refused as not a
-  fast-forward (git does not have the removed version's commit). Not
-  handled this session; see REPORT.md.
+- A push to a pin whose latest version was removed was refused as not a
+  fast-forward (git does not have the removed version's commit). Handled
+  since D108.
+
+## Iteration 2, session 3: bulk transfer and benchmarks
+
+### D106. Preflight: one test that failed by chance
+- `scripts/verify.sh 3` failed on unmodified code in
+  `serving_repository_paths`: "no names of a private repository" looks for
+  the directory name `s0` anywhere in the page, and the page holds the
+  pin's random ID, which contains "s0" in about 1 run in 27. Shown with
+  the unmodified binaries: a pin whose ID contains `s0` matches, and
+  matches nowhere once the ID is taken out. The product was right; the test
+  now removes the ID before looking. Everything else passed.
+
+### D107. A new pin from `git push` is private by default
+- `KUNAI_PUBLIC=1` makes it public. `KUNAI_PRIVATE=1`, the old switch, is
+  still read and wins when both are set: the mistake that cannot be undone
+  is publishing.
+- The push output (hidden by `-q`) names the visibility. It does not print
+  the share link, which holds the key: push output ends up in CI logs. It
+  names a new command, `kunai link <link>`, because the only command that
+  printed a link for an existing pin was `kunai revoke`, which replaces it.
+
+### D108. Pushing after the latest version was removed
+- The version record of a removed version stays, and holds its commit ID,
+  so the next version's parent is known. What is missing is git's side: it
+  refuses a push unless what `list for-push` names is an ancestor of what
+  is pushed. The helper therefore names the newest version that remains,
+  unless this repository has the removed commit and it does not descend
+  from that version here (a shallow boundary); then it names the removed
+  one.
+- Commits made on the remaining version are re-parented onto the removed
+  one, since a version's commit ID is computed with the previous version's
+  commit as parent (a format rule, not changed). The alternatives were a
+  format change, or asking the author to fetch a commit nobody serves.
+- Consequences, all said in the push output: new commit IDs, `gpgsig`
+  headers dropped (they sign the old parent), and `git reset --keep
+  <remote>/main` to move the local branch. Git learns the new ID through
+  the helper protocol's `option new-oid`, so the remote-tracking branch is
+  right.
+- The new version is built from the newest version that remains, so
+  unchanged files are neither read nor sent again. Before, a removed latest
+  version meant building from nothing.
+
+### D109. `Retry-After`
+- On every 429, from the bucket that refused: the time until it holds
+  enough. A request larger than the bucket is told when the bucket is full;
+  it can never pass, and the client gives up at its limit.
+- One wait-and-resend loop (`kunai_cli::pace`) serves the CLI and the git
+  helper. It honours the header in full (the helper capped it at 60 s
+  before), rebuilds signed commands for every attempt (they expire after
+  five minutes), and fails at once when the wait would exceed `KUNAI_WAIT`
+  (per request, default 900 s; `KUNAI_PUSH_WAIT` for a push).
+- The browser does not wait: it shows the refusal, as before.

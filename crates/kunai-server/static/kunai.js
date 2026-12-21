@@ -126,12 +126,41 @@ export function checkFresh(pin, seq) {
   let seen = null;
   try { seen = localStorage.getItem(k); } catch { return; }
   if (seen !== null && seq < Number(seen)) {
+    // A restored instance: the reader may accept the older state, never silently.
+    if (!declined.has(pin) && rollbackHandler && rollbackHandler(rollbackQuestion(seq, Number(seen)))) {
+      try { localStorage.setItem(k, String(seq)); } catch { /* no memory */ }
+      return;
+    }
+    declined.add(pin);
     throw new Error(`rollback: the instance served head sequence ${seq}, but this browser has already verified sequence ${seen} for this pin. It is serving an older state (a rolled-back instance or a stale cache).`);
   }
   if (seen === null || seq > Number(seen)) {
     try { localStorage.setItem(k, String(seq)); } catch { /* storage full or disabled: no memory */ }
   }
 }
+
+/// Remember a head sequence this browser just wrote (publish, new version,
+/// replace share link): the server accepted it, so it is the newest known.
+export function recordSeq(pin, seq) {
+  const k = `kunai-seen-seq:${pin}`;
+  try {
+    const seen = localStorage.getItem(k);
+    if (seen === null || Number(seq) > Number(seen)) localStorage.setItem(k, String(seq));
+  } catch { /* no memory */ }
+}
+
+export function rollbackQuestion(seq, seen) {
+  return `This instance serves an older state of this pin: head sequence ${seq}, but this browser has already verified sequence ${seen}.\n\n`
+    + `This happens when an instance is restored from a backup, or when a cache or the instance serves stale or withheld data.\n\n`
+    + `Accept sequence ${seq} and abandon sequence ${seen}? Versions published after sequence ${seq} are lost on this instance. `
+    + 'This browser will then remember the older sequence for this pin.';
+}
+
+let rollbackHandler = null;
+const declined = new Set();
+/// `fn(question)` decides whether to accept a rolled-back head (returns true
+/// to accept). Without one, every rollback is refused.
+export function setRollbackHandler(fn) { rollbackHandler = fn; }
 
 export async function fetchState(pin) {
   await ready;
@@ -204,6 +233,7 @@ export async function publishNew(text, lang, title, priv, { onPrepared, onRetry 
 
 export async function retryNew(p, { onRetry } = {}) {
   await upload(p, { onRetry });
+  recordSeq(p.pin, p.seq);
   await rememberPin({ pin: p.pin, index: p.index, private: p.private, title: p.title || null, created: now() });
   return p;
 }
@@ -216,6 +246,7 @@ export async function publishVersion(pin, text, lang, title, { onRetry } = {}) {
     const p = K.prepare_publish(seed, index, text, lang, title || undefined, s.h.private, s.ipns, s.head, s.version, now());
     try {
       await upload(p, { onRetry });
+      recordSeq(pin, p.seq);
       await rememberPin({ pin, index, private: s.h.private, title: title || null });
       return { ...p, index, private: s.h.private, links: linksFor(pin, p.version, p.link_key) };
     } catch (e) {
@@ -231,6 +262,7 @@ export async function revoke(pin) {
   const s = await fetchState(pin);
   const p = K.prepare_revoke(seed, index, s.ipns, s.head, s.version, now());
   await postCBOR('/api/v1/revoke', p.body);
+  recordSeq(pin, p.seq);
   return { ...p, links: linksFor(pin, s.h.version, p.link_key) };
 }
 

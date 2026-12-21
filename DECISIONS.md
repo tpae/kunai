@@ -1035,3 +1035,40 @@ was done instead. Each entry: what the spec said, what was done, and why.
   clear error; a command signed for B works at B).
   `instance_origins_are_canonical` (kunai-core, native and wasm32). The
   existing unpin paths (CLI, browser in the M5/M6 tests) now sign origins.
+
+## Iteration 2: repositories
+
+### D71. Rollback detection: recording writes, and accepting a rollback
+- **Defects (review):** the CLI and the browser remembered only the head
+  sequences they *read*. After `kunai update` published version 2,
+  `seen.json` still held 1. And after an instance was restored from a
+  backup, a client that had seen a newer sequence could no longer read or
+  publish that pin at all.
+- **Done:**
+  - **Recording:** `kunai publish`, `update` and `revoke` remember the
+    sequence of the head they just published, as soon as the server accepts
+    it (`Instance::record_seq`). In the browser, `retryNew` (new pins),
+    `publishVersion` and `revoke` call `recordSeq`.
+  - **CLI override:** `--accept-rollback` on `get`, `update`, `revoke`,
+    `history` and `verify`. Without it the refusal now ends with the flag's
+    name. With it, a lower sequence is accepted, the remembered sequence for
+    that one pin is reset to it, and a warning goes to stderr naming the
+    sequence accepted, the one abandoned, and that later versions are lost on
+    this instance. Without a rollback the flag does nothing and prints
+    nothing.
+  - **Browser:** a rolled-back head asks `confirm()` with the same three
+    facts. Accepting resets the remembered sequence for that pin; declining
+    refuses as before, and is not asked again on that page load. A browser
+    with no handler (none in the page modules today) always refuses.
+  - The memory moved from the `Checked` wrapper onto `Instance`
+    (`with_fresh`), so every read through the instance is checked, including
+    the state `update` and `revoke` read before writing. `Checked` remains
+    for gateways (`verify --gateway`).
+  - `unpin` does not check freshness: it acts on whatever the instance holds,
+    and must work on a restored instance.
+- **Tested:** `scripts/m0-rollback.sh` (real binaries: publish v1, back up,
+  publish v2, read it, restore, every command refuses, a refusal never lowers
+  the memory, accept, publish again, a second clean client verifies) and
+  `tests/browser/m0-rollback.cjs`. Both failed on the code before the fix.
+  The browser test fakes the restored instance with request routing (the old
+  IPNS record and head block), as the earlier rollback test did.

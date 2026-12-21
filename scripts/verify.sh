@@ -135,11 +135,21 @@ fixes() {
   scripts/browser-test.sh tests/browser/fixes.cjs
 }
 
+# Iteration 2, milestone 0: rollback detection. Both tests failed on the code before the fix.
+i2m0() {
+  step "I2 M0: the CLI records the sequences it publishes; --accept-rollback after a restore; the whole recovery path"
+  scripts/m0-rollback.sh
+  cargo test -q -p kunai-server --test e2e -- the_cli_refuses
+  step "I2 M0: the browser records the sequences it publishes and asks before accepting a rollback (headless Chromium)"
+  scripts/browser-test.sh tests/browser/m0-rollback.cjs tests/browser/fixes.cjs
+}
+
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"; scripts/kubo-offline.sh stop >/dev/null 2>&1 || true' EXIT
 case "${1:-all}" in
+  i2m0) i2m0 ;;
   1) m1 ;; 2) m2 ;; 3) m3 ;; 4) m4 ;; 5) m5 ;; 6) m6 ;; 7) m7 ;; fixes) fixes ;;
-  all) m1; m2; m3; m4; m5; m6; m7; fixes ;;
-  *) echo "usage: $0 1|2|3|4|5|6|7|fixes|all" >&2; exit 2 ;;
+  all) m1; m2; m3; m4; m5; m6; m7; fixes; i2m0 ;;
+  *) echo "usage: $0 1|2|3|4|5|6|7|fixes|i2m0|all" >&2; exit 2 ;;
 esac
 echo; echo "verify ${1:-all}: passed"

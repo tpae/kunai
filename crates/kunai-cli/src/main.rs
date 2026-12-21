@@ -45,14 +45,40 @@ enum Cmd {
         lang: Option<String>,
         #[arg(long)]
         allow_secrets: bool,
+        /// Accept a head older than one this machine verified before (after the
+        /// instance was restored from a backup). Says which sequence is accepted
+        /// and which is abandoned; later versions are lost on that instance.
+        #[arg(long)]
+        accept_rollback: bool,
     },
     /// Fetch a pin, verify every hash and signature, decrypt locally, print the text.
-    Get { link: String },
+    Get {
+        link: String,
+        /// Accept a head older than one this machine verified before (after the
+        /// instance was restored from a backup). Says which sequence is accepted
+        /// and which is abandoned; later versions are lost on that instance.
+        #[arg(long)]
+        accept_rollback: bool,
+    },
     /// List a pin's versions, verified back to version 1.
-    History { link: String },
+    History {
+        link: String,
+        /// Accept a head older than one this machine verified before (after the
+        /// instance was restored from a backup). Says which sequence is accepted
+        /// and which is abandoned; later versions are lost on that instance.
+        #[arg(long)]
+        accept_rollback: bool,
+    },
     /// Revoke a private pin's share links and print the new one. A pin can be
     /// revoked at most 744 times (the head record size cap).
-    Revoke { link: String },
+    Revoke {
+        link: String,
+        /// Accept a head older than one this machine verified before (after the
+        /// instance was restored from a backup). Says which sequence is accepted
+        /// and which is abandoned; later versions are lost on that instance.
+        #[arg(long)]
+        accept_rollback: bool,
+    },
     /// Remove one version (--version N) or the whole pin from the instance.
     Unpin {
         link: String,
@@ -64,6 +90,11 @@ enum Cmd {
         link: String,
         #[arg(long)]
         gateway: Option<String>,
+        /// Accept a head older than one this machine verified before (after the
+        /// instance was restored from a backup). Says which sequence is accepted
+        /// and which is abandoned; later versions are lost on that instance.
+        #[arg(long)]
+        accept_rollback: bool,
     },
     /// Create a short alias for a pin (works only on that instance).
     Alias { link: String },
@@ -103,6 +134,11 @@ fn print<T: serde::Serialize>(json: bool, v: &T, text: impl FnOnce(&T)) -> Resul
     Ok(())
 }
 
+/// Rollback memory for this machine (`seen.json`), accepting a rollback only when asked.
+fn fresh(accept: bool) -> Fresh {
+    Fresh::new(SeenSeqs::default_store(), accept)
+}
+
 fn check_secrets(text: &[u8], public: bool, allow: bool) -> Result<()> {
     if !public {
         return Ok(());
@@ -129,30 +165,33 @@ fn main() -> Result<()> {
             check_secrets(&text, public, allow_secrets)?;
             let lang = lang.unwrap_or_else(|| guess(&String::from_utf8_lossy(&text)).to_string());
             let seed = load_seed(true)?;
-            let inst = Instance::new(&cli.instance);
+            let inst = Instance::new(&cli.instance).with_fresh(fresh(false));
             let p = publish_new(&inst, &seed, &text, meta_for(&lang, title), !public)?;
             print(json, &p, |p| println!("{}", p.link))
         }
-        Cmd::Update { link, file, title, lang, allow_secrets } => {
+        Cmd::Update { link, file, title, lang, allow_secrets, accept_rollback } => {
             let text = read_input(&file)?;
             let (l, inst) = parse_link(&link, &cli.instance)?;
+            let inst = inst.with_fresh(fresh(accept_rollback));
             let seed = load_seed(false)?;
             let pin = pin_of(&l.target, &inst)?;
-            let state = kunai_core::fetch::latest(&Checked::new(&inst, SeenSeqs::default_store()), &pin, now())?.0;
+            let state = kunai_core::fetch::latest(&inst, &pin, now())?.0;
             check_secrets(&text, !state.private, allow_secrets)?;
             let meta = (title.is_some() || lang.is_some()).then(|| meta_for(lang.as_deref().unwrap_or_else(|| guess(&String::from_utf8_lossy(&text))), title));
             let p = update(&inst, &seed, &pin, &text, meta)?;
             print(json, &p, |p| println!("{}", if p.private { &p.permanent } else { &p.latest }))
         }
-        Cmd::Get { link } => {
+        Cmd::Get { link, accept_rollback } => {
             let (l, inst) = parse_link(&link, &cli.instance)?;
-            let g = get(&Checked::new(&inst, SeenSeqs::default_store()), &inst.base, &l)?;
+            let inst = inst.with_fresh(fresh(accept_rollback));
+            let g = get(&inst, &inst.base, &l)?;
             print(json, &g, |g| print!("{}", g.text))
         }
-        Cmd::History { link } => {
+        Cmd::History { link, accept_rollback } => {
             let (l, inst) = parse_link(&link, &cli.instance)?;
+            let inst = inst.with_fresh(fresh(accept_rollback));
             let pin = pin_of(&l.target, &inst)?;
-            let h = history(&Checked::new(&inst, SeenSeqs::default_store()), &pin, l.key.as_ref())?;
+            let h = history(&inst, &pin, l.key.as_ref())?;
             print(json, &h, |h| {
                 for e in h {
                     println!(
@@ -166,8 +205,9 @@ fn main() -> Result<()> {
                 }
             })
         }
-        Cmd::Revoke { link } => {
+        Cmd::Revoke { link, accept_rollback } => {
             let (l, inst) = parse_link(&link, &cli.instance)?;
+            let inst = inst.with_fresh(fresh(accept_rollback));
             let seed = load_seed(false)?;
             let pin = pin_of(&l.target, &inst)?;
             let r = revoke(&inst, &seed, &pin)?;
@@ -187,13 +227,13 @@ fn main() -> Result<()> {
                 eprintln!("Copies that other IPFS nodes already fetched are outside this instance's control.");
             })
         }
-        Cmd::Verify { link, gateway } => {
+        Cmd::Verify { link, gateway, accept_rollback } => {
             let (l, inst) = parse_link(&link, &cli.instance)?;
             let (src, name): (Box<dyn kunai_core::fetch::Source>, String) = match &gateway {
                 Some(g) => (Box::new(Gateway::new(g)), g.clone()),
                 None => (Box::new(Instance::new(&inst.base)), inst.base.clone()),
             };
-            let src = Checked::new(src.as_ref(), SeenSeqs::default_store());
+            let src = Checked::accepting(src.as_ref(), SeenSeqs::default_store(), accept_rollback);
             let pin = pin_of(&l.target, &src)?;
             let g = get(&src, &inst.base, &l)?;
             let h = history(&src, &pin, l.key.as_ref())?;

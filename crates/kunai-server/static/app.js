@@ -13,6 +13,9 @@ const el = (tag, attrs = {}, ...kids) => {
 };
 export { $, el };
 
+// A rolled-back head is accepted only when the reader says so.
+kunai.setRollbackHandler((question) => confirm(question));
+
 async function copy(text) {
   try { await navigator.clipboard.writeText(text); return true; } catch (_) { return false; }
 }

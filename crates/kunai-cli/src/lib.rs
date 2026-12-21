@@ -137,26 +137,86 @@ impl SeenSeqs {
 
     /// Refuse `seq` if a higher one was seen; otherwise remember it.
     pub fn check(&self, pin: &PinId, seq: u64) -> std::result::Result<(), String> {
+        self.check_or_accept(pin, seq, false)
+    }
+
+    /// Like `check`; with `accept`, a lower sequence is accepted instead of
+    /// refused: the remembered sequence for this pin is reset to it, and a
+    /// notice naming both sequences is printed. Never silent.
+    pub fn check_or_accept(&self, pin: &PinId, seq: u64, accept: bool) -> std::result::Result<(), String> {
         let mut m = self.load();
         let key = pin.to_string();
         match m.get(&key) {
-            Some(&seen) if seq < seen => {
-                return Err(format!(
-                    "rollback: the source served head sequence {seq} for {pin}, but this machine has already verified sequence {seen}. \
-                     It is serving an older state of the pin (a rolled-back instance or a stale cache); refusing it"
-                ));
+            Some(&seen) if seq < seen && accept => {
+                eprintln!("{}", rollback_accepted(pin, seq, seen));
+                m.insert(key, seq);
+                self.save(&m);
+                return Ok(());
             }
+            Some(&seen) if seq < seen => return Err(rollback_refused(pin, seq, seen)),
             Some(&seen) if seq == seen => return Ok(()),
             _ => {}
         }
         m.insert(key, seq);
+        self.save(&m);
+        Ok(())
+    }
+
+    /// Remember a sequence this machine just wrote (publish, update,
+    /// revoke): the server accepted it, so it is the newest this machine knows.
+    pub fn record(&self, pin: &PinId, seq: u64) {
+        let mut m = self.load();
+        let e = m.entry(pin.to_string()).or_insert(0);
+        if seq > *e {
+            *e = seq;
+            self.save(&m);
+        }
+    }
+
+    fn save(&self, m: &std::collections::BTreeMap<String, u64>) {
         if let Some(d) = self.path.parent() {
             let _ = std::fs::create_dir_all(d);
         }
         // Best effort: failing to remember is not a reason to refuse a read.
-        let tmp = self.path.with_extension("tmp");
-        if std::fs::write(&tmp, serde_json::to_string(&m).unwrap_or_default()).is_ok() {
+        let tmp = self.path.with_extension(format!("tmp{}", std::process::id()));
+        if std::fs::write(&tmp, serde_json::to_string(m).unwrap_or_default()).is_ok() {
             let _ = std::fs::rename(&tmp, &self.path);
+        }
+    }
+}
+
+pub fn rollback_refused(pin: &PinId, seq: u64, seen: u64) -> String {
+    format!(
+        "rollback: the source served head sequence {seq} for {pin}, but this machine has already verified sequence {seen}. \
+         It is serving an older state of the pin (a rolled-back instance or a stale cache); refusing it. If the instance \
+         was restored from a backup and you accept that versions after sequence {seq} are lost on it, run the command \
+         again with --accept-rollback"
+    )
+}
+
+pub fn rollback_accepted(pin: &PinId, seq: u64, seen: u64) -> String {
+    format!(
+        "warning: accepting a rollback of {pin}: accepting head sequence {seq} and abandoning sequence {seen}, which this \
+         machine verified before. Versions published after sequence {seq} are lost on this instance. This machine now \
+         remembers sequence {seq} for this pin"
+    )
+}
+
+/// Rollback memory and whether to accept a rollback, for one command.
+#[derive(Clone)]
+pub struct Fresh {
+    pub seen: SeenSeqs,
+    pub accept: bool,
+}
+
+impl Fresh {
+    pub fn new(seen: SeenSeqs, accept: bool) -> Self {
+        Fresh { seen, accept }
+    }
+    fn check(&self, pin: &PinId, rec: &[u8]) -> kunai_core::Result<()> {
+        // Only a record that verifies counts; a bad one fails later anyway.
+        if let Ok(info) = verify::verify_ipns(pin, rec, now()) {
+            self.seen.check_or_accept(pin, info.sequence, self.accept).map_err(kunai_core::Error::Record)?;
         }
         Ok(())
     }
@@ -166,22 +226,23 @@ impl SeenSeqs {
 /// anything else is fetched.
 pub struct Checked<'a, S: Source + ?Sized> {
     inner: &'a S,
-    seen: SeenSeqs,
+    fresh: Fresh,
 }
 
 impl<'a, S: Source + ?Sized> Checked<'a, S> {
     pub fn new(inner: &'a S, seen: SeenSeqs) -> Self {
-        Checked { inner, seen }
+        Checked { inner, fresh: Fresh::new(seen, false) }
+    }
+    /// With `accept`, a rolled-back head is accepted with a notice (`--accept-rollback`).
+    pub fn accepting(inner: &'a S, seen: SeenSeqs, accept: bool) -> Self {
+        Checked { inner, fresh: Fresh::new(seen, accept) }
     }
 }
 
 impl<S: Source + ?Sized> Source for Checked<'_, S> {
     fn ipns(&self, pin: &PinId) -> kunai_core::Result<Vec<u8>> {
         let rec = self.inner.ipns(pin)?;
-        // Only a record that verifies counts; a bad one fails later anyway.
-        if let Ok(info) = verify::verify_ipns(pin, &rec, now()) {
-            self.seen.check(pin, info.sequence).map_err(kunai_core::Error::Record)?;
-        }
+        self.fresh.check(pin, &rec)?;
         Ok(rec)
     }
     fn block(&self, cid: &Cid) -> kunai_core::Result<Vec<u8>> {
@@ -202,6 +263,10 @@ pub fn index_of(seed: &Seed, pin: &PinId) -> Result<u64> {
 pub struct Instance {
     pub base: String,
     http: Http,
+    /// When set, every IPNS record read through this instance is checked
+    /// against the remembered sequences, and every head this machine
+    /// publishes through it is remembered.
+    fresh: Option<Fresh>,
 }
 
 #[derive(Debug)]
@@ -212,7 +277,20 @@ pub enum PublishError {
 
 impl Instance {
     pub fn new(base: &str) -> Self {
-        Instance { base: base.trim_end_matches('/').to_string(), http: http() }
+        Instance { base: base.trim_end_matches('/').to_string(), http: http(), fresh: None }
+    }
+
+    /// Check reads against, and record writes in, `fresh`.
+    pub fn with_fresh(mut self, fresh: Fresh) -> Self {
+        self.fresh = Some(fresh);
+        self
+    }
+
+    /// Remember a head sequence this machine just published.
+    pub fn record_seq(&self, pin: &PinId, seq: u64) {
+        if let Some(f) = &self.fresh {
+            f.seen.record(pin, seq);
+        }
     }
 
     fn post_cbor(&self, path: &str, body: Vec<u8>) -> std::result::Result<Value, PublishError> {
@@ -299,7 +377,11 @@ impl Instance {
 
 impl Source for Instance {
     fn ipns(&self, pin: &PinId) -> kunai_core::Result<Vec<u8>> {
-        self.get(&format!("/api/v1/ipns/{pin}"))
+        let rec = self.get(&format!("/api/v1/ipns/{pin}"))?;
+        if let Some(f) = &self.fresh {
+            f.check(pin, &rec)?;
+        }
+        Ok(rec)
     }
     fn block(&self, cid: &Cid) -> kunai_core::Result<Vec<u8>> {
         let b = self.get(&format!("/api/v1/blocks/{cid}"))?;
@@ -409,6 +491,7 @@ pub fn publish_new(inst: &Instance, seed: &Seed, text: &[u8], meta: Meta, privat
         match inst.publish(&p) {
             Ok(_) => {
                 save_local_state(&st)?;
+                inst.record_seq(&p.pin, p.seq);
                 return Ok(published(inst, &p, private));
             }
             // Another device took this index between the probe and the publish.
@@ -436,7 +519,10 @@ pub fn update(inst: &Instance, seed: &Seed, pin: &PinId, text: &[u8], meta: Opti
         };
         let p = prepare_publish(seed, index, Some(&state), &Draft { text, meta, private: state.private }, now())?;
         match inst.publish(&p) {
-            Ok(_) => return Ok(published(inst, &p, state.private)),
+            Ok(_) => {
+                inst.record_seq(pin, p.seq);
+                return Ok(published(inst, &p, state.private));
+            }
             // Someone published in between: fetch the new head and rebase.
             Err(PublishError::Conflict(_)) => continue,
             Err(PublishError::Other(e)) => return Err(e),
@@ -468,6 +554,7 @@ pub fn revoke(inst: &Instance, seed: &Seed, pin: &PinId) -> Result<Revoked> {
     let (index, state, _, _) = owned_state(inst, seed, pin)?;
     let p = prepare_revoke(seed, index, &state, now())?;
     inst.revoke(&p)?;
+    inst.record_seq(pin, p.seq);
     let k = p.link_key.unwrap();
     Ok(Revoked {
         pin: pin.to_string(),

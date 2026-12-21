@@ -74,6 +74,9 @@ pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> anyhow
                 continue;
             }
         };
+        // Send the last, short piece of an answer at once: held back, it waits
+        // for the client's delayed acknowledgement, 40 ms on Linux.
+        let _ = sock.set_nodelay(true);
         let Ok(slot) = slots.clone().try_acquire_owned() else {
             drop(sock);
             continue;

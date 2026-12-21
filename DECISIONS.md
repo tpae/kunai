@@ -1841,3 +1841,9 @@ was done instead. Each entry: what the spec said, what was done, and why.
 - The temporary pack is no longer synced to disk. `git index-pack` reads it,
   hashes every object again, and writes and syncs its own copy; the
   temporary one is deleted.
+
+### D121. No delay on the server's sockets
+- The harness showed stream fetches of a small change taking either 0.04 or
+  0.08 seconds. A streamed answer leaves in several small writes, and
+  without `TCP_NODELAY` the last one can wait for the client's delayed
+  acknowledgement. The server now sets it on every connection.

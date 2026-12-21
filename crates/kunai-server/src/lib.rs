@@ -23,6 +23,7 @@ pub mod plans;
 pub mod repo;
 pub mod serve;
 pub mod state;
+pub mod stats;
 pub mod store;
 
 pub use config::Config;

@@ -118,6 +118,11 @@ pub struct Config {
     pub rate_ip_upload_burst: f64,
     #[arg(long, env = "KUNAI_RATE_IP_UPLOAD_PER_HOUR", default_value_t = 1_073_741_824.0)]
     pub rate_ip_upload_per_hour: f64,
+    /// Serve counters (requests per route, Kubo calls and their time) at
+    /// /api/v1/stats, for benchmarks. Anyone who can reach the instance can
+    /// read them, so leave this off on a public one.
+    #[arg(long, env = "KUNAI_STATS", default_value_t = false)]
+    pub stats: bool,
 }
 
 impl Config {
@@ -159,6 +164,7 @@ impl Config {
             staged_ttl_secs: 86_400,
             rate_ip_upload_burst: 1e12,
             rate_ip_upload_per_hour: 1e12,
+            stats: false,
         }
     }
 }

@@ -3,13 +3,26 @@
 
 use anyhow::{Result, bail};
 use reqwest::multipart;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 #[derive(Clone)]
 pub struct Kubo {
     url: String,
     http: reqwest::Client,
     offline: bool,
+    /// Calls and time per RPC, for `stats`.
+    pub timings: Arc<crate::stats::Timings>,
+}
+
+/// Adds the time from its creation until it is dropped, so a call that
+/// fails or is given up on counts too.
+struct Timed<'a>(&'a Kubo, &'a str, Instant);
+
+impl Drop for Timed<'_> {
+    fn drop(&mut self) {
+        self.0.timings.add(self.1, self.2.elapsed());
+    }
 }
 
 impl Kubo {
@@ -18,10 +31,12 @@ impl Kubo {
             url: url.trim_end_matches('/').to_string(),
             http: reqwest::Client::builder().timeout(Duration::from_secs(120)).build().expect("http client"),
             offline,
+            timings: Default::default(),
         }
     }
 
     async fn call(&self, path: &str, query: &[(&str, &str)], file: Option<&[u8]>) -> Result<serde_json::Value> {
+        let _t = Timed(self, path, Instant::now());
         let mut req = self.http.post(format!("{}/api/v0/{path}", self.url)).query(query);
         if let Some(b) = file {
             let part = multipart::Part::bytes(b.to_vec()).file_name("data");
@@ -58,6 +73,7 @@ impl Kubo {
     /// Lines of JSON from a streaming RPC (block/put and block/rm answer
     /// one object per block).
     async fn call_lines(&self, path: &str, query: &[(&str, &str)], files: &[&[u8]]) -> Result<Vec<serde_json::Value>> {
+        let _t = Timed(self, path, Instant::now());
         let mut req = self.http.post(format!("{}/api/v0/{path}", self.url)).query(query);
         if !files.is_empty() {
             let mut form = multipart::Form::new();
@@ -201,6 +217,7 @@ impl Kubo {
     /// A block Kubo already holds. `offline`: never fetch it from the
     /// network (kunai only serves what it pinned).
     pub async fn get_block(&self, cid: &str) -> Result<Vec<u8>> {
+        let _t = Timed(self, "block/get", Instant::now());
         let r = self.http.post(format!("{}/api/v0/block/get", self.url)).query(&[("arg", cid), ("offline", "true")]).send().await?;
         if !r.status().is_success() {
             bail!("kubo block/get {cid}: {}", r.status());

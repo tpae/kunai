@@ -1686,3 +1686,28 @@ was done instead. Each entry: what the spec said, what was done, and why.
   five minutes), and fails at once when the wait would exceed `KUNAI_WAIT`
   (per request, default 900 s; `KUNAI_PUSH_WAIT` for a push).
 - The browser does not wait: it shows the refusal, as before.
+
+### D110. The benchmark harness
+- `scripts/bench.sh` drives the real binaries from outside: `kunai`, `git`
+  with `git-remote-kunai`, `kunai-server`, Kubo v0.41.0 offline in Docker.
+  A fresh instance and a fresh Kubo per first publish, so no publish finds
+  another's blocks; the other operations run on the last instance.
+- Repositories: pallets/flask, golang/go and rust-lang/rust, each at one
+  pinned commit fetched with `--depth 1`; the files are exported byte for
+  byte, without `.git`. rust-lang/rust has 13 submodules; an export
+  leaves empty directories there, which kunai, like git, does not store.
+- Limits are configured higher for the benchmark, not switched off: the
+  defaults (20 writes, then 12 a minute, per pin) would make every first
+  publish a measurement of the rate limiter. What the defaults cost is
+  reported separately in docs/performance.md.
+- The git baseline is git's own `git http-backend` behind a 130-line
+  loopback server (`scripts/bench/git_http.py`), so nothing had to be
+  installed.
+- `git clone` of kunai is measured on a pin with one version, and git's
+  with `--depth 1`: both transfer one snapshot.
+- Server CPU, peak memory and Kubo's CPU come from `/proc`. Request
+  counts, Kubo calls and the time in them come from `GET /api/v1/stats`,
+  which exists only with `KUNAI_STATS=true`. Work an operation leaves
+  running after its answer counts towards its CPU, not its time.
+- Seconds in Kubo calls are summed over calls, so concurrent calls can add
+  up to more than the wall time.

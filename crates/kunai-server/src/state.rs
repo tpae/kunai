@@ -40,6 +40,8 @@ pub struct Inner {
     /// Write locks per pin and per block (D65).
     pub locks: crate::locks::KeyedLocks,
     pub http: reqwest::Client,
+    /// Requests by route, for `stats`.
+    pub requests: crate::stats::Timings,
 }
 
 #[derive(Clone)]
@@ -82,6 +84,7 @@ impl AppState {
             gc_wake: Default::default(),
             locks: Default::default(),
             http: reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?,
+            requests: Default::default(),
         }));
         crate::gc::backfill_sizes(&s).await?;
         Ok(s)
@@ -238,9 +241,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/ipns/{pin}", get(api::ipns))
         .route("/api/v1/keychain", get(keychain::get).put(keychain::put))
         .route("/healthz", get(api::healthz))
+        .route("/api/v1/stats", get(crate::stats::get))
         .layer(DefaultBodyLimit::max(kunai_core::wire::MAX_BODY))
         // Staging batches are larger than any other request (D79).
         .route("/api/v1/stage", post(crate::repo::stage).layer(DefaultBodyLimit::max(kunai_core::wire::MAX_STAGE_BODY)))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), crate::stats::count))
         .layer(axum::middleware::from_fn(headers::security))
         .with_state(state)
 }

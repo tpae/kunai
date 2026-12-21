@@ -1941,3 +1941,22 @@ fn an_unpin_signed_for_another_origin_is_refused() {
     assert_eq!(http().post(format!("{}/api/v1/unpin", b.base)).body(cmd).send().unwrap().status(), 200);
 }
 
+
+/// The counters say how busy an instance is: off unless asked for, and
+/// never a pin, a path or an address.
+#[test]
+fn stats_are_off_by_default_and_name_routes_only() {
+    let c = http();
+    let srv = start(|_| {});
+    assert_eq!(c.get(format!("{}/api/v1/stats", srv.base)).send().unwrap().status(), 404);
+    let srv = start(|c| c.stats = true);
+    let inst = Instance::new(&srv.base);
+    let p = kunai_cli::publish_new(&inst, &Seed::generate(), b"x\n", meta_for("text", None), false).unwrap();
+    c.get(format!("{}/p/{}", srv.base, p.pin)).send().unwrap();
+    let t = c.get(format!("{}/api/v1/stats", srv.base)).send().unwrap().text().unwrap();
+    let v: serde_json::Value = serde_json::from_str(&t).unwrap();
+    assert_eq!(v["routes"]["POST /api/v1/publish"]["calls"], 1);
+    assert_eq!(v["routes"]["GET /p/{pin}"]["calls"], 1);
+    assert_eq!(v["requests"], 3, "the probe, the publish and the page: {t}");
+    assert!(!t.contains(&p.pin) && !t.contains("127.0.0.1"));
+}

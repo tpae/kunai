@@ -104,6 +104,8 @@ target, `wasm-bindgen-cli` 0.2.130, Node with Playwright and Chromium, and a
 Python venv for the reference vectors. That venv is described in
 `crates/kunai-core/vectors/gen_vectors.py`; point `KUNAI_VECTOR_PYTHON` at it.
 To run one milestone, use `scripts/verify.sh 3`.
+`scripts/verify.sh fixes` runs the tests for the fixes from the review
+(REPORT.md, "Review fixes"). `all` runs it after milestone 7.
 
 Two measurements need a server with a public IP and are not part of the
 gates: `scripts/exit-test.sh` and `scripts/ipns-measure.sh`. See

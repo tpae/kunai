@@ -3,7 +3,11 @@
 Built from [SPEC.md](SPEC.md), milestones 1 to 7 in the spec's order. Each
 milestone was finished with a passing gate and a commit before the next
 began. Choices the spec did not make, and the places where it was changed,
-are in [DECISIONS.md](DECISIONS.md) (D1 to D58).
+are in [DECISIONS.md](DECISIONS.md) (D1 to D70).
+
+A review then found three defects that had to be fixed and seven that
+should be. All ten are fixed: see "Review fixes" below. Each fix was
+committed with a test that failed on the code before it (D59 to D70).
 
 Everything was built and tested in a cloud sandbox with no IPFS network.
 Kubo ran in Docker with `--offline` for every test. Nothing here has touched
@@ -15,8 +19,9 @@ the public IPFS network, a public gateway, Cloudflare, R2, or a real passkey.
 KUNAI_VECTOR_PYTHON=<venv>/bin/python scripts/verify.sh all
 ```
 
-This runs the gates for milestones 1 to 7 in order and stops at the first
-failure. The last full run passed. It needs:
+This runs the gates for milestones 1 to 7, then the gate for the review
+fixes (`scripts/verify.sh fixes`), in order, and stops at the first
+failure. The last full run passed, after the last fix. It needs:
 - Docker;
 - Rust 1.97 with the `wasm32-unknown-unknown` target;
 - `wasm-bindgen-cli` 0.2.130;
@@ -66,6 +71,79 @@ The four rules given as non-negotiable are each covered by tests:
   keys. Tested in `keys_on_any_route_are_never_cached` and `pin_pages`.
 - **Raw content is `text/plain` with `nosniff`.** Asserted in `end_to_end`
   and `pin_pages`.
+
+## Review fixes
+
+Fixed in the order given. After each fix, `scripts/verify.sh all` passed
+before the commit. Every Rust test named here was written first, run
+against the code before its fix, and seen to fail there. So were the
+browser checks for Should 3 and 4. The browser check for Should 6 was
+added with its fix, beside a server test that had failed first. All of them run in
+`scripts/verify.sh fixes`; each line's command runs that item alone. Commands that
+say "with Kubo" need `scripts/kubo-offline.sh start` and
+`KUNAI_TEST_KUBO=http://127.0.0.1:5001 KUNAI_TEST_GATEWAY=http://127.0.0.1:8088`
+in front of them.
+
+| Item | Status | Tests | Command | Entry |
+| --- | --- | --- | --- | --- |
+| Must 1: shared content blocks | Fixed. One reference per block per version that uses it (and one per current head); a block leaves the store and Kubo only with its last live reference. The same rule in deny (`KUNAI_DENY_PURGE`), whole-pin unpin, reindex, backup and restore, and `resync-kubo`. `/api/v1/blocks/<cid>` is denied if the CID is denied or every pin that references it is. Schema 0 indexes migrate in place | `shared_public_text_survives_the_other_pins_unpin`, `copied_ciphertext_cannot_be_deleted_by_the_copier`, `repeated_text_in_one_pin_survives_unpinning_one_version`, `same_bytes_under_another_codec_stay_in_kubo`, `deny_spares_blocks_other_pins_use`, `shared_blocks_survive_backup_restore_and_resync`, `unpinned_version_leaves_kubo`, `reindex_rebuilds_the_index`, `migrates_an_index_from_schema_0` | with Kubo: `cargo test -p kunai-server --test e2e -- shared_public_text copied_ciphertext repeated_text same_bytes deny_spares shared_blocks_survive unpinned_version_leaves reindex_rebuilds migrates_an_index` | D59, D60, D61 |
+| Must 2: cacheable URL variants | Fixed. Only the canonical path with no query string is publicly cacheable; every other spelling is `no-store` (chosen over redirects). Pin IDs (lower-case base36) and CIDs (lower-case base32) are parsed strictly on raw links, blocks, pin info, IPNS records, aliases and assets. Cloudflare section in `docs/self-hosting.md`, marked unverified | `only_canonical_urls_are_publicly_cacheable` | `cargo test -p kunai-server --test e2e -- only_canonical_urls` | D62 |
+| Must 3: IPNS republishing | Fixed. Bounded concurrency (`KUNAI_REPUBLISH_CONCURRENCY`, 32) and a per-put timeout (120 s); the time of each pin's last successful put is stored and the stalest go first; the cycle time is recorded, a warning is logged past `KUNAI_REPUBLISH_WARN_SECS` (half the 48-hour expiry), and `/healthz` reports the cycle and the oldest unpublished record. Schema 1 indexes migrate in place | `republishing_is_bounded_concurrent_and_stalest_first` (a fake Kubo that delays, hangs and fails puts), `migrates_an_index_from_schema_1` | `cargo test -p kunai-server --test e2e -- republishing_is_bounded migrates_an_index` | D63 |
+| Should 1: storage budget | Fixed. Byte budgets per client address and per pin next to the write counts; new pins refused (507 `instance_full`) past a disk high-water mark (90%) | `byte_budgets_and_disk_high_water` | `cargo test -p kunai-server --test e2e -- byte_budgets` | D64 |
+| Should 2: write lock | Fixed. A lock per pin (and per block, for shared blocks) replaces the global lock; Kubo calls on the write path time out (`KUNAI_KUBO_WRITE_TIMEOUT_SECS`, 15 s); a timed-out Kubo unpin is queued and retried | `writes_to_one_pin_do_not_wait_for_another` | `cargo test -p kunai-server --test e2e -- writes_to_one_pin` | D65 |
+| Should 3: rollback detection | Fixed. The browser and the CLI remember the highest head seq verified per pin and refuse a lower one, naming both; the verified panel says freshness is the instance's word | `the_cli_refuses_a_rolled_back_head`, `tests/browser/fixes.cjs` | `cargo test -p kunai-server --test e2e -- the_cli_refuses` and `scripts/browser-test.sh tests/browser/fixes.cjs` | D66 |
+| Should 4: long histories | Fixed. The version list is paged on the pin page (50) and in `/api/v1/pins/<id>` (100, `before`, `limit`, `next`); the verified panel checks the shown version first and walks the chain on demand | `pin_history_is_paged`, `tests/browser/fixes.cjs` | `cargo test -p kunai-server --test e2e -- pin_history_is_paged` and the browser test | D67 |
+| Should 5: revocation limit | Fixed. A pin can be revoked 744 times (each head record holds one 88-byte wrapped key per revocation, in 64 KiB). The builders (CLI and web, through WASM) refuse the next one with a clear message; the server answers 413 naming the cap and the limit. Documented in README, `kunai revoke --help` and `docs/self-hosting.md` | `revocations_stop_at_the_record_size_cap`, `an_oversized_head_record_is_refused_clearly` | `cargo test -p kunai-core --test vectors -- revocations_stop` and `cargo test -p kunai-server --test e2e -- an_oversized_head_record` | D68 |
+| Should 6: removed latest version | Fixed. `/p/<pin>` answers 410 with a page that says the newest version was removed and links the newest that remains (the link keeps a private pin's key, in the browser); plain-text clients get the same pointer | `a_removed_latest_version_points_to_the_newest_remaining`, `tests/browser/fixes.cjs` | `cargo test -p kunai-server --test e2e -- a_removed_latest_version` and the browser test | D69 |
+| Should 7: unpin replay | Fixed. The signed unpin command carries the instance origin; the server refuses a command signed for another origin, or a non-canonical one, and tells an older client to update. Only the command format changed: the Python reference changed with it, and only the two command vectors in `v1.json` moved | `an_unpin_signed_for_another_origin_is_refused`, `instance_origins_are_canonical` | `cargo test -p kunai-server --test e2e -- an_unpin_signed_for_another_origin` and `cargo test -p kunai-core --test vectors -- instance_origins` | D70 |
+
+The encoding rules, record formats and link formats are unchanged, apart
+from the unpin command (Should 7), which is never stored. Existing pins
+still verify: the migration tests start from index fixtures written by the
+milestone 7 server (`tests/fixtures/index-v0`) and by the server after Must
+1 (`index-v1`), through their own CLI, and check that every pin verifies
+and serves after the upgrade. `scripts/make-index-fixture.sh` rebuilds
+them from those commits.
+
+### Found while fixing, not in the review
+
+- **`reindex` brought unpinned versions back** when their content was
+  still present because another version or pin shared it. Unpins now write
+  tombstones to the block store, and reindex honours them (D60).
+- **Recursive Kubo pins kept every unpinned version on IPFS.** A head
+  pinned recursively pins its version, that version's content and every
+  earlier version. So unpinning a version removed nothing from Kubo while
+  any later head existed, and `block/rm` errors were ignored. Pins are now
+  direct; `resync-kubo` converts old recursive pins and removes orphans;
+  block/rm errors are reported (D61).
+- **Kubo keys blocks by multihash, not CID.** A raw block with the same
+  bytes as a DAG-CBOR record is the same block to Kubo. Without care, a
+  pin could upload a raw copy of another pin's head record and then delete
+  it by unpinning. References are compared by multihash too (D61).
+- **The deny rule from D55 could be turned against a victim.** Denying a
+  private version also denied its ciphertext CID. Anyone who copied the
+  ciphertext into their own pin, and got that pin denied, got the victim's
+  content denied with it. Private ciphertext is now denied only through its
+  own references; public text still is denied by CID (D59).
+- **Indexes from before the fix can't recover content the bug already
+  deleted.** Migration keeps what is there; those versions show as removed
+  after reindex (D59).
+- **Kubo unpins that fail were lost.** They are now queued and retried by
+  each republish cycle and by `resync-kubo` (D65).
+- **Per-pin locks alone reopen the shared-block race.** Two pins can
+  release the same block at once. Each block also has a lock, taken in a
+  fixed order after the pin lock (D65).
+- **The CLI's `update` scans up to 4096 key indexes per call** to find a
+  pin's index. That made a 130-version test take nine minutes. Not changed;
+  the test builds versions directly.
+- **Rollback detection protects only a client that has seen the newer
+  state.** A first-time reader, or one with cleared storage, still takes
+  the instance's word (D66). The panel now says so.
+- **The disk high-water mark doesn't see an S3 store,** or Kubo's datastore
+  on a different disk (D64).
+- **Unpin commands can still be replayed at the same instance** within the
+  five-minute window. That is harmless, since unpin is idempotent and the
+  pin key signed the intent (D70).
 
 ## Stubbed or incomplete
 
@@ -117,6 +195,33 @@ against a fake. None has been seen on a real network.
   the CA passed as a build secret. The plain build path, without the secret,
   has not been run.
 
+Added by the review fixes:
+
+- **Cloudflare cache rules and purges (Must 2):** the cache rule for
+  extension-less URLs, the query-ignoring cache key, and the purge check in
+  `docs/self-hosting.md` were written from Cloudflare's documentation and
+  never applied to a real zone. The server-side behaviour is tested; the
+  rules are not.
+- **Republishing at scale (Must 3):** concurrency, timeouts and ordering are
+  tested against a fake Kubo RPC that delays, hangs and fails puts. Real
+  DHT put times, and how many pins one worker covers in 24 hours, are
+  unmeasured; `scripts/ipns-measure.sh` measures resolution, not put
+  throughput.
+- **Kubo write timeouts and the queued unpins (Should 2):** tested with a
+  fake Kubo that hangs; offline Kubo never hangs.
+- **Direct pins removing unpinned content (Must 1, D61):** shown with
+  offline Kubo's `pin ls`, `block/stat` and its own gateway. No outside
+  peer tried to fetch the removed blocks.
+- **The disk high-water mark (Should 1):** tested with the mark set to 0%,
+  so any real use is over it, not with a full disk.
+- **Rollback detection in the browser (Should 3):** the older record was
+  injected with Playwright's request routing, not served by a real
+  rolled-back instance or cache.
+- **Unpin origins (Should 7):** tested with two instances on loopback
+  addresses. A deployment behind a proxy whose public URL differs from
+  the address the CLI uses has not been tried. The rule is documented: the
+  CLI's `--instance` must be the public URL.
+
 ## Departures from the spec
 
 Each is explained in DECISIONS.md.
@@ -139,6 +244,8 @@ Each is explained in DECISIONS.md.
 | Warn before a public publish | The browser warns and confirms; the CLI refuses without `--allow-secrets` | An agent running the CLI cannot answer a prompt | D47 |
 | R2 is the primary block store | Local disk by default; R2 is optional and untested | Self-host default (the spec allows it); no cloud accounts here | D56 |
 | Kubo RPC and gateway bound to localhost | Kubo's gateway moved to port 8081 | kunai shares Kubo's network namespace and uses 8080 | D56 |
+| The unpin command: operation, pin ID, target, timestamp | Also the instance origin | Stops a command being replayed at another instance (review, Should 7) | D70 |
+| "Each version's blocks" are removed on unpin | A block goes only when no other live version or pin references it | Blocks are shared by content address (review, Must 1) | D59 |
 
 Where the spec was silent, these were designed and documented:
 - encoding details (D6, D7, D11, D12, D13, D16);
@@ -264,3 +371,25 @@ wrong thing. Both were rewritten until they failed:
 
 The browser tests for M4, M5 and M6 have each passed several repeated runs
 in a row.
+
+For the review fixes, besides each test failing on the code before its
+fix, these were broken on purpose once the fix was in. Each break failed its test:
+- **Must 1:**
+  - the multihash comparison;
+  - tombstones;
+  - the deny rule;
+  - recursive pins.
+- **Must 2:**
+  - the middleware's query-string rule;
+  - strict parsing.
+- **Must 3:**
+  - unbounded concurrency;
+  - no per-put timeout;
+  - no stalest-first ordering.
+
+Two problems in the tests themselves were fixed along the way:
+- The concurrency check counted a put that kunai had already dropped. The
+  fake Kubo now counts with a drop guard.
+- The republish test raced the publish path's own IPNS put. Its server now
+  runs without Kubo.
+

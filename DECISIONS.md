@@ -1461,3 +1461,56 @@ was done instead. Each entry: what the spec said, what was done, and why.
 - Bundle size: the wasm module grew from 1,577,403 to 1,825,843 bytes, most
   of it Unicode normalization tables for name checks and the tree reading
   code. Not optimized this session.
+
+## Iteration 2, session 2: the git bridge
+
+### D97. Plan checks on every path that changes a pin's plan without a publish
+- **Defect (review):** an account capped at 8 MiB could publish a 5 MB
+  repository, unlink it, and repeat: unclaim deleted the claim without a
+  check, and a claim that moved a pin to another account did not check the
+  receiving account.
+- **Rule:** a pin may change plans only if everything it holds fits the new
+  plan: `file_size` (its largest live file), `files_per_version` and
+  `bytes_per_version` (its largest live version), `live_bytes_per_pin` (what
+  it stores) and, for a claim, `live_bytes_per_account` (the receiving
+  account's other pins plus this one). The refusal is a 403 `plan_limit`
+  naming the plan and the limit, with what to do: "Unpin versions until it
+  fits, or keep it linked" (unclaim), or "... or ask the operator for a
+  larger plan for that account" (claim).
+- **Every path found where a pin's plan can change without a publish:**
+  | Path | Covered by |
+  | --- | --- |
+  | `unclaim` of a linked pin | checked against the default plan |
+  | `claim` of an unlinked pin | checked against the account's plan and total |
+  | `claim` moving a pin between accounts (signed by the pin key and the new account's key) | checked against the receiving account's plan and total; the account it leaves only shrinks |
+  | `claim` into the account a pin is already linked to | a no-op for plans: not checked, so a pin that is over after a downgrade can still be relinked |
+  | Operator `plan set` on an account (downgrade) | unchanged, as instructed: the pin becomes read-only, nothing is deleted (D85) |
+  | Operator edits the plans file, or removes a plan (its pins fall back to the default) | operator action, same as a downgrade: read-only, nothing deleted |
+  | Restore from a backup | restores the claims table with the blocks: no plan change |
+  | `reindex` | rebuilds blocks and versions, leaves `claims` untouched: no plan change |
+  | Unpinning a whole pin | removes its claim, as before; the pin holds nothing |
+  The pin and the account are both locked for the check and the write, so
+  two claims into one account cannot both fit against the same total.
+- **Unpublished claims:** a claim for a pin with no published version links
+  it, but `account_usage` counts only pins that exist and are not removed,
+  so it is not one of the account's pins until its first version.
+- **Not closed (pre-existing):** a publish takes only its pin's lock, so two
+  publishes of two pins of one account at the same moment can both pass the
+  account total. The overshoot is at most one version and is not a parking
+  bypass. Staged (unpublished) blocks are not counted in a move; they expire
+  within a day.
+- **Fixture note:** the review's reproduction needs five *distinct* 1 MB
+  files. The first version of the test fixture made identical files (its
+  XOR only changed bits a multiply discards), which deduplicated to 1 MB and
+  hid the bypass; the fixture now offsets each file.
+
+### D98. Preflight: one load-sensitive test
+- The first `verify.sh all` of this session failed once, in
+  `republishing_is_bounded_concurrent_and_stalest_first` (M3): it saw 4
+  IPNS puts in flight where the bound is 3. kunai bounds the puts with
+  `buffer_unordered(3)` and drops a put that times out; the fake Kubo in
+  the test counts a put as finished only when hyper notices the dropped
+  connection, which lagged while another build loaded all four CPUs. The
+  test passed five times alone and the whole gate passed when rerun
+  without a parallel build. No code changed; recorded here so a later
+  failure under load is recognized.

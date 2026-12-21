@@ -151,6 +151,55 @@ pub fn enforce(s: &AppState, pin: &str, a: &Adds) -> ApiResult<()> {
     Ok(())
 }
 
+/// Refuse a change of a pin's plan without a publish (a claim or an
+/// unclaim) that would leave the pin, or the account it would join, over
+/// a limit of the plan it moves to. `intro` says what the change is and
+/// `tail` what to do instead. The pin is measured as it stands: the
+/// largest file, files and bytes of its biggest live version, and the
+/// bytes it stores; an account's total leaves this pin out, so a claim
+/// into the account it is already linked to never counts it twice.
+fn check_move(s: &AppState, pin: &str, n: &str, l: &Plan, account: Option<&str>, intro: &str, tail: &str) -> ApiResult<()> {
+    let (largest, files, version_bytes) = s.db.version_maxima(pin)?;
+    let (_, used) = s.db.usage(pin)?;
+    let refuse = |limit: &str, what: String, allowed: u64, value: u64| {
+        over(limit, n, format!("{intro}, over that plan's {limit} limit: {what}. {tail}"), allowed, value)
+    };
+    if let Some(max) = l.file_size.filter(|m| largest > *m) {
+        return Err(refuse("file_size", format!("it holds a file of {} and the plan allows {} per file", human(largest), human(max)), max, largest));
+    }
+    if let Some(max) = l.files_per_version.filter(|m| files > *m) {
+        return Err(refuse("files_per_version", format!("a version of it has {files} files and the plan allows {max} per version"), max, files));
+    }
+    if let Some(max) = l.bytes_per_version.filter(|m| version_bytes > *m) {
+        return Err(refuse(
+            "bytes_per_version",
+            format!("a version of it holds {} and the plan allows {} per version", human(version_bytes), human(max)),
+            max,
+            version_bytes,
+        ));
+    }
+    if let Some(max) = l.live_bytes_per_pin.filter(|m| used > *m) {
+        return Err(refuse("live_bytes_per_pin", format!("it stores {} and the plan allows {} per pin", human(used), human(max)), max, used));
+    }
+    if let (Some(max), Some(acct)) = (l.live_bytes_per_account, account) {
+        let (_, others) = s.db.account_usage_except(acct, pin)?;
+        if used > 0 && others + used > max {
+            return Err(refuse(
+                "live_bytes_per_account",
+                format!(
+                    "the account's other pins store {} and this pin adds {}; the plan allows {} per account",
+                    human(others),
+                    human(used),
+                    human(max)
+                ),
+                max,
+                others + used,
+            ));
+        }
+    }
+    Ok(())
+}
+
 // ------------------------------------------------------------ signed asks
 
 /// A signed command for this instance, within five minutes of now, with
@@ -743,10 +792,25 @@ pub async fn claim(
     if pin_s == acct {
         return Err(ApiError::bad("a pin cannot be its own account"));
     }
-    let _g = s.locks.lock(format!("pin:{pin_s}")).await;
+    // The pin's lock keeps its usage still; the account's keeps two claims
+    // into one account from both fitting against the same total.
+    let _g = s.locks.lock_all([format!("pin:{pin_s}"), format!("account:{acct}")]).await;
+    let current = s.db.claim_of(&pin_s)?;
     let linked = if c.op == "claim" {
         if s.db.pin(&pin_s)?.is_some_and(|r| r.removed) {
             return Err(ApiError::gone("this pin was removed by its author"));
+        }
+        if current.as_deref() != Some(acct.as_str()) {
+            let (name, plan) = plan_of_account(&s, Some(&acct))?;
+            check_move(
+                &s,
+                &pin_s,
+                &name,
+                &plan,
+                Some(&acct),
+                &format!("Linking this pin to account {acct} would put it on the {name} plan"),
+                "Unpin versions until it fits, or ask the operator for a larger plan for that account.",
+            )?;
         }
         s.db.conn()
             .execute(
@@ -756,6 +820,18 @@ pub async fn claim(
             .map_err(ApiError::internal)?;
         true
     } else {
+        if current.as_deref() == Some(acct.as_str()) {
+            let (name, plan) = plan_of_account(&s, None)?;
+            check_move(
+                &s,
+                &pin_s,
+                &name,
+                &plan,
+                None,
+                &format!("Unlinking would put this pin on the {name} plan, the default for unlinked pins"),
+                "Unpin versions until it fits, or keep it linked.",
+            )?;
+        }
         s.db.conn().execute("DELETE FROM claims WHERE pin = ?1 AND account = ?2", params![pin_s, acct]).map_err(ApiError::internal)?;
         false
     };

@@ -372,14 +372,16 @@ fn plans_limits_and_downgrade() {
     // the pin would then have no live version; instead move it back up.
     rt().block_on(kunai_server::admin::plan_set(srv.cfg.clone(), &account, "big")).unwrap();
     update(&inst, &seed, &pin, &f2).unwrap();
-    // Unlinking puts the pin back on the default plan.
-    let r = repo::claim(&inst, &seed, &pin, "unclaim").unwrap();
-    assert_eq!((r["linked"].as_bool(), r["plan"].as_str()), (Some(false), Some("small")), "{r}");
+    // Unlinking would put the pin back on the default plan, where it is
+    // over the per-pin limit: refused (session 2, milestone 0), and the
+    // pin stays on the account's plan.
+    let e = repo::claim(&inst, &seed, &pin, "unclaim").unwrap_err().to_string();
+    assert!(e.contains("small plan") && e.contains("keep it linked"), "{e}");
     kunai_cli::unpin(&inst, &seed, &pin, Some(1)).unwrap();
     gc(&srv);
     let pu = inst.usage(&seed, Some(i)).unwrap();
-    assert_eq!(pu["plan"], "small");
-    assert_eq!(pu["account"], serde_json::Value::Null);
+    assert_eq!(pu["plan"], "big");
+    assert_eq!(pu["account"]["id"], account.as_str());
 }
 
 /// Staging is signed for this instance, counts against budgets, and
@@ -905,4 +907,191 @@ fn cli_publishes_directories() {
     repo::stage_all(&inst, &seed, index, &need[..2], &draft.blocks, &no_progress).unwrap();
     let u = json(&cli(cfg.path(), &b, &["--json", "update", &link, s]).unwrap());
     assert_eq!((u["sent"]["blocks"].as_u64(), u["sent"]["skipped"].as_u64().unwrap() >= 2), (Some(2), true), "{u}");
+}
+
+// ------------------------------------------------------------ milestone 0 (session 2): the plan bypass
+
+/// Plans for the bypass tests: a default plan of 4 MiB per pin and a paid
+/// plan capped at 8 MiB per account (the review's reproduction).
+fn bypass_plans(dir: &std::path::Path) -> String {
+    let p = dir.join("plans.toml");
+    std::fs::write(
+        &p,
+        r#"default = "free"
+[plans.free]
+file_size = "1 MiB"
+live_bytes_per_pin = "4 MiB"
+[plans.paid]
+file_size = "2 MiB"
+live_bytes_per_pin = "8 MiB"
+live_bytes_per_account = "8 MiB"
+"#,
+    )
+    .unwrap();
+    p.to_str().unwrap().to_string()
+}
+
+/// About 5 MB of incompressible files: five files of 1,000,000 bytes.
+fn five_mb(tag: u32) -> BTreeMap<String, FileNode> {
+    let mut m = BTreeMap::new();
+    for f in 0..5u32 {
+        let data: Vec<u8> = (0..1_000_000u32).map(|i| (i.wrapping_add(f * 7919 + tag * 104_729).wrapping_mul(2654435761) >> 11) as u8).collect();
+        m.insert(format!("f{f}.bin"), FileNode::File { data, exec: false });
+    }
+    m
+}
+
+/// A claim signed by a pin key of one seed and the account key of another
+/// (moving a pin to someone else's account needs both).
+fn claim_body(pin_seed: &Seed, index: u64, account_seed: &Seed, base: &str, op: &str) -> Vec<u8> {
+    let (pk, ak) = (pin_seed.pin_key(index), account_seed.profile_key());
+    let c = kunai_core::records::Claim {
+        schema: kunai_core::SCHEMA,
+        op: op.into(),
+        origin: kunai_core::util::origin(base).unwrap(),
+        pin: pk.public().to_vec(),
+        account: ak.public().to_vec(),
+        ts: kunai_cli::now(),
+        sig: vec![],
+        account_sig: vec![],
+    }
+    .sign_with(&pk, &ak);
+    kunai_core::wire::ClaimBody { schema: kunai_core::SCHEMA, claim: c.encode() }.encode()
+}
+
+fn post_claim(base: &str, body: Vec<u8>) -> (u16, serde_json::Value) {
+    let r = reqwest::blocking::Client::new().post(format!("{base}/api/v1/claim")).body(body).send().unwrap();
+    (r.status().as_u16(), r.json().unwrap_or_default())
+}
+
+/// The review's reproduction: an account capped at 8 MiB publishes a 5 MB
+/// repository, unlinks it, and repeats. Unlinking must not take the pin
+/// over the default plan, so the account cannot park storage outside its
+/// cap.
+#[test]
+fn unclaim_cannot_park_storage_outside_the_account() {
+    let pdir = tempfile::tempdir().unwrap();
+    let plans = bypass_plans(pdir.path());
+    let srv = start(|c| c.plans = Some(plans.clone()));
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let account = seed.profile_key().pin_id().to_string();
+    rt().block_on(kunai_server::admin::plan_set(srv.cfg.clone(), &account, "paid")).unwrap();
+
+    let p = publish_new(&inst, &seed, &five_mb(1), false, true).unwrap();
+    let pin = PinId::parse(&p.published.pin).unwrap();
+    let e = repo::claim(&inst, &seed, &pin, "unclaim").unwrap_err().to_string();
+    assert!(e.contains("403"), "{e}");
+    assert!(e.contains("free") && e.contains("live_bytes_per_pin") && e.contains("4 MiB"), "names the limit: {e}");
+    assert!(e.contains("Unpin versions") && e.contains("keep it linked"), "says what to do: {e}");
+    // Still linked: the account still counts the pin.
+    let u = repo::account(&inst, &seed).unwrap();
+    assert_eq!(u["usage"]["pins"].as_u64(), Some(1), "{u}");
+    assert!(u["usage"]["bytes"].as_u64().unwrap() > 4_900_000, "{u}");
+    // So the second round is refused by the account's cap, not parked.
+    let e = publish_new(&inst, &seed, &five_mb(2), false, true).unwrap_err().to_string();
+    assert!(e.contains("live_bytes_per_account"), "{e}");
+
+    // A pin that fits the default plan may be unlinked.
+    let small = sample(1, 1, 3, "small");
+    let mut small: BTreeMap<_, _> = small.into_iter().filter(|(k, _)| !k.starts_with("assets/")).collect();
+    small.insert("x.txt".into(), FileNode::File { data: b"x\n".to_vec(), exec: false });
+    let p2 = publish_new(&inst, &seed, &small, false, true).unwrap();
+    let pin2 = PinId::parse(&p2.published.pin).unwrap();
+    let r = repo::claim(&inst, &seed, &pin2, "unclaim").unwrap();
+    assert_eq!((r["linked"].as_bool(), r["plan"].as_str()), (Some(false), Some("free")), "{r}");
+
+    // A pin with a file over the default plan's file size cannot be
+    // unlinked either, though it is under the per-pin bytes.
+    let mut one = BTreeMap::new();
+    one.insert("big.bin".to_string(), FileNode::File { data: vec![9u8; 1_500_000], exec: false });
+    let p3 = publish_new(&inst, &seed, &one, false, true).unwrap();
+    let pin3 = PinId::parse(&p3.published.pin).unwrap();
+    let e = repo::claim(&inst, &seed, &pin3, "unclaim").unwrap_err().to_string();
+    assert!(e.contains("file_size") && e.contains("keep it linked"), "{e}");
+
+    // Unpinning a whole pin still removes its claim.
+    kunai_cli::unpin(&inst, &seed, &pin, None).unwrap();
+    assert_eq!(q(&srv, "SELECT count(*) FROM claims WHERE pin = ?1", &pin.to_string()), 0);
+}
+
+/// A claim may not put the receiving account over its limits, including
+/// a claim that moves a pin from one account to another.
+#[test]
+fn claims_check_the_receiving_account() {
+    let pdir = tempfile::tempdir().unwrap();
+    let plans = bypass_plans(pdir.path());
+    let srv = start(|c| c.plans = Some(plans.clone()));
+    let inst = Instance::new(&srv.base);
+    let (a, b) = (Seed::generate(), Seed::generate());
+    for s in [&a, &b] {
+        let acct = s.profile_key().pin_id().to_string();
+        rt().block_on(kunai_server::admin::plan_set(srv.cfg.clone(), &acct, "paid")).unwrap();
+    }
+    // B holds 5 MB already.
+    publish_new(&inst, &b, &five_mb(3), false, true).unwrap();
+    // A's 5 MB pin, linked to A.
+    let pa = publish_new(&inst, &a, &five_mb(4), false, true).unwrap();
+    let pin_a = PinId::parse(&pa.published.pin).unwrap();
+    let ia = kunai_cli::index_of(&a, &pin_a).unwrap();
+
+    // Moving it to B would take B to 10 MB of an 8 MiB cap: refused.
+    let (st, v) = post_claim(&srv.base, claim_body(&a, ia, &b, &srv.base, "claim"));
+    assert_eq!(st, 403, "{v}");
+    let m = v["message"].as_str().unwrap_or_default();
+    assert!(m.contains("live_bytes_per_account") && m.contains("paid") && m.contains("8 MiB"), "{v}");
+    assert_eq!(v["current"]["limit"], "live_bytes_per_account", "{v}");
+    // Nothing moved.
+    let ua = repo::account(&inst, &a).unwrap();
+    assert_eq!(ua["usage"]["pins"].as_u64(), Some(1), "{ua}");
+    let ub = repo::account(&inst, &b).unwrap();
+    assert_eq!(ub["usage"]["pins"].as_u64(), Some(1), "{ub}");
+
+    // An unlinked pin claimed into a full account: refused the same way.
+    let small = {
+        let mut m = BTreeMap::new();
+        m.insert("a.bin".to_string(), FileNode::File { data: (0..900_000u32).map(|i| (i.wrapping_mul(2246822519) >> 9) as u8).collect(), exec: false });
+        m.insert("b.bin".to_string(), FileNode::File { data: (0..900_000u32).map(|i| (i.wrapping_mul(3266489917) >> 9) as u8).collect(), exec: false });
+        m.insert("c.bin".to_string(), FileNode::File { data: (0..900_000u32).map(|i| (i.wrapping_mul(668265263) >> 9) as u8).collect(), exec: false });
+        m.insert("d.bin".to_string(), FileNode::File { data: (0..900_000u32).map(|i| (i.wrapping_mul(374761393) >> 9) as u8).collect(), exec: false });
+        m
+    };
+    let pu = publish_new(&inst, &a, &small, false, false).unwrap(); // 3.6 MB on the free plan
+    let pin_u = PinId::parse(&pu.published.pin).unwrap();
+    let iu = kunai_cli::index_of(&a, &pin_u).unwrap();
+    let (st, v) = post_claim(&srv.base, claim_body(&a, iu, &a, &srv.base, "claim"));
+    assert_eq!(st, 403, "A holds 5 MB, plus 3.6 MB is over 8 MiB: {v}");
+    // Into an empty account it fits.
+    let c = Seed::generate();
+    rt().block_on(kunai_server::admin::plan_set(srv.cfg.clone(), &c.profile_key().pin_id().to_string(), "paid")).unwrap();
+    let (st, v) = post_claim(&srv.base, claim_body(&a, iu, &c, &srv.base, "claim"));
+    assert_eq!(st, 200, "{v}");
+    // Claiming again into the same account does not count the pin twice.
+    let (st, v) = post_claim(&srv.base, claim_body(&a, iu, &c, &srv.base, "claim"));
+    assert_eq!(st, 200, "{v}");
+
+    // A per-pin limit of the receiving plan counts too: an account on the
+    // default plan (unassigned) cannot take a 5 MB pin (4 MiB per pin).
+    let d = Seed::generate();
+    let (st, v) = post_claim(&srv.base, claim_body(&a, ia, &d, &srv.base, "claim"));
+    assert_eq!((st, v["current"]["limit"].as_str()), (403, Some("live_bytes_per_pin")), "{v}");
+}
+
+/// A claim made before a pin's first version links it, but the pin does
+/// not count as one of the account's pins until it is published.
+#[test]
+fn unpublished_claims_do_not_count_as_pins() {
+    let srv = start(|_| {});
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    // Claim index 7 before anything is published under it.
+    inst.claim(&seed, 7, "claim").unwrap();
+    let u = repo::account(&inst, &seed).unwrap();
+    assert_eq!((u["kind"].as_str(), u["usage"]["pins"].as_u64()), (Some("account"), Some(0)), "{u}");
+    // Once published, it counts.
+    let p = publish_new(&inst, &seed, &sample(1, 1, 2, "u"), false, true).unwrap();
+    let pin = PinId::parse(&p.published.pin).unwrap();
+    let u = repo::account(&inst, &seed).unwrap();
+    assert_eq!(u["usage"]["pins"].as_u64(), Some(1), "{u}");
+    assert_eq!(q(&srv, "SELECT count(*) FROM claims WHERE pin = ?1", &pin.to_string()), 1);
 }

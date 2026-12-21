@@ -621,12 +621,38 @@ impl Db {
             .unwrap_or((0, 0)))
     }
 
-    /// (pins, bytes) stored by the pins linked to an account.
+    /// (pins, bytes) stored by the pins linked to an account. A claim made
+    /// before its pin's first version links the pin but is not one of the
+    /// account's pins until the pin is published.
     pub fn account_usage(&self, account: &str) -> Result<(u64, u64)> {
+        self.account_usage_except(account, "")
+    }
+
+    /// `account_usage` leaving out one pin (the one a claim would move).
+    pub fn account_usage_except(&self, account: &str, pin: &str) -> Result<(u64, u64)> {
         Ok(self.conn().query_row(
-            "SELECT count(*), coalesce(sum(u.bytes), 0) FROM claims c LEFT JOIN usage u ON u.pin = c.pin WHERE c.account = ?1",
-            [account],
+            "SELECT count(p.id), coalesce(sum(u.bytes), 0) FROM claims c
+             LEFT JOIN pins p ON p.id = c.pin AND p.removed = 0
+             LEFT JOIN usage u ON u.pin = c.pin
+             WHERE c.account = ?1 AND c.pin != ?2",
+            params![account, pin],
             |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)?.max(0) as u64)),
+        )?)
+    }
+
+    /// The largest file, most files and most bytes of any live version of
+    /// a pin, as they were counted when each version was published. A
+    /// repository version whose counts were not kept (rebuilt by
+    /// `reindex`, D87) adds nothing here.
+    pub fn version_maxima(&self, pin: &str) -> Result<(u64, u64, u64)> {
+        Ok(self.conn().query_row(
+            "SELECT coalesce(max(CASE WHEN v.tree THEN ts.largest ELSE v.bytes END), 0),
+                    coalesce(max(v.files), 0), coalesce(max(v.bytes), 0)
+             FROM versions v JOIN pins p ON p.id = v.pin
+             LEFT JOIN tree_stats ts ON ts.cid = v.content_cid AND ts.private = p.private
+             WHERE v.pin = ?1 AND v.removed = 0",
+            [pin],
+            |r| Ok((r.get::<_, i64>(0)?.max(0) as u64, r.get::<_, i64>(1)?.max(0) as u64, r.get::<_, i64>(2)?.max(0) as u64)),
         )?)
     }
 

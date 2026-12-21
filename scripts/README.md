@@ -7,7 +7,7 @@
 | `exit-test.sh` | **A server with a public IP** | The real exit test against public IPFS gateways |
 | `ipns-measure.sh` | **A server with a public IP**, for a week | Milestone 2: how fast and how reliably IPNS resolves from outside |
 | `m2-check.sh` | Anywhere with Docker | Milestone 2 offline: checks the measurement tool against a fake gateway with known faults, and runs `ipns-measure.sh` end to end |
-| `verify.sh 1\|2\|3\|4\|all` | Anywhere with Docker, Node and Playwright | The milestone gates: every automated check for a milestone. A milestone is done only when its gate passes |
+| `verify.sh 1\|2\|3\|4\|5\|all` | Anywhere with Docker, Node and Playwright | The milestone gates: every automated check for a milestone. A milestone is done only when its gate passes |
 | `browser-test.sh` | Anywhere with Node and Playwright | Headless Chromium tests against a fresh kunai-server |
 
 ## The real exit test (milestone 1)

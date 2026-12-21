@@ -138,7 +138,7 @@ export async function prepareNew(text, lang, title, priv) {
   await kvSet('next', index + 1);
   const empty = new Uint8Array();
   const p = K.prepare_publish(seed, index, text, lang, title || undefined, priv, empty, empty, empty, now());
-  return { ...p, index, private: priv, links: linksFor(p.pin, p.version, p.link_key) };
+  return { ...p, index, private: priv, title: title || null, links: linksFor(p.pin, p.version, p.link_key) };
 }
 
 export function linksFor(pin, version, key) {
@@ -151,43 +151,54 @@ export function linksFor(pin, version, key) {
   };
 }
 
-/// Upload a prepared publish. Retries network failures; a 409 on a new
-/// pin means another device took this index, so the caller re-prepares.
-export async function upload(p, { retries = 3 } = {}) {
+/// Upload a prepared publish. Retries network failures and 5xx/429;
+/// `onRetry(attempt, error, delayMs)` reports each retry. A 409 on a new pin
+/// means another device took this index, so the caller re-prepares.
+export async function upload(p, { retries = 3, onRetry } = {}) {
   for (let attempt = 0; ; attempt++) {
     try {
       return await postCBOR('/api/v1/publish', p.body);
     } catch (e) {
       if (e.status && e.status < 500 && e.status !== 429) throw e;
       if (attempt >= retries) throw e;
-      await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
+      const delay = 1000 * 2 ** attempt;
+      if (onRetry) onRetry(attempt + 1, e, delay);
+      await new Promise((r) => setTimeout(r, delay));
     }
   }
 }
 
-export async function publishNew(text, lang, title, priv, onPrepared) {
+/// Publish a new pin. The link is known, shown and copied (`onPrepared`)
+/// before the upload starts. On failure the error carries `prepared`, so
+/// the same pin can be retried with `retryNew` and the shown link stays valid.
+export async function publishNew(text, lang, title, priv, { onPrepared, onRetry } = {}) {
   for (let i = 0; i < 16; i++) {
     const p = await prepareNew(text, lang, title, priv);
     if (onPrepared) onPrepared(p);
     try {
-      await upload(p);
-      await rememberPin({ pin: p.pin, index: p.index, private: priv, title: title || null, created: now() });
-      return p;
+      return await retryNew(p, { onRetry });
     } catch (e) {
-      if (e.status !== 409) throw e;
+      if (e.status === 409 && i < 15) continue;
+      e.prepared = p;
+      throw e;
     }
   }
-  throw new Error('Could not find a free pin index.');
 }
 
-export async function publishVersion(pin, text, lang, title) {
+export async function retryNew(p, { onRetry } = {}) {
+  await upload(p, { onRetry });
+  await rememberPin({ pin: p.pin, index: p.index, private: p.private, title: p.title || null, created: now() });
+  return p;
+}
+
+export async function publishVersion(pin, text, lang, title, { onRetry } = {}) {
   const seed = await ensureSeed();
   const index = await indexOf(seed, pin);
   for (let i = 0; i < 3; i++) {
     const s = await fetchState(pin);
     const p = K.prepare_publish(seed, index, text, lang, title || undefined, s.h.private, s.ipns, s.head, s.version, now());
     try {
-      await upload(p);
+      await upload(p, { onRetry });
       await rememberPin({ pin, index, private: s.h.private, title: title || null });
       return { ...p, index, private: s.h.private, links: linksFor(pin, p.version, p.link_key) };
     } catch (e) {
@@ -233,6 +244,33 @@ export async function openOwn(pin, versionCid) {
   const v = K.verify_version(pin, cid, vbytes);
   const content = await getBytes(`/api/v1/blocks/${v.content}`);
   return K.open_own(seed, index, cid, vbytes, content);
+}
+
+/// The derivation index of `pin` if the key on this device made it, else
+/// null. Never creates a key: viewing a page must not.
+export async function ownedIndex(pin) {
+  const seed = await getSeed();
+  if (!seed) return null;
+  await ready;
+  const local = (await localPins()).find((p) => p.pin === pin);
+  if (local) return local.index;
+  const next = (await kvGet('next')) || 0;
+  const i = K.find_index(seed, pin, next + GAP_LIMIT);
+  return i === undefined ? null : i;
+}
+
+/// The renderer (kunai-render in its own WASM module), loaded on first use.
+/// Only pages that decrypt in the browser need it.
+let renderMod = null;
+export function renderer() {
+  if (!renderMod) {
+    renderMod = (async () => {
+      const m = await import('./kunai_render_wasm.js');
+      await m.default({ module_or_path: new URL('./kunai_render_wasm_bg.wasm', import.meta.url) });
+      return m;
+    })();
+  }
+  return renderMod;
 }
 
 /// Find this seed's pins on the server: derive pins 0, 1, 2, ... and stop

@@ -4,9 +4,10 @@
 //!
 //! Cache rules:
 //! * a request that carries a key (`?k=`) is `no-store`, always;
-//! * negotiated URLs (no `/raw`) are `private` with `Vary: Accept`, because
-//!   shared caches such as Cloudflare's ignore `Vary` and would mix up the
-//!   page and the raw text;
+//! * negotiated URLs (no `/raw`) are `private, no-cache` with `Vary: Accept`:
+//!   private because shared caches such as Cloudflare's ignore `Vary` and
+//!   would mix up the page and the raw text, no-cache because a browser's
+//!   own cache cannot be purged when a new version is published;
 //! * `/raw` of a fixed version is public and immutable; `/raw` of the latest
 //!   link gets 30 seconds.
 
@@ -139,7 +140,9 @@ async fn serve(s: AppState, want: Want, query: Option<String>, headers: HeaderMa
     let cache = if has_key {
         "no-store"
     } else if !force_raw {
-        "private, max-age=60"
+        // Revalidated every time: a browser keeps its private cache, which no
+        // purge reaches, and the page also shows "version n of latest".
+        "private, no-cache"
     } else if fixed {
         IMMUTABLE
     } else {

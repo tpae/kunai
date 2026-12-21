@@ -21,6 +21,7 @@ futures.workspace = true
 bytes.workspace = true
 clap.workspace = true
 maud = "0.28"
+kunai-render = { workspace = true, features = ["highlight"] }
 sha2.workspace = true
 
 [dev-dependencies]

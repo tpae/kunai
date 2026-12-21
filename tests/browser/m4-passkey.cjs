@@ -22,7 +22,10 @@ const cli = process.env.KUNAI_CLI;
   // 1. Publish from the page.
   await page.goto(base + '/');
   await page.waitForFunction(() => document.querySelector('#lang').options.length > 0);
-  await page.fill('#text', '# From the browser\n\nSigned and sealed in WASM.\n');
+  // The editor is CodeMirror; type into it as a person would.
+  await page.waitForSelector('.cm-content');
+  await page.click('.cm-content');
+  await page.keyboard.insertText('# From the browser\n\nSigned and sealed in WASM.\n');
   await page.fill('#title', 'Browser pin');
   await page.click('#publish');
   await page.waitForSelector('#share-link[data-status="live"]', { timeout: 20000 });
@@ -46,7 +49,7 @@ const cli = process.env.KUNAI_CLI;
   });
   await page.goto(base + '/me');
   await page.waitForSelector('#pins table');
-  const seedBefore = await page.evaluate(async () => (await import('/static/kunai.js')).exportSeed());
+  const seedBefore = await page.evaluate(async () => (await import(document.querySelector('script[type=module]').src.replace(/app\.js$/, 'kunai.js'))).exportSeed());
   await page.click('#passkey-create');
   await page.waitForFunction(() => /protected by a passkey/.test(document.querySelector('#key-status').textContent)
     || document.querySelector('#key-status').className === 'bad', { timeout: 20000 });
@@ -71,14 +74,14 @@ const cli = process.env.KUNAI_CLI;
   await page.waitForFunction(() => document.querySelector('#key-status').textContent.length > 0, { timeout: 20000 });
   const rs = await page.textContent('#key-status');
   assert.match(rs, /Key restored\. Found 1 pin/, rs);
-  const seedAfter = await page.evaluate(async () => (await import('/static/kunai.js')).exportSeed());
+  const seedAfter = await page.evaluate(async () => (await import(document.querySelector('script[type=module]').src.replace(/app\.js$/, 'kunai.js'))).exportSeed());
   assert.strictEqual(seedAfter, seedBefore, 'same seed after restore');
   await page.waitForSelector('#pins table');
   console.log('ok   restored the same key from the passkey and rediscovered the pin');
 
   // The restored key can publish a new version of the old pin.
   const pin = new URL(link).pathname.split('/')[2];
-  const v = await page.evaluate(async (pin) => (await import('/static/kunai.js')).publishVersion(pin, 'version two\n', 'text', 'Browser pin'), pin);
+  const v = await page.evaluate(async (pin) => (await import(document.querySelector('script[type=module]').src.replace(/app\.js$/, 'kunai.js'))).publishVersion(pin, 'version two\n', 'text', 'Browser pin'), pin);
   assert.strictEqual(v.n, 2);
   const r2 = await page.request.get(link);
   assert.strictEqual(await r2.text(), 'version two\n');
@@ -90,7 +93,7 @@ const cli = process.env.KUNAI_CLI;
     options: { protocol: 'ctap2', ctap2Version: 'ctap2_1', transport: 'internal', hasResidentKey: true,
       hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true },
   });
-  const msg = await page.evaluate(async () => { try { await (await import('/static/kunai.js')).passkeyRestore(); return 'restored'; } catch (e) { return e.message; } });
+  const msg = await page.evaluate(async () => { try { await (await import(document.querySelector('script[type=module]').src.replace(/app\.js$/, 'kunai.js'))).passkeyRestore(); return 'restored'; } catch (e) { return e.message; } });
   assert.notStrictEqual(msg, 'restored');
   // This fails inside WebAuthn (the new authenticator has no credential for
   // this site), so it never reaches the server. The server-side check, a GET

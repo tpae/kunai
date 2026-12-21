@@ -114,7 +114,7 @@ fn end_to_end() {
     assert_eq!(h(&r, "kunai-labels"), "");
     assert_eq!(h(&r, "referrer-policy"), "no-referrer");
     assert_eq!(h(&r, "vary"), "Accept");
-    assert_eq!(h(&r, "cache-control"), "private, max-age=60");
+    assert_eq!(h(&r, "cache-control"), "private, no-cache");
     assert_eq!(r.text().unwrap(), "# Hello\n\nPublic text.\n");
     let r = c.get(format!("{}/v/{}/raw", srv.base, p.version)).send().unwrap();
     assert_eq!(h(&r, "cache-control"), "public, max-age=31536000, immutable");
@@ -417,4 +417,106 @@ fn keychain_endpoints() {
     assert_eq!(r.status(), 409);
     let v: serde_json::Value = r.json().unwrap();
     assert_eq!(v["current"]["version"], 2);
+}
+
+/// Milestone 5, server side: the pin page and the static assets.
+#[test]
+fn pin_pages() {
+    use kunai_core::build::{Draft, prepare_publish};
+    let srv = start(|_| {});
+    let inst = Instance::new(&srv.base);
+    let c = http();
+    let seed = Seed::generate();
+    let page = |url: &str| c.get(url).header("Accept", "text/html").send().unwrap();
+    let csp = kunai_server::headers::CSP;
+    assert!(!csp.contains("'unsafe-inline'") && !csp.contains("'unsafe-eval'"), "{csp}");
+
+    // A public Markdown pin with hostile HTML in it.
+    let md = "# Hello\n\nSome *text*. <script>alert(1)</script> <img src=x onerror=alert(2)>\n\n[js](javascript:alert(3))\n\n```rust\nfn main() {}\n```\n";
+    let d = Draft { text: md.as_bytes(), meta: meta_for("markdown", Some("Demo <b>title</b>".into())), private: false };
+    let p1 = prepare_publish(&seed, 0, None, &d, kunai_cli::now()).unwrap();
+    inst.publish(&p1).unwrap();
+    let pin = p1.pin.to_string();
+    let latest = format!("{}/p/{pin}", srv.base);
+    let r = page(&latest);
+    assert_eq!(r.status(), 200);
+    assert_eq!(h(&r, "content-type"), "text/html; charset=utf-8");
+    assert_eq!((h(&r, "cache-control"), h(&r, "vary")), ("private, no-cache", "Accept"));
+    assert_eq!(h(&r, "content-security-policy"), csp);
+    assert_eq!(h(&r, "referrer-policy"), "no-referrer");
+    let html = r.text().unwrap();
+    assert!(html.contains("<h1>Hello</h1>") && html.contains("<em>text</em>"), "markdown rendered");
+    assert!(html.contains("hl-rust"), "code highlighted on the server");
+    for bad in ["<script>alert", "onerror", "javascript:", "<img", "<b>title"] {
+        assert!(!html.contains(bad), "{bad} reached the page");
+    }
+    assert!(html.contains("Demo &lt;b&gt;title&lt;/b&gt;"), "title escaped");
+    assert!(!html.contains("<script>") || html.matches("<script").count() == 1, "only the app script tag");
+    assert!(!html.contains(r#"id="newer""#), "latest has no newer-version note");
+    // Raw is still the exact bytes, as plain text.
+    let raw = c.get(&latest).send().unwrap();
+    assert_eq!((h(&raw, "content-type"), h(&raw, "x-content-type-options")), ("text/plain; charset=utf-8", "nosniff"));
+    assert_eq!(raw.text().unwrap(), md);
+
+    // Version 2: the old version's page points at the latest.
+    let (_, state, _, _) = kunai_cli::owned_state(&inst, &seed, &p1.pin).unwrap();
+    let d2 = Draft { text: b"# Hello again\n", meta: meta_for("markdown", Some("Demo".into())), private: false };
+    let p2 = prepare_publish(&seed, 0, Some(&state), &d2, kunai_cli::now()).unwrap();
+    inst.publish(&p2).unwrap();
+    let old = page(&format!("{latest}/v/1")).text().unwrap();
+    assert!(old.contains(r#"id="newer""#) && old.contains(&format!(r#"href="/p/{pin}""#)), "old version links to latest");
+    assert!(old.contains("Version 1 of 2"));
+    let new = page(&latest).text().unwrap();
+    assert!(!new.contains(r#"id="newer""#) && new.contains("Version 2 of 2") && new.contains("Hello again"));
+    let (i2, i1) = (new.find(&format!(r#"href="/p/{pin}/v/2""#)).unwrap(), new.find(&format!(r#"href="/p/{pin}/v/1""#)).unwrap());
+    assert!(i2 < i1, "history lists both, newest first");
+    let perm = page(&format!("{}/v/{}", srv.base, p1.version_cid)).text().unwrap();
+    assert!(perm.contains("<h1>Hello</h1>") && perm.contains(r#"id="newer""#), "permanent link page");
+
+    // A private pin: nothing readable without the key, rendered with ?k=,
+    // and the key is never written into the page.
+    let secret = "# Launch plan\n\nShip on Tuesday.\n";
+    let d = Draft { text: secret.as_bytes(), meta: meta_for("markdown", Some("Secret title".into())), private: true };
+    let q = prepare_publish(&seed, 1, None, &d, kunai_cli::now()).unwrap();
+    inst.publish(&q).unwrap();
+    let key = b64url(&q.link_key.unwrap());
+    let purl = format!("{}/p/{}", srv.base, q.pin);
+    let r = page(&purl);
+    assert_eq!(r.status(), 200);
+    let locked = r.text().unwrap();
+    assert!(locked.contains(r#"id="locked""#));
+    for leak in ["Launch plan", "Tuesday", "Secret title"] {
+        assert!(!locked.contains(leak), "{leak} visible without the key");
+    }
+    let r = page(&format!("{purl}?k={key}"));
+    assert_eq!((r.status().as_u16(), h(&r, "cache-control")), (200, "no-store"));
+    let open = r.text().unwrap();
+    assert!(open.contains("<h1>Launch plan</h1>") && open.contains("Secret title"));
+    assert!(!open.contains(&key), "the key is not written into the page");
+    let r = page(&format!("{purl}?k={}", b64url(&[7u8; 32])));
+    assert_eq!((r.status().as_u16(), h(&r, "cache-control")), (403, "no-store"));
+    let logs = String::from_utf8_lossy(&capture_logs().lock().unwrap()).to_string();
+    assert!(logs.contains(&format!("/p/{}?…", q.pin)), "keyed page requests are logged without their query");
+    assert!(!logs.contains(&key), "a link key reached the logs");
+
+    // Assets: one build directory, immutable; other builds and the
+    // unversioned path are served uncached; unknown files 404.
+    let build = kunai_server::pages::build_id();
+    assert!(new.contains(&format!("/static/{build}/app.js")));
+    let r = c.get(format!("{}/static/{build}/app.js", srv.base)).send().unwrap();
+    assert_eq!((r.status().as_u16(), h(&r, "cache-control"), h(&r, "content-type")), (200, "public, max-age=31536000, immutable", "text/javascript; charset=utf-8"));
+    let r = c.get(format!("{}/static/0000000000000000/app.js", srv.base)).send().unwrap();
+    assert_eq!((r.status().as_u16(), h(&r, "cache-control")), (200, "no-cache"));
+    let r = c.get(format!("{}/static/{build}/kunai_render_wasm_bg.wasm", srv.base)).send().unwrap();
+    assert_eq!((r.status().as_u16(), h(&r, "content-type")), (200, "application/wasm"));
+    assert!(c.get(format!("{}/static/{build}/hl.css", srv.base)).send().unwrap().text().unwrap().contains(".hl-"));
+    assert!(c.get(format!("{}/static/{build}/editor.js.licenses.txt", srv.base)).send().unwrap().text().unwrap().contains("@codemirror/view"));
+    assert_eq!(c.get(format!("{}/static/{build}/../Cargo.toml", srv.base)).send().unwrap().status(), 404);
+    assert_eq!(c.get(format!("{}/static/{build}/nope.js", srv.base)).send().unwrap().status(), 404);
+    // Editor and "your pins" pages load the same build.
+    for p in ["/", "/me"] {
+        let r = page(&format!("{}{p}", srv.base));
+        assert_eq!(r.status(), 200);
+        assert!(r.text().unwrap().contains(&format!("/static/{build}/app.js")));
+    }
 }

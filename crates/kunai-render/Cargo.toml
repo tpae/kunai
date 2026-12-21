@@ -1,0 +1,18 @@
+[package]
+name = "kunai-render"
+version = "0.1.0"
+edition = "2024"
+description = "Renders pin text to sanitized HTML: Markdown, highlighted code, plain text"
+
+[features]
+default = ["highlight"]
+# Syntax highlighting with syntect. Off in the WASM build (see DECISIONS.md).
+highlight = ["dep:syntect"]
+
+[dependencies]
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+ammonia = "4.2"
+syntect = { version = "5.3", default-features = false, features = ["default-syntaxes", "default-themes", "html", "regex-fancy"], optional = true }
+
+[dev-dependencies]
+regex-lite = "0.1"

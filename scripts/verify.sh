@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Milestone gates. Each gate must pass before work on the next milestone
-# starts. Usage: scripts/verify.sh 1|2|3|4|all
+# starts. Usage: scripts/verify.sh 1|2|3|4|5|all
 # Requires Docker (offline Kubo), the wasm32 target, wasm-bindgen-cli, Node
 # with Playwright, and the Python venv for the reference vectors
 # (KUNAI_VECTOR_PYTHON, see crates/kunai-core/vectors/gen_vectors.py).
@@ -37,10 +37,21 @@ m3() {
   scripts/m3-e2e.sh
 }
 
-m4() {
-  step "M4: committed WASM assets are reproducible from source"
+# Rebuild the generated browser assets and require identical bytes, so what
+# is committed is what the source produces.
+assets_reproducible() {
+  local files=(crates/kunai-server/static/kunai_wasm.js crates/kunai-server/static/kunai_wasm_bg.wasm
+    crates/kunai-server/static/kunai_render_wasm.js crates/kunai-server/static/kunai_render_wasm_bg.wasm
+    crates/kunai-server/static/editor.js crates/kunai-server/static/editor.js.licenses.txt)
+  sha256sum "${files[@]}" > "$TMP/assets.before"
   scripts/build-web.sh >/dev/null
-  git diff --exit-code --stat -- crates/kunai-server/static/kunai_wasm.js crates/kunai-server/static/kunai_wasm_bg.wasm
+  sha256sum "${files[@]}" > "$TMP/assets.after"
+  diff "$TMP/assets.before" "$TMP/assets.after"
+}
+
+m4() {
+  step "M4: committed browser assets are reproducible from source"
+  assets_reproducible
   step "M4: kunai-core vectors under wasm32 (same bytes as native)"
   cargo test -p kunai-core --target wasm32-unknown-unknown --test vectors
   step "M4: keychain endpoint tests"
@@ -50,11 +61,24 @@ m4() {
   scripts/browser-test.sh tests/browser/m4-passkey.cjs
 }
 
+m5() {
+  step "M5: rendering: Markdown, sanitizing, highlighting (server build and the no-highlight browser build)"
+  cargo test -q -p kunai-render
+  cargo test -q -p kunai-render --no-default-features
+  cargo build -q -p kunai-render-wasm --target wasm32-unknown-unknown --profile wasm
+  step "M5: committed browser assets are reproducible from source"
+  assets_reproducible
+  step "M5: server: pin page, private pages, cache headers, assets"
+  cargo test -q -p kunai-server --test e2e pin_pages
+  step "M5: browser: editor, pin page, verified panel, versions with diff, your pins (headless Chromium)"
+  scripts/browser-test.sh tests/browser/m5-web.cjs
+}
+
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"; scripts/kubo-offline.sh stop >/dev/null 2>&1 || true' EXIT
 case "${1:-all}" in
-  1) m1 ;; 2) m2 ;; 3) m3 ;; 4) m4 ;;
-  all) m1; m2; m3; m4 ;;
-  *) echo "usage: $0 1|2|3|4|all" >&2; exit 2 ;;
+  1) m1 ;; 2) m2 ;; 3) m3 ;; 4) m4 ;; 5) m5 ;;
+  all) m1; m2; m3; m4; m5 ;;
+  *) echo "usage: $0 1|2|3|4|5|all" >&2; exit 2 ;;
 esac
 echo; echo "verify ${1:-all}: passed"

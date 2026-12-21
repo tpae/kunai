@@ -5,9 +5,10 @@ const $ = (s) => document.querySelector(s);
 const el = (tag, attrs = {}, ...kids) => {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
+    if (v === null || v === undefined || v === false) continue;
     if (k === 'class') e.className = v; else if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else e.setAttribute(k, v);
   }
-  for (const k of kids) if (k !== null && k !== undefined) e.append(k);
+  for (const k of kids) if (k !== null && k !== undefined && k !== false) e.append(k);
   return e;
 };
 export { $, el };
@@ -16,66 +17,297 @@ async function copy(text) {
   try { await navigator.clipboard.writeText(text); return true; } catch (_) { return false; }
 }
 
+/// The link key of the current page: `#k=` (browser only) or `?k=` (sent to
+/// the server). Returned with where it came from, so links can carry it the
+/// same way.
+function pageKey() {
+  const frag = new URLSearchParams(location.hash.slice(1)).get('k');
+  if (frag) return { key: frag, via: 'fragment' };
+  const q = new URLSearchParams(location.search).get('k');
+  if (q) return { key: q, via: 'query' };
+  return null;
+}
+
+function withKey(href, pk) {
+  if (!pk) return href;
+  const u = new URL(href, location.origin);
+  if (pk.via === 'query') u.searchParams.set('k', pk.key); else u.hash = `k=${pk.key}`;
+  return u.pathname + u.search + u.hash;
+}
+
+/// Offered once, on the second pin or the first new version, while the key
+/// is on this device only. Dismissed or not, it is not shown again: /me
+/// always has the button.
+async function maybePasskeyPrompt(container, reason) {
+  if (!kunai.passkeySupported()) return;
+  const o = await kunai.ownership();
+  if (o.state !== 'device') return;
+  if (!(reason === 'version' || o.pins.length >= 2)) return;
+  if (await kunai.kvGet('passkey-prompt-shown')) return;
+  await kunai.kvSet('passkey-prompt-shown', true);
+  const box = el('div', { class: 'panel', id: 'passkey-prompt' },
+    el('p', {}, 'Your key is on this device only. If this browser\'s storage is cleared, you can no longer update or remove your pins. A passkey keeps an encrypted copy that only you can open.'));
+  const status = el('p', { role: 'status' });
+  box.append(el('div', { class: 'row' },
+    el('button', { type: 'button', id: 'passkey-prompt-create', onclick: async () => {
+      try { await kunai.passkeyCreate(); status.className = 'ok'; status.textContent = 'Your key is now protected by a passkey.'; } catch (e) { status.className = 'bad'; status.textContent = e.message; }
+    } }, 'Protect with a passkey'),
+    el('button', { type: 'button', id: 'passkey-prompt-dismiss', onclick: () => box.remove() }, 'Not now')), status);
+  container.append(box);
+}
+
 // --- Editor ---------------------------------------------------------------------------
 
 async function editorPage() {
   await kunai.ready;
   const K = kunai.K;
-  const text = $('#text');
   const lang = $('#lang');
   for (const l of K.langs()) lang.append(el('option', { value: l }, l));
   lang.value = 'text';
   let langTouched = false;
   lang.addEventListener('change', () => { langTouched = true; });
-  const guess = () => { if (!langTouched) lang.value = K.guess_lang(getText()); };
-  let getText = () => text.value;
-  text.addEventListener('input', guess);
-  text.addEventListener('paste', () => setTimeout(guess, 0));
+
+  // CodeMirror if it loads; the plain textarea otherwise.
+  const area = $('#text');
+  let ed = { getText: () => area.value, setText: (t) => { area.value = t; }, focus: () => area.focus() };
+  const guess = () => { if (!langTouched) lang.value = K.guess_lang(ed.getText()); };
+  let onEdit = () => {};
+  try {
+    const { mount } = await import('./editor.js');
+    ed = mount($('#editor-mount'), { hint: area.placeholder, onChange: () => { guess(); onEdit(); }, onPaste: guess });
+    area.hidden = true;
+  } catch (e) {
+    console.warn('editor did not load, using a plain textarea', e);
+    area.addEventListener('input', () => { guess(); onEdit(); });
+    area.addEventListener('paste', () => setTimeout(guess, 0));
+  }
+  ed.focus();
+
+  // "New version" mode: /#new-version=<pin>. Only the owner's key can do it.
+  // Following such a link from the editor changes only the fragment, which
+  // does not reload the page, so reload when the mode changes.
+  const target = new URLSearchParams(location.hash.slice(1)).get('new-version');
+  window.addEventListener('hashchange', () => {
+    if (new URLSearchParams(location.hash.slice(1)).get('new-version') !== target) location.reload();
+  });
+  let base = null; // { pin, n, text } of the version being replaced
+  if (target) {
+    const banner = $('#new-version');
+    banner.hidden = false;
+    try {
+      if ((await kunai.ownedIndex(target)) === null) throw new Error('This pin was not made with the key on this device.');
+      const s = await kunai.fetchState(target);
+      const o = await kunai.openOwn(target);
+      base = { pin: target, n: s.v.n, text: o.text, private: s.h.private };
+      ed.setText(o.text);
+      $('#title').value = o.meta.title || '';
+      lang.value = o.meta.lang; langTouched = true;
+      $('#public').checked = !s.h.private;
+      $('#public').disabled = true;
+      $('#publish').textContent = 'Review changes';
+      banner.replaceChildren(el('p', {}, el('strong', {}, `New version of ${o.meta.title || 'your pin'}. `),
+        `This becomes version ${s.v.n + 1}. Version ${s.v.n} and earlier stay readable at their own links.`));
+    } catch (e) {
+      banner.replaceChildren(el('p', { class: 'bad' }, `Cannot make a new version: ${e.message}`));
+      $('#publish').disabled = true;
+    }
+  }
+  // Editing after a review asks for a new review.
+  let reviewed = null;
+  onEdit = () => {
+    if (base && reviewed !== null && ed.getText() !== reviewed) {
+      reviewed = null;
+      $('#diff').hidden = true;
+      $('#publish').textContent = 'Review changes';
+    }
+  };
 
   $('#publish-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
-    const body = getText();
+    const body = ed.getText();
     if (!body.trim()) return;
     const isPublic = $('#public').checked;
     if (isPublic) {
       const hits = K.scan_secrets(body);
+      const w = $('#warnings');
+      w.hidden = !hits.length;
       if (hits.length) {
-        const w = $('#warnings');
-        w.hidden = false;
         w.replaceChildren(el('p', {}, 'This public pin looks like it contains a secret:'),
-          el('ul', {}, ...hits.map((h) => el('li', {}, `line ${h.line}: ${h.kind}`))),
-          el('p', {}, 'Publish anyway? Public pins are permanent and readable by anyone.'));
-        if (!confirm('This public pin looks like it contains a secret. Publish anyway?')) return;
+          el('ul', {}, ...hits.map((h) => el('li', {}, `line ${h.line}: ${h.kind}`))));
+        if (!confirm('This public pin looks like it contains a secret. Public pins are permanent and readable by anyone. Publish anyway?')) return;
       }
     }
+    if (base && reviewed === null) {
+      if (body === base.text) { showDiff([], 'No changes to publish.'); return; }
+      showDiff(K.line_diff(base.text, body));
+      reviewed = body;
+      $('#publish').textContent = `Publish version ${base.n + 1}`;
+      return;
+    }
     $('#publish').disabled = true;
-    const sealed = $('#sealed');
     try {
-      const p = await kunai.publishNew(body, lang.value, $('#title').value, !isPublic, (p) => showSealed(p, 'uploading'));
-      showSealed(p, 'live');
+      if (base) {
+        const onRetry = (n) => showStatus(`Not live yet: retrying (attempt ${n + 1})…`, 'unpublished');
+        showStatus('Uploading…', 'uploading');
+        const p = await kunai.publishVersion(base.pin, body, lang.value, $('#title').value, { onRetry });
+        await showSealed(p, 'live');
+        await maybePasskeyPrompt($('#sealed'), 'version');
+      } else {
+        await publishFresh(body, isPublic);
+      }
     } catch (e) {
-      sealed.hidden = false;
-      sealed.replaceChildren(el('p', { class: 'bad' }, `Not published: ${e.message}`));
+      showStatus(`Not published: ${e.message}`, 'failed');
     } finally {
       $('#publish').disabled = false;
     }
   });
 
-  async function showSealed(p, status) {
+  async function publishFresh(body, isPublic) {
+    let prepared = null;
+    const onPrepared = (p) => { prepared = p; showSealed(p, 'uploading'); copy(p.links.share); };
+    const onRetry = (n) => { if (prepared) showSealed(prepared, 'unpublished', `retrying (attempt ${n + 1})`); };
+    try {
+      const p = await kunai.publishNew(body, lang.value, $('#title').value, !isPublic, { onPrepared, onRetry });
+      await showSealed(p, 'live');
+      await maybePasskeyPrompt($('#sealed'), 'pin');
+    } catch (e) {
+      if (!e.prepared) throw e;
+      // The link is already out; offer to retry exactly this pin.
+      const p = e.prepared;
+      showSealed(p, 'failed', e.message);
+      $('#sealed').append(el('button', { type: 'button', id: 'retry', onclick: async (ev) => {
+        ev.target.disabled = true;
+        try {
+          await kunai.retryNew(p, { onRetry });
+          await showSealed(p, 'live');
+          await maybePasskeyPrompt($('#sealed'), 'pin');
+        } catch (e2) { showSealed(p, 'failed', e2.message); $('#sealed').append(ev.target); ev.target.disabled = false; }
+      } }, 'Retry upload'));
+    }
+  }
+
+  function showDiff(lines, note) {
+    const d = $('#diff');
+    d.hidden = false;
+    if (note) { d.replaceChildren(el('p', {}, note)); return; }
+    const added = lines.filter((l) => l.op === '+').length;
+    const removed = lines.filter((l) => l.op === '-').length;
+    d.replaceChildren(el('p', {}, `Changes from version ${base.n}: ${added} line(s) added, ${removed} removed. Review, then publish.`),
+      el('div', { class: 'diff' }, ...lines.map((l) => el('div', { class: l.op === '+' ? 'add' : l.op === '-' ? 'del' : '' }, `${l.op} ${l.text}`))));
+  }
+
+  function showStatus(msg, status) {
+    const s = $('#sealed');
+    s.hidden = false;
+    s.replaceChildren(el('p', { id: 'publish-status', 'data-status': status, class: status === 'failed' ? 'bad' : '' }, msg));
+  }
+
+  async function showSealed(p, status, detail) {
     const s = $('#sealed');
     s.hidden = false;
     const link = p.links.share;
-    if (status === 'uploading') await copy(link);
+    const head = {
+      uploading: ['Uploading… ', 'The link is copied, but it is not live until the server confirms.'],
+      unpublished: ['Not live yet. ', `The upload failed; ${detail || 'retrying'}. The link will work once it succeeds.`],
+      failed: ['Not published. ', `${detail || 'The upload failed'}. The link does not work yet.`],
+      live: ['Sealed. ', `Version ${p.n}, ${new Date().toLocaleString()}, fingerprint ${K.fingerprint(p.version)}.`],
+    }[status];
     s.replaceChildren(
-      el('p', {}, el('strong', {}, status === 'live' ? 'Sealed. ' : 'Uploading… '),
-        status === 'live' ? `Version ${p.n}, ${new Date().toLocaleString()}, fingerprint ${K.fingerprint(p.version)}` : 'The link is not live until the upload is confirmed.'),
+      el('p', { class: status === 'live' ? '' : status === 'uploading' ? 'muted' : 'bad' }, el('strong', {}, head[0]), head[1]),
       el('p', { class: 'link', id: 'share-link', 'data-status': status }, link),
       el('div', { class: 'row' },
         el('button', { type: 'button', onclick: () => copy(link) }, 'Copy link'),
-        el('a', { href: link }, 'Open')),
-      p.private ? el('p', { class: 'muted' }, 'Anyone with this link can read the pin. The key after ?k= is shown to kunai when the link is opened; ',
+        status === 'live' ? el('a', { href: link, id: 'open-link' }, 'Open') : null),
+      p.private ? el('p', { class: 'muted' }, 'Anyone with this link can read the pin. The key after ?k= reaches kunai when the link is opened; ',
         el('a', { href: p.links.browser }, 'the #k= link'), ' keeps it in the browser.') : null,
     );
+  }
+}
+
+// --- Pin page --------------------------------------------------------------------------------
+
+async function pinPage() {
+  const art = $('#pin');
+  if (!art) return;
+  const d = art.dataset;
+  const pin = d.pin;
+  const pk = pageKey();
+  for (const a of document.querySelectorAll('a.keep-key')) a.setAttribute('href', withKey(a.getAttribute('href'), pk));
+  await kunai.ready;
+  const K = kunai.K;
+
+  const status = $('#verified-status');
+  const panel = $('#verified');
+  const steps = $('#verified-steps');
+  const index = await kunai.ownedIndex(pin);
+  let verified = null;
+  try {
+    verified = await kunai.verifyAndOpen(pin, d.version, pk ? pk.key : null);
+    const t = verified.target;
+    // What the server showed must be what was verified.
+    if (t.cid !== d.version || t.v.content !== d.content || String(t.v.n) !== d.n) {
+      throw new Error('the server described a different version than the one that verifies');
+    }
+    status.textContent = `Verified in your browser: signed by this pin's key, version ${t.v.n} of ${verified.chain.length}`;
+    status.className = 'ok';
+    panel.dataset.state = 'verified';
+    steps.replaceChildren(el('ul', {}, ...verified.steps.map((x) => el('li', {}, x))));
+    const latestN = verified.state.v.n;
+    if (latestN > Number(d.n) && !$('#newer')) {
+      art.insertBefore(el('p', { class: 'notice', id: 'newer' }, 'A newer version is available: ',
+        el('a', { href: withKey(`/p/${pin}`, pk) }, `version ${latestN}`)), panel);
+    }
+  } catch (e) {
+    status.textContent = `Verification failed: ${e.message}`;
+    status.className = 'bad';
+    panel.dataset.state = 'failed';
+    panel.open = true;
+  }
+
+  // Content: show the verified bytes when the server could not render them
+  // (private pin without ?k=). Public pins and ?k= pins were rendered by the
+  // server from these same bytes; "Show verified text" displays the bytes
+  // this browser checked, as plain text.
+  const content = $('#content');
+  let text = verified && verified.opened ? verified.opened : null;
+  if (!text && index !== null && d.private === 'true') {
+    try { text = await kunai.openOwn(pin, d.version); } catch (e) { console.warn(e); }
+  }
+  if ($('#locked')) {
+    if (text) {
+      const r = await kunai.renderer();
+      const div = el('div', { class: 'rendered', id: 'rendered', 'data-source': 'browser' });
+      div.innerHTML = r.render(text.text, text.meta.lang); // sanitized by kunai-render (ammonia)
+      content.replaceChildren(div);
+      if (text.meta.title) { $('#pin-title').textContent = text.meta.title; document.title = `${text.meta.title} · kunai`; }
+    } else if (pk) {
+      content.replaceChildren(el('p', { class: 'bad', id: 'locked' }, 'This link\'s key does not open this pin. It may have been replaced by its author.'));
+    }
+  } else if (text) {
+    const pre = el('pre', { class: 'plain', id: 'verified-text', hidden: true }, text.text);
+    content.append(pre);
+    steps.append(el('button', { type: 'button', id: 'show-verified', onclick: (ev) => {
+      const r = $('#rendered');
+      const showing = !pre.hidden;
+      pre.hidden = showing; r.hidden = !showing;
+      ev.target.textContent = showing ? 'Show the verified text' : 'Show the rendered page';
+    } }, 'Show the verified text'));
+  }
+
+  // Owner actions.
+  if (index !== null) {
+    const own = $('#owner-actions');
+    own.replaceChildren(
+      el('a', { href: `/#new-version=${pin}`, id: 'new-version-link' }, 'New version'),
+      el('button', { type: 'button', id: 'unpin-version', onclick: async () => {
+        if (!confirm(`Remove version ${d.n}? Its record stays in the history; its text is deleted from this instance.`)) return;
+        // This page's URL is gone now; show the pin's latest version.
+        try { await kunai.unpin(pin, d.version); location.href = withKey(`/p/${pin}`, pk); } catch (e) { alert(e.message); }
+      } }, 'Remove this version'),
+      el('button', { type: 'button', id: 'unpin-pin', onclick: async () => {
+        if (!confirm('Remove the whole pin? Every link to it stops working on this instance.')) return;
+        try { await kunai.unpin(pin); location.href = '/me'; } catch (e) { alert(e.message); }
+      } }, 'Remove pin'));
   }
 }
 
@@ -99,9 +331,9 @@ async function mePage() {
     if (!o.pins.length) { list.replaceChildren(); return; }
     list.replaceChildren(el('table', {}, el('tr', {}, el('th', {}, 'Pin'), el('th', {}, 'Visibility'), el('th', {}, '')),
       ...o.pins.map((p) => el('tr', { 'data-pin': p.pin },
-        el('td', {}, el('a', { href: `/p/${p.pin}`, 'data-own': '1' }, p.title || p.pin.slice(0, 16) + '…')),
+        el('td', {}, el('a', { href: `/p/${p.pin}` }, p.title || p.pin.slice(0, 16) + '…')),
         el('td', {}, p.private ? 'private' : 'public'),
-        el('td', {}, el('a', { href: `/p/${p.pin}#own` }, 'open'))))));
+        el('td', {}, el('a', { href: `/#new-version=${p.pin}` }, 'New version'))))));
   }
   $('#passkey-create').addEventListener('click', async () => {
     try { await kunai.passkeyCreate(); say('Your key is now protected by a passkey.', 'ok'); } catch (e) { say(e.message, 'bad'); }
@@ -127,6 +359,6 @@ async function mePage() {
   render();
 }
 
-const pages = { editor: editorPage, me: mePage };
+const pages = { editor: editorPage, me: mePage, pin: pinPage };
 const run = pages[document.body.dataset.page];
 if (run) run().catch((e) => console.error(e));

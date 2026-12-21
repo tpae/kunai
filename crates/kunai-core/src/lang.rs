@@ -29,6 +29,12 @@ pub fn guess(text: &str) -> &'static str {
     if first.to_ascii_lowercase().starts_with("<!doctype html") || first.starts_with("<html") {
         return "html";
     }
+    // A code fence at the start of a line means Markdown, whatever the fenced
+    // code is: source files almost never contain one, and checking the
+    // fenced lines below would call a Markdown note with a Rust block "rust".
+    if head.iter().any(|l| l.trim_start().starts_with("```") || l.trim_start().starts_with("~~~")) {
+        return "markdown";
+    }
     let t = text.trim();
     if (t.starts_with('{') && t.ends_with('}')) || (t.starts_with('[') && t.ends_with(']') && t.contains('"')) {
         if t.contains("\":") || t.starts_with('[') {
@@ -110,5 +116,9 @@ mod tests {
         assert_eq!(guess("package main\n\nfunc main() {}\n"), "go");
         assert_eq!(guess("SELECT * FROM t;"), "sql");
         assert_eq!(guess("just some words"), "text");
+        // Markdown with fenced code is Markdown, whatever the code.
+        assert_eq!(guess("# Notes\n\n```rust\nfn main() {}\n```\n"), "markdown");
+        assert_eq!(guess("Run this:\n\n```\nimport os\ndef f(): pass\n```\n"), "markdown");
+        assert_eq!(guess("{\"a\": \"```\"}"), "json");
     }
 }

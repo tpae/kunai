@@ -163,7 +163,8 @@ was done instead. Each entry: what the spec said, what was done, and why.
   a negotiated URL lets a browser receive raw text or `curl` receive HTML.
 - **Done:**
   - any request carrying `?k=`: `no-store`, always (pages, raw and alias redirects);
-  - negotiated URLs (`/p/…`, `/p/…/v/n`, `/v/…`): `private, max-age=60`, `Vary: Accept`;
+  - negotiated URLs (`/p/…`, `/p/…/v/n`, `/v/…`): `private, no-cache`, `Vary: Accept`
+    (was `private, max-age=60` until milestone 5; see D40);
   - `/raw` of a fixed version (`/v/<cid>/raw`, `/p/<id>/v/<n>/raw`) and
     `/api/v1/blocks/<cid>`: `public, max-age=31536000, immutable`;
   - `/p/<id>/raw`: `public, max-age=30`;
@@ -362,3 +363,107 @@ was done instead. Each entry: what the spec said, what was done, and why.
     than by cause.
 - The CSV format changed (millisecond timestamps, a `kind` column); `summary`
   rejects files from the old format rather than misreading them.
+
+## Milestone 5: web client
+
+### D38. Rendering (kunai-render)
+- **Spec:** Markdown through pulldown-cmark, sanitized with ammonia, code
+  highlighted with syntect; public pins render on the server, browser-only
+  private links in WASM with the same crate.
+- **Done:** `crates/kunai-render`, used by the server and (without
+  highlighting) by the browser. Choices the spec does not make:
+  - Images, both Markdown images and raw `<img>`, become links. Loading an
+    image from a third-party host would tell that host who reads the pin.
+    (The first version only converted Markdown images; its tests caught raw
+    `<img>` getting through.)
+  - Highlighting emits `hl-` prefixed classes and ammonia keeps only `hl-`
+    classes, so a pin cannot use the page's own classes. The style sheet is
+    generated from syntect's InspiredGitHub theme and served as `hl.css`.
+  - Code over 256 KiB is shown without highlighting, to bound render time.
+  - syntect uses its pure-Rust regex engine (`regex-fancy`), so the crate also
+    builds for wasm32.
+
+### D39. Two WASM modules; the browser renders without highlighting
+- **Spec:** "If syntect makes the WASM bundle too large: highlight on the
+  server only and render browser-only private pins without highlighting."
+- **Done:** the browser build has no highlighting. Even without it, ammonia's
+  HTML parser doubled the module (344 KB to 779 KB gzipped). So rendering is
+  its own module, `kunai_render_wasm` (404 KB gzipped), loaded only by pages
+  that decrypt in the browser (`#k=` links, and owners reading their own
+  private pins). Every other page loads `kunai_wasm` alone: 273 KB gzipped,
+  built with a size profile (`[profile.wasm]`: `opt-level = "z"`, full LTO).
+
+### D40. Pin pages are revalidated, not cached for 60 s
+- **Was (D20):** negotiated URLs `private, max-age=60`.
+- **Problem (found by the milestone 5 browser test):** after publishing
+  version 2, the author's browser showed version 1 at the latest link for up
+  to a minute. A purge reaches a CDN, not a browser's private cache, and even
+  fixed-version pages show "version n of latest" and the newer-version note.
+- **Done:** `private, no-cache` for every negotiated response, page or raw.
+  `/raw` URLs keep their rules (immutable for fixed versions, 30 s for the
+  latest). The pin page also checks the latest version in the browser and
+  adds the newer-version note itself if the page it got is stale.
+
+### D41. The editor: CodeMirror core, in a shadow root
+- **Spec:** CodeMirror 6 for the editor.
+- **Done:**
+  - No language modes in the editor. The Markdown mode alone pulls in the
+    HTML, CSS and JavaScript parsers and nearly doubles the bundle (94 KB to
+    180 KB gzipped); code is highlighted where it is read, on the pin page.
+  - The editor is mounted in a shadow root. CodeMirror injects styles at run
+    time: in a document with a `<style>` element, which the content security
+    policy (`style-src 'self'`) blocks; in a shadow root with constructable
+    style sheets, which it allows. The alternative was a per-response style
+    nonce, a weaker policy for no gain.
+  - The language guess runs on paste and on typing, until the user picks a
+    language.
+  - Built from `web/` with pinned versions and a lockfile; the CodeMirror
+    licenses (MIT) are shipped next to the bundle as
+    `editor.js.licenses.txt`, generated from the packages esbuild actually
+    bundled. This is a notice for third-party code; kunai itself has no
+    license, as instructed.
+
+### D42. Static assets live under one build directory
+- **Problem (M4 code):** `app.js?v=<hash>` imported `./kunai.js` with no
+  version, cached for five minutes, so after a deploy a browser could run a
+  new `app.js` against an old `kunai.js` and WASM.
+- **Done:** every asset is served at `/static/<build>/<name>`, where `<build>`
+  is a hash over all assets. Relative imports stay inside one build, and all
+  of it is immutable. A page from an older build gets the current files,
+  uncached. `/static/<name>` serves the current build uncached, for tools.
+
+### D43. What the verified panel proves
+- **Spec:** verification runs in the browser against the raw blocks, so it
+  does not rely on the server's word.
+- **Done:** the browser fetches the IPNS record, head record, every version
+  record back to version 1, and the content block; it checks every signature,
+  link and hash in WASM, and requires the version the page describes (CID,
+  content CID, number) to be the one that verifies. A tampered block or a
+  misdescribed page shows "Verification failed" (both tested).
+- **Limit, stated in the panel:** public pins and `?k=` pins are rendered by
+  the server. The browser proves the bytes, not the server's HTML of them.
+  "Show the verified text" displays the exact bytes the browser checked.
+  Pins decrypted in the browser (`#k=`, owners) are rendered from the
+  verified bytes.
+
+### D44. Ownership states and the passkey prompt
+- **Spec:** "This device only" by default without nagging; the passkey prompt
+  is offered on the second pin or the first new version.
+- **Done:** the prompt appears in the sealed state on the second pin or the
+  first new version while the key is on this device only, and only once,
+  whether or not it is dismissed. `/me` always has the button. Viewing pins
+  never creates a key (tested): a key is made on the first publish.
+
+### D45. Owner actions on the pin page
+- **Spec:** owner actions on the pin page; "New version", never "Edit".
+- **Done:** shown when the key on this device derives the pin: "New version"
+  (opens `/#new-version=<pin>`, which reloads the editor even when followed
+  from the editor itself), "Remove this version", "Remove pin". After
+  removing the shown version the page goes to the latest one rather than
+  reloading a URL that now answers 410. Key rotation is milestone 6.
+
+### D46. Language guess: code fences mean Markdown
+- **Problem (found by the milestone 5 browser test):** a Markdown note with a
+  fenced Rust block was guessed as Rust, because the guesser read the fenced
+  lines. **Done:** a fence at the start of a line means Markdown (core unit
+  test added).

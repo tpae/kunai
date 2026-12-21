@@ -3,7 +3,7 @@
 
 use crate::db::{PinRow, VersionRow};
 use crate::state::AppState;
-use axum::extract::{Path, RawQuery};
+use axum::extract::Path;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{Html as AxumHtml, IntoResponse, Response};
 use kunai_core::verify::Opened;
@@ -17,45 +17,70 @@ struct Asset {
     ctype: &'static str,
 }
 
-fn assets() -> &'static HashMap<&'static str, (Asset, String)> {
-    static A: OnceLock<HashMap<&'static str, (Asset, String)>> = OnceLock::new();
+const JS: &str = "text/javascript; charset=utf-8";
+
+/// Every static asset, and one hash over all of them. Assets are served at
+/// `/static/<build>/<name>`, so a page and every module it imports (relative
+/// imports stay inside the same build directory) always come from the same
+/// build, and all of them can be cached forever.
+fn assets() -> &'static (HashMap<&'static str, Asset>, String) {
+    static A: OnceLock<(HashMap<&'static str, Asset>, String)> = OnceLock::new();
     A.get_or_init(|| {
+        let hl: &'static str = Box::leak(kunai_render::highlight_css().into_boxed_str());
         let list: Vec<(&str, Asset)> = vec![
-            ("app.js", Asset { bytes: include_bytes!("../static/app.js"), ctype: "text/javascript; charset=utf-8" }),
-            ("kunai.js", Asset { bytes: include_bytes!("../static/kunai.js"), ctype: "text/javascript; charset=utf-8" }),
-            ("kunai_wasm.js", Asset { bytes: include_bytes!("../static/kunai_wasm.js"), ctype: "text/javascript; charset=utf-8" }),
+            ("app.js", Asset { bytes: include_bytes!("../static/app.js"), ctype: JS }),
+            ("kunai.js", Asset { bytes: include_bytes!("../static/kunai.js"), ctype: JS }),
+            ("kunai_wasm.js", Asset { bytes: include_bytes!("../static/kunai_wasm.js"), ctype: JS }),
             ("kunai_wasm_bg.wasm", Asset { bytes: include_bytes!("../static/kunai_wasm_bg.wasm"), ctype: "application/wasm" }),
+            ("kunai_render_wasm.js", Asset { bytes: include_bytes!("../static/kunai_render_wasm.js"), ctype: JS }),
+            ("kunai_render_wasm_bg.wasm", Asset { bytes: include_bytes!("../static/kunai_render_wasm_bg.wasm"), ctype: "application/wasm" }),
+            ("editor.js", Asset { bytes: include_bytes!("../static/editor.js"), ctype: JS }),
+            ("editor.js.licenses.txt", Asset { bytes: include_bytes!("../static/editor.js.licenses.txt"), ctype: "text/plain; charset=utf-8" }),
             ("style.css", Asset { bytes: include_bytes!("../static/style.css"), ctype: "text/css; charset=utf-8" }),
+            ("hl.css", Asset { bytes: hl.as_bytes(), ctype: "text/css; charset=utf-8" }),
         ];
-        list.into_iter()
-            .map(|(n, a)| {
-                let h = Sha256::digest(a.bytes);
-                let v = h[..6].iter().map(|b| format!("{b:02x}")).collect::<String>();
-                (n, (a, v))
-            })
-            .collect()
+        let mut h = Sha256::new();
+        for (n, a) in &list {
+            h.update((n.len() as u64).to_be_bytes());
+            h.update(n.as_bytes());
+            h.update((a.bytes.len() as u64).to_be_bytes());
+            h.update(a.bytes);
+        }
+        let build = h.finalize()[..8].iter().map(|b| format!("{b:02x}")).collect::<String>();
+        (list.into_iter().collect(), build)
     })
 }
 
-/// `/static/<name>?v=<content hash>`, so asset URLs can be cached forever.
-pub fn asset_url(name: &str) -> String {
-    match assets().get(name) {
-        Some((_, v)) => format!("/static/{name}?v={v}"),
-        None => format!("/static/{name}"),
-    }
+pub fn build_id() -> &'static str {
+    &assets().1
 }
 
-pub async fn asset(Path(name): Path<String>, RawQuery(q): RawQuery) -> Response {
-    let Some((a, v)) = assets().get(name.as_str()) else {
+/// `/static/<build>/<name>`.
+pub fn asset_url(name: &str) -> String {
+    format!("/static/{}/{name}", build_id())
+}
+
+fn serve_asset(name: &str, immutable: bool) -> Response {
+    let Some(a) = assets().0.get(name) else {
         return (StatusCode::NOT_FOUND, "not found\n").into_response();
     };
     let mut r = a.bytes.into_response();
     let h = r.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(a.ctype));
-    let versioned = q.as_deref() == Some(&format!("v={v}"));
-    let cache = if versioned { "public, max-age=31536000, immutable" } else { "public, max-age=300" };
+    let cache = if immutable { "public, max-age=31536000, immutable" } else { "no-cache" };
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     r
+}
+
+/// `/static/<build>/<name>`: immutable when `<build>` is this build. A page
+/// from an older build still gets this build's files, uncached.
+pub async fn asset(Path((build, name)): Path<(String, String)>) -> Response {
+    serve_asset(&name, build == build_id())
+}
+
+/// `/static/<name>`: the current build, never cached. For tools and tests.
+pub async fn asset_unversioned(Path(name): Path<String>) -> Response {
+    serve_asset(&name, false)
 }
 
 pub fn layout(title: &str, page: &str, body: Markup) -> Markup {
@@ -68,6 +93,7 @@ pub fn layout(title: &str, page: &str, body: Markup) -> Markup {
                 meta name="referrer" content="no-referrer";
                 title { (title) }
                 link rel="stylesheet" href=(asset_url("style.css"));
+                link rel="stylesheet" href=(asset_url("hl.css"));
                 script type="module" src=(asset_url("app.js")) {}
             }
             body data-page=(page) {
@@ -89,6 +115,7 @@ fn page(m: Markup) -> Response {
 
 pub async fn editor() -> Response {
     page(layout("kunai", "editor", html! {
+        section #new-version hidden {}
         form #publish-form {
             div.row {
                 input #title type="text" placeholder="Title (optional)" autocomplete="off";
@@ -102,6 +129,7 @@ pub async fn editor() -> Response {
             div #diff hidden {}
         }
         section #sealed hidden {}
+        p.muted.small { "Editor: CodeMirror (" a href=(asset_url("editor.js.licenses.txt")) { "licenses" } ")." }
     }))
 }
 
@@ -132,14 +160,93 @@ pub struct PageCtx<'a> {
     pub server_decrypted: bool,
 }
 
+/// `2026-12-21 14:03 UTC`, without a date library.
+pub fn utc(ts: u64) -> String {
+    let (days, secs) = ((ts / 86_400) as i64, ts % 86_400);
+    // Howard Hinnant's civil_from_days.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", secs / 3600, secs / 60 % 60)
+}
+
+/// The pin page. Public pins, and private pins opened with `?k=`, are
+/// rendered here. Without a key the content area is left for the browser,
+/// which decrypts with a `#k=` key or the owner's own key. Links marked
+/// `keep-key` get the page's key (query or fragment) added in the browser,
+/// so the server never writes a key into a page.
 pub fn pin_page(_s: &AppState, c: PageCtx) -> Response {
+    let (pin, v) = (c.pin, c.version);
+    let title = c
+        .opened
+        .and_then(|o| o.meta.title.clone())
+        .or_else(|| if pin.private { None } else { v.title.clone() })
+        .unwrap_or_else(|| "Untitled pin".into());
+    let lang = c.opened.map(|o| kunai_core::lang::lang_of(&o.meta).to_string()).or_else(|| v.lang.clone()).unwrap_or_else(|| "text".into());
+    let latest = v.n == pin.latest_n;
+    let mut history: Vec<&VersionRow> = c.versions.iter().collect();
+    history.sort_by(|a, b| b.n.cmp(&a.n)); // newest first
     let body = html! {
-        article #pin data-pin=(c.pin.id) data-version=(c.version.cid) data-private=(c.pin.private) {
-            @match c.opened {
-                Some(o) => pre.content { (String::from_utf8_lossy(&o.text)) },
-                None => div #private-content { p { "This pin is private." } },
+        article #pin data-pin=(pin.id) data-version=(v.cid) data-content=(v.content_cid) data-n=(v.n)
+            data-latest=(pin.latest_n) data-private=(pin.private) data-lang=(lang) data-server-decrypted=(c.server_decrypted) {
+            header.meta-bar {
+                h1 #pin-title { (title) }
+                span.muted #version-label {
+                    "Version " (v.n) " of " (pin.latest_n) " · " time datetime=(v.created) { (utc(v.created)) }
+                    " · " (if pin.private { "private" } else { "public" })
+                }
+            }
+            @if !latest {
+                p.notice #newer {
+                    "This is an older version. "
+                    a.keep-key href={ "/p/" (pin.id) } { "See the latest (version " (pin.latest_n) ")" }
+                }
+            }
+            details #verified .verified.panel {
+                summary { span #verified-status { "Not yet checked: verification runs in your browser" } }
+                dl #verified-body {
+                    dt { "Signer key (pin ID)" } dd.link { (pin.id) }
+                    dt { "Version record" } dd.link { (v.cid) }
+                    dt { "Content" } dd.link { (v.content_cid) }
+                }
+                p #verified-steps.muted { "Without JavaScript these are the server's word. With it, your browser fetches the raw blocks and checks every signature and hash itself." }
+            }
+            section #content {
+                @match c.opened {
+                    Some(o) => div.rendered #rendered { (Markup::from_already_escaped(kunai_render::render(&String::from_utf8_lossy(&o.text), &lang))) },
+                    None => div #locked {
+                        p { "This pin is private. Its link carries the key: " code { "?k=…" } " or " code { "#k=…" } ". Without the key, kunai cannot read it either." }
+                    },
+                }
+            }
+            nav.row.actions {
+                a.keep-key #raw-link href={ "/p/" (pin.id) "/v/" (v.n) "/raw" } { "Raw" }
+                a.keep-key #permalink href={ "/v/" (v.cid) } { "Permanent link" }
+                span #owner-actions {}
+            }
+            section #history {
+                h2 { "Versions" }
+                ol reversed {
+                    @for x in &history {
+                        li data-n=(x.n) data-cid=(x.cid) {
+                            @if x.removed {
+                                "Version " (x.n) " · removed by its author"
+                            } @else {
+                                a.keep-key href={ "/p/" (pin.id) "/v/" (x.n) } { "Version " (x.n) }
+                                " · " (utc(x.created))
+                                @if x.n == v.n { " · " strong { "shown" } }
+                            }
+                        }
+                    }
+                }
             }
         }
     };
-    page(layout("kunai", "pin", body))
+    page(layout(&format!("{title} · kunai"), "pin", body))
 }

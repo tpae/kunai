@@ -919,3 +919,31 @@ was done instead. Each entry: what the spec said, what was done, and why.
   older IPNS record) and `tests/browser/fixes.cjs` (Playwright routes the
   IPNS request to the older record after the page verified the newer one).
 
+### D67. Long histories: paging and verifying the shown version first
+- **Review item:** the pin page and `/api/v1/pins/<id>` listed every
+  version (up to 10,000), and the verified panel walked the whole chain
+  before showing anything.
+- **Done:**
+  - **API:** `/api/v1/pins/<id>` returns the newest 100 versions and a
+    `page` object: `total`, `limit`, `before` and `next` (the URL of the
+    next page, or null). `?before=<n>` continues below version n, and
+    `?limit=` takes 1 to 1000. Both are parsed strictly (400 otherwise).
+    Paged URLs carry a query string, so they are `no-store` (D62); the
+    first page stays cacheable and is what publishes purge.
+  - **Pin page:** 50 versions per page, with "Older versions"
+    (`?before=<n>`) and "Newest versions" links. An old version's page
+    lists the page around it, so it is marked as shown. Raw responses no
+    longer load the version list at all.
+  - **Verified panel:** checks the IPNS record, the head, and then the
+    shown version's own record (signed by the pin's key) and its content.
+    That is enough to show who wrote it and that the bytes are intact. The
+    chain back to version 1 is walked when "Verify the full history" is
+    pressed, which also checks the shown version is in that chain. The
+    status reads "version n of latest". Before, it read "n of chain
+    length", which was the same number.
+  - **CLI:** `kunai history` and `verify` still walk the full chain; they
+    are explicit requests for it.
+- **Tested:** `pin_history_is_paged` (130 versions: pages, `next`, limits,
+  bad parameters, the pin page's links). `tests/browser/fixes.cjs`: v2 of
+  15 verifies after 4 block fetches, and the button walks all 15.
+

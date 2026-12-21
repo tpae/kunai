@@ -47,10 +47,35 @@ async function rollback(browser) {
   await ctx.close();
 }
 
+async function longHistory(browser) {
+  const p1 = publish('v1\n');
+  const pin = pinOf(p1.latest);
+  for (let i = 2; i <= 15; i++) update(p1.latest, `v${i}\n`);
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  const blocks = [];
+  page.on('request', (r) => { if (r.url().includes('/api/v1/blocks/')) blocks.push(r.url()); });
+  await page.goto(`${base}/p/${pin}/v/2`);
+  const v = await verifiedState(page);
+  assert.strictEqual(v.state, 'verified', v.status);
+  assert.match(v.status, /version 2 of 15/);
+  // Head, latest version record, this version record, its content.
+  assert(blocks.length <= 4, `fetched ${blocks.length} blocks before walking the history`);
+  ok(`an old version verifies first, without walking the history (${blocks.length} blocks)`);
+  await page.click('#verified summary');
+  await page.click('#verify-history');
+  await page.waitForFunction(() => /15 version records, each signed and linked/.test(document.querySelector('#verified-steps').textContent), null, { timeout: 30000 });
+  assert(blocks.length >= 15, 'walking the history fetched the version records');
+  assert.match(await page.textContent('#verified-steps'), /version 2 is in this pin's history/);
+  ok('"Verify the full history" walks every version on demand');
+  await ctx.close();
+}
+
 (async () => {
   const browser = await chromium.launch();
   try {
     await rollback(browser);
+    await longHistory(browser);
   } finally {
     await browser.close();
   }

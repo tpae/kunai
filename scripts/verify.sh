@@ -121,8 +121,9 @@ fixes() {
   cargo test -q -p kunai-server --test e2e -- byte_budgets
   step "Fixes: should 2, a write lock per pin and per block; Kubo timeouts on the write path; queued Kubo unpins"
   cargo test -q -p kunai-server --test e2e -- writes_to_one_pin
-  step "Fixes: should 3, rollback detection in the CLI and the browser (headless Chromium)"
-  cargo test -q -p kunai-server --test e2e -- the_cli_refuses
+  step "Fixes: should 3 and 4, rollback detection in the CLI; paged version lists"
+  cargo test -q -p kunai-server --test e2e -- the_cli_refuses pin_history_is_paged
+  step "Fixes: browser: rollback refused, freshness note, shown version verified first, history walked on demand (headless Chromium)"
   scripts/browser-test.sh tests/browser/fixes.cjs
 }
 

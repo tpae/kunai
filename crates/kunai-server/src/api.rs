@@ -45,6 +45,15 @@ pub fn canonical_cid(s: &str) -> ApiResult<Cid> {
     Ok(c)
 }
 
+/// `name=value` from a query string.
+pub fn query_param<'a>(q: Option<&'a str>, name: &str) -> Option<&'a str> {
+    q?.split('&').find_map(|p| p.strip_prefix(name).and_then(|r| r.strip_prefix('=')))
+}
+
+/// Versions per page in `/api/v1/pins/<id>` unless `limit` says otherwise.
+pub const PAGE: u64 = 100;
+pub const MAX_PAGE: u64 = 1000;
+
 /// A version number on a cacheable route: decimal, no sign, no leading zero.
 pub fn canonical_number(s: &str) -> ApiResult<u64> {
     match s.parse::<u64>() {
@@ -631,13 +640,28 @@ pub async fn create_alias(
     Err(ApiError::internal("could not allocate an alias"))
 }
 
-pub async fn pin_info(State(s): State<AppState>, Path(pin): Path<String>) -> ApiResult<Response> {
+pub async fn pin_info(State(s): State<AppState>, Path(pin): Path<String>, axum::extract::RawQuery(q): axum::extract::RawQuery) -> ApiResult<Response> {
     let pin = canonical_pin(&pin)?.to_string();
+    // Paged, newest first: `?before=<n>` continues below version n.
+    let before = query_param(q.as_deref(), "before").map(canonical_number).transpose()?;
+    let limit = match query_param(q.as_deref(), "limit").map(canonical_number).transpose()? {
+        None => PAGE,
+        Some(l) if (1..=MAX_PAGE).contains(&l) => l,
+        Some(_) => return Err(ApiError::bad(format!("limit must be 1 to {MAX_PAGE}"))),
+    };
     let r = s.db.pin(&pin)?.ok_or_else(|| ApiError::not_found("pin"))?;
     if s.db.denied(&[&pin, &r.head_cid])? {
         return Err(ApiError::denied());
     }
-    let mut versions = serde_json::to_value(s.db.versions(&pin)?).map_err(ApiError::internal)?;
+    let page = s.db.versions_page(&pin, before, limit)?;
+    let total = s.db.version_count(&pin)?;
+    let next = match page.last() {
+        Some(last) if last.n > 1 && page.len() as u64 == limit => {
+            Some(format!("/api/v1/pins/{pin}?before={}{}", last.n, if limit == PAGE { String::new() } else { format!("&limit={limit}") }))
+        }
+        _ => None,
+    };
+    let mut versions = serde_json::to_value(page).map_err(ApiError::internal)?;
     // A denied version stays in the list (the chain is public) without its title.
     for v in versions.as_array_mut().into_iter().flatten() {
         let cids = [v["cid"].as_str().unwrap_or_default().to_string(), v["content_cid"].as_str().unwrap_or_default().to_string()];
@@ -659,6 +683,7 @@ pub async fn pin_info(State(s): State<AppState>, Path(pin): Path<String>) -> Api
         "created": r.created,
         "updated": r.updated,
         "versions": versions,
+        "page": { "total": total, "limit": limit, "before": before, "next": next },
         "links": links(&s, &r.id, r.latest_n, &r.version_cid),
     });
     let mut res = Json(body).into_response();

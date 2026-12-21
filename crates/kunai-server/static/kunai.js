@@ -318,20 +318,20 @@ export async function verifyAndOpen(pin, versionCid, key) {
   const s = await fetchState(pin);
   const steps = [];
   steps.push(`IPNS record signed by ${pin.slice(0, 12)}…, sequence ${s.info.sequence}`);
-  steps.push(`Head record ${s.headCid.slice(0, 16)}… signed by the same key`);
-  // Walk the chain back to version 1, verifying each link.
-  const chain = [{ cid: s.h.version, bytes: s.version, v: s.v }];
-  while (chain[chain.length - 1].v.prev) {
-    const child = chain[chain.length - 1];
-    const cid = child.v.prev;
+  steps.push(`Head record ${s.headCid.slice(0, 16)}… signed by the same key, naming version ${s.v.n} as the latest`);
+  // The shown version first: its own record, signed by the pin's key. The
+  // links back through the history are walked on demand (walkHistory), so
+  // a long history costs nothing until asked for.
+  const cid = versionCid || s.h.version;
+  let target;
+  if (cid === s.h.version) {
+    target = { cid, bytes: s.version, v: s.v };
+  } else {
     const bytes = await getBytes(`/api/v1/blocks/${cid}`);
-    const v = K.verify_version(pin, cid, bytes);
-    K.verify_link(child.cid, child.bytes, cid, bytes);
-    chain.push({ cid, bytes, v });
+    target = { cid, bytes, v: K.verify_version(pin, cid, bytes) };
+    if (target.v.n >= s.v.n) throw new Error('This version is not older than the latest one.');
   }
-  steps.push(`${chain.length} version record(s), each signed and linked to the one before`);
-  const target = chain.find((c) => c.cid === (versionCid || s.h.version));
-  if (!target) throw new Error('This version is not in the pin\'s history.');
+  steps.push(`Version record ${cid.slice(0, 16)}… (version ${target.v.n}) signed by the same key`);
   let opened = null;
   let contentOk = false;
   try {
@@ -351,7 +351,28 @@ export async function verifyAndOpen(pin, versionCid, key) {
     if (e.status === 404 || e.status === 410) steps.push('Content was removed by its author');
     else throw e;
   }
-  return { state: s, chain, target, opened, contentOk, steps };
+  return { state: s, target, opened, contentOk, steps };
+}
+
+/// Walk the chain from the latest version back to version 1, verifying
+/// every record and every link, and check that `target` is in it. Calls
+/// `progress(n)` as it goes. Returns the number of records.
+export async function walkHistory(pin, state, target, progress) {
+  let child = { cid: state.h.version, bytes: state.version, v: state.v };
+  let found = child.cid === target.cid;
+  let count = 1;
+  while (child.v.prev) {
+    const cid = child.v.prev;
+    const bytes = await getBytes(`/api/v1/blocks/${cid}`);
+    const v = K.verify_version(pin, cid, bytes);
+    K.verify_link(child.cid, child.bytes, cid, bytes);
+    child = { cid, bytes, v };
+    count++;
+    if (cid === target.cid) found = true;
+    if (progress && count % 25 === 0) progress(count);
+  }
+  if (!found) throw new Error(`version ${target.v.n} is not in this pin's history`);
+  return count;
 }
 
 // --- Passkey keychain -----------------------------------------------------------------------

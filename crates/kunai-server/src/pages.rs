@@ -152,10 +152,16 @@ pub async fn me() -> Response {
     }))
 }
 
+/// Versions listed per page on the pin page.
+pub const HISTORY_PAGE: u64 = 50;
+
 pub struct PageCtx<'a> {
     pub pin: &'a PinRow,
     pub version: &'a VersionRow,
+    /// One page of the history, newest first.
     pub versions: &'a [VersionRow],
+    /// The `before` this page starts at; None for the newest page.
+    pub paged_from: Option<u64>,
     pub opened: Option<&'a Opened>,
     pub server_decrypted: bool,
 }
@@ -236,7 +242,10 @@ pub fn pin_page(_s: &AppState, c: PageCtx) -> Response {
             }
             section #history {
                 h2 { "Versions" }
-                ol reversed {
+                @if c.paged_from.is_some_and(|b| b <= pin.latest_n) {
+                    p { a.keep-key #newer-versions href={ "/p/" (pin.id) } { "Newest versions" } }
+                }
+                ol reversed start=(history.first().map(|x| x.n).unwrap_or(0)) {
                     @for x in &history {
                         li data-n=(x.n) data-cid=(x.cid) {
                             @if x.removed {
@@ -248,6 +257,9 @@ pub fn pin_page(_s: &AppState, c: PageCtx) -> Response {
                             }
                         }
                     }
+                }
+                @if let Some(last) = history.last().filter(|l| l.n > 1 && history.len() as u64 == HISTORY_PAGE) {
+                    p { a.keep-key #older-versions href={ "/p/" (pin.id) "?before=" (last.n) } { "Older versions" } }
                 }
             }
         }

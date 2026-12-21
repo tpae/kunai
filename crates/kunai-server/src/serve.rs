@@ -83,7 +83,6 @@ async fn serve(s: AppState, want: Want, query: Option<String>, headers: HeaderMa
     if s.db.denied(&[&pin.id, &v.cid, &v.content_cid])? {
         return Err(ApiError::denied().plain());
     }
-    let versions = s.db.versions(&pin.id)?;
     let content = s.store.get_block(&v.content_cid).await?.ok_or_else(|| ApiError::gone("content is no longer stored").plain())?;
     let vbytes = s.store.get_block(&v.cid).await?.ok_or_else(|| ApiError::internal("missing version record"))?;
     let pid = PinId::parse(&pin.id).map_err(ApiError::from)?;
@@ -107,10 +106,19 @@ async fn serve(s: AppState, want: Want, query: Option<String>, headers: HeaderMa
     };
 
     let mut res = if html {
+        // One page of the version list: the newest, or `?before=<n>`, or
+        // the page around the shown version when it is older than that.
+        let before = match crate::api::query_param(query.as_deref(), "before") {
+            Some(b) => Some(crate::api::canonical_number(b).map_err(ApiError::plain)?),
+            None if v.n + pages::HISTORY_PAGE <= pin.latest_n => Some(v.n + pages::HISTORY_PAGE / 2),
+            None => None,
+        };
+        let versions = s.db.versions_page(&pin.id, before, pages::HISTORY_PAGE)?;
         pages::pin_page(&s, PageCtx {
             pin: &pin,
             version: &v,
             versions: &versions,
+            paged_from: before,
             opened: opened.as_ref(),
             server_decrypted: has_key,
         })

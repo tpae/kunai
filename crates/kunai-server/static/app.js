@@ -250,10 +250,26 @@ async function pinPage() {
     if (t.cid !== d.version || t.v.content !== d.content || String(t.v.n) !== d.n) {
       throw new Error('the server described a different version than the one that verifies');
     }
-    status.textContent = `Verified in your browser: signed by this pin's key, version ${t.v.n} of ${verified.chain.length}`;
+    status.textContent = `Verified in your browser: signed by this pin's key, version ${t.v.n} of ${verified.state.v.n}`;
     status.className = 'ok';
     panel.dataset.state = 'verified';
-    steps.replaceChildren(el('ul', {}, ...verified.steps.map((x) => el('li', {}, x))));
+    const list = el('ul', {}, ...verified.steps.map((x) => el('li', {}, x)));
+    const walk = el('button', { type: 'button', id: 'verify-history', onclick: async () => {
+      walk.disabled = true;
+      const line = el('li', {}, 'Walking the history…');
+      list.append(line);
+      try {
+        const n = await kunai.walkHistory(pin, verified.state, t, (k) => { line.textContent = `Walking the history… ${k} records so far`; });
+        line.textContent = `${n} version records, each signed and linked to the one before; version ${t.v.n} is in this pin's history`;
+        walk.remove();
+      } catch (e) {
+        line.textContent = `History check failed: ${e.message}`;
+        status.textContent = `Verification failed: ${e.message}`;
+        status.className = 'bad';
+        panel.dataset.state = 'failed';
+      }
+    } }, 'Verify the full history');
+    steps.replaceChildren(list, walk);
     const latestN = verified.state.v.n;
     if (latestN > Number(d.n) && !$('#newer')) {
       art.insertBefore(el('p', { class: 'notice', id: 'newer' }, 'A newer version is available: ',

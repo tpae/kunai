@@ -1612,3 +1612,75 @@ fn the_cli_refuses_a_rolled_back_head() {
     assert!(err.contains("rollback"), "{err}");
     assert_eq!(seen.get(&pin), Some(2), "a lower sequence is never recorded");
 }
+
+// --- Long histories --------------------------------------------------------------------------
+
+/// A public pin with `n` versions, built directly (the CLI's `update`
+/// searches for the key index each time).
+fn long_pin(inst: &Instance, seed: &Seed, n: u64) -> kunai_cli::Published {
+    fn draft(t: &[u8]) -> kunai_core::build::Draft<'_> {
+        kunai_core::build::Draft { text: t, meta: meta_for("text", None), private: false }
+    }
+    let first = kunai_core::build::prepare_publish(seed, 0, None, &draft(b"v1\n"), kunai_cli::now()).unwrap();
+    inst.publish(&first).unwrap();
+    for i in 2..=n {
+        let st = fetch::latest(inst, &first.pin, kunai_cli::now()).unwrap().0;
+        let t = format!("v{i}\n");
+        inst.publish(&kunai_core::build::prepare_publish(seed, 0, Some(&st), &draft(t.as_bytes()), kunai_cli::now()).unwrap()).unwrap();
+    }
+    kunai_cli::Published {
+        pin: first.pin.to_string(),
+        n: 1,
+        version: first.version_cid.to_string(),
+        content: first.content_cid.to_string(),
+        private: false,
+        link: format!("{}/p/{}", inst.base, first.pin),
+        browser_link: None,
+        latest: format!("{}/p/{}", inst.base, first.pin),
+        permanent: format!("{}/v/{}", inst.base, first.version_cid),
+    }
+}
+
+/// The version list is paged in /api/v1/pins/<id> and on the pin page.
+#[test]
+fn pin_history_is_paged() {
+    let srv = start(|c| {
+        c.rate_pin_burst = 1000.0;
+        c.rate_ip_burst = 1000.0;
+    });
+    let b = srv.base.clone();
+    let inst = Instance::new(&b);
+    let seed = Seed::generate();
+    let p = long_pin(&inst, &seed, 130);
+    let get = |q: &str| {
+        let r = http().get(format!("{b}/api/v1/pins/{}{q}", p.pin)).send().unwrap();
+        (r.status().as_u16(), r.json::<serde_json::Value>().unwrap_or_default())
+    };
+    let ns = |v: &serde_json::Value| v["versions"].as_array().unwrap().iter().map(|x| x["n"].as_u64().unwrap()).collect::<Vec<_>>();
+    let (st, first) = get("");
+    assert_eq!(st, 200);
+    assert_eq!(ns(&first), (31..=130).rev().collect::<Vec<_>>(), "the first page is the newest 100");
+    assert_eq!(first["page"]["next"], format!("/api/v1/pins/{}?before=31", p.pin), "{}", first["page"]);
+    assert_eq!(first["page"]["total"], 130);
+    let (_, second) = get("?before=31");
+    assert_eq!(ns(&second), (1..=30).rev().collect::<Vec<_>>());
+    assert!(second["page"]["next"].is_null());
+    let (_, some) = get("?before=50&limit=10");
+    assert_eq!(ns(&some), (40..=49).rev().collect::<Vec<_>>());
+    for bad in ["?before=x", "?limit=0", "?limit=1001", "?before=01"] {
+        assert_eq!(get(bad).0, 400, "{bad}");
+    }
+
+    // The pin page lists 50 at a time, with a link to older ones.
+    let page = |path: &str| http().get(format!("{b}{path}")).header("accept", "text/html").send().unwrap().text().unwrap();
+    let count = |html: &str| html.matches("<li data-n=").count();
+    let html = page(&format!("/p/{}", p.pin));
+    assert_eq!(count(&html), 50, "the pin page shows 50 versions");
+    assert!(html.contains(&format!("href=\"/p/{}?before=81\"", p.pin)), "a link to older versions");
+    let older = page(&format!("/p/{}?before=81", p.pin));
+    assert_eq!(count(&older), 50);
+    assert!(older.contains("data-n=\"80\"") && older.contains("data-n=\"31\"") && !older.contains("data-n=\"81\""));
+    // An old version's page lists the page around it, so it is marked as shown.
+    let v5 = page(&format!("/p/{}/v/5", p.pin));
+    assert!(v5.contains("data-n=\"5\""), "the shown version is in the list on its own page");
+}

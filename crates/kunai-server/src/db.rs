@@ -269,6 +269,18 @@ impl Db {
         Ok(rows)
     }
 
+    /// Up to `limit` versions with n below `before` (all if None), newest first.
+    pub fn versions_page(&self, pin: &str, before: Option<u64>, limit: u64) -> Result<Vec<VersionRow>> {
+        let c = self.conn();
+        let mut st = c.prepare(&format!("SELECT {VERSION_COLS} FROM versions WHERE pin = ?1 AND n < ?2 ORDER BY n DESC LIMIT ?3"))?;
+        let rows = st.query_map(params![pin, before.unwrap_or(u64::MAX >> 1), limit], version_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn version_count(&self, pin: &str) -> Result<u64> {
+        Ok(self.conn().query_row("SELECT count(*) FROM versions WHERE pin = ?1", [pin], |r| r.get(0))?)
+    }
+
     pub fn version_by_n(&self, pin: &str, n: u64) -> Result<Option<VersionRow>> {
         Ok(self
             .conn()

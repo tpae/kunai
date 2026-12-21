@@ -28,6 +28,10 @@ pub struct Config {
     /// Pass allow-offline when publishing IPNS records (Kubo run with --offline).
     #[arg(long, env = "KUNAI_KUBO_OFFLINE", default_value_t = false)]
     pub kubo_offline: bool,
+    /// `deny` also deletes denied blocks from the block store (not only
+    /// unpins them from Kubo). Blocks another pin still uses are kept.
+    #[arg(long, env = "KUNAI_DENY_PURGE", default_value_t = false)]
+    pub deny_purge: bool,
     /// Seconds between IPNS re-puts. DHT nodes drop records after 48 hours.
     #[arg(long, env = "KUNAI_REPUBLISH_SECS", default_value_t = 43_200)]
     pub republish_secs: u64,
@@ -82,6 +86,7 @@ impl Config {
             s3_bucket: None,
             s3_endpoint: None,
             kubo_offline: true,
+            deny_purge: false,
             kubo_api: kubo,
             republish_secs: 43_200,
             trust_cloudflare: false,

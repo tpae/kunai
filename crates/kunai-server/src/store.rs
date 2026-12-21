@@ -84,6 +84,30 @@ impl Store {
         Ok(out)
     }
 
+    /// A marker that version `n` of `pin` was unpinned by its author. The
+    /// block store is the source `reindex` rebuilds from, and a removed
+    /// version's content can still be present when another version or pin
+    /// shares it, so the removal itself is recorded.
+    pub async fn put_tombstone(&self, pin: &str, n: u64) -> Result<()> {
+        self.0.put(&Path::from(format!("removed/{pin}/{n}")), PutPayload::from(Bytes::new())).await?;
+        Ok(())
+    }
+
+    /// Every tombstone, as (pin, n).
+    pub async fn list_tombstones(&self) -> Result<Vec<(String, u64)>> {
+        let metas: Vec<_> = self.0.list(Some(&Path::from("removed"))).try_collect().await?;
+        let mut out = Vec::new();
+        for m in metas {
+            let parts: Vec<_> = m.location.parts().map(|p| p.as_ref().to_string()).collect();
+            if let [_, pin, n] = parts.as_slice() {
+                if let Ok(n) = n.parse() {
+                    out.push((pin.clone(), n));
+                }
+            }
+        }
+        Ok(out)
+    }
+
     pub async fn healthy(&self) -> bool {
         self.0.list(Some(&Path::from("ipns"))).try_next().await.is_ok()
     }

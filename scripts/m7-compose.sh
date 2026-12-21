@@ -49,7 +49,7 @@ PUB=$(printf 'compose public\n' | $BIN/kunai --json publish --public -)
 PUBLINK=$(echo "$PUB" | sed -n 's/.*"latest": "\(.*\)".*/\1/p')
 CONTENT=$(echo "$PUB" | sed -n 's/.*"content": "\(.*\)".*/\1/p')
 [ "$(curl -s "$LINK")" = "compose private" ] && [ "$(curl -s "$PUBLINK")" = "compose public" ] && pass "publish and read through the stack" || fail publish
-"${DC[@]}" exec -T kubo ipfs pin ls --type=recursive "$CONTENT" >/dev/null && pass "content pinned in the stack's Kubo" || fail "not pinned"
+"${DC[@]}" exec -T kubo ipfs pin ls --type=direct "$CONTENT" >/dev/null && pass "content pinned in the stack's Kubo" || fail "not pinned"
 
 # Exposure.
 API=$("${DC[@]}" exec -T kubo ipfs config Addresses.API | tr -d '\r')

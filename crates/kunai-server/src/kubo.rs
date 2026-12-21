@@ -36,24 +36,66 @@ impl Kubo {
         Ok(serde_json::from_str(&text).unwrap_or(serde_json::Value::Null))
     }
 
-    /// Put and pin a block with the same codec and hash kunai used, and check
-    /// that Kubo computed the same CID.
+    /// Put a block with the same codec and hash kunai used, check that Kubo
+    /// computed the same CID, and pin it directly. Direct, not recursive: a
+    /// recursive pin on a head record would also keep every version and
+    /// content block it links to, so unpinning one version could never
+    /// remove its content from Kubo. kunai counts references to each block
+    /// itself (see `api::release`).
     pub async fn put_block(&self, cid: &str, codec: &str, bytes: &[u8]) -> Result<()> {
-        let v = self.call("block/put", &[("cid-codec", codec), ("mhtype", "sha2-256"), ("pin", "true")], Some(bytes)).await?;
+        let v = self.call("block/put", &[("cid-codec", codec), ("mhtype", "sha2-256")], Some(bytes)).await?;
         if v["Key"].as_str() != Some(cid) {
             bail!("kubo computed {} for {cid}", v["Key"]);
         }
-        Ok(())
+        match self.call("pin/add", &[("arg", cid), ("recursive", "false")], None).await {
+            Ok(_) => Ok(()),
+            // Pinned by kunai before direct pins (schema 0); resync-kubo converts it.
+            Err(e) if e.to_string().contains("already pinned recursively") => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
-    pub async fn unpin(&self, cid: &str) -> Result<()> {
+    /// Turn a recursive pin left by an older kunai into a direct one.
+    /// Returns whether there was one.
+    pub async fn make_direct(&self, cid: &str) -> Result<bool> {
+        if self.pin_type(cid).await?.as_deref() != Some("recursive") {
+            return Ok(false);
+        }
+        self.call("pin/rm", &[("arg", cid)], None).await?;
+        self.call("pin/add", &[("arg", cid), ("recursive", "false")], None).await?;
+        Ok(true)
+    }
+
+    /// `direct`, `recursive`, `indirect`, or None when not pinned.
+    pub async fn pin_type(&self, cid: &str) -> Result<Option<String>> {
+        match self.call("pin/ls", &[("arg", cid)], None).await {
+            Ok(v) => Ok(v["Keys"][cid]["Type"].as_str().map(|t| t.split_whitespace().next().unwrap_or(t).to_string())),
+            Err(e) if e.to_string().contains("not pinned") => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Whether a block is still in Kubo's blockstore (pinned or not).
+    pub async fn has_block(&self, cid: &str) -> bool {
+        self.call("block/stat", &[("arg", cid), ("offline", "true")], None).await.is_ok()
+    }
+
+    /// Unpin a CID. With `remove_block`, also delete the block so Kubo stops
+    /// providing it; callers pass false when another CID with the same
+    /// multihash (Kubo's block key) is still in use.
+    pub async fn unpin(&self, cid: &str, remove_block: bool) -> Result<()> {
         match self.call("pin/rm", &[("arg", cid)], None).await {
             Ok(_) => {}
             Err(e) if e.to_string().contains("not pinned") => {}
             Err(e) => return Err(e),
         }
         // Remove the block itself so Kubo stops providing it.
-        let _ = self.call("block/rm", &[("arg", cid), ("force", "true")], None).await;
+        if remove_block {
+            let v = self.call("block/rm", &[("arg", cid), ("force", "true")], None).await?;
+            if let Some(e) = v["Error"].as_str() {
+                bail!("block/rm {cid}: {e}");
+            }
+        }
         Ok(())
     }
 
@@ -78,8 +120,10 @@ impl Kubo {
         Ok(r.bytes().await?.to_vec())
     }
 
+    /// Pinned by kunai: directly, or recursively by an older kunai. A block
+    /// only reachable from another pin does not count.
     pub async fn is_pinned(&self, cid: &str) -> Result<bool> {
-        Ok(self.call("pin/ls", &[("arg", cid), ("type", "recursive")], None).await.is_ok())
+        Ok(matches!(self.pin_type(cid).await?.as_deref(), Some("direct" | "recursive")))
     }
 
     pub async fn healthy(&self) -> bool {

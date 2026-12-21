@@ -40,12 +40,6 @@ CREATE TABLE IF NOT EXISTS versions (
     removed     INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (pin, n)
 );
-CREATE TABLE IF NOT EXISTS blocks (
-    cid  TEXT PRIMARY KEY,
-    pin  TEXT NOT NULL,
-    kind TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS blocks_pin ON blocks(pin);
 CREATE TABLE IF NOT EXISTS aliases (
     alias   TEXT PRIMARY KEY,
     pin     TEXT NOT NULL,
@@ -64,6 +58,94 @@ CREATE TABLE IF NOT EXISTS denylist (
     created INTEGER NOT NULL
 );
 "#;
+
+/// Schema version 1: block references. One row per block per version that
+/// uses it (kind `content` or `version`, with the version's number) and one
+/// for each pin's current head record (kind `head`, n = 0). A block is kept
+/// while any row names it. `mh` is the block's multihash in hex: Kubo stores
+/// blocks by multihash, so a raw block and a dag-cbor block with the same
+/// bytes are one block there.
+const REFS: &str = r#"
+CREATE TABLE IF NOT EXISTS refs (
+    cid  TEXT NOT NULL,
+    mh   TEXT NOT NULL,
+    pin  TEXT NOT NULL,
+    n    INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    PRIMARY KEY (cid, pin, n, kind)
+);
+CREATE INDEX IF NOT EXISTS refs_pin ON refs(pin, n);
+CREATE INDEX IF NOT EXISTS refs_mh ON refs(mh);
+"#;
+
+pub const SCHEMA_VERSION: i64 = 1;
+
+/// The multihash of a CID, as stored in `refs.mh`.
+pub fn mh(cid: &str) -> String {
+    match kunai_core::cids::parse(cid) {
+        Ok(c) => c.hash().digest().iter().map(|b| format!("{b:02x}")).collect(),
+        Err(_) => cid.to_string(),
+    }
+}
+
+/// Upgrade an index in place. Version 0 (milestones 1 to 7) kept one row
+/// per block in `blocks`, keyed by CID, so a block shared by two pins or two
+/// versions had one owner. Version 1 replaces it with `refs`, rebuilt from
+/// the pins and versions tables: the head of every live pin, the version
+/// record of every version of a live pin, and the content of every version
+/// not removed.
+fn migrate(c: &mut Connection) -> Result<()> {
+    let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if v > SCHEMA_VERSION {
+        anyhow::bail!("the index database is schema version {v}; this kunai-server knows up to {SCHEMA_VERSION}");
+    }
+    if v >= 1 {
+        return Ok(());
+    }
+    let tx = c.transaction()?;
+    tx.execute_batch(REFS)?;
+    let mut rows: Vec<(String, String, u64, &str)> = vec![];
+    {
+        let mut st = tx.prepare("SELECT id, head_cid FROM pins WHERE removed = 0")?;
+        for r in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+            let (pin, head) = r?;
+            rows.push((head, pin, 0, "head"));
+        }
+        let mut st = tx.prepare(
+            "SELECT v.pin, v.n, v.cid, v.content_cid, v.removed FROM versions v JOIN pins p ON p.id = v.pin WHERE p.removed = 0",
+        )?;
+        for r in st.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, u64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, bool>(4)?))
+        })? {
+            let (pin, n, cid, content, removed) = r?;
+            rows.push((cid, pin.clone(), n, "version"));
+            if !removed {
+                rows.push((content, pin, n, "content"));
+            }
+        }
+    }
+    for (cid, pin, n, kind) in &rows {
+        tx.execute("INSERT OR IGNORE INTO refs (cid, mh, pin, n, kind) VALUES (?1, ?2, ?3, ?4, ?5)", params![cid, mh(cid), pin, n, kind])?;
+    }
+    tx.execute_batch("DROP INDEX IF EXISTS blocks_pin; DROP TABLE IF EXISTS blocks;")?;
+    tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Add a reference (idempotent).
+pub fn add_ref(c: &Connection, cid: &str, pin: &str, n: u64, kind: &str) -> rusqlite::Result<()> {
+    c.execute("INSERT OR IGNORE INTO refs (cid, mh, pin, n, kind) VALUES (?1, ?2, ?3, ?4, ?5)", params![cid, mh(cid), pin, n, kind])?;
+    Ok(())
+}
+
+/// One reference to a block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ref {
+    pub pin: String,
+    pub n: u64,
+    pub kind: String,
+}
 
 #[derive(Debug, Clone)]
 pub struct PinRow {
@@ -129,8 +211,9 @@ fn version_row(r: &rusqlite::Row) -> rusqlite::Result<VersionRow> {
 
 impl Db {
     pub fn open(path: &str) -> Result<Self> {
-        let c = Connection::open(path)?;
+        let mut c = Connection::open(path)?;
         c.execute_batch(SCHEMA)?;
+        migrate(&mut c)?;
         Ok(Db(Arc::new(Mutex::new(c))))
     }
 
@@ -170,26 +253,69 @@ impl Db {
             .optional()?)
     }
 
-    /// The pin a block belongs to and its kind (`content`, `version`, `head`).
-    pub fn block(&self, cid: &str) -> Result<Option<(String, String)>> {
-        Ok(self
-            .conn()
-            .query_row("SELECT pin, kind FROM blocks WHERE cid = ?1", [cid], |r| Ok((r.get(0)?, r.get(1)?)))
-            .optional()?)
-    }
-
-    pub fn blocks_of(&self, pin: &str) -> Result<Vec<(String, String)>> {
+    /// Every live reference to a block.
+    pub fn refs(&self, cid: &str) -> Result<Vec<Ref>> {
         let c = self.conn();
-        let mut st = c.prepare("SELECT cid, kind FROM blocks WHERE pin = ?1")?;
-        let rows = st.query_map([pin], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut st = c.prepare("SELECT pin, n, kind FROM refs WHERE cid = ?1")?;
+        let rows = st.query_map([cid], |r| Ok(Ref { pin: r.get(0)?, n: r.get(1)?, kind: r.get(2)? }))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
 
-    pub fn all_blocks(&self) -> Result<Vec<(String, String, String)>> {
+    /// The distinct CIDs a pin references.
+    pub fn cids_of(&self, pin: &str) -> Result<Vec<String>> {
         let c = self.conn();
-        let mut st = c.prepare("SELECT cid, pin, kind FROM blocks")?;
-        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut st = c.prepare("SELECT DISTINCT cid FROM refs WHERE pin = ?1")?;
+        let rows = st.query_map([pin], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
+    }
+
+    /// Every CID with at least one live reference.
+    pub fn live_cids(&self) -> Result<Vec<String>> {
+        let c = self.conn();
+        let mut st = c.prepare("SELECT DISTINCT cid FROM refs ORDER BY cid")?;
+        let rows = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Other CIDs with live references and the same multihash as `cid`.
+    pub fn same_hash(&self, cid: &str) -> Result<Vec<String>> {
+        let c = self.conn();
+        let mut st = c.prepare("SELECT DISTINCT cid FROM refs WHERE mh = ?1 AND cid != ?2")?;
+        let rows = st.query_map(params![mh(cid), cid], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Whether one reference is denied: its pin is, or, for a version's
+    /// blocks, that version's record is.
+    pub fn ref_denied(&self, r: &Ref) -> Result<bool> {
+        if self.denied(&[&r.pin])? {
+            return Ok(true);
+        }
+        if r.kind != "head" {
+            if let Some(v) = self.version_by_n(&r.pin, r.n)? {
+                return self.denied(&[&v.cid]);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether a block may be served: something references it, its CID is
+    /// not denied, and at least one reference is not denied. `None` when
+    /// nothing references it.
+    pub fn block_servable(&self, cid: &str) -> Result<Option<bool>> {
+        let refs = self.refs(cid)?;
+        if refs.is_empty() {
+            return Ok(None);
+        }
+        if self.denied(&[cid])? {
+            return Ok(Some(false));
+        }
+        for r in &refs {
+            if !self.ref_denied(r)? {
+                return Ok(Some(true));
+            }
+        }
+        Ok(Some(false))
     }
 
     pub fn denied(&self, targets: &[&str]) -> Result<bool> {

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Milestone gates. Each gate must pass before work on the next milestone
-# starts. Usage: scripts/verify.sh 1|2|3|4|5|6|7|all
+# starts. Usage: scripts/verify.sh 1|2|3|4|5|6|7|fixes|all
 # Requires Docker (offline Kubo), the wasm32 target, wasm-bindgen-cli, Node
 # with Playwright, and the Python venv for the reference vectors
 # (KUNAI_VECTOR_PYTHON, see crates/kunai-core/vectors/gen_vectors.py).
@@ -104,11 +104,22 @@ m7() {
   scripts/m7-compose.sh
 }
 
+# Review fixes after milestone 7 (REPORT.md, "Review fixes"). Each test
+# below failed on the code before its fix.
+fixes() {
+  step "Fixes: must 1, shared blocks: reference counts, deny, codecs in Kubo, direct pins, reindex, backup, migration from schema 0"
+  scripts/kubo-offline.sh start
+  KUNAI_TEST_KUBO=http://127.0.0.1:5001 KUNAI_TEST_GATEWAY=http://127.0.0.1:8088 cargo test -q -p kunai-server --test e2e -- \
+    shared_public_text copied_ciphertext repeated_text same_bytes deny_spares shared_blocks_survive unpinned_version_leaves \
+    reindex_rebuilds migrates_an_index
+  scripts/kubo-offline.sh stop
+}
+
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"; scripts/kubo-offline.sh stop >/dev/null 2>&1 || true' EXIT
 case "${1:-all}" in
-  1) m1 ;; 2) m2 ;; 3) m3 ;; 4) m4 ;; 5) m5 ;; 6) m6 ;; 7) m7 ;;
-  all) m1; m2; m3; m4; m5; m6; m7 ;;
-  *) echo "usage: $0 1|2|3|4|5|6|7|all" >&2; exit 2 ;;
+  1) m1 ;; 2) m2 ;; 3) m3 ;; 4) m4 ;; 5) m5 ;; 6) m6 ;; 7) m7 ;; fixes) fixes ;;
+  all) m1; m2; m3; m4; m5; m6; m7; fixes ;;
+  *) echo "usage: $0 1|2|3|4|5|6|7|fixes|all" >&2; exit 2 ;;
 esac
 echo; echo "verify ${1:-all}: passed"

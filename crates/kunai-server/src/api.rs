@@ -120,16 +120,56 @@ async fn put_block(s: &AppState, cid: &Cid, bytes: &[u8]) -> ApiResult<()> {
     Ok(())
 }
 
-/// Delete a block from the store and from Kubo. Best effort.
-pub async fn drop_block(s: &AppState, cid: &str) {
+/// Delete a block from the store and from Kubo. Best effort. Callers check
+/// references first: see `release`. Kubo keys blocks by multihash, so the
+/// block itself is removed from Kubo only if `remove_from_kubo`.
+async fn delete_block(s: &AppState, cid: &str, remove_from_kubo: bool) {
     if let Err(e) = s.store.delete_block(cid).await {
         tracing::warn!("delete {cid}: {e}");
     }
     if let Some(k) = &s.kubo {
-        if let Err(e) = k.unpin(cid).await {
+        if let Err(e) = k.unpin(cid, remove_from_kubo).await {
             tracing::warn!("unpin {cid}: {e}");
         }
     }
+}
+
+/// After references were removed: delete every block in `cids` that no
+/// live reference still uses. Returns the CIDs deleted.
+pub async fn release(s: &AppState, cids: impl IntoIterator<Item = String>) -> ApiResult<Vec<String>> {
+    let mut gone = vec![];
+    let mut seen = std::collections::HashSet::new();
+    for cid in cids {
+        if !seen.insert(cid.clone()) || !s.db.refs(&cid)?.is_empty() {
+            continue;
+        }
+        let shared_hash = !s.db.same_hash(&cid)?.is_empty();
+        delete_block(s, &cid, !shared_hash).await;
+        gone.push(cid);
+    }
+    Ok(gone)
+}
+
+/// Stop hosting a denied block: unpin it from Kubo and, with `purge`,
+/// delete it from the store. Its references stay, so `allow` can bring it
+/// back. Kubo's copy is kept if another CID with the same multihash is
+/// still served.
+pub async fn evict(s: &AppState, cid: &str, purge: bool) -> ApiResult<()> {
+    let mut shared_hash = false;
+    for other in s.db.same_hash(cid)? {
+        shared_hash |= s.db.block_servable(&other)? == Some(true);
+    }
+    if purge {
+        if let Err(e) = s.store.delete_block(cid).await {
+            tracing::warn!("delete {cid}: {e}");
+        }
+    }
+    if let Some(k) = &s.kubo {
+        if let Err(e) = k.unpin(cid, !shared_hash).await {
+            tracing::warn!("unpin {cid}: {e}");
+        }
+    }
+    Ok(())
 }
 
 async fn put_ipns(s: &AppState, pin: &PinId, record: &[u8]) -> ApiResult<()> {
@@ -273,18 +313,17 @@ pub async fn publish(
             params![pin_s, version.n, vs, cs, version.created, meta.and_then(|m| m.title.clone()), meta.map(|m| m.mime.clone()), meta.and_then(|m| m.lang.clone())],
         )
         .map_err(ApiError::internal)?;
-        for (cid, kind) in [(&cs, "content"), (&vs, "version"), (&hs, "head")] {
-            tx.execute("INSERT OR REPLACE INTO blocks (cid, pin, kind) VALUES (?1, ?2, ?3)", params![cid, pin_s, kind])
-                .map_err(ApiError::internal)?;
+        for (cid, n, kind) in [(&cs, version.n, "content"), (&vs, version.n, "version"), (&hs, 0, "head")] {
+            crate::db::add_ref(&tx, cid, &pin_s, n, kind).map_err(ApiError::internal)?;
         }
         if let Some(r) = &row {
-            tx.execute("DELETE FROM blocks WHERE cid = ?1 AND kind = 'head'", [&r.head_cid]).map_err(ApiError::internal)?;
+            tx.execute("DELETE FROM refs WHERE cid = ?1 AND pin = ?2 AND kind = 'head'", params![r.head_cid, pin_s]).map_err(ApiError::internal)?;
         }
         tx.commit().map_err(ApiError::internal)?;
     }
     // The previous head record is superseded; stop hosting it.
     if let Some(r) = &row {
-        drop_block(&s, &r.head_cid).await;
+        release(&s, [r.head_cid.clone()]).await?;
     }
     purge_head_change(&s, &pin_s, row.as_ref().map(|r| r.head_cid.as_str()));
     Ok(published(&s, &pin_s, version.n, &vs, &cs, &hs, if row.is_some() { StatusCode::OK } else { StatusCode::CREATED }))
@@ -350,13 +389,12 @@ pub async fn revoke(
             params![pin_s, head.record.seq, hs, g, head.ipns, now()],
         )
         .map_err(ApiError::internal)?;
-        tx.execute("INSERT OR REPLACE INTO blocks (cid, pin, kind) VALUES (?1, ?2, 'head')", params![hs, pin_s])
-            .map_err(ApiError::internal)?;
-        tx.execute("DELETE FROM blocks WHERE cid = ?1", [&r.head_cid]).map_err(ApiError::internal)?;
+        crate::db::add_ref(&tx, &hs, &pin_s, 0, "head").map_err(ApiError::internal)?;
+        tx.execute("DELETE FROM refs WHERE cid = ?1 AND pin = ?2 AND kind = 'head'", params![r.head_cid, pin_s]).map_err(ApiError::internal)?;
         tx.commit().map_err(ApiError::internal)?;
     }
     // Unpin the old head record: old share links stop working here.
-    drop_block(&s, &r.head_cid).await;
+    release(&s, [r.head_cid.clone()]).await?;
     purge_head_change(&s, &pin_s, Some(&r.head_cid));
     Ok(Json(json!({ "pin": pin_s, "head": hs, "generation": g })).into_response())
 }
@@ -385,29 +423,44 @@ pub async fn unpin(
     let mut purge = latest_urls(&s, &pin_s);
     match cmd.target {
         None => {
-            // The whole pin: every block, the IPNS record and any aliases.
+            // The whole pin: its references, the IPNS record and any aliases.
+            // A block goes only if no other pin still references it.
             for v in s.db.versions(&pin_s)? {
                 purge.extend(version_urls(&s, &pin_s, &v));
             }
-            for (cid, _) in s.db.blocks_of(&pin_s)? {
-                drop_block(&s, &cid).await;
+            let cids = s.db.cids_of(&pin_s)?;
+            for cid in &cids {
                 purge.push(s.url(&format!("/api/v1/blocks/{cid}")));
             }
             s.store.delete_ipns(&pin_s).await?;
-            let c = s.db.conn();
-            c.execute("DELETE FROM blocks WHERE pin = ?1", [&pin_s]).map_err(ApiError::internal)?;
-            c.execute("UPDATE versions SET removed = 1 WHERE pin = ?1", [&pin_s]).map_err(ApiError::internal)?;
-            c.execute("UPDATE pins SET removed = 1, updated = ?2 WHERE id = ?1", params![pin_s, now()]).map_err(ApiError::internal)?;
-            c.execute("DELETE FROM aliases WHERE pin = ?1", [&pin_s]).map_err(ApiError::internal)?;
+            {
+                let mut c = s.db.conn();
+                let tx = c.transaction().map_err(ApiError::internal)?;
+                tx.execute("DELETE FROM refs WHERE pin = ?1", [&pin_s]).map_err(ApiError::internal)?;
+                tx.execute("UPDATE versions SET removed = 1 WHERE pin = ?1", [&pin_s]).map_err(ApiError::internal)?;
+                tx.execute("UPDATE pins SET removed = 1, updated = ?2 WHERE id = ?1", params![pin_s, now()]).map_err(ApiError::internal)?;
+                tx.execute("DELETE FROM aliases WHERE pin = ?1", [&pin_s]).map_err(ApiError::internal)?;
+                tx.commit().map_err(ApiError::internal)?;
+            }
+            release(&s, cids).await?;
         }
         Some(target) => {
             let v = s.db.version_by_cid(&target.to_string())?.filter(|v| v.pin == pin_s).ok_or_else(|| ApiError::not_found("version"))?;
-            // Only the content goes. The signed version record stays so the
-            // history remains walkable, with this version shown as removed.
-            drop_block(&s, &v.content_cid).await;
-            let c = s.db.conn();
-            c.execute("DELETE FROM blocks WHERE cid = ?1", [&v.content_cid]).map_err(ApiError::internal)?;
-            c.execute("UPDATE versions SET removed = 1 WHERE cid = ?1", [&v.cid]).map_err(ApiError::internal)?;
+            // Only this version's reference to its content goes; the block
+            // goes with it if nothing else uses it. The signed version
+            // record stays so the history remains walkable, with this
+            // version shown as removed. A tombstone in the store records
+            // the removal for `reindex`, which cannot infer it from a
+            // missing block when the block is shared.
+            s.store.put_tombstone(&pin_s, v.n).await?;
+            {
+                let mut c = s.db.conn();
+                let tx = c.transaction().map_err(ApiError::internal)?;
+                tx.execute("DELETE FROM refs WHERE pin = ?1 AND n = ?2 AND kind = 'content'", params![pin_s, v.n]).map_err(ApiError::internal)?;
+                tx.execute("UPDATE versions SET removed = 1 WHERE cid = ?1", [&v.cid]).map_err(ApiError::internal)?;
+                tx.commit().map_err(ApiError::internal)?;
+            }
+            release(&s, [v.content_cid.clone()]).await?;
             purge.extend(version_urls(&s, &pin_s, &v));
         }
     }
@@ -489,9 +542,11 @@ pub async fn pin_info(State(s): State<AppState>, Path(pin): Path<String>) -> Api
 pub async fn block(State(s): State<AppState>, Path(cid): Path<String>) -> ApiResult<Response> {
     let c = cids::parse(&cid)?.to_string();
     // Only what kunai pinned is served. Unknown CIDs are never fetched.
-    let (pin, _kind) = s.db.block(&c)?.ok_or_else(|| ApiError::not_found("block"))?;
-    if s.db.denied(&[&pin, &c])? {
-        return Err(ApiError::denied());
+    // A block is denied if its CID is, or if every reference to it is.
+    match s.db.block_servable(&c)? {
+        None => return Err(ApiError::not_found("block")),
+        Some(false) => return Err(ApiError::denied()),
+        Some(true) => {}
     }
     let bytes = s.store.get_block(&c).await?.ok_or_else(|| ApiError::not_found("block"))?;
     let mut res = bytes.into_response();

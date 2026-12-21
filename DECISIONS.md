@@ -617,7 +617,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
 ### D55. Denylist details
 - Denying a version CID also denies its content block, because the text is
   in the content block. The operator sees the version CID in a `/v/<cid>`
-  link.
+  link. (Since D59: only for public versions.)
 - Pin info keeps a denied version in the list, since the chain is public
   and signed. Its title is removed and `"denied": true` is added.
 - The denylist is checked by publish, revoke, alias creation, every read
@@ -686,4 +686,79 @@ was done instead. Each entry: what the spec said, what was done, and why.
     `--force`, aliases and the denylist surviving, publishing after the
     restore) and in the Compose test (a lost data volume). Procedure:
     `docs/self-hosting.md`.
+
+## Review fixes (after milestone 7)
+
+### D59. Block references: a block is shared, not owned
+- **Defect:** the index had one `blocks` row per CID (`INSERT OR REPLACE`),
+  so a block used by two pins, or by two versions of one pin, had one owner.
+  Unpinning dropped the content CID unconditionally. Anyone could delete
+  another pin's content: publish the same public text, or a private pin
+  whose version record names a copy of someone else's ciphertext (the
+  server cannot tell a copy from an original), then unpin.
+- **Done:** schema version 1 (`PRAGMA user_version`) replaces `blocks`
+  with `refs(cid, mh, pin, n, kind)`: one row per block per version that
+  uses it (`content`, `version`, with the version number) and one for each
+  pin's current head (`head`, n = 0). The primary key is all of
+  (cid, pin, n, kind), so A/B/A in one pin holds two content references.
+  - **Deleting:** unpin, revoke and publish (superseded head) remove
+    references, then `api::release` deletes from the store and from Kubo
+    only the CIDs that no reference names.
+  - **Denying:** a block is denied if its CID is on the denylist, or if
+    every reference to it is denied (its pin is, or, for content and
+    version blocks, that version's record is). `/api/v1/blocks/<cid>` uses
+    exactly this (`Db::block_servable`). `deny` evicts only the blocks that
+    are now denied, with or without `KUNAI_DENY_PURGE`; the summary says how
+    many were kept because another pin uses them.
+  - **D55 narrowed:** denying a *private* version no longer adds its content
+    CID to the denylist. Otherwise an operator who denies an abusive copy
+    would take down the original ciphertext's owner. Denying a *public*
+    version still denies its text by CID, so the same text in another pin
+    is denied too; that is the point of denying text.
+  - **`KUNAI_DENY_PURGE`** is now a `Config` option (same variable).
+  - **reindex, backup, restore, resync-kubo, restore-store** all work from
+    the references (distinct live CIDs).
+- **Migration:** on open, a schema 0 index is upgraded in one transaction:
+  `refs` is built from the pins and versions tables (head of each live pin;
+  version record of each version of a live pin; content of each version not
+  removed), then `blocks` is dropped. A newer schema than the binary knows
+  is refused. Tested against `tests/fixtures/index-v0`, an index written by
+  the milestone 7 server (`e943c11`) through its own CLI, regenerated with
+  `scripts/make-index-fixture.sh`. The migration cannot bring back blocks
+  that schema 0 already deleted through this defect; reindex shows those
+  versions as removed.
+
+### D60. Tombstones for unpinned versions
+- **Problem the review did not name:** `reindex` marked a version removed
+  when its content block was missing. With shared blocks, an unpinned
+  version's content can still be present (version 3 repeats version 1), so
+  a rebuilt index would bring version 1 back.
+- **Done:** unpinning a version writes an empty object `removed/<pin>/<n>`
+  to the block store. reindex reads them; backup copies them to
+  `store/removed/<pin>/<n>`; restore puts them back. This adds to the block
+  store layout only. No record, link or encoding changes.
+
+### D61. Kubo pins are direct, and Kubo's blocks are keyed by multihash
+- **Problem the review did not name:** blocks were put with `pin=true`, a
+  recursive pin. A head record links to its version, which links to its
+  content and its predecessor, so a pin's head kept its whole history in
+  Kubo. Unpinning one version removed it from kunai but Kubo kept serving
+  the content to the network: `block/rm` failed with "pinned via <head>",
+  and the error was discarded. Checked against Kubo 0.41: after unpinning
+  version 1, `block/get` of its content still succeeded.
+- **Done:**
+  - Blocks are pinned directly (`block/put`, then `pin/add
+    recursive=false`); kunai's references decide each block's life.
+  - `block/rm` errors are now reported (logged as warnings).
+  - Kubo stores blocks by multihash. A raw block and a dag-cbor block with
+    the same bytes are one block there (checked: `block/rm` of the raw CID
+    deleted a pinned dag-cbor block). A copier can publish someone's head
+    record bytes as private "content". So `refs.mh` records each block's
+    multihash, and a block is removed from Kubo only if no other live CID
+    has the same multihash.
+  - **Upgrading a Kubo node:** run `kunai-server resync-kubo` once after
+    upgrading. It pins every served block directly, turns kunai's old
+    recursive pins into direct ones, and removes content of unpinned
+    versions that only an old recursive pin was keeping. Until then, unpins
+    work for new pins; old pins keep their history in Kubo as before.
 

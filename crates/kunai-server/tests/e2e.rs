@@ -354,14 +354,30 @@ fn reindex_rebuilds_the_index() {
     inst.publish(&a).unwrap();
     let st = fetch::latest(&inst, &a.pin, kunai_cli::now()).unwrap().0;
     inst.publish(&mk(0, false, Some(&st), b"a2")).unwrap();
+    // Version 3 repeats version 1's text, then version 1 is unpinned: its
+    // content block is still in the store (version 3 uses it), so only the
+    // tombstone tells reindex that version 1 was removed.
+    let st = fetch::latest(&inst, &a.pin, kunai_cli::now()).unwrap().0;
+    inst.publish(&mk(0, false, Some(&st), b"a1")).unwrap();
+    kunai_cli::unpin(&inst, &seed, &a.pin, Some(1)).unwrap();
     let b = mk(1, true, None, b"b1");
     inst.publish(&b).unwrap();
+    let refs = || {
+        let db = kunai_server::db::Db::open(&format!("{}/kunai.db", srv.cfg.data)).unwrap();
+        let c = db.conn();
+        let mut st = c.prepare("SELECT cid, pin, n, kind FROM refs ORDER BY cid, pin, n, kind").unwrap();
+        st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, u64>(2)?, r.get::<_, String>(3)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    let refs_before = refs();
     let before_a = inst.pin_info(&a.pin).unwrap();
     let before_b = inst.pin_info(&b.pin).unwrap();
     // Wipe the index tables and rebuild them from the block store.
     {
         let db = kunai_server::db::Db::open(&format!("{}/kunai.db", srv.cfg.data)).unwrap();
-        db.conn().execute_batch("DELETE FROM versions; DELETE FROM blocks; DELETE FROM pins;").unwrap();
+        db.conn().execute_batch("DELETE FROM versions; DELETE FROM refs; DELETE FROM pins;").unwrap();
     }
     assert_eq!(http().get(format!("{}/p/{}", srv.base, a.pin)).send().unwrap().status(), 404);
     rt().block_on(kunai_server::admin::reindex(srv.cfg.clone())).unwrap();
@@ -371,6 +387,9 @@ fn reindex_rebuilds_the_index() {
         assert_eq!(before_a[k], after_a[k], "{k}");
         assert_eq!(before_b[k], after_b[k], "{k}");
     }
+    assert_eq!(refs_before, refs(), "references rebuilt");
+    assert_eq!(after_a["versions"][2]["removed"], true, "version 1 stays removed");
+    assert_eq!(http().get(format!("{}/p/{}/v/3/raw", srv.base, a.pin)).send().unwrap().text().unwrap(), "a1");
     let l = links::format(&srv.base, &Target::Latest(b.pin), b.link_key.as_ref(), false);
     assert_eq!(http().get(&l).send().unwrap().text().unwrap(), "b1");
 }
@@ -831,4 +850,317 @@ fn backup_and_restore() {
     // And the owner can keep publishing on the restored instance.
     kunai_cli::update(&inst2, &seed, &pin, b"after restore\n", None).unwrap();
     drop(srv2_dir);
+}
+
+// --- Shared blocks: one block, several pins or versions ------------------------------------
+
+/// A private pin by `seed` whose version record names someone else's
+/// ciphertext block as its content: correctly signed by its own key, so the
+/// server accepts it, though its owner cannot decrypt it.
+fn forge_private_copy(seed: &Seed, victim_ciphertext: &[u8]) -> kunai_core::build::Prepared {
+    use kunai_core::records::{HeadRecord, Signed, VersionRecord, from_cbor_strict};
+    let mut p = kunai_core::build::prepare_publish(seed, 0, None, &kunai_core::build::Draft { text: b"decoy", meta: meta_for("text", None), private: true }, kunai_cli::now()).unwrap();
+    let key = seed.pin_key(0);
+    let mut v: VersionRecord = from_cbor_strict(p.body.version.as_ref().unwrap()).unwrap();
+    v.content = kunai_core::cids::raw_cid(victim_ciphertext);
+    v.sig.clear();
+    let v = v.sign_with(&key);
+    let (vcid, vbytes) = v.to_block();
+    let mut h: HeadRecord = from_cbor_strict(&p.body.head).unwrap();
+    h.head = vcid;
+    h.sig.clear();
+    let h = h.sign_with(&key);
+    let (hcid, hbytes) = h.to_block();
+    let ipns = kunai_core::ipns::IpnsRecord::sign(&key, &hcid, h.seq, kunai_cli::now() + kunai_core::ipns::DEFAULT_VALIDITY_SECS, kunai_core::ipns::DEFAULT_TTL_NS).encode();
+    p.body.content = Some(victim_ciphertext.to_vec());
+    p.body.version = Some(vbytes);
+    p.body.head = hbytes;
+    p.body.ipns = ipns;
+    p.version_cid = vcid;
+    p.content_cid = v.content;
+    p.head_cid = hcid;
+    p
+}
+
+#[test]
+fn shared_public_text_survives_the_other_pins_unpin() {
+    let srv = start(|_| {});
+    let inst = Instance::new(&srv.base);
+    let (a, b) = (Seed::generate(), Seed::generate());
+    let pa = kunai_cli::publish_new(&inst, &a, b"same words\n", meta_for("text", None), false).unwrap();
+    let pb = kunai_cli::publish_new(&inst, &b, b"same words\n", meta_for("text", None), false).unwrap();
+    assert_eq!(pa.content, pb.content, "same text, same content block");
+    kunai_cli::unpin(&inst, &b, &PinId::parse(&pb.pin).unwrap(), None).unwrap();
+    let r = http().get(&pa.latest).send().unwrap();
+    assert_eq!(r.status(), 200, "the first pin lost its content");
+    assert_eq!(r.text().unwrap(), "same words\n");
+    assert_eq!(http().get(format!("{}/api/v1/blocks/{}", srv.base, pa.content)).send().unwrap().status(), 200);
+    assert_eq!(http().get(&pb.latest).send().unwrap().status(), 410);
+    if let Some(k) = kubo() {
+        assert!(rt().block_on(k.is_pinned(&pa.content)).unwrap(), "unpinned from Kubo while still in use");
+    }
+}
+
+#[test]
+fn copied_ciphertext_cannot_be_deleted_by_the_copier() {
+    let srv = start(|_| {});
+    let inst = Instance::new(&srv.base);
+    let victim = Seed::generate();
+    let pv = kunai_cli::publish_new(&inst, &victim, b"victim's private text\n", meta_for("text", None), true).unwrap();
+    let ciphertext = http().get(format!("{}/api/v1/blocks/{}", srv.base, pv.content)).send().unwrap().bytes().unwrap().to_vec();
+    let attacker = Seed::generate();
+    let forged = forge_private_copy(&attacker, &ciphertext);
+    assert_eq!(forged.content_cid.to_string(), pv.content);
+    inst.publish(&forged).unwrap();
+    let cmd = kunai_core::build::prepare_unpin(&attacker, 0, None, kunai_cli::now());
+    inst.unpin(cmd.encode()).unwrap();
+    let l = links::parse(&pv.link).unwrap();
+    assert_eq!(kunai_cli::get(&inst, &srv.base, &l).unwrap().text, "victim's private text\n", "the share link stopped working");
+    assert_eq!(http().get(&pv.link).send().unwrap().status(), 200);
+}
+
+#[test]
+fn repeated_text_in_one_pin_survives_unpinning_one_version() {
+    let srv = start(|_| {});
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let p1 = kunai_cli::publish_new(&inst, &seed, b"A\n", meta_for("text", None), false).unwrap();
+    let pin = PinId::parse(&p1.pin).unwrap();
+    kunai_cli::update(&inst, &seed, &pin, b"B\n", None).unwrap();
+    let p3 = kunai_cli::update(&inst, &seed, &pin, b"A\n", None).unwrap();
+    assert_eq!(p1.content, p3.content);
+    kunai_cli::unpin(&inst, &seed, &pin, Some(1)).unwrap();
+    assert_eq!(http().get(format!("{}/p/{}/v/1/raw", srv.base, p1.pin)).send().unwrap().status(), 410);
+    let r = http().get(format!("{}/p/{}/v/3/raw", srv.base, p1.pin)).send().unwrap();
+    assert_eq!(r.status(), 200, "version 3 lost its content");
+    assert_eq!(r.text().unwrap(), "A\n");
+    let r = http().get(format!("{}/raw", p3.latest)).send().unwrap();
+    assert_eq!(r.text().unwrap(), "A\n");
+}
+
+/// Kubo stores blocks by multihash: a raw block and a dag-cbor block with
+/// the same bytes are one block there. An attacker who publishes a victim's
+/// head record bytes as private "content" and unpins must not remove the
+/// victim's record from Kubo.
+#[test]
+fn same_bytes_under_another_codec_stay_in_kubo() {
+    let Some(k) = kubo() else { return };
+    let srv = start(|_| {});
+    let inst = Instance::new(&srv.base);
+    let victim = Seed::generate();
+    let pv = kunai_cli::publish_new(&inst, &victim, b"victim\n", meta_for("text", None), false).unwrap();
+    let info = inst.pin_info(&PinId::parse(&pv.pin).unwrap()).unwrap();
+    let head = info["head"].as_str().unwrap().to_string();
+    let head_bytes = http().get(format!("{}/api/v1/blocks/{head}", srv.base)).send().unwrap().bytes().unwrap().to_vec();
+    let attacker = Seed::generate();
+    let forged = forge_private_copy(&attacker, &head_bytes);
+    assert_eq!(forged.content_cid.hash(), kunai_core::cids::parse(&head).unwrap().hash());
+    inst.publish(&forged).unwrap();
+    inst.unpin(kunai_core::build::prepare_unpin(&attacker, 0, None, kunai_cli::now()).encode()).unwrap();
+    assert_eq!(rt().block_on(k.get_block(&head)).unwrap(), head_bytes, "the victim's head record left Kubo");
+    // And the attacker's raw CID is unpinned.
+    assert!(!rt().block_on(k.is_pinned(&forged.content_cid.to_string())).unwrap());
+}
+
+/// A block is denied if its CID is, or if every pin that references it is.
+/// Denying (and purging) a copier's pin or version leaves the original.
+#[test]
+fn deny_spares_blocks_other_pins_use() {
+    let srv = start(|c| c.deny_purge = true);
+    let b = srv.base.clone();
+    let inst = Instance::new(&b);
+    let victim = Seed::generate();
+    let pv = kunai_cli::publish_new(&inst, &victim, b"victim's private text\n", meta_for("text", None), true).unwrap();
+    let block = format!("{b}/api/v1/blocks/{}", pv.content);
+    let ciphertext = http().get(&block).send().unwrap().bytes().unwrap().to_vec();
+    let attacker = Seed::generate();
+    let forged = forge_private_copy(&attacker, &ciphertext);
+    inst.publish(&forged).unwrap();
+    let l = links::parse(&pv.link).unwrap();
+    let works = || kunai_cli::get(&inst, &b, &l).map(|g| g.text).unwrap_or_default() == "victim's private text\n";
+
+    // The operator denies the copier's version record, then its pin.
+    rt().block_on(kunai_server::admin::deny(srv.cfg.clone(), &forged.version_cid.to_string(), "abuse")).unwrap();
+    assert!(works(), "denying the copy's version took the original down");
+    assert_eq!(http().get(&block).send().unwrap().status(), 200);
+    rt().block_on(kunai_server::admin::deny(srv.cfg.clone(), &forged.pin.to_string(), "abuse")).unwrap();
+    assert!(works(), "denying the copy's pin took the original down");
+    assert_eq!(http().get(&block).send().unwrap().status(), 200);
+    if let Some(k) = kubo() {
+        assert!(rt().block_on(k.is_pinned(&pv.content)).unwrap(), "unpinned from Kubo while still in use");
+    }
+
+    // Now every pin that references it is denied: the block is denied and purged.
+    rt().block_on(kunai_server::admin::deny(srv.cfg.clone(), &pv.pin, "abuse")).unwrap();
+    assert_eq!(http().get(&block).send().unwrap().status(), 451);
+    assert!(rt().block_on(kunai_server::store::Store::open(&srv.cfg).unwrap().get_block(&pv.content)).unwrap().is_none(), "purged");
+    if let Some(k) = kubo() {
+        assert!(!rt().block_on(k.is_pinned(&pv.content)).unwrap());
+    }
+
+    // Public text: denying one pin's version denies the text by CID, so
+    // another pin with the same text is denied too (DECISIONS D55, D59).
+    let (s1, s2) = (Seed::generate(), Seed::generate());
+    let a = kunai_cli::publish_new(&inst, &s1, b"spam\n", meta_for("text", None), false).unwrap();
+    let c = kunai_cli::publish_new(&inst, &s2, b"spam\n", meta_for("text", None), false).unwrap();
+    rt().block_on(kunai_server::admin::deny(srv.cfg.clone(), &a.version, "spam")).unwrap();
+    assert_eq!(http().get(format!("{}/raw", c.latest)).send().unwrap().status(), 451);
+}
+
+/// Backup, restore and resync-kubo copy each shared block once and keep
+/// the tombstones that reindex needs.
+#[test]
+fn shared_blocks_survive_backup_restore_and_resync() {
+    let srv = start(|_| {});
+    let b = srv.base.clone();
+    let inst = Instance::new(&b);
+    let (s1, s2) = (Seed::generate(), Seed::generate());
+    let a = kunai_cli::publish_new(&inst, &s1, b"A\n", meta_for("text", None), false).unwrap();
+    let pin = PinId::parse(&a.pin).unwrap();
+    kunai_cli::update(&inst, &s1, &pin, b"B\n", None).unwrap();
+    kunai_cli::update(&inst, &s1, &pin, b"A\n", None).unwrap();
+    kunai_cli::unpin(&inst, &s1, &pin, Some(1)).unwrap();
+    let other = kunai_cli::publish_new(&inst, &s2, b"A\n", meta_for("text", None), false).unwrap();
+    kunai_cli::unpin(&inst, &s2, &PinId::parse(&other.pin).unwrap(), None).unwrap();
+
+    let bk = tempfile::tempdir().unwrap();
+    let dir = bk.path().to_str().unwrap().to_string();
+    rt().block_on(kunai_server::admin::backup(srv.cfg.clone(), &dir)).unwrap();
+    assert!(bk.path().join("store/blocks").join(&a.content).exists(), "shared content backed up");
+    assert!(bk.path().join("store/removed").join(&a.pin).join("1").exists(), "tombstone backed up");
+
+    let d2 = tempfile::tempdir().unwrap();
+    let mut cfg2 = srv.cfg.clone();
+    cfg2.data = d2.path().to_str().unwrap().to_string();
+    rt().block_on(kunai_server::admin::restore(cfg2.clone(), &dir, false)).unwrap();
+    // Reindex the restored copy from its block store alone: version 1 stays removed.
+    {
+        let db = kunai_server::db::Db::open(&format!("{}/kunai.db", cfg2.data)).unwrap();
+        db.conn().execute_batch("DELETE FROM versions; DELETE FROM refs; DELETE FROM pins;").unwrap();
+    }
+    rt().block_on(kunai_server::admin::reindex(cfg2.clone())).unwrap();
+    let c2 = cfg2.clone();
+    let srv2 = start(move |c| c.data = c2.data.clone());
+    let b2 = srv2.base.clone();
+    assert_eq!(http().get(format!("{b2}/p/{}/v/1/raw", a.pin)).send().unwrap().status(), 410);
+    assert_eq!(http().get(format!("{b2}/p/{}/v/3/raw", a.pin)).send().unwrap().text().unwrap(), "A\n");
+
+    if let Some(k) = kubo() {
+        // Remove the shared block from Kubo, then resync puts it back.
+        rt().block_on(k.unpin(&a.content, true)).unwrap();
+        assert!(!rt().block_on(k.is_pinned(&a.content)).unwrap());
+        rt().block_on(kunai_server::admin::resync_kubo(srv.cfg.clone())).unwrap();
+        assert!(rt().block_on(k.is_pinned(&a.content)).unwrap());
+    }
+}
+
+/// Kubo pins are direct, so unpinning one version removes its content from
+/// Kubo while the pin lives on. A Kubo node pinned recursively by an older
+/// kunai is converted by resync-kubo.
+#[test]
+fn unpinned_version_leaves_kubo() {
+    let Some(k) = kubo() else { return };
+    let srv = start(|_| {});
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let p1 = kunai_cli::publish_new(&inst, &seed, b"gone from ipfs\n", meta_for("text", None), false).unwrap();
+    let pin = PinId::parse(&p1.pin).unwrap();
+    let p2 = kunai_cli::update(&inst, &seed, &pin, b"still here\n", None).unwrap();
+    kunai_cli::unpin(&inst, &seed, &pin, Some(1)).unwrap();
+    assert!(!rt().block_on(k.has_block(&p1.content)), "an unpinned version's content is still in Kubo");
+    assert!(rt().block_on(k.has_block(&p2.content)));
+    assert_eq!(rt().block_on(k.pin_type(&p2.content)).unwrap().as_deref(), Some("direct"));
+
+    // Simulate an older kunai: the head pinned recursively (which keeps the
+    // whole chain, including version 1's content), no direct pins.
+    let info = inst.pin_info(&pin).unwrap();
+    let head = info["head"].as_str().unwrap().to_string();
+    let rpc = std::env::var("KUNAI_TEST_KUBO").unwrap();
+    let c = reqwest::blocking::Client::new();
+    let call = |path: &str, q: &[(&str, &str)]| c.post(format!("{rpc}/api/v0/{path}")).query(q).send().unwrap().error_for_status().unwrap();
+    let blk = c.post(format!("{rpc}/api/v0/block/put")).query(&[("cid-codec", "raw")]).multipart(reqwest::blocking::multipart::Form::new().part("file", reqwest::blocking::multipart::Part::bytes(b"gone from ipfs\n".to_vec()))).send().unwrap();
+    assert!(blk.status().is_success());
+    for v in info["versions"].as_array().unwrap() {
+        for cid in [v["cid"].as_str().unwrap(), v["content_cid"].as_str().unwrap()] {
+            let _ = c.post(format!("{rpc}/api/v0/pin/rm")).query(&[("arg", cid)]).send();
+        }
+    }
+    let _ = c.post(format!("{rpc}/api/v0/pin/rm")).query(&[("arg", head.as_str())]).send();
+    call("pin/add", &[("arg", head.as_str()), ("recursive", "true")]);
+    assert_eq!(rt().block_on(k.pin_type(&p1.content)).unwrap().as_deref().map(|t| t.starts_with("indirect")), Some(true));
+
+    rt().block_on(kunai_server::admin::resync_kubo(srv.cfg.clone())).unwrap();
+    assert!(!rt().block_on(k.has_block(&p1.content)), "resync left the unpinned content in Kubo");
+    for cid in [head.as_str(), &p2.content, &p2.version, &p1.version] {
+        assert_eq!(rt().block_on(k.pin_type(cid)).unwrap().as_deref(), Some("direct"), "{cid}");
+    }
+}
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&e.path(), &to.join(e.file_name()));
+        } else {
+            std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+        }
+    }
+}
+
+/// An index written by the milestone 7 server (schema 0, one `blocks` row
+/// per CID; made by scripts/make-index-fixture.sh) is upgraded in place on
+/// open, keeps serving everything it served, and then gets the shared-block
+/// rules right.
+#[test]
+fn migrates_an_index_from_schema_0() {
+    let fx = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/index-v0");
+    let m: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(fx.join("manifest.json")).unwrap()).unwrap();
+    let data = tempfile::tempdir().unwrap();
+    copy_dir(&fx.join("data"), data.path());
+    let d = data.path().to_str().unwrap().to_string();
+    let srv = start(move |c| c.data = d.clone());
+    let b = srv.base.clone();
+    let url = |k: &str| m[k].as_str().unwrap().replace(m["base"].as_str().unwrap(), &b);
+    let code = |u: String| http().get(&u).send().unwrap().status().as_u16();
+    let text = |u: String| http().get(&u).send().unwrap().text().unwrap();
+
+    // The schema was upgraded and the references rebuilt.
+    {
+        let db = kunai_server::db::Db::open(&format!("{}/kunai.db", srv.cfg.data)).unwrap();
+        let c = db.conn();
+        assert_eq!(c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), kunai_server::db::SCHEMA_VERSION);
+        assert_eq!(c.query_row("SELECT count(*) FROM sqlite_master WHERE name = 'blocks'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        let rep = url("repeats");
+        let rep_pin = rep.rsplit('/').next().unwrap();
+        let content_refs: i64 = c.query_row("SELECT count(*) FROM refs WHERE pin = ?1 AND kind = 'content'", [rep_pin], |r| r.get(0)).unwrap();
+        assert_eq!(content_refs, 3, "one content reference per version, even when two versions share a block");
+    }
+    // Everything the old server served is still served.
+    let inst = Instance::new(&b);
+    let l = links::parse(&url("private_link")).unwrap();
+    assert_eq!(kunai_cli::get(&inst, &b, &l).unwrap().text, "private text\n");
+    assert_eq!(text(format!("{}/raw", url("repeats"))), "A\n");
+    assert_eq!(text(format!("{}/v/1/raw", url("repeats"))), "A\n");
+    assert_eq!(code(url("repeats_alias")), 302);
+    assert_eq!(text(format!("{}/raw", url("shared_a"))), "same text\n");
+    assert_eq!(code(format!("{}/v/1/raw", url("one_version_unpinned"))), 410);
+    assert_eq!(text(format!("{}/v/2/raw", url("one_version_unpinned"))), "x2\n");
+    assert_eq!(code(format!("{}/raw", url("unpinned"))), 410);
+    assert_eq!(code(format!("{}/raw", url("denied"))), 451);
+
+    // And the migrated index now handles shared blocks.
+    let seed = |f: &str| Seed::from_text(&std::fs::read_to_string(fx.join(f)).unwrap()).unwrap();
+    let (a, bk) = (seed("seed-a"), seed("seed-b"));
+    let pin_of = |k: &str| PinId::parse(url(k).rsplit('/').next().unwrap()).unwrap();
+    kunai_cli::unpin(&inst, &bk, &pin_of("shared_b"), None).unwrap();
+    assert_eq!(text(format!("{}/raw", url("shared_a"))), "same text\n", "the other key's unpin removed shared text");
+    kunai_cli::unpin(&inst, &a, &pin_of("repeats"), Some(1)).unwrap();
+    assert_eq!(code(format!("{}/v/1/raw", url("repeats"))), 410);
+    assert_eq!(text(format!("{}/v/3/raw", url("repeats"))), "A\n", "unpinning version 1 removed version 3's text");
+    // The owner keeps publishing on the migrated index.
+    kunai_cli::update(&inst, &a, &pin_of("repeats"), b"C\n", None).unwrap();
+    assert_eq!(text(format!("{}/raw", url("repeats"))), "C\n");
+    // Opening it again is a no-op.
+    drop(kunai_server::db::Db::open(&format!("{}/kunai.db", srv.cfg.data)).unwrap());
 }

@@ -78,13 +78,21 @@ S3-compatible store, set `KUNAI_BLOCKSTORE=s3` and the `KUNAI_S3_*` and
 `AWS_*` variables in `deploy/.env`. Either way, Kubo's datastore is a second
 copy of every block.
 
+## Upgrading
+
+The index database carries a schema version. A newer kunai-server upgrades
+an older index in place when it starts (back it up first: `backup`). After
+upgrading from a milestone 7 build (schema 0), run `resync-kubo` once: it
+turns kunai's old recursive Kubo pins into direct pins, so that unpinning a
+version also removes its content from IPFS (DECISIONS D59 to D61).
+
 ## Operator commands
 
 Run these with `docker compose -f deploy/compose.yaml exec kunai kunai-server <command>`.
 
 | Command | What it does |
 | --- | --- |
-| `deny <pin or CID> --reason "..."` | Stops serving it, refuses re-publishing, unpins it from Kubo, and purges Cloudflare. Denying a version CID also denies its content. Set `KUNAI_DENY_PURGE=1` to delete the blocks too |
+| `deny <pin or CID> --reason "..."` | Stops serving it, refuses re-publishing, unpins it from Kubo, and purges Cloudflare. Denying a public version CID also denies its text. A block that another pin still uses (the same text, or a copy of the same ciphertext) keeps being served for that pin. Set `KUNAI_DENY_PURGE=1` to delete denied blocks from the store too |
 | `allow <pin or CID>` | Undoes a deny. Run `resync-kubo` afterwards to pin it again |
 | `denylist` | Lists denied targets and reasons |
 | `backup <dir>` | See below |

@@ -607,6 +607,10 @@ kunai get <link> -o ./copy         writes a verified copy of a repository (or of
 kunai get <link>/files/src/a.rs    prints one file; a directory prints its listing
 kunai history <link> --path src    what one path was in each version
 kunai diff <link> [--from N] [--to M] [--path P] [--name-only]
+kunai account                      your account's plan, limits and usage on the instance
+kunai claim <link>                 link one of your pins to your account (its plan applies)
+kunai unclaim <link>
+kunai publish --account ...        link the new pin to your account (for a directory, before uploading)
 kunai revoke <link>               kills old share links, prints the new one
 kunai unpin <link>
 kunai verify <link> --gateway <url>

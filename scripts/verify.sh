@@ -107,16 +107,16 @@ m7() {
 # Review fixes after milestone 7 (REPORT.md, "Review fixes"). Each test
 # below failed on the code before its fix.
 fixes() {
-  step "Fixes: must 1, shared blocks: reference counts, deny, codecs in Kubo, direct pins, reindex, backup, migration from schema 0"
+  step "Fixes: must 1, shared blocks: reference counts, deny, codecs in Kubo, direct pins, reindex, backup, migration (schema 0 and 1 fixtures retired in D73; now from schema 2)"
   scripts/kubo-offline.sh start
   KUNAI_TEST_KUBO=http://127.0.0.1:5001 KUNAI_TEST_GATEWAY=http://127.0.0.1:8088 cargo test -q -p kunai-server --test e2e -- \
     shared_public_text copied_ciphertext repeated_text same_bytes deny_spares shared_blocks_survive unpinned_version_leaves \
-    reindex_rebuilds migrates_an_index
+    reindex_rebuilds migrates_a_schema_2_index
   scripts/kubo-offline.sh stop
   step "Fixes: must 2, only canonical URLs with no query string are publicly cacheable"
   cargo test -q -p kunai-server --test e2e -- only_canonical_urls
   step "Fixes: must 3, IPNS republishing: bounded concurrency, per-put timeout, stalest first, cycle time in /healthz, schema 2"
-  cargo test -q -p kunai-server --test e2e -- republishing_is_bounded migrates_an_index
+  cargo test -q -p kunai-server --test e2e -- republishing_is_bounded migrates_a_schema_2_index
   step "Fixes: should 1, byte budgets per address and per pin, disk high-water mark for new pins"
   cargo test -q -p kunai-server --test e2e -- byte_budgets
   step "Fixes: should 2, a write lock per pin and per block; Kubo timeouts on the write path; queued Kubo unpins"

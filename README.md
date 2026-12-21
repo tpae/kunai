@@ -107,6 +107,37 @@ To run one milestone, use `scripts/verify.sh 3`.
 `scripts/verify.sh fixes` runs the tests for the fixes from the review
 (REPORT.md, "Review fixes"). `all` runs it after milestone 7.
 
+`scripts/verify.sh i2b` and `i2c` are the gates of iteration 2's
+milestones B and C. The scale test (milestone D) is not part of `all`: it
+moves a few GiB and takes minutes. Run `scripts/scale-test.sh`; it writes
+`target/scale-report.json`.
+
+### Sandbox notes
+
+`scripts/setup.sh` installs what a fresh sandbox needs (wasm32 target,
+`wasm-bindgen-cli`, the vector venv, Node packages, Playwright, the Kubo
+image) and prints the variables to export. Quirks of the cloud sandbox
+these sessions run in:
+
+- **Docker has no init system.** Start the daemon by hand:
+  `nohup dockerd >/tmp/dockerd.log 2>&1 &` (setup.sh does it). If the
+  daemon restarts, the offline Kubo container is gone: run
+  `scripts/kubo-offline.sh start` again. verify.sh starts and stops Kubo
+  itself; set `KUNAI_TEST_KUBO` only for a stage that expects Kubo, or
+  the "without Kubo" stage points at a stopped node and fails with 503s.
+- **A TLS-intercepting proxy.** Outbound HTTPS goes through a proxy with
+  its own CA. The Docker build needs it inside the image: export
+  `KUNAI_BUILD_CA=/root/.ccr/ca-bundle.crt`.
+- **Python packages** go in a venv (the system Python is externally
+  managed); point `KUNAI_VECTOR_PYTHON` at it.
+- **Playwright and Chromium** are preinstalled globally; browser tests
+  find them through `NODE_PATH=$(npm root -g)`. Do not reinstall them.
+- **Running every browser test against one server** (`scripts/browser-test.sh`
+  with no argument) can hit the per-address write limit, since every test
+  publishes from 127.0.0.1; verify.sh starts a fresh server per test.
+- **Disk** is a fixed allowance; the scale test needs about 4 GiB free
+  (repository, block store, Kubo, backup and copies).
+
 Two measurements need a server with a public IP and are not part of the
 gates: `scripts/exit-test.sh` and `scripts/ipns-measure.sh`. See
 [scripts/README.md](scripts/README.md).

@@ -104,6 +104,20 @@ pub struct Config {
     /// Highest version number a pin may reach.
     #[arg(long, env = "KUNAI_MAX_VERSIONS", default_value_t = 10_000)]
     pub max_versions: u64,
+    /// Plans file (TOML, see docs/plans.md). Without it the built-in free
+    /// and pro plans apply, and every pin is on free.
+    #[arg(long, env = "KUNAI_PLANS")]
+    pub plans: Option<String>,
+    /// Seconds a staged block waits for the publish that uses it before it
+    /// is deleted.
+    #[arg(long, env = "KUNAI_STAGED_TTL_SECS", default_value_t = 86_400)]
+    pub staged_ttl_secs: u64,
+    /// Upload budget per client address for staged blocks: burst bytes and
+    /// bytes regained per hour (next to each pin's plan budget).
+    #[arg(long, env = "KUNAI_RATE_IP_UPLOAD_BURST", default_value_t = 2_147_483_648.0)]
+    pub rate_ip_upload_burst: f64,
+    #[arg(long, env = "KUNAI_RATE_IP_UPLOAD_PER_HOUR", default_value_t = 1_073_741_824.0)]
+    pub rate_ip_upload_per_hour: f64,
 }
 
 impl Config {
@@ -141,6 +155,10 @@ impl Config {
             rate_pin_burst: 1000.0,
             rate_pin_per_min: 1000.0,
             max_versions: 10_000,
+            plans: None,
+            staged_ttl_secs: 86_400,
+            rate_ip_upload_burst: 1e12,
+            rate_ip_upload_per_hour: 1e12,
         }
     }
 }

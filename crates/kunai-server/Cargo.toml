@@ -30,6 +30,7 @@ tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["timeout"] }
 
 libc = "0.2"
+toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
 
 [dev-dependencies]
 axum.workspace = true

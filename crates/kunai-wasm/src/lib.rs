@@ -151,6 +151,18 @@ pub fn prepare_unpin(s: &[u8], index: u32, origin: &str, target: Option<String>,
     Ok(core_unpin(&seed(s)?, index as u64, origin, t, now as u64).map_err(err)?.encode())
 }
 
+/// A signed question for the plan, limits and usage of the seed's account
+/// (`index` undefined) or of one of its pins, on the instance at `origin`.
+#[wasm_bindgen]
+pub fn prepare_usage(s: &[u8], index: Option<u32>, origin: &str, now: f64) -> R<Vec<u8>> {
+    let sd = seed(s)?;
+    let key = match index {
+        Some(i) => sd.pin_key(i as u64),
+        None => sd.profile_key(),
+    };
+    Ok(kunai_core::build::prepare_usage(&key, origin, now as u64).map_err(err)?.encode())
+}
+
 // --- Verifying and reading ---------------------------------------------------
 
 #[derive(Serialize)]

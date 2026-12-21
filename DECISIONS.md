@@ -1211,3 +1211,147 @@ was done instead. Each entry: what the spec said, what was done, and why.
   (`updates_touch_only_changed_paths`) pins this at four reads and four new
   tree blocks for a deep change in a 1,000-file repository, public and
   private.
+
+### D78. Held blocks with counts replace per-version reference rows (schema 3)
+- Schema 2 kept one `refs` row per block per version. A repository version
+  would add a row per file, so a version with one changed file would write
+  10,000 rows. Schema 3 keeps one `held` row per block per pin with a
+  `count` of what keeps it inside that pin: one per live version naming it
+  as its content or root tree, one per link from another held data block,
+  and one for a record (version record or head) that is it. Holding a new
+  block adds one to each of its links, so a publish touches only new
+  blocks and their direct links; references follow links instead of
+  being listed per version.
+- Version records stay held until the whole pin is unpinned (the history
+  stays walkable, as before); the head is held while it is current.
+- The 2→3 migration turns every `refs` row into a held root (count = rows,
+  `data` = it was content), with sizes NULL; the server fills sizes from
+  the block store at startup and recomputes per-pin usage
+  (`gc::backfill_sizes`). Test: `migrates_a_schema_2_index`, from a real
+  index written by the previous release (`tests/fixtures/index-v2`).
+
+### D79. Staged upload, then publish naming the root
+- A repository version is uploaded in batches (`POST /api/v1/stage`, at
+  most 64 blocks and 16 MiB + 64 KiB a request, signed by the pin key over
+  the list of CIDs and bound to the instance origin), then published with
+  a version record whose `tree` names the root and no `content`. The
+  publish body is unchanged; only the stage route takes a larger body.
+- `POST /api/v1/have` answers which of up to 10,000 CIDs the pin holds and
+  which it has staged, separately: a held block's subtree is complete, a
+  staged one's may not be (an upload cut short), so a client walks down
+  from the root and stops only at held blocks. The answer covers this pin
+  only; a block another pin holds must still be uploaded by this one, so
+  the instance never reveals what other pins store.
+- A publish may use only blocks the pin holds or staged; anything else is
+  `missing_block`, worded the same whether or not the block exists.
+- Staged blocks expire after `KUNAI_STAGED_TTL_SECS` (default one day) and
+  are deleted unless something holds them. A pin may have at most its
+  plan's `bytes_per_version` staged at once.
+
+### D80. Releasing blocks: a queue, run in bounded steps
+- An unpin only queues work: `dec` for one version's body, or `drop` for a
+  whole pin. A `dec` that takes a data block's count to zero reads that
+  block, queues `dec` for its links and frees it; a `drop` removes up to
+  1,000 of the pin's rows a step. A freed block is deleted from the store
+  and Kubo once no pin holds or stages it, under the block's lock (D65).
+  The queue is in the index, so the work survives a restart.
+- The unpin request runs up to 2,000 steps before answering (enough for
+  every version of a single-file pin and for typical repository versions),
+  and a background loop does the rest, woken after each unpin and every
+  minute. Unpinning a version costs the blocks only it used plus the
+  entries of the directories on its changed paths.
+- Kubo: blocks kunai pins directly (records, single-file content) are
+  unpinned and removed one by one; repository blocks are removed with one
+  `block/rm` per 500. Cached block URLs are purged as blocks are deleted.
+
+### D81. Kubo for repositories
+- New blocks of a version go to Kubo in batches with one `block/put` per
+  codec and up to 256 blocks or 16 MiB, unpinned; then the root tree is
+  pinned recursively, with `pin/update` from the previous version's root
+  when there is one (Kubo walks only what differs). Records stay pinned
+  directly. A version's root is unpinned when the version is unpinned and
+  no other live version (of any pin) has the same root.
+- Provide strategy: unchanged, `Provide.Strategy pinned` with the sweep
+  provider (Kubo 0.39+). It announces every block under a pinned root,
+  which for a large repository is many CIDs, but the sweep provider
+  batches them by keyspace region, and announcing only roots
+  (`roots`) would make individual files unfindable by CID on the network.
+  An operator with very large repositories can switch to `roots` in
+  `deploy/kubo-init/001-kunai.sh`.
+
+### D82. Checking a tree at publish
+- The walk starts at the root and opens only blocks the pin does not
+  already hold with known stats. For each checked block the server stores
+  its stats (`tree_stats`, per CID and privacy): kind, files and bytes
+  below it as a snapshot counts them, the largest file, and for public
+  pins the git ID it was checked against. A new directory block's entries
+  are then checked against its children's stats without reading the
+  children. Public: names, order, case-insensitive uniqueness, kinds,
+  codecs, sizes, git blob and tree IDs, and the version's commit
+  (`check_tree_git`, parent = the previous version's `git.id`). The server
+  now also checks a public single-file version's commit.
+- A directory split into parts is read whole when it changes (its git ID
+  covers every entry), so that cost follows the directory, as in D76.
+- Private: only structure and sizes are visible. Tree blocks must have
+  sealed entries; chunk lists' leaves must be full 1 MiB sealed blocks but
+  the last. Files are counted as raw blocks and chunk lists directly under
+  tree blocks (symlinks count as files, as in the plans); bytes are sealed
+  sizes (40 bytes a block more than the plaintext).
+- Chunk lists: the server takes one level, at most 16,384 chunks (files up
+  to 16 GiB). The protocol allows deeper lists; a server that needs them
+  can extend the walk. No shipped plan allows files near that size.
+- `gitlink` entries and `origin`/`parents` stay refused until git support.
+
+### D83. Plans
+- Limits are instance policy in a TOML file (`KUNAI_PLANS`), documented in
+  docs/plans.md; without one the built-in `free` and `pro` apply and
+  `free` is the default. A plan that leaves a limit out has no such limit,
+  so a self-hoster can define unlimited plans.
+- The instructions give no `live_bytes_per_account` for free; free gets
+  1 GiB (four pins at the per-pin limit), which matters only for pins a
+  free account chose to link. Upload budgets: free 250 MiB burst and
+  100 MiB an hour; pro 5 GiB burst and 2 GiB an hour (bursts sized to a
+  full live pin, slow refill). A per-address upload bucket (2 GiB burst,
+  1 GiB an hour by default) sits beside them; the disk high-water mark
+  still refuses new pins, and now new pins' staging too.
+- Usage counts each held block once per pin (records included); account
+  usage is the sum over linked pins, computed per request from the
+  per-pin totals (cost proportional to the account's pins).
+
+### D84. Enforcement never deletes
+- A publish is refused if it would take the pin over a limit; the error
+  is `403 plan_limit` and names the limit, the plan, the allowed value and
+  the current value. Because the check is "after this version", a pin
+  already over a live-bytes limit (a downgrade, or a plan file edited
+  down) refuses every new version: it is read-only. Nothing is deleted,
+  and reads, unpins and revocations never check plans. Test:
+  `plans_limits_and_downgrade`.
+
+### D85. Accounts and claims
+- An account is the seed's profile key, written like a pin ID. A pin is
+  linked to an account by a claim (`POST /api/v1/claim`) signed by both
+  the pin key and the account key over the same bytes, bound to the
+  instance origin and timestamped; `unclaim` unlinks the same way. No pin
+  is linked unless its author asks (`kunai claim`, `publish --account`):
+  "opt-in, off by default" is read as per pin. A claim may come before
+  the pin's first version, so an account's plan applies from the first
+  upload. Unpinning a whole pin removes its claim.
+- Operators assign plans to accounts (`kunai-server plan set`); an account
+  with no assignment, and every unlinked pin, gets the default plan. A
+  plan name removed from the file falls back to the default.
+
+### D86. Denying repository versions
+- Denying a version (`kunai-server deny <version cid>`) denies its record,
+  its root, and every block of its tree that no other live version of any
+  pin uses (found by walking the pin's live versions: an operator command
+  may read a pin's trees). A file shared with another version stays
+  served for that version; to take a shared file down everywhere, deny
+  its CID. Denying a pin denies the pin as before.
+
+### D87. Reindex of repositories
+- `reindex` walks each live version's tree from the block store to rebuild
+  the pin's held rows with the same counts as the live index (test:
+  `reindex_backup_and_deny_handle_trees`). It does not recompute the
+  `files` and `bytes` columns of repository versions (left NULL) or the
+  check stats; the next publish rereads what it needs. Claims and account
+  plans are not in the block store and come from backups.

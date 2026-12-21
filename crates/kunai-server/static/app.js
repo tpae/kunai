@@ -372,6 +372,36 @@ const REPLACE_WARNING = 'Replace this pin\'s share link?\n\n'
 
 // --- Your pins ---------------------------------------------------------------------------
 
+/// Bytes in the units the server's limits use.
+function human(n) {
+  const units = [[2 ** 30, 'GiB'], [2 ** 20, 'MiB'], [2 ** 10, 'KiB']];
+  for (const [u, name] of units) if (n >= u) return `${Math.round((n / u) * 10) / 10} ${name}`;
+  return `${n} bytes`;
+}
+
+/// The account's plan and usage on this instance (signed by the account key).
+async function showPlan() {
+  const box = $('#plan');
+  try {
+    const u = await kunai.accountUsage();
+    const lim = (k, size) => (u.limits[k] == null ? 'no limit' : size ? human(u.limits[k]) : String(u.limits[k]));
+    const rows = [
+      ['Plan', u.plan],
+      ['Linked pins', String(u.usage.pins ?? 0)],
+      ['Stored', `${human(u.usage.bytes ?? 0)} of ${lim('live_bytes_per_account', true)}`],
+      ['Per pin', lim('live_bytes_per_pin', true)],
+      ['Per version', `${lim('files_per_version', false)} files, ${lim('bytes_per_version', true)}`],
+      ['Largest file', lim('file_size', true)],
+    ];
+    const parts = [el('h2', {}, 'Plan and usage'), el('table', {}, ...rows.map(([k, v]) => el('tr', {}, el('th', {}, k), el('td', {}, v))))];
+    if (u.read_only) parts.push(el('p', { class: 'warn' }, `Over ${u.over.join(', ')}: your linked pins take no new versions until they are under the limit. Reading, unpinning and revoking still work.`));
+    parts.push(el('p', { class: 'muted small' }, 'Pins are linked to your account only when you choose to (kunai claim, or publish --account); unlinked pins use the instance\'s default plan.'));
+    box.replaceChildren(...parts);
+  } catch (e) {
+    box.replaceChildren(el('p', { class: 'muted small' }, `Plan and usage unavailable: ${e.message}`));
+  }
+}
+
 async function mePage() {
   await kunai.ready;
   const status = $('#key-status');
@@ -384,6 +414,7 @@ async function mePage() {
       secured: 'Your key is protected by a passkey. You can restore it on another device with the same passkey.',
     }[o.state];
     $('#ownership').replaceChildren(el('p', {}, desc));
+    if (o.state !== 'none') showPlan();
     $('#passkey-create').hidden = o.state === 'secured' || !kunai.passkeySupported();
     $('#passkey-restore').hidden = !kunai.passkeySupported();
     const list = $('#pins');

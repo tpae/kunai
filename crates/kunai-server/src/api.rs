@@ -2,6 +2,7 @@
 //! blocks and IPNS records. Writes are authenticated by signed records.
 
 use crate::error::{ApiError, ApiResult};
+use crate::repo;
 use crate::state::AppState;
 use axum::Json;
 use axum::body::Bytes;
@@ -123,7 +124,7 @@ pub fn disk_status(s: &AppState) -> (Option<f64>, bool) {
 }
 
 /// Per pin key: taken once the pin is known.
-fn limit_pin(s: &AppState, pin: &PinId) -> ApiResult<()> {
+pub fn limit_pin(s: &AppState, pin: &PinId) -> ApiResult<()> {
     if s.limits.pin.take(&pin.to_string()) { Ok(()) } else { Err(limited()) }
 }
 
@@ -238,45 +239,34 @@ pub async fn retry_kubo_unpins(s: &AppState) {
     }
 }
 
-/// Delete a block from the store and from Kubo. Best effort. Callers check
-/// references first: see `release`. Kubo keys blocks by multihash, so the
-/// block itself is removed from Kubo only if `remove_from_kubo`.
-async fn delete_block(s: &AppState, cid: &str, remove_from_kubo: bool) {
-    if let Err(e) = s.store.delete_block(cid).await {
-        tracing::warn!("delete {cid}: {e}");
-    }
-    kubo_unpin(s, cid, remove_from_kubo).await;
-}
-
-/// After references were removed: delete every block in `cids` that no
-/// live reference still uses. Returns the CIDs deleted.
-pub async fn release(s: &AppState, cids: impl IntoIterator<Item = String>) -> ApiResult<Vec<String>> {
-    let mut gone = vec![];
-    let mut seen = std::collections::HashSet::new();
-    for cid in cids {
-        if !seen.insert(cid.clone()) {
-            continue;
+/// Take one count off a pin's row for a record (a version or head
+/// record: records have no links), inside a transaction. A row that
+/// reaches zero goes, and its block is queued for deletion.
+pub fn unhold_record(tx: &rusqlite::Transaction, pin: &str, cid: &str) -> rusqlite::Result<()> {
+    let row: Option<(i64, Option<u64>)> = rusqlite::OptionalExtension::optional(
+        tx.query_row("SELECT count, size FROM held WHERE pin = ?1 AND cid = ?2", params![pin, cid], |r| Ok((r.get(0)?, r.get(1)?))),
+    )?;
+    match row {
+        Some((n, size)) if n <= 1 => {
+            tx.execute("DELETE FROM held WHERE pin = ?1 AND cid = ?2", params![pin, cid])?;
+            tx.execute("INSERT OR IGNORE INTO gc_blocks (cid, direct) VALUES (?1, 1)", [cid])?;
+            crate::db::add_usage(tx, pin, -1, -(size.unwrap_or(0) as i64))?;
         }
-        // Held while checking and deleting, so a publish that is adding a
-        // reference to the same block (under the same lock) cannot lose it.
-        let _g = s.locks.lock(format!("cid:{cid}")).await;
-        if !s.db.refs(&cid)?.is_empty() {
-            continue;
+        Some(_) => {
+            tx.execute("UPDATE held SET count = count - 1 WHERE pin = ?1 AND cid = ?2", params![pin, cid])?;
         }
-        let shared_hash = !s.db.same_hash(&cid)?.is_empty();
-        delete_block(s, &cid, !shared_hash).await;
-        gone.push(cid);
+        None => {}
     }
-    Ok(gone)
+    Ok(())
 }
 
 /// Stop hosting a denied block: unpin it from Kubo and, with `purge`,
-/// delete it from the store. Its references stay, so `allow` can bring it
+/// delete it from the store. Its rows stay, so `allow` can bring it
 /// back. Kubo's copy is kept if another CID with the same multihash is
 /// still served.
 pub async fn evict(s: &AppState, cid: &str, purge: bool) -> ApiResult<()> {
     let mut shared_hash = false;
-    for other in s.db.same_hash(cid)? {
+    for other in s.db.same_hash_cids(cid)? {
         shared_hash |= s.db.block_servable(&other)? == Some(true);
     }
     if purge {
@@ -353,8 +343,8 @@ pub async fn publish(
     limit_ip_bytes(&s, &ip, body.len())?;
     let size = body.len();
     let body = PublishBody::decode(&body)?;
-    let (Some(content), Some(vbytes)) = (&body.content, &body.version) else {
-        return Err(ApiError::bad("a publish carries content and a version record; use /api/v1/revoke to revoke"));
+    let Some(vbytes) = &body.version else {
+        return Err(ApiError::bad("a publish carries a version record; use /api/v1/revoke to revoke"));
     };
     // 1-2. Recompute every CID and verify every signature against the pin key.
     let head = verify_head_and_ipns(&body)?;
@@ -367,10 +357,17 @@ pub async fn publish(
     if version.uses_reserved() {
         return Err(ApiError::bad("origin and parents are reserved and must be null"));
     }
-    if version.is_tree() {
-        return Err(ApiError::bad("this instance does not accept repository versions yet"));
-    }
-    verify::verify_content(&version, content)?;
+    // A single-file version carries its content; a repository version
+    // names its root tree, whose blocks were staged (D79).
+    let content: Option<&Vec<u8>> = match (version.is_tree(), &body.content) {
+        (true, Some(_)) => return Err(ApiError::bad("a repository version carries no content: stage its blocks, then publish")),
+        (true, None) => None,
+        (false, Some(c)) => {
+            verify::verify_content(&version, c)?;
+            Some(c)
+        }
+        (false, None) => return Err(ApiError::bad("a single-file version carries its content")),
+    };
     let content_cid = version.body_cid();
     if version.is_private() != head.record.is_private() {
         return Err(ApiError::bad("head and version disagree on privacy"));
@@ -380,8 +377,8 @@ pub async fn publish(
             return Err(ApiError::bad("a new version must use the current epoch's content key"));
         }
     }
-    if !version.is_private() {
-        verify::check_text(content)?;
+    if let (Some(c), false) = (content, version.is_private()) {
+        verify::check_text(c)?;
     }
     if version.n > s.cfg.max_versions {
         return Err(ApiError::bad(format!("a pin can have at most {} versions", s.cfg.max_versions)));
@@ -432,12 +429,70 @@ pub async fn publish(
             format!("this instance is not accepting new pins: its disk is over {}% full. Existing pins can still be updated.", s.cfg.disk_high_water_pct),
         ));
     }
+    // The previous version: its commit is the parent of this one, and a
+    // repository's Kubo pin moves from its root.
+    let prev_row = match &row {
+        Some(r) => s.db.version_by_cid(&r.version_cid)?,
+        None => None,
+    };
+    let private = version.is_private();
+    let parent_git = match (&row, private) {
+        (Some(r), false) => {
+            let b = s.store.get_block(&r.version_cid).await?.ok_or_else(|| ApiError::internal("previous version record missing"))?;
+            let prev: VersionRecord = from_cbor_strict(&b)?;
+            Some(prev.meta.as_ref().ok_or_else(|| ApiError::internal("public version without meta"))?.git.id20()?)
+        }
+        _ => None,
+    };
+
+    // The content check: a single-file version's git commit, or the
+    // repository walk (only blocks the pin does not hold already).
+    let records = (vbytes.len() + head.bytes.len()) as u64;
+    let (walk, adds) = match content {
+        Some(c) => {
+            if let Some(m) = &version.meta {
+                verify::check_single_file_git(&version, m, c, parent_git.as_ref())?;
+            }
+            let held = s.db.holds(&pin_s, &cs)?;
+            let adds = repo::Adds {
+                largest: c.len() as u64,
+                files: 1,
+                version_bytes: c.len() as u64,
+                live: records + if held { 0 } else { c.len() as u64 },
+            };
+            (None, adds)
+        }
+        None => {
+            let walk = repo::check_tree(&s, &pin_s, private, &content_cid).await?;
+            if let Some(m) = &version.meta {
+                let oid: [u8; 20] = walk.root.git.as_deref().and_then(|g| g.try_into().ok()).ok_or_else(|| ApiError::internal("public tree without git id"))?;
+                verify::check_tree_git(&version, m, &oid, parent_git.as_ref())?;
+            }
+            let adds = repo::Adds {
+                largest: walk.root.largest,
+                files: walk.root.files,
+                version_bytes: walk.root.bytes,
+                live: records + walk.new.iter().map(|b| b.size).sum::<u64>(),
+            };
+            (Some(walk), adds)
+        }
+    };
+    repo::enforce(&s, &pin_s, &adds)?;
 
     // 5. Blocks to the store, pinned in Kubo, IPNS published. The blocks'
     //    locks are held until the references are committed, so another
-    //    pin's unpin cannot delete a shared block in between.
+    //    pin's unpin cannot delete a shared block in between. A
+    //    repository's new blocks are staged rows until the commit, which
+    //    keeps them just as well.
     let block_locks = s.locks.lock_all([format!("cid:{cs}"), format!("cid:{vs}"), format!("cid:{hs}")]).await;
-    put_block(&s, &content_cid, content).await?;
+    match (content, &walk) {
+        (Some(c), _) => put_block(&s, &content_cid, c).await?,
+        (None, Some(w)) => {
+            let prev_root = prev_row.as_ref().filter(|v| v.tree && !v.removed).map(|v| v.content_cid.clone());
+            repo::kubo_tree(&s, w, &content_cid, prev_root.as_deref()).await?;
+        }
+        (None, None) => unreachable!(),
+    }
     put_block(&s, &version_cid, vbytes).await?;
     put_block(&s, &head.cid, &head.bytes).await?;
     put_ipns(&s, &pin, &head.ipns).await?;
@@ -452,27 +507,47 @@ pub async fn publish(
             "INSERT INTO pins (id, private, seq, head_cid, version_cid, latest_n, generation, ipns, created, updated)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
              ON CONFLICT(id) DO UPDATE SET seq = ?3, head_cid = ?4, version_cid = ?5, latest_n = ?6, ipns = ?8, updated = ?9, ipns_put = NULL",
-            params![pin_s, version.is_private(), head.record.seq, hs, vs, version.n, head.record.generation, head.ipns, t],
+            params![pin_s, private, head.record.seq, hs, vs, version.n, head.record.generation, head.ipns, t],
         )
         .map_err(ApiError::internal)?;
         tx.execute(
-            "INSERT INTO versions (pin, n, cid, content_cid, created, title, mime, lang) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![pin_s, version.n, vs, cs, version.created, meta.and_then(|m| m.title.clone()), meta.map(|m| m.mime.clone()), meta.and_then(|m| m.lang.clone())],
+            "INSERT INTO versions (pin, n, cid, content_cid, created, title, mime, lang, tree, files, bytes)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                pin_s,
+                version.n,
+                vs,
+                cs,
+                version.created,
+                meta.and_then(|m| m.title.clone()),
+                meta.map(|m| m.mime.clone()),
+                meta.and_then(|m| m.lang.clone()),
+                walk.is_some(),
+                adds.files,
+                adds.version_bytes
+            ],
         )
         .map_err(ApiError::internal)?;
-        for (cid, n, kind) in [(&cs, version.n, "content"), (&vs, version.n, "version"), (&hs, 0, "head")] {
-            crate::db::add_ref(&tx, cid, &pin_s, n, kind).map_err(ApiError::internal)?;
+        match (&walk, content) {
+            (Some(w), _) => repo::hold_tree(&tx, &pin_s, private, &content_cid, w).map_err(ApiError::internal)?,
+            (None, Some(c)) => {
+                crate::db::hold(&tx, &pin_s, &cs, Some(c.len() as u64), true, 1).map_err(ApiError::internal)?;
+            }
+            (None, None) => unreachable!(),
         }
+        crate::db::hold(&tx, &pin_s, &vs, Some(vbytes.len() as u64), false, 1).map_err(ApiError::internal)?;
+        crate::db::hold(&tx, &pin_s, &hs, Some(head.bytes.len() as u64), false, 1).map_err(ApiError::internal)?;
         if let Some(r) = &row {
-            tx.execute("DELETE FROM refs WHERE cid = ?1 AND pin = ?2 AND kind = 'head'", params![r.head_cid, pin_s]).map_err(ApiError::internal)?;
+            unhold_record(&tx, &pin_s, &r.head_cid).map_err(ApiError::internal)?;
         }
         tx.commit().map_err(ApiError::internal)?;
     }
     drop(block_locks);
+    drop(_pin_lock);
     announce(&s, &pin, &head.ipns);
     // The previous head record is superseded; stop hosting it.
-    if let Some(r) = &row {
-        release(&s, [r.head_cid.clone()]).await?;
+    if row.is_some() {
+        crate::gc::delete_freed(&s, 64).await?;
     }
     purge_head_change(&s, &pin_s, row.as_ref().map(|r| r.head_cid.as_str()));
     Ok(published(&s, &pin_s, version.n, &vs, &cs, &hs, if row.is_some() { StatusCode::OK } else { StatusCode::CREATED }))
@@ -542,14 +617,15 @@ pub async fn revoke(
             params![pin_s, head.record.seq, hs, g, head.ipns, now()],
         )
         .map_err(ApiError::internal)?;
-        crate::db::add_ref(&tx, &hs, &pin_s, 0, "head").map_err(ApiError::internal)?;
-        tx.execute("DELETE FROM refs WHERE cid = ?1 AND pin = ?2 AND kind = 'head'", params![r.head_cid, pin_s]).map_err(ApiError::internal)?;
+        crate::db::hold(&tx, &pin_s, &hs, Some(head.bytes.len() as u64), false, 1).map_err(ApiError::internal)?;
+        unhold_record(&tx, &pin_s, &r.head_cid).map_err(ApiError::internal)?;
         tx.commit().map_err(ApiError::internal)?;
     }
     drop(block_lock);
+    drop(_pin_lock);
     announce(&s, &head.pin, &head.ipns);
     // Unpin the old head record: old share links stop working here.
-    release(&s, [r.head_cid.clone()]).await?;
+    crate::gc::delete_freed(&s, 64).await?;
     purge_head_change(&s, &pin_s, Some(&r.head_cid));
     Ok(Json(json!({ "pin": pin_s, "head": hs, "generation": g })).into_response())
 }
@@ -604,54 +680,79 @@ pub async fn unpin(
     }
     limit_pin(&s, &pin)?;
     let pin_s = pin.to_string();
-    let _pin_lock = s.locks.lock(format!("pin:{pin_s}")).await;
+    let pin_lock = s.locks.lock(format!("pin:{pin_s}")).await;
     let r = s.db.pin(&pin_s)?.ok_or_else(|| ApiError::not_found("pin"))?;
     let mut purge = latest_urls(&s, &pin_s);
+    // Repository roots whose Kubo pin goes, if no other live version uses them.
+    let mut roots = vec![];
     match cmd.target {
         None => {
-            // The whole pin: its references, the IPNS record and any aliases.
-            // A block goes only if no other pin still references it.
+            // The whole pin: its blocks, the IPNS record, aliases and its
+            // account link. A block goes only if no other pin holds it.
+            // The release runs in bounded steps (see `gc`).
             for v in s.db.versions(&pin_s)? {
                 purge.extend(version_urls(&s, &pin_s, &v));
+                if v.tree && !v.removed {
+                    roots.push(v.clone());
+                }
             }
-            let cids = s.db.cids_of(&pin_s)?;
-            for cid in &cids {
-                purge.push(s.url(&format!("/api/v1/blocks/{cid}")));
-            }
+            purge.push(s.url(&format!("/api/v1/blocks/{}", r.head_cid)));
             s.store.delete_ipns(&pin_s).await?;
             {
                 let mut c = s.db.conn();
                 let tx = c.transaction().map_err(ApiError::internal)?;
-                tx.execute("DELETE FROM refs WHERE pin = ?1", [&pin_s]).map_err(ApiError::internal)?;
+                crate::db::enqueue(&tx, &pin_s, "*", "drop").map_err(ApiError::internal)?;
+                tx.execute("INSERT OR IGNORE INTO gc_blocks (cid, direct) SELECT cid, 0 FROM staged WHERE pin = ?1", [&pin_s]).map_err(ApiError::internal)?;
+                tx.execute("DELETE FROM staged WHERE pin = ?1", [&pin_s]).map_err(ApiError::internal)?;
                 tx.execute("UPDATE versions SET removed = 1 WHERE pin = ?1", [&pin_s]).map_err(ApiError::internal)?;
                 tx.execute("UPDATE pins SET removed = 1, updated = ?2 WHERE id = ?1", params![pin_s, now()]).map_err(ApiError::internal)?;
                 tx.execute("DELETE FROM aliases WHERE pin = ?1", [&pin_s]).map_err(ApiError::internal)?;
+                tx.execute("DELETE FROM claims WHERE pin = ?1", [&pin_s]).map_err(ApiError::internal)?;
                 tx.commit().map_err(ApiError::internal)?;
             }
-            release(&s, cids).await?;
         }
         Some(target) => {
             let v = s.db.version_by_cid(&target.to_string())?.filter(|v| v.pin == pin_s).ok_or_else(|| ApiError::not_found("version"))?;
-            // Only this version's reference to its content goes; the block
-            // goes with it if nothing else uses it. The signed version
-            // record stays so the history remains walkable, with this
-            // version shown as removed. A tombstone in the store records
-            // the removal for `reindex`, which cannot infer it from a
-            // missing block when the block is shared.
+            // Only this version's count on its content or root tree goes;
+            // blocks go with it if nothing else uses them. The signed
+            // version record stays so the history remains walkable, with
+            // this version shown as removed. A tombstone in the store
+            // records the removal for `reindex`, which cannot infer it
+            // from a missing block when the block is shared.
             s.store.put_tombstone(&pin_s, v.n).await?;
-            {
+            if !v.removed {
                 let mut c = s.db.conn();
                 let tx = c.transaction().map_err(ApiError::internal)?;
-                tx.execute("DELETE FROM refs WHERE pin = ?1 AND n = ?2 AND kind = 'content'", params![pin_s, v.n]).map_err(ApiError::internal)?;
                 tx.execute("UPDATE versions SET removed = 1 WHERE cid = ?1", [&v.cid]).map_err(ApiError::internal)?;
+                crate::db::enqueue(&tx, &pin_s, &v.content_cid, "dec").map_err(ApiError::internal)?;
                 tx.commit().map_err(ApiError::internal)?;
+                if v.tree {
+                    roots.push(v.clone());
+                }
             }
-            release(&s, [v.content_cid.clone()]).await?;
             purge.extend(version_urls(&s, &pin_s, &v));
         }
     }
+    drop(pin_lock);
+    if let Some(k) = &s.kubo {
+        for v in roots {
+            if !s.db.body_in_use(&v.content_cid, &v.cid)? {
+                if let Err(e) = k.unpin_root(&v.content_cid).await {
+                    tracing::warn!("kubo unpin {}: {e}", v.content_cid);
+                }
+            }
+        }
+    }
     s.purge(purge);
-    let _ = r;
+    // Release what can be released now; the rest continues in the background.
+    match crate::gc::run(&s, crate::gc::INLINE_STEPS).await {
+        Ok(true) => s.gc_wake.notify_one(),
+        Ok(false) => {}
+        Err(e) => {
+            tracing::warn!("gc after unpin: {e}");
+            s.gc_wake.notify_one();
+        }
+    }
     Ok(Json(json!({ "pin": pin_s, "removed": cmd.target.map(|c| c.to_string()).unwrap_or_else(|| "pin".into()) })).into_response())
 }
 

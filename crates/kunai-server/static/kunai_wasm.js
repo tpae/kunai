@@ -606,6 +606,38 @@ export function prepare_unpin(s, index, origin, target, now) {
 }
 
 /**
+ * A signed question for the plan, limits and usage of the seed's account
+ * (`index` undefined) or of one of its pins, on the instance at `origin`.
+ * @param {Uint8Array | number[]} s
+ * @param {number | null | undefined} index
+ * @param {string} origin
+ * @param {number} now
+ * @returns {Uint8Array}
+ */
+export function prepare_usage(s, index, origin, now) {
+    const val3 = +(isLikeNone(index) ? Number.MAX_SAFE_INTEGER : (index) >>> 0);
+    const val4 = +now;
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArray8ToWasm0(s, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passStringToWasm0(origin, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.prepare_usage(ptr0, len0, val3, ptr1, len1, val4);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v5 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v5;
+}
+
+/**
  * @param {string} text
  * @returns {any}
  */

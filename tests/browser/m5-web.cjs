@@ -290,6 +290,12 @@ async function verified(page) {
   assert.deepStrictEqual(rows.find((r) => r[0] === pin3).slice(1), ['Plan', 'private']);
   assert.match(await page.textContent('#ownership'), /this device only/);
   ok('"Your pins" lists every pin from this device with title and visibility');
+  await page.waitForSelector('#plan table');
+  const plan = await page.textContent('#plan');
+  assert.match(plan, /Plan\s*free/, plan);
+  assert.match(plan, /Linked pins\s*0/, plan);
+  assert.match(plan, /Largest file\s*25 MiB/, plan);
+  ok('"Your pins" shows the account\'s plan and usage, from a request signed in the browser');
 
   // --- Passkey prompt on the first new version, for someone with one pin ----------------------
   const C = await newUser(browser);

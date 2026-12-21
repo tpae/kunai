@@ -55,6 +55,94 @@ impl Kubo {
         }
     }
 
+    /// Lines of JSON from a streaming RPC (block/put and block/rm answer
+    /// one object per block).
+    async fn call_lines(&self, path: &str, query: &[(&str, &str)], files: &[&[u8]]) -> Result<Vec<serde_json::Value>> {
+        let mut req = self.http.post(format!("{}/api/v0/{path}", self.url)).query(query);
+        if !files.is_empty() {
+            let mut form = multipart::Form::new();
+            for b in files {
+                form = form.part("file", multipart::Part::bytes(b.to_vec()).file_name("data"));
+            }
+            req = req.multipart(form);
+        }
+        let r = req.send().await?;
+        let status = r.status();
+        let text = r.text().await?;
+        if !status.is_success() {
+            bail!("kubo {path}: {status}: {}", text.trim());
+        }
+        Ok(text.lines().filter(|l| !l.trim().is_empty()).filter_map(|l| serde_json::from_str(l).ok()).collect())
+    }
+
+    /// Put many blocks of one codec in one request, unpinned, and check
+    /// that Kubo computed the same CIDs. Repository blocks are kept by a
+    /// recursive pin on their version's root tree (`pin_root`).
+    pub async fn put_blocks(&self, codec: &str, blocks: &[(String, &[u8])]) -> Result<()> {
+        if blocks.is_empty() {
+            return Ok(());
+        }
+        let files: Vec<&[u8]> = blocks.iter().map(|b| b.1).collect();
+        let out = self.call_lines("block/put", &[("cid-codec", codec), ("mhtype", "sha2-256")], &files).await?;
+        if out.len() != blocks.len() {
+            bail!("kubo block/put answered {} of {} blocks", out.len(), blocks.len());
+        }
+        for (v, (cid, _)) in out.iter().zip(blocks) {
+            if v["Key"].as_str() != Some(cid) {
+                bail!("kubo computed {} for {cid}", v["Key"]);
+            }
+        }
+        Ok(())
+    }
+
+    /// Pin a version's root tree recursively (its blocks are already in
+    /// Kubo). With the previous version's root, `pin/update` moves a copy
+    /// of that pin, walking only what differs; the previous pin stays.
+    pub async fn pin_root(&self, root: &str, prev: Option<&str>) -> Result<()> {
+        if let Some(p) = prev {
+            if p != root && self.pin_type(p).await?.as_deref() == Some("recursive") {
+                return match self.call("pin/update", &[("arg", p), ("arg", root), ("unpin", "false")], None).await {
+                    // Another pin, or an earlier try of this publish, pinned it.
+                    Err(e) if e.to_string().contains("already recursively pinned") => Ok(()),
+                    r => r.map(|_| ()),
+                };
+            }
+        }
+        self.call("pin/add", &[("arg", root), ("recursive", "true")], None).await.map(|_| ())
+    }
+
+    /// Remove the recursive pin on a root tree. Its blocks stay until
+    /// kunai deletes the ones nothing else uses (`block_rm_many`).
+    pub async fn unpin_root(&self, root: &str) -> Result<()> {
+        match self.call("pin/rm", &[("arg", root), ("recursive", "true")], None).await {
+            Ok(_) => Ok(()),
+            Err(e) if e.to_string().contains("not pinned") => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Delete blocks in one request. Returns the CIDs Kubo did not
+    /// delete, with its reason (a pinned block, for example); a block it
+    /// does not have counts as deleted.
+    pub async fn block_rm_many(&self, cids: &[String]) -> Result<Vec<(String, String)>> {
+        if cids.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut q: Vec<(&str, &str)> = cids.iter().map(|c| ("arg", c.as_str())).collect();
+        q.push(("force", "true"));
+        let out = self.call_lines("block/rm", &q, &[]).await?;
+        Ok(out
+            .into_iter()
+            .filter_map(|v| {
+                let e = v["Error"].as_str().filter(|e| !e.is_empty())?.to_string();
+                if e.contains("not found") || e.contains("could not find") {
+                    return None;
+                }
+                Some((v["Hash"].as_str().unwrap_or_default().to_string(), e))
+            })
+            .collect())
+    }
+
     /// Turn a recursive pin left by an older kunai into a direct one.
     /// Returns whether there was one.
     pub async fn make_direct(&self, cid: &str) -> Result<bool> {

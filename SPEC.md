@@ -244,6 +244,48 @@ Given a version record and its root, a reader verifies any one path with only th
 3. Each directory on the path has the git tree ID and size its parent's entry claims (a split directory reads its parts for this). The root's tree ID gives the commit, checked against `meta.git.id` when the previous record is available.
 4. A file's chunks match their hashes, have the expected sizes, and together hash to the entry's blob ID. A byte range checks the hashes of the chunks it reads.
 
+### Uploading a repository
+
+A repository version is uploaded in two steps, so no request carries more than a few MiB and an interrupted upload resumes.
+
+1. **Ask.** `POST /api/v1/have` with a signed command (op `have`, `target` = the dag-cbor CID of the list of CIDs asked) and up to 10,000 CIDs. The answer lists which of them the pin holds (`held`, as part of a published version) and which it has staged (`staged`). It says nothing about other pins. A client asks top-down: the root first, then the links of every block that is not held. A held block's whole subtree is on the instance; a staged block's may not be, so the walk continues below it. The questions follow the changed paths, not the size of the repository.
+2. **Stage.** `POST /api/v1/stage` with a signed command (op `stage`, `target` = the CID of the list of CIDs in the request), the CIDs, and the blocks in the same order: at most 64 blocks and 16 MiB + 64 KiB per request. Each block must hash to its CID (raw or dag-cbor, SHA-256) and be at most 1 MiB. Staged bytes count against the pin's upload budget (its plan) and the client address's. A staged block waits for its publish for a day (`KUNAI_STAGED_TTL_SECS`) and is then deleted unless something holds it. A pin may have at most its plan's `bytes_per_version` staged at once.
+3. **Publish.** `POST /api/v1/publish` with the version record (whose `tree` is the root), the head record and the IPNS record, and no content.
+
+Both commands are the `Command` record of unpin (schema, op, origin, pin, target, ts, sig), signed by the pin key with the same domain, bound to the instance origin and accepted within five minutes of the server's clock. Encodings: `StageBody {schema, command, cids, blocks}` and `HaveBody {schema, command, cids}`, strict DAG-CBOR; see the `staging` test vectors.
+
+**Checks at publish.** The server walks from the root and opens only blocks the pin does not already hold with known stats:
+
+- Every block reached must be held by the pin or staged by it. Anything else is refused as `missing_block`, worded the same whether or not another pin has the block.
+- Every new block is well formed: a tree block or a chunk list, canonical, within the block cap.
+- Public pins: every entry is checked against what its link holds: kind, codec, size and git ID (blob IDs of files and symlinks, chunked files hashed in order, tree IDs of directories with parts flattened), names, order and case-insensitive uniqueness, and the version's `git.id` against the commit computed from the root and the previous version's `git.id`. `gitlink` entries are refused until git support.
+- Private pins: tree blocks carry sealed entries only; chunk lists hold full 1 MiB sealed chunks but the last. Files are counted as file blocks and chunk lists under tree blocks; bytes are sealed sizes.
+- The version's files, bytes and largest file, and the pin's stored bytes after it, are checked against the plan.
+
+For each checked block the server records what it adds up to (kind; files, bytes and largest file below it; the git ID for public pins) so later versions check a new directory's entries without reading its unchanged children. A directory split into parts is read whole when it changes, since its git ID covers all its entries. The server takes chunk lists of one level (files up to 16 GiB).
+
+### Storing a repository
+
+The index keeps one row per block per pin (`held`) with a count of what keeps the block inside that pin:
+
+- one for each live version whose content or root tree it is;
+- one for each link to it from another block the pin holds (a tree block's links, a chunk list's chunks), counted with repeats;
+- one for a version record (kept until the whole pin is unpinned, so the history stays walkable) or the current head record.
+
+Publishing a version adds rows for its new blocks, one count on each link of a new block, and one on the root: the writes follow the change. Unpinning a version takes one count off its root; a block whose count reaches zero takes one off each of its links, and so on down. A block is deleted from the block store and from Kubo once no pin holds or stages it. This release work is queued in the index and runs in bounded steps, part of it before the unpin answers and the rest in the background, so it survives a restart. A block shared by two pins, or by two versions of one pin, stays while either uses it.
+
+Kubo gets a version's new blocks in batches (one `block/put` per codec and up to 256 blocks), then a recursive pin on the root, moved from the previous version's root with `pin/update` when there is one. Records are pinned directly, as are single-file contents. When a version is unpinned and no other live version has the same root, its recursive pin goes; blocks are removed from Kubo as the release frees them.
+
+## Plans and accounts
+
+Limits are instance policy, set per plan in a configuration file. The shipped plans and the file format are in [docs/plans.md](docs/plans.md): `file_size`, `files_per_version`, `bytes_per_version`, `live_bytes_per_pin`, `live_bytes_per_account`, `upload_burst` and `upload_per_hour`, each optional.
+
+- **Accounts.** An account is the seed's profile key (`Seed::profile_key`), written like a pin ID. The server learns of it only through claims and the operator's plan assignments.
+- **Claims.** `POST /api/v1/claim` with `ClaimBody {schema, claim}`. A `Claim {schema, op, origin, pin, account, ts, sig, account_sig}` is signed by the pin key (`sig`) and the account key (`account_sig`) over `kunai/v1/claim\0` followed by the claim's encoding without both signatures. `op` is `claim` (link) or `unclaim` (unlink); the origin must be this instance's and `ts` within five minutes. Linking is opt-in per pin and may come before the pin's first version. Unpinning a whole pin removes its claim.
+- **Which plan.** A linked pin has its account's plan; an unlinked pin, and an account the operator never assigned, has the default plan.
+- **Usage.** `POST /api/v1/usage` with a `CommandBody` whose command (op `usage`, no target) is signed by a pin key or an account key. The answer gives the plan, its limits, the stored bytes and blocks (each block once per pin), the account's total over its linked pins, and which limits are exceeded. Responses are `no-store`.
+- **Enforcement.** A publish that would go over a limit is refused with `403 plan_limit`, naming the limit, the plan, the allowed and the reached value. A pin over a live-bytes limit (after a downgrade, say) is read-only for new versions. Nothing is deleted because of a plan, and reads, unpins and revocations never check plans.
+
 ## Keys and encryption
 
 Every key a user needs derives from one 32-byte seed. The seed lives in the browser or a key file, and a passkey can back it up.
@@ -353,13 +395,17 @@ A pin ID is 62 characters, and a private share link adds 46 more. The short alia
 
 ## HTTP API
 
-Writes are authenticated by the signed records themselves, so the API has no sessions, tokens, or accounts.
+Writes are authenticated by the signed records themselves, so the API has no sessions or tokens. An account is a key too (see Plans and accounts).
 
 | Method and path | Purpose |
 | --- | --- |
 | `POST /api/v1/publish` | Create a pin or add a version |
 | `POST /api/v1/revoke` | Replace a private pin’s share links by issuing a new link key |
 | `POST /api/v1/unpin` | Remove one version or a whole pin |
+| `POST /api/v1/have` | Which of these blocks a pin holds or has staged |
+| `POST /api/v1/stage` | Stage a batch of blocks for a pin's next repository version |
+| `POST /api/v1/claim` | Link a pin to an account, or unlink it |
+| `POST /api/v1/usage` | A pin's or account's plan, limits and usage |
 | `GET /p/<pin id>` and the other link forms | Page or raw content, by `Accept` header |
 | `GET /api/v1/pins/<pin id>` | JSON: head, version list, signer, encryption state |
 | `GET /api/v1/blocks/<cid>` | Raw block bytes, for clients that verify or decrypt themselves |
@@ -370,14 +416,15 @@ Writes are authenticated by the signed records themselves, so the API has no ses
 
 **Publish**
 
-The body carries four things: the content block, the signed version record, the signed head record, and the signed IPNS record. The server then:
+The body carries the signed version record, the signed head record, the signed IPNS record and, for a single-file version, the content block. A repository version carries no content: its blocks were staged (see Uploading a repository). The server then:
 
 1. Recomputes every CID and rejects any mismatch.
 2. Verifies every signature against the pin key.
 3. Checks that `n` is the current head plus one and that `prev` is the current head.
 4. Applies the size cap, rate limits, and denylist.
-5. Writes the blocks to the block store, pins them in Kubo, and publishes the IPNS record.
-6. Updates the index and returns the pin ID, version CID, and links.
+5. Checks the content: a public single-file version's git commit, or a repository's tree from its root (only blocks the pin does not hold yet), then the plan's limits.
+6. Writes the blocks to the block store, pins them in Kubo, and publishes the IPNS record.
+7. Updates the index and returns the pin ID, version CID, and links.
 
 Posting the same records twice is a no-op. A stale `prev` returns a conflict with the current head, so the client can rebase.
 
@@ -414,12 +461,12 @@ R2 serves reads, and Kubo makes the same blocks available to the rest of the IPF
 **Blocks**
 
 - **R2:** every block is stored under `blocks/<cid>`. The `object_store` crate also supports local disk, which is the self-host default.
-- **Kubo:** on publish, the server puts each block with `block/put` and pins it, using the same codec and hash so the CIDs match.
+- **Kubo:** on publish, the server puts each block with `block/put`, using the same codec and hash so the CIDs match. Records and single-file contents are pinned directly; a repository version's blocks are put in batches and its root tree is pinned recursively (see Storing a repository).
 - **Only what kunai pinned is served.** The server never fetches unknown CIDs from the network on demand.
 
 **Announcing to the network**
 
-Kubo announces pinned CIDs to the DHT. Kubo 0.39 made the sweep provider the default, which removes the old bottleneck of announcing one CID at a time. Set the provide strategy to pinned content. Source: [Kubo releases](https://github.com/ipfs/kubo/releases).
+Kubo announces pinned CIDs to the DHT. Kubo 0.39 made the sweep provider the default, which removes the old bottleneck of announcing one CID at a time. The provide strategy is `pinned`: every block under a pinned root is announced, so each file of a repository can be found by its CID. An instance with very large repositories can switch to `roots` (DECISIONS D81). Source: [Kubo releases](https://github.com/ipfs/kubo/releases).
 
 **IPNS**
 
@@ -536,14 +583,14 @@ With no accounts, limits and removal have to work from day one. Moderation acts 
 
 **Limits**
 
-- **Size:** 1 MiB per version, text only. Binary content is rejected.
-- **Rate:** token buckets per IP address and per pin key on all writes.
+- **Size:** 1 MiB per block. A single-file version is one block of text; binary content is rejected. A repository version holds any files, text or binary, of any size, within the pin's plan (see Plans and accounts).
+- **Rate:** token buckets per IP address and per pin key on all writes, plus upload budgets for staged bytes: per pin, sized by its plan, and per address.
 - **Versions:** a cap on versions per pin, high enough that normal use never reaches it.
 
 **Removal**
 
-- **Unpin by the author:** removes blocks from R2 and Kubo for one version or the whole pin. The version number stays in history as “removed”.
-- **Denylist by the operator:** blocks a CID or a pin from being served or re-published. Used for takedowns and malware.
+- **Unpin by the author:** removes blocks from R2 and Kubo for one version or the whole pin, except blocks another version or pin still uses. The version number stays in history as “removed”.
+- **Denylist by the operator:** blocks a CID or a pin from being served or re-published. Used for takedowns and malware. Denying a repository version also denies the blocks of its tree that no other live version uses.
 - **Honest limit:** removal stops kunai from hosting content. Copies that other IPFS nodes already fetched are outside kunai’s control. Private pins are ciphertext there.
 
 **Secret scanning**

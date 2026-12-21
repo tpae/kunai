@@ -11,12 +11,15 @@ pub mod api;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod gc;
 pub mod headers;
 pub mod keychain;
 pub mod kubo;
 pub mod limits;
 pub mod locks;
 pub mod pages;
+pub mod plans;
+pub mod repo;
 pub mod serve;
 pub mod state;
 pub mod store;
@@ -44,6 +47,7 @@ pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> anyhow
     use tower::ServiceExt;
 
     let cfg = state.cfg.clone();
+    gc::spawn(&state);
     let app = router(state).layer(tower_http::timeout::TimeoutLayer::with_status_code(
         axum::http::StatusCode::REQUEST_TIMEOUT,
         Duration::from_secs(cfg.request_timeout_secs),

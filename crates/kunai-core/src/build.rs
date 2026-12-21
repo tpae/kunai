@@ -285,6 +285,48 @@ pub fn prepare_unpin(seed: &Seed, index: u64, instance: &str, target: Option<Cid
     Ok(CommandBody { schema: SCHEMA, command: cmd.encode() })
 }
 
+/// A signed command for the instance at `instance`, by any key (a pin key,
+/// or the account key for `usage`).
+pub fn sign_command(key: &crate::keys::PinKey, instance: &str, op: &str, target: Option<Cid>, now: u64) -> Result<Command> {
+    let origin = crate::util::origin(instance)?;
+    Ok(Command { schema: SCHEMA, op: op.into(), origin, pin: key.public().to_vec(), target, ts: now, sig: vec![] }.sign_with(key))
+}
+
+/// Stage blocks for a pin's next publish (see [`crate::wire::StageBody`]).
+pub fn prepare_stage(seed: &Seed, index: u64, instance: &str, blocks: &[crate::tree::Block], now: u64) -> Result<crate::wire::StageBody> {
+    let cids: Vec<Cid> = blocks.iter().map(|b| b.0).collect();
+    let cmd = sign_command(&seed.pin_key(index), instance, "stage", Some(crate::wire::batch_target(&cids)), now)?;
+    Ok(crate::wire::StageBody {
+        schema: SCHEMA,
+        command: cmd.encode(),
+        cids,
+        blocks: blocks.iter().map(|b| serde_bytes::ByteBuf::from(b.1.clone())).collect(),
+    })
+}
+
+/// Ask which of `cids` the instance already holds for this pin.
+pub fn prepare_have(seed: &Seed, index: u64, instance: &str, cids: &[Cid], now: u64) -> Result<crate::wire::HaveBody> {
+    let cmd = sign_command(&seed.pin_key(index), instance, "have", Some(crate::wire::batch_target(cids)), now)?;
+    Ok(crate::wire::HaveBody { schema: SCHEMA, command: cmd.encode(), cids: cids.to_vec() })
+}
+
+/// Link pin `index` to the seed's account (`claim`) or unlink it (`unclaim`).
+pub fn prepare_claim(seed: &Seed, index: u64, instance: &str, op: &str, now: u64) -> Result<crate::wire::ClaimBody> {
+    let (pk, ak) = (seed.pin_key(index), seed.profile_key());
+    let origin = crate::util::origin(instance)?;
+    let c = crate::records::Claim {
+        schema: SCHEMA, op: op.into(), origin, pin: pk.public().to_vec(), account: ak.public().to_vec(), ts: now,
+        sig: vec![], account_sig: vec![],
+    }
+    .sign_with(&pk, &ak);
+    Ok(crate::wire::ClaimBody { schema: SCHEMA, claim: c.encode() })
+}
+
+/// A signed question for a pin's or an account's plan, limits and usage.
+pub fn prepare_usage(key: &crate::keys::PinKey, instance: &str, now: u64) -> Result<CommandBody> {
+    Ok(CommandBody { schema: SCHEMA, command: sign_command(key, instance, "usage", None, now)?.encode() })
+}
+
 /// Find the derivation index of a pin, scanning `0..limit`.
 pub fn find_index(seed: &Seed, pin: &PinId, limit: u64) -> Option<u64> {
     (0..limit).find(|i| &seed.pin_key(*i).pin_id() == pin)

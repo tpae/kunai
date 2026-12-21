@@ -64,10 +64,23 @@ pub async fn deny(cfg: Config, target: &str, reason: &str) -> Result<()> {
     } else if let Some(v) = &version {
         urls.extend(crate::api::version_urls(&s, &v.pin, v));
         urls.extend(crate::api::latest_urls(&s, &v.pin));
-        vec![v.cid.clone(), v.content_cid.clone()]
+        let mut c = vec![v.cid.clone(), v.content_cid.clone()];
+        if v.tree {
+            // A repository version: the blocks of its tree that no other
+            // live version of any pin uses are denied with it (D86).
+            let own = only_in_version(&s, v).await?;
+            for b in &own {
+                s.db.conn().execute(
+                    "INSERT OR REPLACE INTO denylist (target, reason, created) VALUES (?1, ?2, ?3)",
+                    params![b, format!("part of {t}: {reason}"), now()],
+                )?;
+            }
+            c.extend(own);
+        }
+        c
     } else {
-        for r in s.db.refs(&t)? {
-            urls.extend(crate::api::latest_urls(&s, &r.pin));
+        for p in s.db.holders(&t)? {
+            urls.extend(crate::api::latest_urls(&s, &p));
         }
         vec![t.clone()]
     };
@@ -93,6 +106,49 @@ pub async fn deny(cfg: Config, target: &str, reason: &str) -> Result<()> {
     Ok(())
 }
 
+/// Every block reachable from a repository root, read from the store.
+async fn tree_blocks(s: &AppState, root: &str, out: &mut std::collections::HashSet<String>) -> Result<()> {
+    let mut stack = vec![root.to_string()];
+    while let Some(c) = stack.pop() {
+        if !out.insert(c.clone()) {
+            continue;
+        }
+        let cid = cids::parse(&c)?;
+        if cid.codec() != cids::DAG_CBOR {
+            continue;
+        }
+        if let Some(b) = s.store.get_block(&c).await? {
+            stack.extend(crate::gc::links(&cid, &b).into_iter().map(|l| l.to_string()));
+        }
+    }
+    Ok(())
+}
+
+/// The blocks of a repository version that no other live version uses:
+/// not held by another pin, and not reachable from another live version
+/// of the same pin. An operator command, so it may read the pin's trees.
+async fn only_in_version(s: &AppState, v: &crate::db::VersionRow) -> Result<Vec<String>> {
+    let mut mine = std::collections::HashSet::new();
+    tree_blocks(s, &v.content_cid, &mut mine).await?;
+    let mut others = std::collections::HashSet::new();
+    for o in s.db.versions(&v.pin)? {
+        if o.cid != v.cid && !o.removed && o.tree {
+            tree_blocks(s, &o.content_cid, &mut others).await?;
+        }
+    }
+    let mut out = vec![];
+    for b in mine {
+        if b == v.content_cid || others.contains(&b) {
+            continue;
+        }
+        if s.db.holders(&b)?.iter().all(|p| p == &v.pin) {
+            out.push(b);
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
 pub async fn allow(cfg: Config, target: &str) -> Result<()> {
     let s = AppState::open(cfg).await?;
     let t = normalize(target)?;
@@ -112,10 +168,14 @@ pub async fn list_denied(cfg: Config) -> Result<()> {
     Ok(())
 }
 
-/// Rebuild pins, versions and block references from the IPNS and version
-/// records in the block store. A version is removed if its content block is
-/// missing or a tombstone records its unpinning. Aliases, keychains and the denylist are not in the
-/// block store and come from backups.
+/// Rebuild pins, versions and held blocks from the IPNS and version
+/// records in the block store. A version is removed if its content block
+/// or root tree is missing or a tombstone records its unpinning. A
+/// repository's blocks are found by walking the trees of its live
+/// versions; each block's count is the number of live versions naming it
+/// plus the number of links to it from the pin's other blocks. Aliases,
+/// keychains, claims, account plans and the denylist are not in the block
+/// store and come from backups.
 pub async fn reindex(cfg: Config) -> Result<()> {
     let s = AppState::open(cfg).await?;
     let t = now();
@@ -139,14 +199,37 @@ pub async fn reindex(cfg: Config) -> Result<()> {
             let vb = s.store.get_block(&c.to_string()).await?.with_context(|| format!("version {c} missing"))?;
             let v = verify::verify_version(&pin, &c, &vb)?;
             cur = v.prev;
-            chain.push((c, v));
+            chain.push((c, v, vb.len() as u64));
         }
-        let (latest_cid, latest) = &chain[0];
+        let (latest_cid, latest, _) = &chain[0];
         let ps = pin.to_string();
         let mut rows = vec![];
-        for (c, v) in &chain {
-            let present = !tombstones.contains(&(pin.to_string(), v.n)) && s.store.get_block(&v.body_cid().to_string()).await?.is_some();
-            rows.push((c.to_string(), v.clone(), present));
+        // Held data blocks: (count, size), found by walking each live body.
+        let mut held: std::collections::BTreeMap<String, (i64, u64)> = Default::default();
+        let mut walked = std::collections::HashSet::new();
+        for (c, v, vsize) in &chain {
+            let body = v.body_cid().to_string();
+            let present = !tombstones.contains(&(pin.to_string(), v.n)) && s.store.get_block(&body).await?.is_some();
+            if present {
+                held.entry(body.clone()).or_insert((0, 0)).0 += 1;
+                let mut stack = vec![body];
+                while let Some(b) = stack.pop() {
+                    if !walked.insert(b.clone()) {
+                        continue;
+                    }
+                    let Some(bytes) = s.store.get_block(&b).await? else {
+                        eprintln!("{pin}: block {b} is missing from the store");
+                        continue;
+                    };
+                    held.entry(b.clone()).or_insert((0, 0)).1 = bytes.len() as u64;
+                    for l in crate::gc::links(&cids::parse(&b)?, &bytes) {
+                        let l = l.to_string();
+                        held.entry(l.clone()).or_insert((0, 0)).0 += 1;
+                        stack.push(l);
+                    }
+                }
+            }
+            rows.push((c.to_string(), v.clone(), present, *vsize));
         }
         let mut c = s.db.conn();
         let tx = c.transaction()?;
@@ -155,20 +238,24 @@ pub async fn reindex(cfg: Config) -> Result<()> {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0)",
             params![ps, head.is_private(), head.seq, hs, latest_cid.to_string(), latest.n, head.generation, rec.to_vec(), chain.last().unwrap().1.created, t],
         )?;
-        tx.execute("DELETE FROM refs WHERE pin = ?1", [&ps])?;
-        crate::db::add_ref(&tx, &hs, &ps, 0, "head")?;
-        for (vc, v, present) in rows {
+        tx.execute("DELETE FROM held WHERE pin = ?1", [&ps])?;
+        tx.execute("DELETE FROM usage WHERE pin = ?1", [&ps])?;
+        crate::db::hold(&tx, &ps, &hs, Some(hbytes.len() as u64), false, 1)?;
+        for (vc, v, present, vsize) in rows {
             let m = v.meta.as_ref();
+            // Files and bytes of a repository version are filled in again
+            // only for versions published after the reindex.
+            let (files, bytes) = if v.is_tree() { (None, None) } else { (Some(1u64), held.get(&v.body_cid().to_string()).map(|h| h.1)) };
             tx.execute(
-                "INSERT OR REPLACE INTO versions (pin, n, cid, content_cid, created, title, mime, lang, removed)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![ps, v.n, vc, v.body_cid().to_string(), v.created, m.and_then(|m| m.title.clone()), m.map(|m| m.mime.clone()), m.and_then(|m| m.lang.clone()), !present],
+                "INSERT OR REPLACE INTO versions (pin, n, cid, content_cid, created, title, mime, lang, removed, tree, files, bytes)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![ps, v.n, vc, v.body_cid().to_string(), v.created, m.and_then(|m| m.title.clone()), m.map(|m| m.mime.clone()), m.and_then(|m| m.lang.clone()), !present, v.is_tree(), files, bytes],
             )?;
-            crate::db::add_ref(&tx, &vc, &ps, v.n, "version")?;
-            if present {
-                crate::db::add_ref(&tx, &v.body_cid().to_string(), &ps, v.n, "content")?;
-            }
+            crate::db::hold(&tx, &ps, &vc, Some(vsize), false, 1)?;
             versions += 1;
+        }
+        for (cid, (count, size)) in &held {
+            crate::db::hold(&tx, &ps, cid, Some(*size), true, *count)?;
         }
         tx.commit()?;
         pins += 1;
@@ -177,17 +264,29 @@ pub async fn reindex(cfg: Config) -> Result<()> {
     Ok(())
 }
 
-/// Put every served block into Kubo and pin it directly, then republish
-/// every IPNS record. Also upgrades a Kubo node pinned by kunai before
-/// schema 1: recursive pins become direct pins, and content of unpinned
+/// Put every served block into Kubo, then republish every IPNS record.
+/// Records and single-file content are pinned directly; a repository's
+/// blocks go in batches and each live version's root tree is pinned
+/// recursively. Also upgrades a Kubo node pinned by kunai before schema 1:
+/// recursive pins on records become direct pins, and content of unpinned
 /// versions that a recursive head pin was still keeping is removed.
 pub async fn resync_kubo(cfg: Config) -> Result<()> {
     let s = AppState::open(cfg).await?;
     let k = s.kubo.clone().context("KUNAI_KUBO_API is not set")?;
     crate::api::retry_kubo_unpins(&s).await;
-    let (mut n, mut converted, mut removed) = (0, 0, 0);
+    let (mut n, mut converted, mut removed, mut roots) = (0, 0, 0, 0);
     let live = s.db.live_cids()?;
+    // Blocks pinned directly: records (held as data = 0) and the content of
+    // single-file versions.
+    let direct: std::collections::HashSet<String> = {
+        let c = s.db.conn();
+        let mut st = c.prepare(
+            "SELECT cid FROM held WHERE data = 0 UNION SELECT content_cid FROM versions WHERE tree = 0 AND removed = 0",
+        )?;
+        st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+    };
     let mut served = vec![];
+    let mut batch: Vec<(String, Vec<u8>)> = vec![];
     for cid in &live {
         if s.db.block_servable(cid)? != Some(true) {
             continue;
@@ -196,24 +295,40 @@ pub async fn resync_kubo(cfg: Config) -> Result<()> {
             eprintln!("missing from store: {cid}");
             continue;
         };
-        let codec = if cids::parse(cid)?.codec() == cids::RAW { "raw" } else { "dag-cbor" };
-        k.put_block(cid, codec, &b).await?;
+        let parsed = cids::parse(cid)?;
+        let codec = if parsed.codec() == cids::RAW { "raw" } else { "dag-cbor" };
+        if direct.contains(cid) {
+            k.put_block(cid, codec, &b).await?;
+        } else {
+            batch.push((cid.clone(), b.to_vec()));
+            if batch.len() >= 256 {
+                put_batches(&k, &mut batch).await?;
+            }
+        }
         served.push(cid.clone());
         n += 1;
     }
+    put_batches(&k, &mut batch).await?;
+    for v in s.db.live_pins()?.iter().flat_map(|p| s.db.versions(&p.id).unwrap_or_default()) {
+        if v.tree && !v.removed && s.db.block_servable(&v.content_cid)? == Some(true) {
+            k.pin_root(&v.content_cid, None).await?;
+            roots += 1;
+        }
+    }
     // Only once every served block has its own pin can a recursive pin go.
-    for cid in &served {
+    for cid in served.iter().filter(|c| direct.contains(*c)) {
         converted += k.make_direct(cid).await? as usize;
     }
-    // Content of removed versions that nothing references any more.
+    // Content of removed versions that nothing holds any more.
     let orphans: Vec<String> = {
         let c = s.db.conn();
-        let mut st = c.prepare("SELECT DISTINCT content_cid FROM versions WHERE removed = 1 AND content_cid NOT IN (SELECT cid FROM refs)")?;
+        let mut st = c.prepare("SELECT DISTINCT content_cid FROM versions WHERE removed = 1 AND content_cid NOT IN (SELECT cid FROM held)")?;
         st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?
     };
     for cid in orphans {
-        let shared_hash = s.db.same_hash(&cid)?.iter().any(|o| served.contains(o));
+        let shared_hash = s.db.same_hash_cids(&cid)?.iter().any(|o| served.contains(o));
         if k.has_block(&cid).await && !shared_hash {
+            let _ = k.unpin_root(&cid).await;
             match k.unpin(&cid, true).await {
                 Ok(()) => removed += 1,
                 Err(e) => eprintln!("could not remove {cid} from Kubo: {e}"),
@@ -221,7 +336,21 @@ pub async fn resync_kubo(cfg: Config) -> Result<()> {
         }
     }
     let r = s.republish_all().await;
-    println!("re-put {n} blocks into Kubo ({converted} recursive pins made direct, {removed} unreferenced blocks removed); ipns {} ok, {} failed", r.ok, r.failed);
+    println!(
+        "re-put {n} blocks into Kubo ({roots} repository roots pinned, {converted} recursive pins made direct, {removed} unreferenced blocks removed); ipns {} ok, {} failed",
+        r.ok, r.failed
+    );
+    Ok(())
+}
+
+/// Put a batch of blocks into Kubo, one request per codec.
+async fn put_batches(k: &crate::kubo::Kubo, batch: &mut Vec<(String, Vec<u8>)>) -> Result<()> {
+    for (codec, name) in [(cids::RAW, "raw"), (cids::DAG_CBOR, "dag-cbor")] {
+        let part: Vec<(String, &[u8])> =
+            batch.iter().filter(|(c, _)| cids::parse(c).map(|p| p.codec() == codec).unwrap_or(false)).map(|(c, b)| (c.clone(), b.as_slice())).collect();
+        k.put_blocks(name, &part).await?;
+    }
+    batch.clear();
     Ok(())
 }
 
@@ -371,6 +500,84 @@ pub async fn restore(cfg: Config, dir: &str, force: bool) -> Result<()> {
     }
     println!("restored the index, {blocks} blocks and {ipns} IPNS records; run resync-kubo to pin them in Kubo again");
     Ok(())
+}
+
+/// `plan set <account> <plan>`: assign a plan to an account. Its linked
+/// pins follow at once; a pin over a limit of its new plan becomes
+/// read-only for new versions, and nothing is deleted (D84).
+pub async fn plan_set(cfg: Config, account: &str, plan: &str) -> Result<()> {
+    let s = AppState::open(cfg).await?;
+    let a = PinId::parse(account).context("an account is written like a pin ID (k51…)")?.to_string();
+    if s.plans.get(plan).is_none() {
+        bail!("no plan {plan:?}; the plans are {}", s.plans.plans.keys().cloned().collect::<Vec<_>>().join(", "));
+    }
+    s.db.conn().execute(
+        "INSERT INTO accounts (id, plan, updated) VALUES (?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET plan = ?2, updated = ?3",
+        params![a, plan, now()],
+    )?;
+    let u = crate::repo::usage_json(&s, &a).map_err(|e| anyhow::anyhow!("{}", e.message))?;
+    println!("{a} is on the {plan} plan; {}", usage_line(&u));
+    Ok(())
+}
+
+/// `plan list`: the plans and their limits, then the accounts with an
+/// assigned plan.
+pub async fn plan_list(cfg: Config) -> Result<()> {
+    let s = AppState::open(cfg).await?;
+    for (name, p) in &s.plans.plans {
+        let lim = |v: Option<u64>, size: bool| match v {
+            None => "no limit".to_string(),
+            Some(n) if size => crate::plans::human(n),
+            Some(n) => n.to_string(),
+        };
+        println!(
+            "{name}{}: file {}, {} files and {} per version, {} per pin, {} per account, upload {} burst + {}/h",
+            if *name == s.plans.default { " (default)" } else { "" },
+            lim(p.file_size, true),
+            lim(p.files_per_version, false),
+            lim(p.bytes_per_version, true),
+            lim(p.live_bytes_per_pin, true),
+            lim(p.live_bytes_per_account, true),
+            lim(p.upload_burst, true),
+            lim(p.upload_per_hour, true),
+        );
+    }
+    let c = s.db.conn();
+    let mut st = c.prepare("SELECT id, plan, updated FROM accounts ORDER BY id")?;
+    for r in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, u64>(2)?)))? {
+        let (id, plan, updated) = r?;
+        println!("account {id}\t{plan}\tset {updated}");
+    }
+    Ok(())
+}
+
+/// `plan usage <account or pin>`: what it stores against its plan.
+pub async fn plan_usage(cfg: Config, id: &str) -> Result<()> {
+    let s = AppState::open(cfg).await?;
+    let id = PinId::parse(id).context("give an account or pin ID (k51…)")?.to_string();
+    let u = crate::repo::usage_json(&s, &id).map_err(|e| anyhow::anyhow!("{}", e.message))?;
+    println!("{}", serde_json::to_string_pretty(&u)?);
+    println!("{}", usage_line(&u));
+    Ok(())
+}
+
+fn usage_line(u: &serde_json::Value) -> String {
+    let h = |v: &serde_json::Value| v.as_u64().map(crate::plans::human).unwrap_or_else(|| "no limit".into());
+    let mut line = if u["kind"] == "account" {
+        format!(
+            "{} pins store {} of {} ({} plan)",
+            u["usage"]["pins"],
+            h(&u["usage"]["bytes"]),
+            h(&u["limits"]["live_bytes_per_account"]),
+            u["plan"].as_str().unwrap_or("?")
+        )
+    } else {
+        format!("pin stores {} of {} ({} plan)", h(&u["usage"]["bytes"]), h(&u["limits"]["live_bytes_per_pin"]), u["plan"].as_str().unwrap_or("?"))
+    };
+    if u["read_only"] == true {
+        line.push_str(&format!("; over {} and read-only for new versions", u["over"]));
+    }
+    line
 }
 
 pub async fn healthcheck(cfg: Config) -> Result<()> {

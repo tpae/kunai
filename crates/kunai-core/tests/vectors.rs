@@ -766,3 +766,42 @@ fn rule_names() {
     assert!(tree::build_dir("", vec![a.clone(), b], None).is_err());
     assert!(tree::build_dir("", vec![a.clone(), a], None).is_err());
 }
+
+/// Rules: staging and `have` requests sign the dag-cbor CID of their CID
+/// list; claims carry both the pin's and the account's signatures; usage
+/// questions are commands signed by the pin or account key.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn rule_staging_and_claims() {
+    use kunai_core::build::{prepare_claim, prepare_have, prepare_stage, prepare_usage};
+    use kunai_core::records::Claim;
+    use kunai_core::wire::{ClaimBody, HaveBody, StageBody, batch_target};
+    let f = fx();
+    let st = &f.v["staging"];
+    let origin = s(&st["origin"]);
+    let text = hex(&f.v["public"]["text"]);
+    let vbytes = hex(&f.v["public"]["version_bytes"]);
+    let blocks = vec![(cids::raw_cid(&text), text.clone()), (cids::cbor_cid(&vbytes), vbytes.clone())];
+    let cids: Vec<Cid> = blocks.iter().map(|b| b.0).collect();
+    assert_eq!(batch_target(&cids).to_string(), s(&st["batch_target"]));
+    let body = prepare_stage(&f.seed, f.index, origin, &blocks, f.created).unwrap();
+    assert_eq!(h(&body.command), s(&st["stage_command"]));
+    assert_eq!(h(&body.encode()), s(&st["stage_body"]));
+    assert_eq!(StageBody::decode(&body.encode()).unwrap(), body);
+    let have = prepare_have(&f.seed, f.index, origin, &cids, f.created).unwrap();
+    assert_eq!(h(&have.encode()), s(&st["have_body"]));
+    assert_eq!(HaveBody::decode(&have.encode()).unwrap(), have);
+    let claim = prepare_claim(&f.seed, f.index, origin, "claim", f.created).unwrap();
+    assert_eq!(h(&claim.encode()), s(&st["claim_body"]));
+    let c: Claim = kunai_core::records::from_cbor_strict(&ClaimBody::decode(&claim.encode()).unwrap().claim).unwrap();
+    assert_eq!(h(&c.signing_bytes()), s(&st["claim_signing_bytes"]));
+    let (pin, account) = c.verify().unwrap();
+    assert_eq!(pin, f.seed.pin_key(f.index).pin_id());
+    assert_eq!(account.to_string(), s(&st["account_id"]));
+    // Either signature alone is not enough.
+    let mut forged = c.clone();
+    forged.account_sig = forged.sig.clone();
+    assert!(forged.verify().is_err());
+    let u = prepare_usage(&f.seed.profile_key(), origin, f.created).unwrap();
+    assert_eq!(h(&u.encode()), s(&st["usage_body"]));
+}

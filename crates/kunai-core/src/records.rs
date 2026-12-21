@@ -19,6 +19,7 @@ pub const DOMAIN_VERSION: &[u8] = b"kunai/v1/version-record\0";
 pub const DOMAIN_HEAD: &[u8] = b"kunai/v1/head-record\0";
 pub const DOMAIN_COMMAND: &[u8] = b"kunai/v1/command\0";
 pub const DOMAIN_AUTHOR: &[u8] = b"kunai/v1/author\0";
+pub const DOMAIN_CLAIM: &[u8] = b"kunai/v1/claim\0";
 
 pub fn to_cbor<T: Serialize>(v: &T) -> Vec<u8> {
     serde_ipld_dagcbor::to_vec(v).expect("records always serialize")
@@ -360,5 +361,61 @@ impl HeadRecord {
             }
         }
         Ok(())
+    }
+}
+
+/// Links a pin to an account (`op` = `claim`) or unlinks it (`unclaim`) on
+/// one instance. Signed by both keys over the same bytes:
+/// `DOMAIN_CLAIM ‖ encoding with sig and account_sig absent`. The account
+/// is a profile key (`Seed::profile_key`), written like a pin ID.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Claim {
+    pub schema: u64,
+    pub op: String,
+    /// The instance's origin, as [`crate::util::origin`] writes it.
+    pub origin: String,
+    #[serde(with = "serde_bytes")]
+    pub pin: Vec<u8>,
+    #[serde(with = "serde_bytes")]
+    pub account: Vec<u8>,
+    pub ts: u64,
+    #[serde(with = "serde_bytes", default, skip_serializing_if = "Vec::is_empty")]
+    pub sig: Vec<u8>,
+    #[serde(with = "serde_bytes", default, skip_serializing_if = "Vec::is_empty")]
+    pub account_sig: Vec<u8>,
+}
+
+impl Claim {
+    pub fn signing_bytes(&self) -> Vec<u8> {
+        let mut u = self.clone();
+        u.sig.clear();
+        u.account_sig.clear();
+        let mut msg = DOMAIN_CLAIM.to_vec();
+        msg.extend(to_cbor(&u));
+        msg
+    }
+    pub fn sign_with(mut self, pin: &PinKey, account: &PinKey) -> Self {
+        let msg = self.signing_bytes();
+        self.sig = pin.sign(&msg).to_vec();
+        self.account_sig = account.sign(&msg).to_vec();
+        self
+    }
+    /// Check the schema, the op and both signatures. Returns (pin, account).
+    pub fn verify(&self) -> Result<(PinId, PinId)> {
+        if self.schema != SCHEMA {
+            return Err(Error::Record(format!("unsupported schema {}", self.schema)));
+        }
+        if self.op != "claim" && self.op != "unclaim" {
+            return Err(Error::Record("a claim's op is claim or unclaim".into()));
+        }
+        let pin = PinId::from_slice(&self.pin)?;
+        let account = PinId::from_slice(&self.account)?;
+        let msg = self.signing_bytes();
+        verify_sig(pin.public(), &msg, &self.sig, "claim (pin key)")?;
+        verify_sig(account.public(), &msg, &self.account_sig, "claim (account key)")?;
+        Ok((pin, account))
+    }
+    pub fn encode(&self) -> Vec<u8> {
+        to_cbor(self)
     }
 }

@@ -137,6 +137,7 @@ pub async fn me() -> Response {
     page(layout("Your pins · kunai", "me", html! {
         h1 { "Your pins" }
         section #ownership { p { "Loading…" } }
+        section #plan {}
         section #pins {}
         section.keys {
             h2 { "Your key" }

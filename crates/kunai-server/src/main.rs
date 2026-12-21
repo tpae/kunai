@@ -31,9 +31,24 @@ enum Cmd {
     Backup { dir: String },
     /// Restore a backup into the data directory and block store (server stopped).
     Restore { dir: String, #[arg(long)] force: bool },
+    /// Plans: assign one to an account, list them, or show usage.
+    Plan {
+        #[command(subcommand)]
+        cmd: PlanCmd,
+    },
     /// Exit 0 if the server on KUNAI_BIND's port answers /healthz with 200
     /// (for container health checks).
     Healthcheck,
+}
+
+#[derive(Subcommand)]
+enum PlanCmd {
+    /// Assign a plan to an account (its profile key, written like a pin ID).
+    Set { account: String, plan: String },
+    /// List the plans and the accounts with an assigned plan.
+    List,
+    /// Show what an account or pin stores against its plan.
+    Usage { id: String },
 }
 
 #[tokio::main]
@@ -52,6 +67,9 @@ async fn main() -> anyhow::Result<()> {
         Cmd::RestoreStore => admin::restore_store(cli.cfg).await,
         Cmd::Backup { dir } => admin::backup(cli.cfg, &dir).await,
         Cmd::Restore { dir, force } => admin::restore(cli.cfg, &dir, force).await,
+        Cmd::Plan { cmd: PlanCmd::Set { account, plan } } => admin::plan_set(cli.cfg, &account, &plan).await,
+        Cmd::Plan { cmd: PlanCmd::List } => admin::plan_list(cli.cfg).await,
+        Cmd::Plan { cmd: PlanCmd::Usage { id } } => admin::plan_usage(cli.cfg, &id).await,
         Cmd::Healthcheck => admin::healthcheck(cli.cfg).await,
     }
 }

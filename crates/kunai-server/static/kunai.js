@@ -275,6 +275,12 @@ export async function unpin(pin, versionCid) {
   return r;
 }
 
+/// Plan, limits and usage of this device's account on this instance.
+export async function accountUsage() {
+  const seed = await ensureSeed();
+  return postCBOR('/api/v1/usage', K.prepare_usage(seed, undefined, location.origin, now()));
+}
+
 /// The current share key of a pin this device owns, read from its head record.
 export async function currentKey(pin) {
   const seed = await ensureSeed();

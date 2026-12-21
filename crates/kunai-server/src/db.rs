@@ -82,7 +82,112 @@ CREATE INDEX IF NOT EXISTS refs_pin ON refs(pin, n);
 CREATE INDEX IF NOT EXISTS refs_mh ON refs(mh);
 "#;
 
-pub const SCHEMA_VERSION: i64 = 2;
+/// Schema version 3: references follow links (D78). `held` has one row per
+/// block a pin keeps, with a count of what keeps it inside that pin: the
+/// versions naming it as their content or root tree, the tree blocks and
+/// chunk lists linking to it, and, for records, the version or head that
+/// is it. `data` marks blocks of a version's content graph, whose links are
+/// followed; records (version and head) are kept by their own rows only.
+/// `size` is NULL until known (rows migrated from schema 2 are filled in
+/// by `AppState::backfill`).
+const V3: &str = r#"
+CREATE TABLE IF NOT EXISTS held (
+    pin   TEXT NOT NULL,
+    cid   TEXT NOT NULL,
+    mh    TEXT NOT NULL,
+    size  INTEGER,
+    count INTEGER NOT NULL,
+    data  INTEGER NOT NULL,
+    PRIMARY KEY (pin, cid)
+);
+CREATE INDEX IF NOT EXISTS held_cid ON held(cid);
+CREATE INDEX IF NOT EXISTS held_mh ON held(mh);
+CREATE TABLE IF NOT EXISTS staged (
+    pin     TEXT NOT NULL,
+    cid     TEXT NOT NULL,
+    mh      TEXT NOT NULL,
+    size    INTEGER NOT NULL,
+    expires INTEGER NOT NULL,
+    PRIMARY KEY (pin, cid)
+);
+CREATE INDEX IF NOT EXISTS staged_cid ON staged(cid);
+CREATE INDEX IF NOT EXISTS staged_mh ON staged(mh);
+CREATE INDEX IF NOT EXISTS staged_expires ON staged(expires);
+CREATE TABLE IF NOT EXISTS gc_queue (
+    id  INTEGER PRIMARY KEY AUTOINCREMENT,
+    pin TEXT NOT NULL,
+    cid TEXT NOT NULL,
+    op  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS gc_blocks (
+    cid    TEXT PRIMARY KEY,
+    direct INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS tree_stats (
+    cid     TEXT NOT NULL,
+    private INTEGER NOT NULL,
+    kind    TEXT NOT NULL,
+    files   INTEGER NOT NULL,
+    bytes   INTEGER NOT NULL,
+    largest INTEGER NOT NULL,
+    git     BLOB,
+    PRIMARY KEY (cid, private)
+);
+CREATE TABLE IF NOT EXISTS usage (
+    pin    TEXT PRIMARY KEY,
+    blocks INTEGER NOT NULL,
+    bytes  INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS accounts (
+    id      TEXT PRIMARY KEY,
+    plan    TEXT NOT NULL,
+    updated INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS claims (
+    pin     TEXT PRIMARY KEY,
+    account TEXT NOT NULL,
+    created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS claims_account ON claims(account);
+CREATE INDEX IF NOT EXISTS versions_content ON versions(content_cid);
+"#;
+
+/// What a checked block of a repository adds up to (see `repo::verify`):
+/// `blob` (a file or symlink block), `chunks` (a chunk list) or `tree`
+/// (a tree block, its parts flattened), with the files and bytes below it
+/// counted as a snapshot counts them, the largest file, and, for public
+/// pins, the git ID it was checked against.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stats {
+    pub kind: String,
+    pub files: u64,
+    pub bytes: u64,
+    pub largest: u64,
+    pub git: Option<Vec<u8>>,
+}
+
+pub fn stats(c: &Connection, cid: &str, private: bool) -> rusqlite::Result<Option<Stats>> {
+    c.prepare_cached("SELECT kind, files, bytes, largest, git FROM tree_stats WHERE cid = ?1 AND private = ?2")?
+        .query_row(params![cid, private], |r| Ok(Stats { kind: r.get(0)?, files: r.get(1)?, bytes: r.get(2)?, largest: r.get(3)?, git: r.get(4)? }))
+        .optional()
+}
+
+pub fn put_stats(c: &Connection, cid: &str, private: bool, st: &Stats) -> rusqlite::Result<()> {
+    c.prepare_cached("INSERT OR REPLACE INTO tree_stats (cid, private, kind, files, bytes, largest, git) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?
+        .execute(params![cid, private, st.kind, st.files, st.bytes, st.largest, st.git])?;
+    Ok(())
+}
+
+/// The size a pin holds a block at, if it holds it.
+pub fn held_size(c: &Connection, pin: &str, cid: &str) -> rusqlite::Result<Option<Option<u64>>> {
+    c.prepare_cached("SELECT size FROM held WHERE pin = ?1 AND cid = ?2")?.query_row(params![pin, cid], |r| r.get(0)).optional()
+}
+
+pub fn staged_size(c: &Connection, pin: &str, cid: &str) -> rusqlite::Result<Option<u64>> {
+    c.prepare_cached("SELECT size FROM staged WHERE pin = ?1 AND cid = ?2")?.query_row(params![pin, cid], |r| r.get(0)).optional()
+}
+
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// The multihash of a CID, as stored in `refs.mh`.
 pub fn mh(cid: &str) -> String {
@@ -109,6 +214,33 @@ fn migrate(c: &mut Connection) -> Result<()> {
     if v < 2 {
         migrate_1_to_2(c)?;
     }
+    if v < 3 {
+        migrate_2_to_3(c)?;
+    }
+    Ok(())
+}
+
+/// Version 3: `refs` (one row per block per version) becomes `held` (one
+/// row per block per pin, with a count). Every schema-2 reference is a
+/// root: a version's record, its content block, or the head. Sizes are
+/// unknown here and filled in from the block store on the next start.
+/// Versions gain `tree` and the `files` and `bytes` of their snapshot.
+fn migrate_2_to_3(c: &mut Connection) -> Result<()> {
+    let tx = c.transaction()?;
+    tx.execute_batch(V3)?;
+    for (col, ty) in [("tree", "INTEGER NOT NULL DEFAULT 0"), ("files", "INTEGER"), ("bytes", "INTEGER")] {
+        let has: bool = tx.query_row("SELECT count(*) FROM pragma_table_info('versions') WHERE name = ?1", [col], |r| r.get::<_, i64>(0))? > 0;
+        if !has {
+            tx.execute_batch(&format!("ALTER TABLE versions ADD COLUMN {col} {ty};"))?;
+        }
+    }
+    tx.execute_batch(
+        "INSERT INTO held (pin, cid, mh, size, count, data)
+           SELECT pin, cid, mh, NULL, count(*), max(kind = 'content') FROM refs GROUP BY pin, cid;
+         DROP TABLE refs;
+         PRAGMA user_version = 3;",
+    )?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -163,19 +295,43 @@ fn migrate_0_to_1(c: &mut Connection) -> Result<()> {
     Ok(())
 }
 
-/// Add a reference (idempotent).
-pub fn add_ref(c: &Connection, cid: &str, pin: &str, n: u64, kind: &str) -> rusqlite::Result<()> {
-    c.execute("INSERT OR IGNORE INTO refs (cid, mh, pin, n, kind) VALUES (?1, ?2, ?3, ?4, ?5)", params![cid, mh(cid), pin, n, kind])?;
+/// Add `n` to a pin's count on a block, creating the row (and counting
+/// the block in the pin's usage) if the pin did not hold it. Returns
+/// whether the row is new.
+pub fn hold(c: &Connection, pin: &str, cid: &str, size: Option<u64>, data: bool, n: i64) -> rusqlite::Result<bool> {
+    let up = c.prepare_cached("UPDATE held SET count = count + ?3 WHERE pin = ?1 AND cid = ?2")?.execute(params![pin, cid, n])?;
+    if up == 1 {
+        return Ok(false);
+    }
+    c.prepare_cached("INSERT INTO held (pin, cid, mh, size, count, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?
+        .execute(params![pin, cid, mh(cid), size, n, data])?;
+    add_usage(c, pin, 1, size.unwrap_or(0) as i64)?;
+    Ok(true)
+}
+
+pub fn add_usage(c: &Connection, pin: &str, blocks: i64, bytes: i64) -> rusqlite::Result<()> {
+    c.prepare_cached(
+        "INSERT INTO usage (pin, blocks, bytes) VALUES (?1, ?2, ?3)
+         ON CONFLICT(pin) DO UPDATE SET blocks = blocks + ?2, bytes = bytes + ?3",
+    )?
+    .execute(params![pin, blocks, bytes])?;
     Ok(())
 }
 
-/// One reference to a block.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Ref {
-    pub pin: String,
-    pub n: u64,
-    pub kind: String,
+/// Whether kunai pins a block directly in Kubo: records, and the content
+/// of single-file versions. Repository blocks are kept by recursive pins
+/// on their roots.
+pub fn pinned_directly(c: &Connection, cid: &str, data: bool) -> rusqlite::Result<bool> {
+    Ok(!data || c.prepare_cached("SELECT 1 FROM versions WHERE content_cid = ?1 AND tree = 0")?.exists([cid])?)
 }
+
+/// Queue a release of one count (`dec`) or of the whole row (`drop`) for
+/// the garbage collector (see `gc`).
+pub fn enqueue(c: &Connection, pin: &str, cid: &str, op: &str) -> rusqlite::Result<()> {
+    c.prepare_cached("INSERT INTO gc_queue (pin, cid, op) VALUES (?1, ?2, ?3)")?.execute(params![pin, cid, op])?;
+    Ok(())
+}
+
 
 #[derive(Debug, Clone)]
 pub struct PinRow {
@@ -204,6 +360,11 @@ pub struct VersionRow {
     pub removed: bool,
     #[serde(skip)]
     pub pin: String,
+    /// Whether the version is a repository (`content_cid` is its root tree).
+    pub tree: bool,
+    /// Files and bytes of the snapshot, when known.
+    pub files: Option<u64>,
+    pub bytes: Option<u64>,
 }
 
 fn pin_row(r: &rusqlite::Row) -> rusqlite::Result<PinRow> {
@@ -223,7 +384,7 @@ fn pin_row(r: &rusqlite::Row) -> rusqlite::Result<PinRow> {
 }
 
 const PIN_COLS: &str = "id, private, seq, head_cid, version_cid, latest_n, generation, ipns, created, updated, removed";
-const VERSION_COLS: &str = "n, cid, content_cid, created, title, mime, lang, removed, pin";
+const VERSION_COLS: &str = "n, cid, content_cid, created, title, mime, lang, removed, pin, tree, files, bytes";
 
 fn version_row(r: &rusqlite::Row) -> rusqlite::Result<VersionRow> {
     Ok(VersionRow {
@@ -236,6 +397,9 @@ fn version_row(r: &rusqlite::Row) -> rusqlite::Result<VersionRow> {
         lang: r.get(6)?,
         removed: r.get(7)?,
         pin: r.get(8)?,
+        tree: r.get(9)?,
+        files: r.get(10)?,
+        bytes: r.get(11)?,
     })
 }
 
@@ -307,65 +471,84 @@ impl Db {
             .optional()?)
     }
 
-    /// Every live reference to a block.
-    pub fn refs(&self, cid: &str) -> Result<Vec<Ref>> {
+    /// The pins that hold a block.
+    pub fn holders(&self, cid: &str) -> Result<Vec<String>> {
         let c = self.conn();
-        let mut st = c.prepare("SELECT pin, n, kind FROM refs WHERE cid = ?1")?;
-        let rows = st.query_map([cid], |r| Ok(Ref { pin: r.get(0)?, n: r.get(1)?, kind: r.get(2)? }))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut st = c.prepare("SELECT pin FROM held WHERE cid = ?1")?;
+        let rows = st.query_map([cid], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
 
-    /// The distinct CIDs a pin references.
+    pub fn holds(&self, pin: &str, cid: &str) -> Result<bool> {
+        Ok(self.conn().prepare_cached("SELECT 1 FROM held WHERE pin = ?1 AND cid = ?2")?.exists(params![pin, cid])?)
+    }
+
+    pub fn staged_by(&self, pin: &str, cid: &str) -> Result<bool> {
+        Ok(self.conn().prepare_cached("SELECT 1 FROM staged WHERE pin = ?1 AND cid = ?2")?.exists(params![pin, cid])?)
+    }
+
+    /// The distinct CIDs a pin holds.
     pub fn cids_of(&self, pin: &str) -> Result<Vec<String>> {
         let c = self.conn();
-        let mut st = c.prepare("SELECT DISTINCT cid FROM refs WHERE pin = ?1")?;
+        let mut st = c.prepare("SELECT cid FROM held WHERE pin = ?1")?;
         let rows = st.query_map([pin], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
 
-    /// Every CID with at least one live reference.
+    /// Every CID some pin holds.
     pub fn live_cids(&self) -> Result<Vec<String>> {
         let c = self.conn();
-        let mut st = c.prepare("SELECT DISTINCT cid FROM refs ORDER BY cid")?;
+        let mut st = c.prepare("SELECT DISTINCT cid FROM held ORDER BY cid")?;
         let rows = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
 
-    /// Other CIDs with live references and the same multihash as `cid`.
-    pub fn same_hash(&self, cid: &str) -> Result<Vec<String>> {
+    /// Whether nothing holds or stages a block: it may be deleted.
+    pub fn unused(&self, cid: &str) -> Result<bool> {
         let c = self.conn();
-        let mut st = c.prepare("SELECT DISTINCT cid FROM refs WHERE mh = ?1 AND cid != ?2")?;
+        Ok(!c.prepare_cached("SELECT 1 FROM held WHERE cid = ?1")?.exists([cid])?
+            && !c.prepare_cached("SELECT 1 FROM staged WHERE cid = ?1")?.exists([cid])?)
+    }
+
+    /// Whether another CID with the same multihash is still held or
+    /// staged (Kubo stores blocks by multihash).
+    pub fn same_hash_used(&self, cid: &str) -> Result<bool> {
+        let c = self.conn();
+        let m = mh(cid);
+        Ok(c.prepare_cached("SELECT 1 FROM held WHERE mh = ?1 AND cid != ?2")?.exists(params![m, cid])?
+            || c.prepare_cached("SELECT 1 FROM staged WHERE mh = ?1 AND cid != ?2")?.exists(params![m, cid])?)
+    }
+
+    /// Other CIDs with the same multihash that some pin holds.
+    pub fn same_hash_cids(&self, cid: &str) -> Result<Vec<String>> {
+        let c = self.conn();
+        let mut st = c.prepare_cached("SELECT DISTINCT cid FROM held WHERE mh = ?1 AND cid != ?2")?;
         let rows = st.query_map(params![mh(cid), cid], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
 
-    /// Whether one reference is denied: its pin is, or, for a version's
-    /// blocks, that version's record is.
-    pub fn ref_denied(&self, r: &Ref) -> Result<bool> {
-        if self.denied(&[&r.pin])? {
-            return Ok(true);
-        }
-        if r.kind != "head" {
-            if let Some(v) = self.version_by_n(&r.pin, r.n)? {
-                return self.denied(&[&v.cid]);
-            }
-        }
-        Ok(false)
-    }
-
-    /// Whether a block may be served: something references it, its CID is
-    /// not denied, and at least one reference is not denied. `None` when
-    /// nothing references it.
+    /// Whether a block may be served: some pin holds it, its CID is not
+    /// denied, and some holding pin is not denied. A version's content or
+    /// root tree is not served for a pin if every version of that pin that
+    /// names it is denied. `None` when no pin holds it.
     pub fn block_servable(&self, cid: &str) -> Result<Option<bool>> {
-        let refs = self.refs(cid)?;
-        if refs.is_empty() {
+        let holders = self.holders(cid)?;
+        if holders.is_empty() {
             return Ok(None);
         }
         if self.denied(&[cid])? {
             return Ok(Some(false));
         }
-        for r in &refs {
-            if !self.ref_denied(r)? {
+        for p in &holders {
+            if self.denied(&[p])? {
+                continue;
+            }
+            let roots: Vec<String> = {
+                let c = self.conn();
+                let mut st = c.prepare_cached("SELECT cid FROM versions WHERE pin = ?1 AND content_cid = ?2 AND removed = 0")?;
+                st.query_map(params![p, cid], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            if roots.is_empty() || roots.iter().any(|v| !self.denied(&[v]).unwrap_or(true)) {
                 return Ok(Some(true));
             }
         }
@@ -417,6 +600,49 @@ impl Db {
 
     pub fn meta(&self, key: &str) -> Result<Option<String>> {
         Ok(self.conn().query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0)).optional()?)
+    }
+
+    /// The account a pin is linked to.
+    pub fn claim_of(&self, pin: &str) -> Result<Option<String>> {
+        Ok(self.conn().query_row("SELECT account FROM claims WHERE pin = ?1", [pin], |r| r.get(0)).optional()?)
+    }
+
+    /// The plan an operator set for an account.
+    pub fn account_plan(&self, account: &str) -> Result<Option<String>> {
+        Ok(self.conn().query_row("SELECT plan FROM accounts WHERE id = ?1", [account], |r| r.get(0)).optional()?)
+    }
+
+    /// (blocks, bytes) a pin stores.
+    pub fn usage(&self, pin: &str) -> Result<(u64, u64)> {
+        Ok(self
+            .conn()
+            .query_row("SELECT blocks, bytes FROM usage WHERE pin = ?1", [pin], |r| Ok((r.get::<_, i64>(0)?.max(0) as u64, r.get::<_, i64>(1)?.max(0) as u64)))
+            .optional()?
+            .unwrap_or((0, 0)))
+    }
+
+    /// (pins, bytes) stored by the pins linked to an account.
+    pub fn account_usage(&self, account: &str) -> Result<(u64, u64)> {
+        Ok(self.conn().query_row(
+            "SELECT count(*), coalesce(sum(u.bytes), 0) FROM claims c LEFT JOIN usage u ON u.pin = c.pin WHERE c.account = ?1",
+            [account],
+            |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)?.max(0) as u64)),
+        )?)
+    }
+
+    /// (blocks, bytes) a pin has staged and not yet published.
+    pub fn staged_usage(&self, pin: &str) -> Result<(u64, u64)> {
+        Ok(self.conn().query_row("SELECT count(*), coalesce(sum(size), 0) FROM staged WHERE pin = ?1", [pin], |r| {
+            Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64))
+        })?)
+    }
+
+    /// Whether another live version, of any pin, has this content or root.
+    pub fn body_in_use(&self, body: &str, except_version: &str) -> Result<bool> {
+        Ok(self
+            .conn()
+            .prepare_cached("SELECT 1 FROM versions WHERE content_cid = ?1 AND removed = 0 AND cid != ?2")?
+            .exists(params![body, except_version])?)
     }
 
     pub fn alias(&self, alias: &str) -> Result<Option<String>> {

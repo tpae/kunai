@@ -365,8 +365,8 @@ fn reindex_rebuilds_the_index() {
     let refs = || {
         let db = kunai_server::db::Db::open(&format!("{}/kunai.db", srv.cfg.data)).unwrap();
         let c = db.conn();
-        let mut st = c.prepare("SELECT cid, pin, n, kind FROM refs ORDER BY cid, pin, n, kind").unwrap();
-        st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, u64>(2)?, r.get::<_, String>(3)?)))
+        let mut st = c.prepare("SELECT pin, cid, count, data, size FROM held ORDER BY pin, cid").unwrap();
+        st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, bool>(3)?, r.get::<_, Option<i64>>(4)?)))
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
             .unwrap()
@@ -377,7 +377,7 @@ fn reindex_rebuilds_the_index() {
     // Wipe the index tables and rebuild them from the block store.
     {
         let db = kunai_server::db::Db::open(&format!("{}/kunai.db", srv.cfg.data)).unwrap();
-        db.conn().execute_batch("DELETE FROM versions; DELETE FROM refs; DELETE FROM pins;").unwrap();
+        db.conn().execute_batch("DELETE FROM versions; DELETE FROM held; DELETE FROM usage; DELETE FROM pins;").unwrap();
     }
     assert_eq!(http().get(format!("{}/p/{}", srv.base, a.pin)).send().unwrap().status(), 404);
     rt().block_on(kunai_server::admin::reindex(srv.cfg.clone())).unwrap();
@@ -1036,7 +1036,7 @@ fn shared_blocks_survive_backup_restore_and_resync() {
     // Reindex the restored copy from its block store alone: version 1 stays removed.
     {
         let db = kunai_server::db::Db::open(&format!("{}/kunai.db", cfg2.data)).unwrap();
-        db.conn().execute_batch("DELETE FROM versions; DELETE FROM refs; DELETE FROM pins;").unwrap();
+        db.conn().execute_batch("DELETE FROM versions; DELETE FROM held; DELETE FROM usage; DELETE FROM pins;").unwrap();
     }
     rt().block_on(kunai_server::admin::reindex(cfg2.clone())).unwrap();
     let c2 = cfg2.clone();
@@ -1118,10 +1118,16 @@ fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
     }
 }
 
-/// Fixtures of older indexes (index-v0, index-v1) were retired when the
-/// record format of schema 1 was amended in place (D73): their blocks no
-/// longer verify. Milestone B adds a fixture of the schema-2 index.
-#[allow(dead_code)]
+/// An index written by the previous release (schema 2, per-version
+/// reference rows) is migrated to schema 3 (held blocks with counts) and
+/// keeps serving and taking writes. Fixtures of older indexes (index-v0,
+/// index-v1) were retired when the record format of schema 1 was amended
+/// in place (D73): their blocks no longer verify.
+#[test]
+fn migrates_a_schema_2_index() {
+    check_migration("index-v2");
+}
+
 fn check_migration(fixture: &str) {
     let fx = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(fixture);
     let m: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(fx.join("manifest.json")).unwrap()).unwrap();
@@ -1142,8 +1148,16 @@ fn check_migration(fixture: &str) {
         assert_eq!(c.query_row("SELECT count(*) FROM sqlite_master WHERE name = 'blocks'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
         let rep = url("repeats");
         let rep_pin = rep.rsplit('/').next().unwrap();
-        let content_refs: i64 = c.query_row("SELECT count(*) FROM refs WHERE pin = ?1 AND kind = 'content'", [rep_pin], |r| r.get(0)).unwrap();
-        assert_eq!(content_refs, 3, "one content reference per version, even when two versions share a block");
+        let content_refs: i64 = c.query_row("SELECT sum(count) FROM held WHERE pin = ?1 AND data = 1", [rep_pin], |r| r.get(0)).unwrap();
+        assert_eq!(content_refs, 3, "one count per version on its content, even when two versions share a block");
+        assert_eq!(c.query_row("SELECT count(*) FROM sqlite_master WHERE name = 'refs'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        let unknown: i64 = c.query_row("SELECT count(*) FROM held WHERE size IS NULL", [], |r| r.get(0)).unwrap();
+        assert_eq!(unknown, 0, "sizes filled in from the store at startup");
+        let (blocks, bytes): (i64, i64) =
+            c.query_row("SELECT blocks, bytes FROM usage WHERE pin = ?1", [rep_pin], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        let (want_blocks, want_bytes): (i64, i64) =
+            c.query_row("SELECT count(*), sum(size) FROM held WHERE pin = ?1", [rep_pin], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((blocks, bytes), (want_blocks, want_bytes), "usage recomputed");
         let never: i64 = c.query_row("SELECT count(*) FROM pins WHERE removed = 0 AND ipns_put IS NULL", [], |r| r.get(0)).unwrap();
         let live: i64 = c.query_row("SELECT count(*) FROM pins WHERE removed = 0", [], |r| r.get(0)).unwrap();
         assert_eq!(never, live, "no put is known for a migrated record");

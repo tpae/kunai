@@ -11,7 +11,28 @@ use object_store::{ObjectStore, ObjectStoreExt, PutPayload};
 use std::sync::Arc;
 
 #[derive(Clone)]
-pub struct Store(Arc<dyn ObjectStore>);
+pub struct Store(Arc<dyn ObjectStore>, pub Arc<Counters>);
+
+/// Block reads, writes and deletes since start, for tests that check an
+/// operation's cost follows the change and not the repository.
+#[derive(Default, Debug)]
+pub struct Counters {
+    pub reads: std::sync::atomic::AtomicU64,
+    pub writes: std::sync::atomic::AtomicU64,
+    pub deletes: std::sync::atomic::AtomicU64,
+}
+
+impl Counters {
+    /// (reads, writes, deletes)
+    pub fn get(&self) -> (u64, u64, u64) {
+        use std::sync::atomic::Ordering::SeqCst;
+        (self.reads.load(SeqCst), self.writes.load(SeqCst), self.deletes.load(SeqCst))
+    }
+}
+
+fn bump(c: &std::sync::atomic::AtomicU64) {
+    c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
 
 impl Store {
     pub fn open(cfg: &Config) -> Result<Self> {
@@ -31,7 +52,7 @@ impl Store {
             }
             other => bail!("unknown block store {other}"),
         };
-        Ok(Store(s))
+        Ok(Store(s, Default::default()))
     }
 
     fn block_path(cid: &str) -> Path {
@@ -42,11 +63,13 @@ impl Store {
     }
 
     pub async fn put_block(&self, cid: &str, bytes: &[u8]) -> Result<()> {
+        bump(&self.1.writes);
         self.0.put(&Self::block_path(cid), PutPayload::from(Bytes::copy_from_slice(bytes))).await?;
         Ok(())
     }
 
     pub async fn get_block(&self, cid: &str) -> Result<Option<Bytes>> {
+        bump(&self.1.reads);
         match self.0.get(&Self::block_path(cid)).await {
             Ok(r) => Ok(Some(r.bytes().await?)),
             Err(object_store::Error::NotFound { .. }) => Ok(None),
@@ -55,6 +78,7 @@ impl Store {
     }
 
     pub async fn delete_block(&self, cid: &str) -> Result<()> {
+        bump(&self.1.deletes);
         match self.0.delete(&Self::block_path(cid)).await {
             Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
             Err(e) => Err(e.into()),

@@ -17,6 +17,8 @@ use serde_json::Value;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+pub mod repo;
+
 pub const DEFAULT_INSTANCE: &str = "https://kunai.io";
 
 pub fn now() -> u64 {
@@ -86,18 +88,18 @@ pub fn write_secret(path: &std::path::Path, text: &str) -> Result<()> {
 }
 
 #[derive(Serialize, Deserialize, Default)]
-struct LocalState {
+pub(crate) struct LocalState {
     next_index: u64,
 }
 
-fn local_state() -> LocalState {
+pub(crate) fn local_state() -> LocalState {
     std::fs::read_to_string(config_dir().join("state.json"))
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()
 }
 
-fn save_local_state(s: &LocalState) -> Result<()> {
+pub(crate) fn save_local_state(s: &LocalState) -> Result<()> {
     let p = config_dir().join("state.json");
     std::fs::create_dir_all(config_dir())?;
     std::fs::write(p, serde_json::to_string(s)?)?;
@@ -293,7 +295,7 @@ impl Instance {
         }
     }
 
-    fn post_cbor(&self, path: &str, body: Vec<u8>) -> std::result::Result<Value, PublishError> {
+    pub(crate) fn post_cbor(&self, path: &str, body: Vec<u8>) -> std::result::Result<Value, PublishError> {
         let r = self
             .http
             .post(format!("{}{path}", self.base))
@@ -461,7 +463,7 @@ pub struct Published {
     pub permanent: String,
 }
 
-fn published(inst: &Instance, p: &Prepared, private: bool) -> Published {
+pub(crate) fn published(inst: &Instance, p: &Prepared, private: bool) -> Published {
     let key = p.link_key.as_ref();
     let base = &inst.base;
     Published {

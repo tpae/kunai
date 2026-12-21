@@ -42,7 +42,39 @@ impl Bucket {
     }
 }
 
+/// Token buckets whose size and refill rate are given per call: a pin's
+/// upload budget follows its plan, which can change.
+#[derive(Default)]
+pub struct SizedBuckets {
+    map: Mutex<HashMap<String, (f64, Instant)>>,
+}
+
+impl SizedBuckets {
+    /// Take `n` from `key`'s bucket of `burst` refilled at `per_hour`, or
+    /// nothing if fewer are left. Returns the tokens left either way.
+    pub fn take(&self, key: &str, n: f64, burst: f64, per_hour: f64) -> Result<f64, f64> {
+        let now = Instant::now();
+        let mut m = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        if m.len() > 100_000 {
+            m.retain(|_, (t, at)| *t + now.duration_since(*at).as_secs_f64() * per_hour / 3600.0 < burst);
+        }
+        let e = m.entry(key.to_string()).or_insert((burst, now));
+        e.0 = (e.0 + now.duration_since(e.1).as_secs_f64() * per_hour / 3600.0).min(burst);
+        e.1 = now;
+        if e.0 >= n {
+            e.0 -= n;
+            Ok(e.0)
+        } else {
+            Err(e.0)
+        }
+    }
+}
+
 pub struct Limits {
+    /// Staged bytes per pin, sized by its plan.
+    pub pin_upload: SizedBuckets,
+    /// Staged bytes per client address.
+    pub ip_upload: Bucket,
     pub ip: Bucket,
     pub pin: Bucket,
     pub ip_bytes: Bucket,

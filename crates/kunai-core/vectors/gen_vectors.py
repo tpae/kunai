@@ -406,5 +406,33 @@ def name_ok(n):
 v["names"] = {n: name_ok(n) for n in ["a", "README.md", "caf\u00e9", "cafe\u0301", ".", "..", ".git", ".GIT", ".gitignore",
               "a/b", "x" * 255, "x" * 256, "\u00e9" * 127, "\u00e9" * 128, "", "nul\0", " space ", "\u212b"]}
 
+
+# ---------------------------------------------------------------- staging, claims, usage
+ORIGIN = "https://kunai.example"
+D_CLAIM = b"kunai/v1/claim\0"
+stage_cids = [pub_content_cid, pv_cid]
+target = cid_bytes(0x71, dagcbor([link(c) for c in stage_cids]))
+scmd = {"schema": 1, "op": "stage", "origin": ORIGIN, "pin": pub, "target": link(target), "ts": CREATED}
+_, scmd_bytes, _, _ = signed(sk, D_COMMAND, scmd)
+hcmd = {"schema": 1, "op": "have", "origin": ORIGIN, "pin": pub, "target": link(target), "ts": CREATED}
+_, hcmd_bytes, _, _ = signed(sk, D_COMMAND, hcmd)
+ak = SigningKey(hkdf(SEED, "kunai/v1/profile"))
+apub = bytes(ak.verify_key)
+claim = {"schema": 1, "op": "claim", "origin": ORIGIN, "pin": pub, "account": apub, "ts": CREATED}
+cmsg = D_CLAIM + dagcbor(claim)
+claim_signed = dict(claim, sig=sk.sign(cmsg).signature, account_sig=ak.sign(cmsg).signature)
+ucmd = {"schema": 1, "op": "usage", "origin": ORIGIN, "pin": apub, "target": None, "ts": CREATED}
+_, ucmd_bytes, _, _ = signed(ak, D_COMMAND, ucmd)
+v["staging"] = {
+    "origin": ORIGIN, "account_id": pin_id(apub),
+    "batch_target": cid_str(target),
+    "stage_command": H(scmd_bytes),
+    "stage_body": H(dagcbor({"schema": 1, "command": scmd_bytes, "cids": [link(c) for c in stage_cids], "blocks": [pub_text, pv_bytes]})),
+    "have_body": H(dagcbor({"schema": 1, "command": hcmd_bytes, "cids": [link(c) for c in stage_cids]})),
+    "claim_signing_bytes": H(cmsg),
+    "claim_body": H(dagcbor({"schema": 1, "claim": dagcbor(claim_signed)})),
+    "usage_body": H(dagcbor({"schema": 1, "command": ucmd_bytes})),
+}
+
 json.dump(v, sys.stdout, indent=2)
 print()

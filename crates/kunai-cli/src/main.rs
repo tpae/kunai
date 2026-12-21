@@ -34,6 +34,10 @@ enum Cmd {
         /// Publish a public pin even if it looks like it contains a secret.
         #[arg(long)]
         allow_secrets: bool,
+        /// Link the new pin to your account on this instance, so your
+        /// account's plan applies to it (see `kunai account`). Off by default.
+        #[arg(long)]
+        account: bool,
     },
     /// Publish a new version of a pin you own.
     Update {
@@ -96,6 +100,12 @@ enum Cmd {
         #[arg(long)]
         accept_rollback: bool,
     },
+    /// Your account on the instance: its plan, limits and what your linked pins store.
+    Account,
+    /// Link one of your pins to your account on its instance, so your plan applies to it.
+    Claim { link: String },
+    /// Unlink one of your pins from your account; it goes back to the instance's default plan.
+    Unclaim { link: String },
     /// Create a short alias for a pin (works only on that instance).
     Alias { link: String },
     /// Manage the key file.
@@ -156,19 +166,72 @@ fn check_secrets(text: &[u8], public: bool, allow: bool) -> Result<()> {
     bail!("this public pin looks like it contains a secret; publish privately, remove it, or pass --allow-secrets")
 }
 
+fn claim_cmd(instance: &str, json: bool, link: &str, op: &str) -> Result<()> {
+    let (l, inst) = parse_link(link, instance)?;
+    let seed = load_seed(false)?;
+    let pin = pin_of(&l.target, &inst)?;
+    let v = repo::claim(&inst, &seed, &pin, op)?;
+    print(json, &v, |v| {
+        if v["linked"] == true {
+            println!("{pin} is linked to your account on {} ({} plan)", inst.base, v["plan"].as_str().unwrap_or("?"));
+        } else {
+            println!("{pin} is no longer linked to your account on {} ({} plan)", inst.base, v["plan"].as_str().unwrap_or("?"));
+        }
+    })
+}
+
+/// Plan, limits and usage in plain text.
+fn print_usage(base: &str, u: &serde_json::Value) {
+    let lim = |k: &str, size: bool| match u["limits"][k].as_u64() {
+        None => "no limit".to_string(),
+        Some(n) if size => repo::human(n),
+        Some(n) => n.to_string(),
+    };
+    println!("{} on {base}", u["id"].as_str().unwrap_or("?"));
+    println!("  plan     {}", u["plan"].as_str().unwrap_or("?"));
+    if u["kind"] == "account" {
+        println!("  stored   {} in {} linked pins (limit {})", repo::human(u["usage"]["bytes"].as_u64().unwrap_or(0)), u["usage"]["pins"], lim("live_bytes_per_account", true));
+    } else {
+        println!("  stored   {} (limit {} per pin)", repo::human(u["usage"]["bytes"].as_u64().unwrap_or(0)), lim("live_bytes_per_pin", true));
+    }
+    println!(
+        "  limits   files up to {}, {} files and {} per version, {} per pin, {} per account",
+        lim("file_size", true),
+        lim("files_per_version", false),
+        lim("bytes_per_version", true),
+        lim("live_bytes_per_pin", true),
+        lim("live_bytes_per_account", true)
+    );
+    if u["read_only"] == true {
+        println!("  over     {}: no new versions until under the limit (reads, unpins and revokes still work)", u["over"]);
+    }
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let json = cli.json;
     match cli.cmd {
-        Cmd::Publish { file, public, title, lang, allow_secrets } => {
+        Cmd::Publish { file, public, title, lang, allow_secrets, account } => {
             let text = read_input(&file)?;
             check_secrets(&text, public, allow_secrets)?;
             let lang = lang.unwrap_or_else(|| guess(&String::from_utf8_lossy(&text)).to_string());
             let seed = load_seed(true)?;
             let inst = Instance::new(&cli.instance).with_fresh(fresh(false));
             let p = publish_new(&inst, &seed, &text, meta_for(&lang, title), !public)?;
+            if account {
+                let pin = kunai_core::pinid::PinId::parse(&p.pin)?;
+                repo::claim(&inst, &seed, &pin, "claim")?;
+            }
             print(json, &p, |p| println!("{}", p.link))
         }
+        Cmd::Account => {
+            let seed = load_seed(false)?;
+            let inst = Instance::new(&cli.instance);
+            let u = repo::account(&inst, &seed)?;
+            print(json, &u, |u| print_usage(&inst.base, u))
+        }
+        Cmd::Claim { link } => claim_cmd(&cli.instance, json, &link, "claim"),
+        Cmd::Unclaim { link } => claim_cmd(&cli.instance, json, &link, "unclaim"),
         Cmd::Update { link, file, title, lang, allow_secrets, accept_rollback } => {
             let text = read_input(&file)?;
             let (l, inst) = parse_link(&link, &cli.instance)?;

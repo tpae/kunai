@@ -61,6 +61,8 @@ impl AppState {
         let limits = Limits {
             ip: Bucket::new(cfg.rate_ip_burst, cfg.rate_ip_per_min),
             pin: Bucket::new(cfg.rate_pin_burst, cfg.rate_pin_per_min),
+            ip_bytes: Bucket::new(cfg.rate_ip_bytes_burst, cfg.rate_ip_bytes_per_min),
+            pin_bytes: Bucket::new(cfg.rate_pin_bytes_burst, cfg.rate_pin_bytes_per_min),
         };
         Ok(AppState(Arc::new(Inner {
             cfg,

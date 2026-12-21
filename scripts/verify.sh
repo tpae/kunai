@@ -117,6 +117,8 @@ fixes() {
   cargo test -q -p kunai-server --test e2e -- only_canonical_urls
   step "Fixes: must 3, IPNS republishing: bounded concurrency, per-put timeout, stalest first, cycle time in /healthz, schema 2"
   cargo test -q -p kunai-server --test e2e -- republishing_is_bounded migrates_an_index
+  step "Fixes: should 1, byte budgets per address and per pin, disk high-water mark for new pins"
+  cargo test -q -p kunai-server --test e2e -- byte_budgets
 }
 
 TMP=$(mktemp -d)

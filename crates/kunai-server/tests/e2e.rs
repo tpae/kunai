@@ -1406,3 +1406,70 @@ fn republishing_is_bounded_concurrent_and_stalest_first() {
 fn rusqlite_params(p: &str, t: Option<i64>) -> (String, Option<i64>) {
     (p.to_string(), t)
 }
+
+// --- Storage budgets -------------------------------------------------------------------------
+
+fn publish_raw(base: &str, p: &kunai_core::build::Prepared) -> (u16, serde_json::Value) {
+    let r = http().post(format!("{base}/api/v1/publish")).body(p.body.encode()).send().unwrap();
+    let st = r.status().as_u16();
+    (st, r.json().unwrap_or(serde_json::Value::Null))
+}
+
+/// Bytes are budgeted per client address and per pin, next to the write
+/// counts, and new pins are refused once the disk is past a high-water mark.
+#[test]
+fn byte_budgets_and_disk_high_water() {
+    let text = |c: u8| vec![c; 40_000];
+    let prep = |seed: &Seed, prev: Option<&kunai_core::verify::PinState>, t: &[u8]| {
+        kunai_core::build::prepare_publish(seed, 0, prev, &kunai_core::build::Draft { text: t, meta: meta_for("text", None), private: false }, kunai_cli::now()).unwrap()
+    };
+    // Per address: 100 KB of burst holds two 40 KB pins, not three.
+    let srv = start(|c| {
+        c.rate_ip_bytes_burst = 100_000.0;
+        c.rate_ip_bytes_per_min = 1.0;
+    });
+    let codes: Vec<(u16, serde_json::Value)> = (0..3).map(|i| publish_raw(&srv.base, &prep(&Seed::generate(), None, &text(b'a' + i)))).collect();
+    assert_eq!(codes.iter().map(|c| c.0).collect::<Vec<_>>(), vec![201, 201, 429], "{codes:?}");
+    assert_eq!(codes[2].1["error"], "byte_budget", "{:?}", codes[2].1);
+    // A small write still fits in what is left.
+    assert_eq!(publish_raw(&srv.base, &prep(&Seed::generate(), None, b"small")).0, 201);
+
+    // Per pin: a second key at the same address is not held back by the first.
+    let srv = start(|c| {
+        c.rate_pin_bytes_burst = 100_000.0;
+        c.rate_pin_bytes_per_min = 1.0;
+    });
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let p = prep(&seed, None, &text(b'a'));
+    assert_eq!(publish_raw(&srv.base, &p).0, 201);
+    let st = fetch::latest(&inst, &p.pin, kunai_cli::now()).unwrap().0;
+    assert_eq!(publish_raw(&srv.base, &prep(&seed, Some(&st), &text(b'b'))).0, 200);
+    let st = fetch::latest(&inst, &p.pin, kunai_cli::now()).unwrap().0;
+    let (code, body) = publish_raw(&srv.base, &prep(&seed, Some(&st), &text(b'c')));
+    assert_eq!((code, body["error"].as_str()), (429, Some("byte_budget")), "{body}");
+    assert_eq!(publish_raw(&srv.base, &prep(&Seed::generate(), None, &text(b'd'))).0, 201, "another pin");
+
+    // Disk high-water mark: new pins are refused with a clear error; existing pins can still be updated.
+    let data = tempfile::tempdir().unwrap();
+    let d = data.path().to_str().unwrap().to_string();
+    let d1 = d.clone();
+    let srv = start(move |c| c.data = d1.clone());
+    let owner = Seed::generate();
+    let p = prep(&owner, None, b"before");
+    assert_eq!(publish_raw(&srv.base, &p).0, 201);
+    drop(srv);
+    let srv = start(move |c| {
+        c.data = d.clone();
+        c.disk_high_water_pct = 0.0;
+    });
+    let (code, body) = publish_raw(&srv.base, &prep(&Seed::generate(), None, b"new pin"));
+    assert_eq!((code, body["error"].as_str()), (507, Some("instance_full")), "{body}");
+    assert!(body["message"].as_str().unwrap().contains("new pins"), "{body}");
+    let inst = Instance::new(&srv.base);
+    let st = fetch::latest(&inst, &p.pin, kunai_cli::now()).unwrap().0;
+    assert_eq!(publish_raw(&srv.base, &prep(&owner, Some(&st), b"after")).0, 200, "updates are still accepted");
+    let h: serde_json::Value = http().get(format!("{}/healthz", srv.base)).send().unwrap().json().unwrap();
+    assert!(h["disk"]["used_pct"].as_f64().is_some(), "{h}");
+    assert_eq!(h["disk"]["accepting_new_pins"], false, "{h}");
+}

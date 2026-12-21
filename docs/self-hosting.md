@@ -156,6 +156,9 @@ protect the server:
 | --- | --- | --- |
 | `KUNAI_RATE_IP_BURST` / `_PER_MIN` | 30 / 30 | Writes per client address (per /64 for IPv6) |
 | `KUNAI_RATE_PIN_BURST` / `_PER_MIN` | 20 / 12 | Writes per pin key |
+| `KUNAI_RATE_IP_BYTES_BURST` / `_PER_MIN` | 16 MiB / 4 MiB | Bytes written per client address (publish and revoke bodies) |
+| `KUNAI_RATE_PIN_BYTES_BURST` / `_PER_MIN` | 8 MiB / 2 MiB | Bytes written per pin key |
+| `KUNAI_DISK_HIGH_WATER_PCT` | 90 | Refuse new pins (507, `instance_full`) while the data directory's disk is fuller than this. Updates to existing pins are still accepted. `/healthz` shows `disk.used_pct` |
 | `KUNAI_MAX_VERSIONS` | 10000 | Versions per pin |
 | `KUNAI_HEADER_TIMEOUT_SECS` | 15 | Time a client has to send request headers |
 | `KUNAI_REQUEST_TIMEOUT_SECS` | 60 | Time for a whole request, body included |

@@ -92,6 +92,27 @@ pub fn limit_ip(s: &AppState, ip: &str) -> ApiResult<()> {
     if s.limits.ip.take(ip) { Ok(()) } else { Err(limited()) }
 }
 
+fn over_budget(per: &str) -> ApiError {
+    ApiError::new(StatusCode::TOO_MANY_REQUESTS, "byte_budget", format!("too many bytes written from this {per} recently; slow down"))
+}
+
+/// Bytes per address, taken with the write count, before parsing.
+fn limit_ip_bytes(s: &AppState, ip: &str, n: usize) -> ApiResult<()> {
+    if s.limits.ip_bytes.take_n(ip, n as f64) { Ok(()) } else { Err(over_budget("address")) }
+}
+
+/// Bytes per pin key.
+fn limit_pin_bytes(s: &AppState, pin: &PinId, n: usize) -> ApiResult<()> {
+    if s.limits.pin_bytes.take_n(&pin.to_string(), n as f64) { Ok(()) } else { Err(over_budget("pin")) }
+}
+
+/// New pins are refused while the data directory's disk is past the
+/// high-water mark; `None` when it cannot be measured.
+pub fn disk_status(s: &AppState) -> (Option<f64>, bool) {
+    let used = crate::limits::disk_used_pct(&s.cfg.data);
+    (used, used.is_none_or(|u| u <= s.cfg.disk_high_water_pct))
+}
+
 /// Per pin key: taken once the pin is known.
 fn limit_pin(s: &AppState, pin: &PinId) -> ApiResult<()> {
     if s.limits.pin.take(&pin.to_string()) { Ok(()) } else { Err(limited()) }
@@ -263,6 +284,8 @@ pub async fn publish(
 ) -> ApiResult<Response> {
     let ip = client_ip(&s, &headers, addr.map(|a| (a.0).0));
     limit_ip(&s, &ip)?;
+    limit_ip_bytes(&s, &ip, body.len())?;
+    let size = body.len();
     let body = PublishBody::decode(&body)?;
     let (Some(content), Some(vbytes)) = (&body.content, &body.version) else {
         return Err(ApiError::bad("a publish carries content and a version record; use /api/v1/revoke to revoke"));
@@ -293,6 +316,7 @@ pub async fn publish(
     }
     // 4. Size cap (checked by verify_content), rate limits, denylist.
     limit_pin(&s, &pin)?;
+    limit_pin_bytes(&s, &pin, size)?;
     let pin_s = pin.to_string();
     let (vs, cs, hs) = (version_cid.to_string(), content_cid.to_string(), head.cid.to_string());
     if s.db.denied(&[&pin_s, &vs, &cs, &hs])? {
@@ -327,6 +351,13 @@ pub async fn publish(
         }
     } else if version.n != 1 {
         return Err(ApiError::not_found("pin"));
+    } else if let (Some(used), false) = disk_status(&s) {
+        tracing::warn!("disk {used:.1}% full: refusing new pins");
+        return Err(ApiError::new(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "instance_full",
+            format!("this instance is not accepting new pins: its disk is over {}% full. Existing pins can still be updated.", s.cfg.disk_high_water_pct),
+        ));
     }
 
     // 5. Blocks to the store, pinned in Kubo, IPNS published.
@@ -386,6 +417,8 @@ pub async fn revoke(
 ) -> ApiResult<Response> {
     let ip = client_ip(&s, &headers, addr.map(|a| (a.0).0));
     limit_ip(&s, &ip)?;
+    limit_ip_bytes(&s, &ip, body.len())?;
+    let size = body.len();
     let body = PublishBody::decode(&body)?;
     if body.content.is_some() || body.version.is_some() {
         return Err(ApiError::bad("a revoke carries only a head record and an IPNS record"));
@@ -393,6 +426,7 @@ pub async fn revoke(
     let head = verify_head_and_ipns(&body)?;
     let pin_s = head.pin.to_string();
     limit_pin(&s, &head.pin)?;
+    limit_pin_bytes(&s, &head.pin, size)?;
     let hs = head.cid.to_string();
     if s.db.denied(&[&pin_s, &hs, &head.record.head.to_string()])? {
         return Err(ApiError::denied());
@@ -633,5 +667,7 @@ pub async fn healthz(State(s): State<AppState>) -> Response {
         "oldest_unpublished_secs": oldest,
         "never_published": never,
     });
-    (status, Json(json!({ "ok": ok, "kubo": kubo, "blockstore": store, "ipns": ipns }))).into_response()
+    let (used, accepting) = disk_status(&s);
+    let disk = json!({ "used_pct": used, "high_water_pct": s.cfg.disk_high_water_pct, "accepting_new_pins": accepting });
+    (status, Json(json!({ "ok": ok, "kubo": kubo, "blockstore": store, "ipns": ipns, "disk": disk }))).into_response()
 }

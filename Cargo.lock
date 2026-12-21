@@ -1403,6 +1403,7 @@ dependencies = [
  "kunai-cli",
  "kunai-core",
  "kunai-render",
+ "libc",
  "maud",
  "object_store",
  "reqwest",

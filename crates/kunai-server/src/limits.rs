@@ -1,4 +1,5 @@
-//! Token buckets per IP address and per pin key, on all writes.
+//! Token buckets per IP address and per pin key, on all writes: one counts
+//! writes, one counts bytes.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -17,6 +18,11 @@ impl Bucket {
 
     /// Take one token for `key`. Returns false when the bucket is empty.
     pub fn take(&self, key: &str) -> bool {
+        self.take_n(key, 1.0)
+    }
+
+    /// Take `n` tokens for `key`, or none if fewer are left.
+    pub fn take_n(&self, key: &str, n: f64) -> bool {
         let now = Instant::now();
         let mut m = self.map.lock().unwrap_or_else(|e| e.into_inner());
         if m.len() > 100_000 {
@@ -27,8 +33,8 @@ impl Bucket {
         let e = m.entry(key.to_string()).or_insert((self.burst, now));
         e.0 = (e.0 + now.duration_since(e.1).as_secs_f64() * self.per_sec).min(self.burst);
         e.1 = now;
-        if e.0 >= 1.0 {
-            e.0 -= 1.0;
+        if e.0 >= n {
+            e.0 -= n;
             true
         } else {
             false
@@ -39,4 +45,19 @@ impl Bucket {
 pub struct Limits {
     pub ip: Bucket,
     pub pin: Bucket,
+    pub ip_bytes: Bucket,
+    pub pin_bytes: Bucket,
+}
+
+/// Percentage of the filesystem holding `path` that is in use, counting
+/// the space reserved for root as used (what an unprivileged process can
+/// still write is what matters).
+pub fn disk_used_pct(path: &str) -> Option<f64> {
+    let c = std::ffi::CString::new(path).ok()?;
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `c` is a valid NUL-terminated path and `st` a writable statvfs.
+    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 || st.f_blocks == 0 {
+        return None;
+    }
+    Some(100.0 * (1.0 - st.f_bavail as f64 / st.f_blocks as f64))
 }

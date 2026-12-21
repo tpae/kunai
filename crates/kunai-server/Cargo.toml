@@ -28,6 +28,8 @@ hyper-util = { version = "0.1", features = ["server-auto", "tokio", "http1", "ht
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["timeout"] }
 
+libc = "0.2"
+
 [dev-dependencies]
 axum.workspace = true
 tokio.workspace = true

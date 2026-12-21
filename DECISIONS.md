@@ -830,3 +830,28 @@ was done instead. Each entry: what the spec said, what was done, and why.
   The real DHT put times are not measured (`scripts/ipns-measure.sh` is for a public server).
 - **Not changed:** IPNS record validity (left open by the review).
 
+### D64. Byte budgets and a disk high-water mark
+- **Review item:** write counts alone let one address fill the disk with
+  1 MiB versions (30 a minute is 1.8 GB an hour).
+- **Done:**
+  - Two more token buckets, counted in bytes of the request body: per
+    client address (16 MiB burst, 4 MiB a minute) and per pin key (8 MiB,
+    2 MiB a minute). The address bucket is taken before parsing, like the
+    write count; the pin bucket once the signature names the pin. A refusal
+    is 429 with `"error": "byte_budget"`. They apply to publish and revoke,
+    the routes that carry records; unpin and alias bodies are tiny and
+    already counted. A burst below the 1 MiB content cap would refuse every
+    large version; the defaults are well above it.
+  - A disk high-water mark (`KUNAI_DISK_HIGH_WATER_PCT`, 90): `statvfs` on
+    the data directory, counting root-reserved space as used. Past it, a new
+    pin is refused with 507 `instance_full` and a message that says
+    existing pins still work. Updates stay accepted, since refusing them
+    would freeze every pin and the per-pin byte budget already bounds them.
+    `/healthz` reports `disk.used_pct` and `accepting_new_pins`.
+  - **Not covered:** with `KUNAI_BLOCKSTORE=s3`, the mark measures the
+    local disk (the index and Kubo), not the bucket. Kubo's own datastore
+    is on the `kubo` volume; when that is a different disk, it is not
+    measured.
+  - **Budgets are per process** and reset on restart, like the write
+    counts.
+

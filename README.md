@@ -17,6 +17,7 @@ verified, and how, is in [REPORT.md](REPORT.md).
 | `crates/kunai-core` | Records, encoding, keys, encryption, verification, secret scanning. Builds for wasm32 |
 | `crates/kunai-server` | HTTP API, pages, block store, Kubo client, IPNS republisher, operator commands |
 | `crates/kunai-cli` | The `kunai` command |
+| `crates/git-remote-kunai` | The git remote helper: `git clone kunai://<instance>/<pin>` |
 | `crates/kunai-render` | Markdown and code rendering, sanitized |
 | `crates/kunai-wasm`, `crates/kunai-render-wasm` | The browser builds of core and render |
 | `crates/kunai-server/static` | Browser glue (plain ES modules) and the committed WASM and editor builds |
@@ -62,6 +63,26 @@ A private pin's share link can be revoked at most 744 times; after that,
 publish the text as a new pin.
 The key file is `~/.config/kunai/seed`. Back it up: it is the only way to
 update or remove your pins.
+
+## With git
+
+Build and install the remote helper, and git can clone, fetch and push pins:
+
+```bash
+cargo install --path crates/git-remote-kunai     # puts git-remote-kunai on PATH; needs git 2.36+
+git clone kunai://<instance>/<pin id>
+git pull                                         # new versions, every object verified
+git push                                         # your pins only: each commit becomes a version
+```
+
+A pin's history is one line on `main`. A push is fast-forward only, one
+version per commit, with no merges, tags, other branches or submodules.
+A new pin starts from one commit with no parent: to bring a project with
+history, run `kunai publish <dir>` and clone the pin. Readers of a private
+pin set `KUNAI_LINK_KEY=<key>` (a `#k=<key>` in the URL also works, but is
+saved in `.git/config`). The owner's key file or `KUNAI_SEED` opens it and
+is needed to push. `KUNAI_GATEWAY=<url>` reads from an IPFS gateway instead
+of the instance.
 
 ## For agents
 

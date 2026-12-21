@@ -1584,3 +1584,53 @@ was done instead. Each entry: what the spec said, what was done, and why.
   attempts for 5xx and connection errors; a 429 waits for `Retry-After`
   (capped at 60 s) or 2 s.
 - Requires git 2.36 or later (`cat-file --batch-command`).
+
+### D103. Push: what a version gets from a commit
+- Author, committer, extra headers and message are stored as raw bytes
+  (they are already fields of `meta.git`; no record format changed). The
+  title is the commit's subject line, cut at 200 characters, so version
+  lists read naturally; it is not part of the commit ID. `created` is the
+  time of the publish, not the commit date: it orders versions and is
+  covered by the pin's signature, while the commit date is in the
+  committer line and survives the round trip.
+- `kunai-core` gained `git::parse_commit` (the inverse of `commit_body`,
+  refusing anything that does not re-encode to the same bytes) and
+  `build::prepare_publish_commit` (`prepare_publish_tree` with the fields
+  given). `finish` now refuses a version record over the record cap with a
+  message, which a long commit message or a large signature can reach.
+
+### D104. Push: all-or-nothing checks, then publishes in order
+- Every commit is parsed, checked and built, the plan is checked for each
+  version and for the total the pin lacks, and each version record is
+  prepared once as a dry run, before the first staging request. So a
+  refusal of the last of ten commits publishes none of them.
+- What remains possible after the checks: the instance refusing for a
+  reason the client cannot see beforehand (a concurrent publish, a rate
+  limit that outlasts `KUNAI_PUSH_WAIT`, a plan changed by the operator in
+  between). Then the versions already published stay, and a second push
+  continues from them (tested by cutting a push short with a zero wait).
+- A force push is refused even when git would allow it (`+`): kunai
+  history is never rewritten. A push of what the pin already has is a
+  no-op.
+- One version per commit, published in order, so pacing is per request:
+  the helper does not sleep between commits unless the instance answers
+  429. The instance sends no `Retry-After` today; the helper honours one
+  if sent, else backs off from 0.5 s to 30 s.
+
+### D105. Push: new pins and pins made elsewhere
+- A new pin: the URL must name a pin the seed makes (any index the CLI's
+  `index_of` finds, so a user can pick a fresh index with the CLI or the
+  library). Only one parentless commit is accepted, as instructed; the
+  message names `kunai publish <dir>`. `KUNAI_PRIVATE=1` makes it private;
+  a new pin pushed by git is not linked to an account (link it with
+  `kunai claim`).
+- Pins made in the browser are single-file pins: the browser has no
+  repository publishing. A push to one is accepted when every commit keeps
+  exactly the pin's one file (`pin.<ext>`, 100644) and its text is valid,
+  and the version keeps the pin's title, media type and language. Turning a
+  single-file pin into a repository is refused: a pin keeps its kind. Tested
+  end to end in headless Chromium (`tests/browser/s2-git.cjs`) with the
+  browser's own key exported as text.
+- A push to a pin whose latest version was removed is refused as not a
+  fast-forward (git does not have the removed version's commit). Not
+  handled this session; see REPORT.md.

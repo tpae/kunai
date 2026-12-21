@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Milestone gates. Each gate must pass before work on the next milestone
-# starts. Usage: scripts/verify.sh 1|2|3|4|5|6|7|fixes|all
+# starts. Usage: scripts/verify.sh 1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|all
 # Requires Docker (offline Kubo), the wasm32 target, wasm-bindgen-cli, Node
 # with Playwright, and the Python venv for the reference vectors
 # (KUNAI_VECTOR_PYTHON, see crates/kunai-core/vectors/gen_vectors.py).
@@ -175,12 +175,26 @@ i2c() {
   scripts/browser-test.sh tests/browser/m7-repo.cjs
 }
 
+# Iteration 2, session 2: the plan bypass, and the git bridge.
+s2() {
+  step "S2 0: claims and unclaims are checked against the plan they move the pin to"
+  cargo test -q -p kunai-server --test repos -- unclaim_cannot_park claims_check_the_receiving unpublished_claims plans_limits_and_downgrade
+  step "S2 A+B: git clone, fetch and push against a real server: objects equal to git's, private pins, revocation,"
+  step "    removed versions as shallow history, corrupted blocks, refused pushes, pacing and retry, recorded requests,"
+  step "    and identical clones from the instance and from offline Kubo's gateway"
+  scripts/kubo-offline.sh start
+  KUNAI_TEST_KUBO=http://127.0.0.1:5001 KUNAI_TEST_GATEWAY=http://127.0.0.1:8088 cargo test -q -p git-remote-kunai
+  scripts/kubo-offline.sh stop
+  step "S2 B: browser: a pin published in the browser, cloned and pushed to with git (headless Chromium)"
+  scripts/browser-test.sh tests/browser/s2-git.cjs
+}
+
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"; scripts/kubo-offline.sh stop >/dev/null 2>&1 || true' EXIT
 case "${1:-all}" in
-  i2m0) i2m0 ;; i2b) i2b ;; i2c) i2c ;;
+  i2m0) i2m0 ;; i2b) i2b ;; i2c) i2c ;; s2) s2 ;;
   1) m1 ;; 2) m2 ;; 3) m3 ;; 4) m4 ;; 5) m5 ;; 6) m6 ;; 7) m7 ;; fixes) fixes ;;
-  all) m1; m2; m3; m4; m5; m6; m7; fixes; i2m0; i2b; i2c ;;
-  *) echo "usage: $0 1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|all" >&2; exit 2 ;;
+  all) m1; m2; m3; m4; m5; m6; m7; fixes; i2m0; i2b; i2c; s2 ;;
+  *) echo "usage: $0 1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|all" >&2; exit 2 ;;
 esac
 echo; echo "verify ${1:-all}: passed"

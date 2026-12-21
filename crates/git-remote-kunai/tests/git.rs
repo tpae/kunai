@@ -227,6 +227,9 @@ fn change(inst: &Instance, seed: &Seed, pin: &PinId, path: &str, data: &[u8]) {
         .unwrap();
 }
 
+fn head_seq(inst: &Instance, pin: &PinId) -> u64 {
+    kunai_core::fetch::latest(inst, pin, kunai_cli::now()).unwrap().0.seq
+}
 
 // ------------------------------------------------------------------ clone and fetch
 
@@ -383,10 +386,15 @@ fn the_helper_never_sends_a_link_key_or_a_seed() {
     // Only the helper's own requests count.
     srv.log.as_ref().unwrap().lock().unwrap().clear();
 
-    let (_a, _reader) = clone(&srv, &pin, &Who::reader().with("KUNAI_LINK_KEY", &key_s));
+    let (_a, reader) = clone(&srv, &pin, &Who::reader().with("KUNAI_LINK_KEY", &key_s));
     let t = tempfile::tempdir().unwrap();
     git(t.path(), &Who::reader(), &["clone", "-q", &format!("{}#k={key_s}", url(&srv, &pin)), "r"]);
-    let (_b, _owner) = clone(&srv, &pin, &Who::owner(&seed));
+    let (_b, owner) = clone(&srv, &pin, &Who::owner(&seed));
+    std::fs::write(owner.join("pushed.txt"), "pushed\n").unwrap();
+    git(&owner, &Who::owner(&seed), &["add", "-A"]);
+    git(&owner, &Who::owner(&seed), &["commit", "-q", "-m", "push"]);
+    git(&owner, &Who::owner(&seed), &["push", "-q", "origin", "main"]);
+    git(&reader, &Who::reader().with("KUNAI_LINK_KEY", &key_s), &["pull", "-q", "--ff-only"]);
 
     let sent = srv.log.as_ref().unwrap().lock().unwrap().clone();
     assert!(sent.len() > 1000, "requests were recorded");
@@ -411,6 +419,439 @@ fn the_helper_never_sends_a_link_key_or_a_seed() {
     for (what, s) in secrets {
         assert!(!sent.windows(s.len()).any(|w| w == s.as_slice()), "the helper sent the {what}");
     }
+    // And nothing private in the clear.
+    assert!(!String::from_utf8_lossy(&sent).contains("pushed\n"));
+}
+
+// ------------------------------------------------------------------ push
+
+fn write(dir: &Path, path: &str, data: &[u8]) {
+    let p = dir.join(path);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, data).unwrap();
+}
+
+/// A commit with a gpgsig header, made with `git hash-object` (no GPG
+/// needed: kunai stores the header's bytes, it does not check them).
+fn signed_commit(dir: &Path, who: &Who, message: &str) -> String {
+    let tree = git(dir, who, &["write-tree"]);
+    let parent = git(dir, who, &["rev-parse", "HEAD"]);
+    let body = format!(
+        "tree {tree}\nparent {parent}\nauthor A U Thor <author@example.test> 1700000000 +0530\n\
+         committer C O Mitter <committer@example.test> 1700000100 -0800\n\
+         gpgsig -----BEGIN PGP SIGNATURE-----\n \n iQEzBAABCAAdFiEE\n =abcd\n -----END PGP SIGNATURE-----\n\n{message}"
+    );
+    let f = dir.join(".git/commit-body");
+    std::fs::write(&f, body).unwrap();
+    let id = git(dir, who, &["hash-object", "-t", "commit", "-w", f.to_str().unwrap()]);
+    std::fs::remove_file(f).unwrap();
+    git(dir, who, &["update-ref", "refs/heads/main", &id]);
+    id
+}
+
+#[test]
+fn pushed_commits_round_trip_exactly() {
+    let srv = start(false, |_| {});
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let pin = publish(&inst, &seed, &sample(2, 2, "base"), false);
+    let me = Who::owner(&seed);
+    let (_a, d) = clone(&srv, &pin, &me);
+
+    // 1: nested directories, an executable, a symlink, a binary file and a
+    // file over 1 MiB, with a non-UTC time zone and a multi-line message.
+    write(&d, "a/b/c/deep.txt", b"deep\n");
+    write(&d, "tools/build.sh", b"#!/bin/sh\nexit 0\n");
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(d.join("tools/build.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::os::unix::fs::symlink("a/b/c/deep.txt", d.join("deep-link")).unwrap();
+    write(&d, "bin/blob.dat", &(0..=255u8).cycle().take(5000).collect::<Vec<u8>>());
+    let large: Vec<u8> = (0..(3 << 20) + 7).map(|i: u32| (i.wrapping_mul(2246822519) >> 11) as u8).collect();
+    write(&d, "assets/large.bin", &large);
+    std::fs::remove_file(d.join("d1/sub/f0.txt")).unwrap();
+    git(&d, &me, &["add", "-A"]);
+    let tz = me.clone().with("GIT_AUTHOR_DATE", "2024-03-01T10:00:00+0530").with("GIT_COMMITTER_DATE", "2024-03-01T11:00:00-0700");
+    git(&d, &tz, &["commit", "-q", "-m", "First line\n\nA body\nover two lines.\n\nTrailer: yes"]);
+    // 2: a commit with a gpgsig header.
+    write(&d, "signed.txt", b"signed\n");
+    git(&d, &me, &["add", "-A"]);
+    signed_commit(&d, &me, "Signed commit\n\nwith a body\n");
+    // 3: a directory becomes a file, a file becomes a directory, a mode
+    // change, a deletion of a whole directory.
+    std::fs::remove_dir_all(d.join("d0")).unwrap();
+    write(&d, "d0", b"now a file\n");
+    std::fs::remove_file(d.join("README.md")).unwrap();
+    write(&d, "README.md/inside.txt", b"now a directory\n");
+    std::fs::set_permissions(d.join("bin/run.sh"), std::fs::Permissions::from_mode(0o644)).unwrap();
+    git(&d, &me, &["add", "-A"]);
+    git(&d, &me, &["commit", "-q", "-m", "reshape"]);
+    let local = log(&d);
+    assert_eq!(local.len(), 4);
+
+    let seq = head_seq(&inst, &pin);
+    git(&d, &me, &["push", "-q", "origin", "main"]);
+    assert_eq!(head_seq(&inst, &pin), seq + 3, "one version per commit");
+
+    let (_b, e) = clone(&srv, &pin, &Who::reader());
+    assert_eq!(log(&e), local, "identical commit IDs after a round trip");
+    git(&e, &Who::reader(), &["fsck", "--full", "--strict"]);
+    assert_eq!(std::fs::read(e.join("assets/large.bin")).unwrap(), large);
+    assert_eq!(
+        git(&e, &Who::reader(), &["cat-file", "commit", &local[1]]),
+        git(&d, &Who::reader(), &["cat-file", "commit", &local[1]]),
+    );
+    // The CLI reads what git pushed.
+    let (st, _, _) = kunai_core::fetch::latest(&inst, &pin, kunai_cli::now()).unwrap();
+    assert_eq!(st.latest_n, 4);
+    // A further push from the second clone, then fetch in the first.
+    write(&e, "more.txt", b"more\n");
+    git(&e, &me, &["add", "-A"]);
+    git(&e, &me, &["commit", "-q", "-m", "more"]);
+    git(&e, &me, &["push", "-q"]);
+    git(&d, &me, &["pull", "-q", "--ff-only"]);
+    assert_eq!(log(&d), log(&e));
+    // Pushing what the pin has is a no-op.
+    git(&d, &me, &["push", "-q", "origin", "main"]);
+    assert_eq!(head_seq(&inst, &pin), seq + 4);
+}
+
+#[test]
+fn refused_pushes_publish_nothing() {
+    let srv = start(false, |c| {
+        let p = c.data.clone() + "/plans.toml";
+        std::fs::write(
+            &p,
+            "default = \"small\"\n[plans.small]\nfile_size = \"4 MiB\"\nfiles_per_version = 1000\nbytes_per_version = \"32 MiB\"\nlive_bytes_per_pin = \"64 MiB\"\n",
+        )
+        .unwrap();
+        c.plans = Some(p);
+    });
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let pin = publish(&inst, &seed, &sample(1, 2, "r"), false);
+    let me = Who::owner(&seed);
+    let (_a, d) = clone(&srv, &pin, &me);
+    let seq = head_seq(&inst, &pin);
+    let refused = |d: &Path, args: &[&str], rule: &str| {
+        let o = git_in(d, &me, args);
+        assert!(!o.ok, "{args:?} should be refused");
+        assert!(o.stderr.contains(rule), "{args:?}: expected {rule:?} in\n{}", o.stderr);
+        assert_eq!(head_seq(&inst, &pin), seq, "{args:?} published something");
+    };
+
+    // A merge commit.
+    git(&d, &me, &["checkout", "-q", "-b", "side"]);
+    write(&d, "side.txt", b"side\n");
+    git(&d, &me, &["add", "-A"]);
+    git(&d, &me, &["commit", "-q", "-m", "side"]);
+    git(&d, &me, &["checkout", "-q", "main"]);
+    write(&d, "main.txt", b"main\n");
+    git(&d, &me, &["add", "-A"]);
+    git(&d, &me, &["commit", "-q", "-m", "main"]);
+    git(&d, &me, &["merge", "-q", "--no-edit", "side"]);
+    refused(&d, &["push", "origin", "main"], "no merges");
+    git(&d, &me, &["reset", "-q", "--hard", "origin/main"]);
+    // Another branch, and a tag.
+    refused(&d, &["push", "origin", "side"], "main only");
+    git(&d, &me, &["tag", "v1"]);
+    refused(&d, &["push", "origin", "v1"], "no tags");
+    // Deleting main.
+    refused(&d, &["push", "origin", ":main"], "no deletes");
+    // A submodule.
+    let sub = git(&d, &me, &["rev-parse", "HEAD"]);
+    git(&d, &me, &["update-index", "--add", "--cacheinfo", &format!("160000,{sub},vendor/lib")]);
+    git(&d, &me, &["commit", "-q", "-m", "submodule"]);
+    refused(&d, &["push", "origin", "main"], "no submodules");
+    git(&d, &me, &["reset", "-q", "--hard", "origin/main"]);
+    // A file over the plan's file size, in the second of two commits: the
+    // first is not published either.
+    write(&d, "ok.txt", b"fine\n");
+    git(&d, &me, &["add", "-A"]);
+    git(&d, &me, &["commit", "-q", "-m", "fine"]);
+    write(&d, "huge.bin", &vec![7u8; 5 << 20]);
+    git(&d, &me, &["add", "-A"]);
+    git(&d, &me, &["commit", "-q", "-m", "huge"]);
+    refused(&d, &["push", "origin", "main"], "file_size");
+    git(&d, &me, &["reset", "-q", "--hard", "origin/main"]);
+    // An empty directory cannot round-trip... git never stores one, but a
+    // non-NFC name can't either.
+    write(&d, "cafe\u{0301}.txt", b"not NFC\n");
+    git(&d, &me, &["add", "-A"]);
+    git(&d, &me, &["commit", "-q", "-m", "nfd"]);
+    refused(&d, &["push", "origin", "main"], "NFC");
+    git(&d, &me, &["reset", "-q", "--hard", "origin/main"]);
+    // Two names that differ only in case.
+    write(&d, "Case.txt", b"1\n");
+    write(&d, "case.txt", b"2\n");
+    git(&d, &me, &["add", "-A"]);
+    git(&d, &me, &["commit", "-q", "-m", "case"]);
+    refused(&d, &["push", "origin", "main"], "differ only in case");
+    git(&d, &me, &["reset", "-q", "--hard", "origin/main"]);
+    // A message too large for a version record.
+    write(&d, "msg.txt", b"m\n");
+    git(&d, &me, &["add", "-A"]);
+    let msg = d.join(".git/big-message");
+    std::fs::write(&msg, "subject\n\n".to_string() + &"long line of text\n".repeat(20_000)).unwrap();
+    git(&d, &me, &["commit", "-q", "-F", msg.to_str().unwrap()]);
+    refused(&d, &["push", "origin", "main"], "record cap");
+    git(&d, &me, &["reset", "-q", "--hard", "origin/main"]);
+    // A force push: rewrite the pin's head commit.
+    git(&d, &me, &["commit", "-q", "--amend", "-m", "rewritten"]);
+    refused(&d, &["push", "-f", "origin", "main"], "no force pushes");
+    git(&d, &me, &["reset", "-q", "--hard", "origin/main"]);
+    // Someone without the key.
+    write(&d, "x.txt", b"x\n");
+    git(&d, &me, &["add", "-A"]);
+    git(&d, &me, &["commit", "-q", "-m", "x"]);
+    let o = git_in(&d, &Who::reader(), &["push", "origin", "main"]);
+    assert!(!o.ok && o.stderr.contains("KUNAI_SEED"), "{}", o.stderr);
+    assert_eq!(head_seq(&inst, &pin), seq);
+    // And then the same push with the key works.
+    git(&d, &me, &["push", "-q", "origin", "main"]);
+    assert_eq!(head_seq(&inst, &pin), seq + 1);
+}
+
+#[test]
+fn push_to_a_single_file_pin() {
+    let srv = start(false, |_| {});
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let meta = kunai_core::records::Meta {
+        title: Some("Notes".into()),
+        mime: "text/markdown".into(),
+        lang: Some("markdown".into()),
+        git: kunai_core::git::unstamped(),
+    };
+    for private in [false, true] {
+        let p = kunai_cli::publish_new(&inst, &seed, b"# Notes\n", meta.clone(), private).unwrap();
+        let pin = PinId::parse(&p.pin).unwrap();
+        let me = Who::owner(&seed);
+        let (_a, d) = clone(&srv, &pin, &me);
+        let seq = head_seq(&inst, &pin);
+        // A second file: refused, nothing published.
+        write(&d, "other.txt", b"x\n");
+        git(&d, &me, &["add", "-A"]);
+        git(&d, &me, &["commit", "-q", "-m", "two files"]);
+        let o = git_in(&d, &me, &["push", "origin", "main"]);
+        assert!(!o.ok && o.stderr.contains("single-file pin stays one file"), "{}", o.stderr);
+        assert_eq!(head_seq(&inst, &pin), seq);
+        git(&d, &me, &["reset", "-q", "--hard", "origin/main"]);
+        // Two edits of the one file: two versions, exact IDs.
+        write(&d, "pin.md", b"# Notes\n\nsecond\n");
+        git(&d, &me, &["commit", "-q", "-am", "second"]);
+        write(&d, "pin.md", b"# Notes\n\nthird\n");
+        git(&d, &me.clone().with("GIT_COMMITTER_DATE", "2024-01-01T00:00:00+0900"), &["commit", "-q", "-am", "third\n\nbody"]);
+        git(&d, &me, &["push", "-q", "origin", "main"]);
+        assert_eq!(head_seq(&inst, &pin), seq + 2);
+        let (_b, e) = clone(&srv, &pin, &me);
+        assert_eq!(log(&e), log(&d));
+        // The CLI reads the text, with the title kept.
+        let g = kunai_cli::get(&inst, &srv.base, &kunai_core::links::parse(&p.link).unwrap()).unwrap();
+        assert_eq!(g.text, "# Notes\n\nthird\n");
+    }
+}
+
+#[test]
+fn a_new_pin_starts_from_one_commit() {
+    let srv = start(false, |_| {});
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let me = Who::owner(&seed);
+    let t = tempfile::tempdir().unwrap();
+    let d = t.path().join("new");
+    git(t.path(), &me, &["init", "-q", "-b", "main", "new"]);
+    write(&d, "hello.txt", b"hello\n");
+    git(&d, &me, &["add", "-A"]);
+    git(&d, &me, &["commit", "-q", "-m", "first"]);
+    write(&d, "two.txt", b"two\n");
+    git(&d, &me, &["add", "-A"]);
+    git(&d, &me, &["commit", "-q", "-m", "second"]);
+    // Two commits to a new pin: refused, with what to do instead.
+    let pin = seed.pin_key(5).pin_id();
+    git(&d, &me, &["remote", "add", "origin", &url(&srv, &pin)]);
+    let o = git_in(&d, &me, &["push", "origin", "main"]);
+    assert!(!o.ok && o.stderr.contains("kunai publish") && o.stderr.contains("no history import"), "{}", o.stderr);
+    assert!(!inst.pin_exists(&pin).unwrap());
+    // One parentless commit: a new pin.
+    git(&d, &me, &["checkout", "-q", "--orphan", "fresh"]);
+    git(&d, &me, &["commit", "-q", "-m", "only"]);
+    git(&d, &me, &["push", "-q", "origin", "fresh:main"]);
+    let (_b, e) = clone(&srv, &pin, &Who::reader());
+    assert_eq!(log(&e), vec![git(&d, &me, &["rev-parse", "fresh"])]);
+    assert_eq!(std::fs::read(e.join("two.txt")).unwrap(), b"two\n");
+}
+
+#[test]
+fn a_long_push_is_paced_and_can_be_retried() {
+    let srv = start(false, |c| {
+        c.rate_pin_burst = 10.0;
+        c.rate_pin_per_min = 30.0;
+    });
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let files: BTreeMap<String, FileNode> = [("a.txt".to_string(), FileNode::File { data: b"a\n".to_vec(), exec: false })].into();
+    // The CLI does not pace: its first publish may need a pause too.
+    let mut tries = 0;
+    let pin = loop {
+        match repo::publish_tree_new(&inst, &seed, false, None, false, &|seal| Ok(repo::build_files(&files, seal)?), &no_progress) {
+            Ok(p) => break PinId::parse(&p.published.pin).unwrap(),
+            Err(e) if tries < 10 && e.to_string().contains("429") => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_secs(3));
+            }
+            Err(e) => panic!("{e}"),
+        }
+    };
+    std::thread::sleep(std::time::Duration::from_secs(12));
+    let me = Who::owner(&seed);
+    let (_a, d) = clone(&srv, &pin, &me);
+    for i in 0..12 {
+        write(&d, &format!("n{i}.txt"), format!("{i}\n").as_bytes());
+        git(&d, &me, &["add", "-A"]);
+        git(&d, &me, &["commit", "-q", "-m", &format!("c{i}")]);
+    }
+    let seq = head_seq(&inst, &pin);
+    // No waiting allowed: the push stops partway, at the first refusal.
+    let o = git_in(&d, &me.clone().with("KUNAI_PUSH_WAIT", "0"), &["push", "origin", "main"]);
+    assert!(!o.ok && o.stderr.contains("run git push again"), "{}", o.stderr);
+    let partial = head_seq(&inst, &pin) - seq;
+    assert!(partial < 12, "stopped partway");
+    // Retried with pacing: it resumes and completes.
+    git(&d, &me, &["push", "-q", "origin", "main"]);
+    assert_eq!(head_seq(&inst, &pin), seq + 12);
+    let (_b, e) = clone(&srv, &pin, &Who::reader());
+    assert_eq!(log(&e), log(&d));
+}
+
+// ------------------------------------------------------------------ scale
+
+/// The generator of session 1's scale test (kunai-server/tests/scale.rs),
+/// unchanged: xorshift64*.
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0 = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+    fn fill(&mut self, b: &mut [u8]) {
+        for c in b.chunks_mut(8) {
+            let v = self.next().to_le_bytes();
+            c.copy_from_slice(&v[..c.len()]);
+        }
+    }
+    fn text(&mut self, n: usize) -> Vec<u8> {
+        const A: &[u8] = b"abcdefghijklmnopqrstuvwxyz      \n";
+        (0..n).map(|_| A[(self.next() % A.len() as u64) as usize]).collect()
+    }
+}
+
+const SMALL: usize = 9994;
+
+fn small_path(i: usize) -> String {
+    format!("pkg{:02}/mod{}/sub{}/file{i:05}.txt", i / 1000, i / 100 % 10, i / 10 % 10)
+}
+
+/// Session 1's synthetic repository: 9,994 generated files (40 of them
+/// over one chunk), a README, a 50 MiB binary and 4 symlinks: 10,000
+/// entries, about 200 MiB.
+fn generate(root: &Path) {
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    for i in 0..SMALL {
+        let data = if i % 250 == 0 {
+            let mut b = vec![0u8; (3 << 19) + (rng.next() % (1 << 20)) as usize];
+            rng.fill(&mut b);
+            b
+        } else {
+            let n = 2048 + (rng.next() % 10240) as usize;
+            rng.text(n)
+        };
+        write(root, &small_path(i), &data);
+    }
+    let mut big = vec![0u8; 50 << 20];
+    rng.fill(&mut big);
+    write(root, "assets/model.bin", &big);
+    write(root, "README.md", b"# Scale test\n\nA synthetic repository.\n");
+    for (name, target) in [("latest", "pkg09/mod9/sub9"), ("docs", "pkg00"), ("readme", "README.md"), ("pkg05/up", "../pkg04")] {
+        std::os::unix::fs::symlink(target, root.join(name)).unwrap();
+    }
+}
+
+/// Session 1's synthetic repository through git: clone, a push of ten
+/// changed files, a fetch of that version, and a push of ten commits.
+/// Prints the times: the baseline for later performance work.
+#[test]
+#[ignore = "builds a 200 MiB repository; run scripts/git-scale-test.sh"]
+fn session_1_scale_repository() {
+    let work = tempfile::tempdir().unwrap();
+    let src = work.path().join("repo");
+    generate(&src);
+    let (files, _) = kunai_cli::dir::read_dir(&src, true).unwrap();
+    assert_eq!(files.len(), 10_000);
+
+    let srv = start(false, |_| {});
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let account = seed.profile_key().pin_id().to_string();
+    tokio::runtime::Runtime::new().unwrap().block_on(kunai_server::admin::plan_set(srv.cfg.clone(), &account, "pro")).unwrap();
+    let p = repo::publish_tree_new(&inst, &seed, false, Some("scale".into()), true, &|seal| repo::build_files(&files, seal), &no_progress).unwrap();
+    let pin = PinId::parse(&p.published.pin).unwrap();
+    let me = Who::owner(&seed);
+
+    let t = std::time::Instant::now();
+    let (_a, d) = clone(&srv, &pin, &me);
+    let clone_s = t.elapsed().as_secs_f64();
+    assert_eq!(git(&d, &me, &["ls-files"]).lines().count(), 10_000);
+    git(&d, &me, &["fsck", "--full"]);
+    assert_eq!(rebuilt_tree(&d), git(&d, &me, &["rev-parse", "HEAD^{tree}"]));
+    let (_b, e) = clone(&srv, &pin, &Who::reader());
+
+    let mut rng = Rng(42);
+    let mut edit = |d: &Path, v: usize| {
+        for k in 0..10 {
+            let i = (rng.next() % SMALL as u64) as usize;
+            let p = d.join(small_path(i));
+            let mut b = std::fs::read(&p).unwrap();
+            b.extend_from_slice(format!("\nversion {v}.{k}\n").as_bytes());
+            std::fs::write(&p, b).unwrap();
+        }
+        git(d, &me, &["commit", "-q", "-am", &format!("version {v}")]);
+    };
+    edit(&d, 2);
+    let t = std::time::Instant::now();
+    git(&d, &me, &["push", "-q", "origin", "main"]);
+    let push1_s = t.elapsed().as_secs_f64();
+    let t = std::time::Instant::now();
+    git(&e, &Who::reader(), &["pull", "-q", "--ff-only"]);
+    let fetch1_s = t.elapsed().as_secs_f64();
+    assert_eq!(log(&e), log(&d));
+
+    for v in 3..13 {
+        edit(&d, v);
+    }
+    let t = std::time::Instant::now();
+    git(&d, &me, &["push", "-q", "origin", "main"]);
+    let push10_s = t.elapsed().as_secs_f64();
+    let t = std::time::Instant::now();
+    git(&e, &Who::reader(), &["pull", "-q", "--ff-only"]);
+    let fetch10_s = t.elapsed().as_secs_f64();
+    assert_eq!(log(&e), log(&d));
+    assert_eq!(log(&e).len(), 12);
+
+    let t = std::time::Instant::now();
+    let (_c, f) = clone(&srv, &pin, &Who::reader());
+    let clone12_s = t.elapsed().as_secs_f64();
+    assert_eq!(log(&f), log(&d));
+    let report = format!(
+        "{{\"files\": 10000, \"clone_secs\": {clone_s:.2}, \"push_1_commit_secs\": {push1_s:.2}, \"fetch_1_version_secs\": {fetch1_s:.2}, \
+         \"push_10_commits_secs\": {push10_s:.2}, \"fetch_10_versions_secs\": {fetch10_s:.2}, \"clone_12_versions_secs\": {clone12_s:.2}}}"
+    );
+    eprintln!("BASELINE {report}");
+    let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/git-scale-report.json");
+    std::fs::write(out, report + "\n").unwrap();
 }
 
 #[test]

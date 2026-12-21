@@ -150,6 +150,24 @@ pub fn prepare_publish_tree(
     private: bool,
     now: u64,
 ) -> Result<Prepared> {
+    prepare_publish_commit(seed, index, prev, root, title, private, None, now)
+}
+
+/// [`prepare_publish_tree`] for a version that comes from a git commit:
+/// `fields` are the commit's author, committer, extra headers and message,
+/// stored as raw bytes in `meta.git`, so the version's commit ID is the
+/// commit's. `None` synthesizes them, as for any other version.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_publish_commit(
+    seed: &Seed,
+    index: u64,
+    prev: Option<&PinState>,
+    root: &Child,
+    title: Option<String>,
+    private: bool,
+    fields: Option<&git::Fields>,
+    now: u64,
+) -> Result<Prepared> {
     let key = seed.pin_key(index);
     let pin = key.pin_id();
     let pk = *pin.public();
@@ -159,7 +177,14 @@ pub fn prepare_publish_tree(
     if root.entry.kind != Kind::Dir || root.entry.epoch != generation {
         return Err(Error::Invalid("the root must be a directory sealed under the current epoch".into()));
     }
-    let mut meta = Meta { title, mime: crate::records::TREE_MIME.into(), lang: None, git: git::unstamped() };
+    let mut g = git::unstamped();
+    if let Some(f) = fields {
+        g.author = Some(f.author.clone());
+        g.committer = Some(f.committer.clone());
+        g.headers = Some(f.headers.clone());
+        g.message = Some(f.message.clone());
+    }
+    let mut meta = Meta { title, mime: crate::records::TREE_MIME.into(), lang: None, git: g };
     let parent = parent_commit(seed, index, prev)?;
     git::stamp(&mut meta, &pin.to_string(), now, &root.entry.oid(), parent.as_ref());
     meta.check_shape(true)?;
@@ -208,6 +233,12 @@ fn finish(
     }
     .sign_with(&key);
     let (version_cid, version_bytes) = version.to_block();
+    if version_bytes.len() > MAX_RECORD {
+        return Err(Error::TooLarge(format!(
+            "the version record would be {} bytes, over the {MAX_RECORD}-byte record cap (a commit's message and headers are stored in it)",
+            version_bytes.len()
+        )));
+    }
     let head = HeadRecord {
         schema: SCHEMA,
         pin: pk.to_vec(),

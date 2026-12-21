@@ -19,6 +19,11 @@ pub async fn security(req: Request, next: Next) -> Response {
     // (handlers that read keys set no-store themselves; this covers the rest,
     // such as a key pasted onto a block or asset URL).
     let has_key = req.uri().query().is_some_and(|q| q.split('&').any(|p| p == "k" || p.starts_with("k=")));
+    // Only the canonical spelling of a URL may be cached publicly: purges
+    // name that spelling only (DECISIONS D62). Handlers reject non-canonical
+    // IDs; this covers the rest: any query string, and percent-encoded
+    // paths (decoded before routing, so `/p/%6B…` reaches the same handler).
+    let canonical = !had_query && !path.contains('%');
     let started = Instant::now();
     let mut res = next.run(req).await;
     let h = res.headers_mut();
@@ -30,7 +35,8 @@ pub async fn security(req: Request, next: Next) -> Response {
     set(h, header::CONTENT_SECURITY_POLICY, CSP);
     set(h, header::X_FRAME_OPTIONS, "DENY");
     set(h, HeaderName::from_static("cross-origin-opener-policy"), "same-origin");
-    if has_key || !h.contains_key(header::CACHE_CONTROL) {
+    let public = h.get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()).is_some_and(|v| v.contains("public"));
+    if has_key || !h.contains_key(header::CACHE_CONTROL) || (public && !canonical) {
         set(h, header::CACHE_CONTROL, "no-store");
     }
     tracing::info!(

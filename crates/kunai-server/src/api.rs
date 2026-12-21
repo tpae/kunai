@@ -24,6 +24,35 @@ pub fn now() -> u64 {
 
 pub const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 
+/// A pin ID on a cacheable route: only its canonical spelling (`k51…`,
+/// lower-case base36) is accepted, so a cached response has exactly one URL
+/// and a purge of that URL reaches it (DECISIONS D62).
+pub fn canonical_pin(s: &str) -> ApiResult<PinId> {
+    let p = PinId::parse(s)?;
+    if p.to_string() != s {
+        return Err(ApiError::bad(format!("pin IDs are written in lower-case base36: {p}")));
+    }
+    Ok(p)
+}
+
+/// A CID on a cacheable route: only CIDv1 in lower-case base32 (`bafy…`,
+/// `bafk…`).
+pub fn canonical_cid(s: &str) -> ApiResult<Cid> {
+    let c = cids::parse(s)?;
+    if c.to_string() != s {
+        return Err(ApiError::bad(format!("CIDs are written as CIDv1 in lower-case base32: {c}")));
+    }
+    Ok(c)
+}
+
+/// A version number on a cacheable route: decimal, no sign, no leading zero.
+pub fn canonical_number(s: &str) -> ApiResult<u64> {
+    match s.parse::<u64>() {
+        Ok(n) if n.to_string() == s => Ok(n),
+        _ => Err(ApiError::bad("version numbers are written in decimal with no leading zero")),
+    }
+}
+
 /// The client's rate-limit key: its address, or the /64 network for IPv6
 /// (one host usually holds a whole /64, so per-address buckets would be
 /// free to multiply). The address comes from a trusted proxy header when
@@ -505,7 +534,7 @@ pub async fn create_alias(
 }
 
 pub async fn pin_info(State(s): State<AppState>, Path(pin): Path<String>) -> ApiResult<Response> {
-    let pin = PinId::parse(&pin)?.to_string();
+    let pin = canonical_pin(&pin)?.to_string();
     let r = s.db.pin(&pin)?.ok_or_else(|| ApiError::not_found("pin"))?;
     if s.db.denied(&[&pin, &r.head_cid])? {
         return Err(ApiError::denied());
@@ -540,7 +569,7 @@ pub async fn pin_info(State(s): State<AppState>, Path(pin): Path<String>) -> Api
 }
 
 pub async fn block(State(s): State<AppState>, Path(cid): Path<String>) -> ApiResult<Response> {
-    let c = cids::parse(&cid)?.to_string();
+    let c = canonical_cid(&cid)?.to_string();
     // Only what kunai pinned is served. Unknown CIDs are never fetched.
     // A block is denied if its CID is, or if every reference to it is.
     match s.db.block_servable(&c)? {
@@ -557,7 +586,7 @@ pub async fn block(State(s): State<AppState>, Path(cid): Path<String>) -> ApiRes
 }
 
 pub async fn ipns(State(s): State<AppState>, Path(pin): Path<String>) -> ApiResult<Response> {
-    let pin = PinId::parse(&pin)?.to_string();
+    let pin = canonical_pin(&pin)?.to_string();
     let r = s.db.pin(&pin)?.filter(|r| !r.removed).ok_or_else(|| ApiError::not_found("pin"))?;
     if s.db.denied(&[&pin, &r.head_cid, &r.version_cid])? {
         return Err(ApiError::denied());

@@ -614,9 +614,9 @@ fn keys_on_any_route_are_never_cached() {
             assert_eq!(h(&r, "cache-control"), "no-store", "{path}{q}");
         }
     }
-    // A parameter that merely ends in k is not a key.
+    // Since D62 any query string makes a response uncacheable, key or not.
     let r = c.get(format!("{}/api/v1/blocks/{}?bk=1", srv.base, p.content)).send().unwrap();
-    assert_eq!(h(&r, "cache-control"), "public, max-age=31536000, immutable");
+    assert_eq!(h(&r, "cache-control"), "no-store");
 }
 
 #[test]
@@ -1163,4 +1163,72 @@ fn migrates_an_index_from_schema_0() {
     assert_eq!(text(format!("{}/raw", url("repeats"))), "C\n");
     // Opening it again is a no-op.
     drop(kunai_server::db::Db::open(&format!("{}/kunai.db", srv.cfg.data)).unwrap());
+}
+
+// --- Cacheable URL variants ------------------------------------------------------------------
+
+/// Only the canonical spelling of a cacheable URL, with no query string, may
+/// carry a public cache header: purges name only that spelling. Any other
+/// spelling (a query string, an upper-case ID, another multibase, a number
+/// with a leading zero, a percent-encoded path) is refused or no-store.
+#[test]
+fn only_canonical_urls_are_publicly_cacheable() {
+    let srv = start(|_| {});
+    let b = srv.base.clone();
+    let inst = Instance::new(&b);
+    let seed = Seed::generate();
+    let p = kunai_cli::publish_new(&inst, &seed, b"cache me\n", meta_for("text", None), false).unwrap();
+    let pin = PinId::parse(&p.pin).unwrap();
+    let alias = inst.alias(&pin).unwrap();
+    let alias_id = alias.rsplit('/').next().unwrap().to_string();
+    let editor = http().get(format!("{b}/")).send().unwrap().text().unwrap();
+    let build = editor.split("/static/").nth(1).unwrap().split('/').next().unwrap().to_string();
+
+    let cid_alt = |c: &str| {
+        let cid = kunai_core::cids::parse(c).unwrap();
+        vec![c.to_uppercase(), format!("B{}", &c[1..].to_uppercase()), format!("k{}", kunai_core::util::base36_encode(&cid.to_bytes()))]
+    };
+    let pin_alt = |p: &str| {
+        let pid = PinId::parse(p).unwrap();
+        let as_cid = kunai_core::cids::Cid::try_from(pid.cid_bytes().as_slice()).unwrap().to_string();
+        vec![p.to_uppercase(), format!("k{}", &p[1..].to_uppercase()), format!("K{}", &p[1..]), as_cid]
+    };
+    // (canonical URL, other spellings of the same resource)
+    let mut routes: Vec<(String, Vec<String>)> = vec![];
+    let mut add = |canon: String, mut alts: Vec<String>| {
+        alts.push(format!("{canon}?x=1"));
+        alts.push(format!("{canon}?utm_source=a&b"));
+        routes.push((canon, alts));
+    };
+    let (pc, vc, cc) = (p.pin.clone(), p.version.clone(), p.content.clone());
+    add(format!("{b}/p/{pc}/raw"), pin_alt(&pc).iter().map(|x| format!("{b}/p/{x}/raw")).chain([format!("{b}/p/%6B{}/raw", &pc[1..])]).collect());
+    add(
+        format!("{b}/p/{pc}/v/1/raw"),
+        pin_alt(&pc).iter().map(|x| format!("{b}/p/{x}/v/1/raw")).chain([format!("{b}/p/{pc}/v/01/raw"), format!("{b}/p/{pc}/v/+1/raw"), format!("{b}/p/{pc}/v/%31/raw")]).collect(),
+    );
+    add(format!("{b}/v/{vc}/raw"), cid_alt(&vc).iter().map(|x| format!("{b}/v/{x}/raw")).collect());
+    add(format!("{b}/api/v1/blocks/{cc}"), cid_alt(&cc).iter().map(|x| format!("{b}/api/v1/blocks/{x}")).chain([format!("{b}/api/v1/blocks/%62{}", &cc[1..])]).collect());
+    add(format!("{b}/api/v1/blocks/{vc}"), cid_alt(&vc).iter().map(|x| format!("{b}/api/v1/blocks/{x}")).collect());
+    add(format!("{b}/api/v1/pins/{pc}"), pin_alt(&pc).iter().map(|x| format!("{b}/api/v1/pins/{x}")).collect());
+    add(format!("{b}/api/v1/ipns/{pc}"), pin_alt(&pc).iter().map(|x| format!("{b}/api/v1/ipns/{x}")).collect());
+    add(format!("{b}/s/{alias_id}"), vec![format!("{b}/s/{}", alias_id.to_uppercase()), format!("{b}/s/%{:02X}{}", alias_id.as_bytes()[0], &alias_id[1..])]);
+    add(format!("{b}/static/{build}/style.css"), vec![format!("{b}/static/{build}/STYLE.CSS"), format!("{b}/static/{build}/style%2Ecss"), format!("{b}/static/{}/style.css", build.to_uppercase())]);
+
+    let public = |u: &str| {
+        let r = http().get(u).send().unwrap();
+        let cc = r.headers().get("cache-control").map(|v| v.to_str().unwrap().to_string()).unwrap_or_default();
+        (r.status().as_u16(), cc)
+    };
+    let mut bad = vec![];
+    for (canon, alts) in &routes {
+        let (st, cc) = public(canon);
+        assert!(st < 400 && cc.starts_with("public"), "{canon} should be public: {st} {cc}");
+        for u in alts {
+            let (st, cc) = public(u);
+            if cc.contains("public") {
+                bad.push(format!("{u} -> {st} {cc}"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "non-canonical URLs served as publicly cacheable:\n{}", bad.join("\n"));
 }

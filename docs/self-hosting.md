@@ -71,20 +71,70 @@ come from the proxy, so tell kunai which header holds the real address.
 
 IPv6 clients are limited per /64 network, since one host usually holds a whole /64.
 
+## Cloudflare cache
+
+**Unverified:** this section has not been tried against the real Cloudflare
+service. kunai's side of it is tested (which responses are cacheable, and
+the purge requests against a fake API); the rules below are what the
+Cloudflare documentation describes, and the names in its dashboard change.
+
+What kunai sends:
+
+- Only the canonical spelling of a URL, with no query string, is ever
+  `Cache-Control: public`. Pin IDs are lower-case base36 (`k51…`), CIDs
+  lower-case base32 (`bafy…`, `bafk…`), version numbers plain decimal. Other
+  spellings of an ID are refused with 400; a query string or a
+  percent-encoded path gets `no-store` (DECISIONS D62).
+- Purges name those canonical URLs, so a purge reaches every cached copy
+  only if the cache key is the canonical URL.
+- Anything with a `k` (link key) in the query is `no-store`.
+
+The cacheable routes: `/p/<pin>/raw`, `/p/<pin>/v/<n>/raw`, `/v/<cid>/raw`,
+`/api/v1/blocks/<cid>`, `/api/v1/pins/<pin>`, `/api/v1/ipns/<pin>`,
+`/s/<alias>` and `/static/<build>/<file>`. Pages (`/p/<pin>` and the like)
+are `private, no-cache`.
+
+Rules to set in the zone (Caching → Cache Rules):
+
+1. **Bypass when a key is present.** Match: URI query string contains `k=`.
+   Action: bypass cache. kunai already says `no-store`; this rule keeps a
+   query-blind cache key (rule 3) from ever answering a keyed request with a
+   cached keyless response.
+2. **Cache extension-less URLs.** By default Cloudflare caches by file
+   extension only, so `/p/<pin>/raw` and `/api/v1/...` are never cached.
+   Match: URI path starts with `/p/`, `/v/`, `/s/`, `/api/v1/blocks/`,
+   `/api/v1/pins/`, `/api/v1/ipns/` or `/static/`. Action: eligible for
+   cache; edge TTL "use cache-control header if present, bypass if not";
+   browser TTL "respect origin".
+3. **Cache key ignores query strings.** In the same rule: cache key → query
+   string → ignore. A `?utm=…` variant is then answered from the canonical
+   entry, which the purge reaches. (kunai answers such variants itself with
+   `no-store`, so without this rule they are simply not cached.)
+
+Leave "Cache deception armor" and "Origin cache control" on.
+
+Check that caching and purges work, with a public pin `$PIN` (no key in the
+URL):
+
+```bash
+curl -sI https://your.host/p/$PIN/raw | grep -i -E '^(cf-cache-status|cache-control|age)'
+curl -sI https://your.host/p/$PIN/raw | grep -i '^cf-cache-status'
+```
+
+The second request should say `HIT`. Then publish a new version of that
+pin (or `unpin`, or `deny`) and request again: it should say `MISS` or
+`EXPIRED`, and serve the new text. If it still says `HIT` with the old text,
+the purge did not reach the cache entry: check `KUNAI_CF_ZONE`, the token's
+"Cache Purge" permission, kunai's log (`cloudflare purge failed` warnings), and that
+the cache key is the URL as written above. The same check applies to
+`/api/v1/pins/$PIN` and `/api/v1/ipns/$PIN`, which change on every publish.
+
 ## Block store
 
 The default is local disk, inside the `kunai` volume. To use R2 or another
 S3-compatible store, set `KUNAI_BLOCKSTORE=s3` and the `KUNAI_S3_*` and
 `AWS_*` variables in `deploy/.env`. Either way, Kubo's datastore is a second
 copy of every block.
-
-## Upgrading
-
-The index database carries a schema version. A newer kunai-server upgrades
-an older index in place when it starts (back it up first: `backup`). After
-upgrading from a milestone 7 build (schema 0), run `resync-kubo` once: it
-turns kunai's old recursive Kubo pins into direct pins, so that unpinning a
-version also removes its content from IPFS (DECISIONS D59 to D61).
 
 ## Operator commands
 
@@ -185,5 +235,15 @@ scripts/docker-build.sh
 docker compose -f deploy/compose.yaml up -d
 ```
 
-Back up first. The database schema is created with `IF NOT EXISTS`, and v1
-has no migrations.
+Back up first. The index database carries a schema version
+(`PRAGMA user_version`). A newer kunai-server upgrades an older index in
+place when it starts, in one transaction, and refuses to open an index newer
+than itself.
+
+After upgrading from a milestone 7 build (schema 0), run `resync-kubo` once.
+It turns kunai's old recursive Kubo pins into direct pins, so that unpinning
+a version also removes its content from IPFS (DECISIONS D59 to D61):
+
+```bash
+docker compose -f deploy/compose.yaml exec kunai kunai-server resync-kubo
+```

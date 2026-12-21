@@ -113,6 +113,8 @@ fixes() {
     shared_public_text copied_ciphertext repeated_text same_bytes deny_spares shared_blocks_survive unpinned_version_leaves \
     reindex_rebuilds migrates_an_index
   scripts/kubo-offline.sh stop
+  step "Fixes: must 2, only canonical URLs with no query string are publicly cacheable"
+  cargo test -q -p kunai-server --test e2e -- only_canonical_urls
 }
 
 TMP=$(mktemp -d)

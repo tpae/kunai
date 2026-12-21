@@ -26,7 +26,7 @@ use kunai_core::verify;
 
 enum Want {
     Latest(String),
-    Number(String, u64),
+    Number(String, String),
     Version(String),
 }
 
@@ -51,19 +51,20 @@ fn resolve(s: &AppState, want: &Want) -> ApiResult<(PinRow, VersionRow, bool)> {
     let nf = || ApiError::not_found("pin").plain();
     let (pin, v, fixed) = match want {
         Want::Latest(p) => {
-            let p = PinId::parse(p).map_err(|e| ApiError::from(e).plain())?.to_string();
+            let p = crate::api::canonical_pin(p).map_err(ApiError::plain)?.to_string();
             let row = s.db.pin(&p)?.ok_or_else(nf)?;
             let v = s.db.version_by_n(&p, row.latest_n)?.ok_or_else(nf)?;
             (row, v, false)
         }
         Want::Number(p, n) => {
-            let p = PinId::parse(p).map_err(|e| ApiError::from(e).plain())?.to_string();
+            let p = crate::api::canonical_pin(p).map_err(ApiError::plain)?.to_string();
             let row = s.db.pin(&p)?.ok_or_else(nf)?;
-            let v = s.db.version_by_n(&p, *n)?.ok_or_else(|| ApiError::not_found("version").plain())?;
+            let n = crate::api::canonical_number(n).map_err(ApiError::plain)?;
+            let v = s.db.version_by_n(&p, n)?.ok_or_else(|| ApiError::not_found("version").plain())?;
             (row, v, true)
         }
         Want::Version(c) => {
-            let c = cids::parse(c).map_err(|e| ApiError::from(e).plain())?.to_string();
+            let c = crate::api::canonical_cid(c).map_err(ApiError::plain)?.to_string();
             let v = s.db.version_by_cid(&c)?.ok_or_else(|| ApiError::not_found("version").plain())?;
             let row = s.db.pin(&v.pin)?.ok_or_else(nf)?;
             (row, v, true)
@@ -162,10 +163,10 @@ pub async fn latest(State(s): State<AppState>, Path(pin): Path<String>, RawQuery
 pub async fn latest_raw(State(s): State<AppState>, Path(pin): Path<String>, RawQuery(q): RawQuery, h: HeaderMap) -> ApiResult<Response> {
     serve(s, Want::Latest(pin), q, h, true).await
 }
-pub async fn number(State(s): State<AppState>, Path((pin, n)): Path<(String, u64)>, RawQuery(q): RawQuery, h: HeaderMap) -> ApiResult<Response> {
+pub async fn number(State(s): State<AppState>, Path((pin, n)): Path<(String, String)>, RawQuery(q): RawQuery, h: HeaderMap) -> ApiResult<Response> {
     serve(s, Want::Number(pin, n), q, h, false).await
 }
-pub async fn number_raw(State(s): State<AppState>, Path((pin, n)): Path<(String, u64)>, RawQuery(q): RawQuery, h: HeaderMap) -> ApiResult<Response> {
+pub async fn number_raw(State(s): State<AppState>, Path((pin, n)): Path<(String, String)>, RawQuery(q): RawQuery, h: HeaderMap) -> ApiResult<Response> {
     serve(s, Want::Number(pin, n), q, h, true).await
 }
 pub async fn permanent(State(s): State<AppState>, Path(cid): Path<String>, RawQuery(q): RawQuery, h: HeaderMap) -> ApiResult<Response> {

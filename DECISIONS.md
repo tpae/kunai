@@ -762,3 +762,32 @@ was done instead. Each entry: what the spec said, what was done, and why.
     versions that only an old recursive pin was keeping. Until then, unpins
     work for new pins; old pins keep their history in Kubo as before.
 
+### D62. One cacheable spelling per URL
+- **Defect:** responses carried a public cache header for any spelling of
+  a URL, but purges name only the canonical one. `/v/<cid>/raw?x=1`, an
+  upper-case CID (`BAFY…`, base32upper), a base36 CID (`k2…`), an
+  upper-case pin ID, `/v/01/raw` and percent-encoded paths were all public.
+  Each was a cache entry that no purge would reach: a version unpinned or
+  denied stayed served from the CDN under those spellings.
+- **Choice: refuse or no-store, not redirect.** The task allowed either.
+  A redirect would have to keep the query string (`?k=` is the share-link
+  key on raw links and must reach the handler), so it would only fix the
+  ID spellings; one rule for everything is simpler to check.
+  - **IDs:** every cacheable route parses strictly (`api::canonical_pin`,
+    `canonical_cid`, `canonical_number`): the ID must equal its canonical
+    form, else 400 naming the canonical form. Pin pages and HTML views use
+    the same parsers. Write routes (publish, unpin, alias creation) are
+    not cached and keep the lenient parser.
+  - **Everything else:** the response middleware replaces any `public`
+    Cache-Control with `no-store` when the request has a query string or a
+    `%` in its path. It runs after every handler, so it also covers assets,
+    aliases and routes added later.
+- **Not changed:** encoding rules and link formats. Links kunai makes were
+  already canonical; a hand-typed upper-case link now gets a 400 that names
+  the canonical form.
+- **Tested:** `only_canonical_urls_are_publicly_cacheable` requests every
+  cacheable route canonically (must be public) and with query strings,
+  upper-case IDs, other multibases, padded numbers and percent-encoding
+  (must not be). Cloudflare settings are in `docs/self-hosting.md`, marked
+  unverified.
+

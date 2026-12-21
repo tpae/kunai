@@ -386,6 +386,16 @@ fn link_forms() {
     assert_eq!(links::parse(&pin.to_string()).unwrap().target, Target::Latest(pin));
     assert_eq!(links::parse("http://localhost:8080/s/abc").unwrap().base.as_deref(), Some("http://localhost:8080"));
     assert!(links::parse("https://kunai.io/x/y").is_err());
+    // Paths inside a repository version.
+    let l = links::parse(&format!("https://kunai.io/v/{c}/files/src/a%20b.rs")).unwrap();
+    assert_eq!((l.target.clone(), l.path.as_deref(), l.raw), (Target::Version(c), Some("src/a b.rs"), false));
+    let l = links::parse(&format!("https://kunai.io/p/{pin}/v/2/raw/docs/%C3%A9t%C3%A9.md?k=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")).unwrap();
+    assert_eq!((l.path.as_deref(), l.raw, l.key.is_some()), (Some("docs/été.md"), true, true));
+    assert_eq!(links::parse(&format!("https://kunai.io/p/{pin}/files")).unwrap().path.as_deref(), Some(""));
+    assert_eq!(links::encode_path("/a b/été/x%y"), "a%20b/%C3%A9t%C3%A9/x%25y");
+    for bad in ["files/..", "files/a%2Fb", "raw/%ZZ", "tree/x"] {
+        assert!(links::parse(&format!("https://kunai.io/p/{pin}/{bad}")).is_err(), "{bad}");
+    }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), test)]

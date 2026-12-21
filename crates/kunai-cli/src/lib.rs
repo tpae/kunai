@@ -17,6 +17,7 @@ use serde_json::Value;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+pub mod dir;
 pub mod repo;
 
 pub const DEFAULT_INSTANCE: &str = "https://kunai.io";

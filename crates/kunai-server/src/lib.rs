@@ -8,6 +8,7 @@
 
 pub mod admin;
 pub mod api;
+pub mod browse;
 pub mod config;
 pub mod db;
 pub mod error;

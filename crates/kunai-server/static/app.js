@@ -273,6 +273,13 @@ async function pinPage() {
       }
     } }, 'Verify the full history');
     steps.replaceChildren(list, walk);
+    if (d.repo === 'true') {
+      // A private repository opens with the link's key or, for its owner, the key on this device.
+      let key = pk ? pk.key : null;
+      if (!key && d.private === 'true' && index !== null) { try { key = await kunai.currentKey(pin); } catch (e) { console.warn(e); } }
+      if (d.private === 'true' && !key) list.append(el('li', {}, 'This repository is private: its #k= link opens it in this browser.'));
+      else await repoView(verified, key, pk, d, list);
+    }
     const latestN = verified.state.v.n;
     if (latestN > Number(d.n) && !$('#newer')) {
       art.insertBefore(el('p', { class: 'notice', id: 'newer' }, 'A newer version is available: ',
@@ -291,6 +298,7 @@ async function pinPage() {
   // this browser checked, as plain text.
   const content = $('#content');
   let text = verified && verified.opened ? verified.opened : null;
+  if (d.repo === 'true') text = null;
   if (!text && index !== null && d.private === 'true') {
     try { text = await kunai.openOwn(pin, d.version); } catch (e) { console.warn(e); }
   }
@@ -319,7 +327,7 @@ async function pinPage() {
   if (index !== null) {
     const own = $('#owner-actions');
     own.replaceChildren(
-      el('a', { href: `/#new-version=${pin}`, id: 'new-version-link' }, 'New version'),
+      d.repo === 'true' ? null : el('a', { href: `/#new-version=${pin}`, id: 'new-version-link' }, 'New version'),
       el('button', { type: 'button', id: 'unpin-version', onclick: async () => {
         if (!confirm(`Remove version ${d.n}? Its record stays in the history; its text is deleted from this instance.`)) return;
         // This page's URL is gone now; show the pin's latest version.
@@ -362,6 +370,80 @@ async function pinPage() {
     const old = $('#share-links');
     if (old) old.replaceWith(box); else $('#owner-actions').after(box);
   }
+}
+
+// --- Repositories ------------------------------------------------------------------------
+
+const encodePath = (p) => p.split('/').filter(Boolean).map(encodeURIComponent).join('/');
+const joinPath = (a, b) => (a ? `${a}/${b}` : b);
+
+function humanSize(n) {
+  const u = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+  let v = n; let i = 0;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return i === 0 ? `${n} B` : `${v.toFixed(1)} ${u[i]}`;
+}
+
+/// Verify the shown path of a repository version from its signed root,
+/// check that the server's page shows what verifies, and, for a private
+/// repository, show the directory or file itself: decrypted here, from the
+/// link's #k= key, which never reaches the server.
+async function repoView(verified, key, pk, d, list) {
+  const repo = await kunai.openRepo(verified, key);
+  const path = d.path || '';
+  const { result: r, fetched } = await kunai.repoResolve(repo, path);
+  if (r.root !== d.tree) throw new Error('the server described a different root tree than the signed version names');
+  list.append(el('li', {}, `Root tree ${r.root.slice(0, 16)}… named by the signed version; its git tree ID ${r.root_git.slice(0, 12)}… `
+    + (r.commit === 'checked' ? 'gives the signed commit, with the previous version as its parent' : 'gives the signed commit (the previous record is gone, so its parent is not checked)')));
+  list.append(el('li', { id: 'verified-path-step' }, `Path /${r.path}: ${r.dirs} ${r.dirs === 1 ? 'directory' : 'directories'} checked from the root down, each against the git tree ID and size its parent names (${fetched} blocks fetched)`));
+  const content = $('#content');
+  const locked = $('#locked');
+  if (r.entries) {
+    if (locked) {
+      content.replaceChildren(listing(r.entries, path, d, pk));
+    } else {
+      const shown = [...document.querySelectorAll('#listing tbody tr')].map((tr) => tr.dataset.name);
+      const names = r.entries.map((e) => e.name);
+      if (shown.join('\n') !== names.join('\n')) throw new Error('the server listed different entries than the verified directory');
+      list.append(el('li', {}, `The listing shows the verified directory's ${names.length} entries`));
+    }
+    return;
+  }
+  const e = r.entry;
+  if (e.kind === 'gitlink') return;
+  if (!locked && e.size > (1 << 20)) {
+    list.append(el('li', {}, `Entry ${e.name}: ${humanSize(e.size)}, ${e.cid.slice(0, 16)}…; \`kunai get\` checks the whole file`));
+    return;
+  }
+  const status = el('p', { class: 'muted', id: 'file-progress' });
+  if (locked) content.replaceChildren(status);
+  const { result: f } = await kunai.repoRead(repo, path, (n, of) => { status.textContent = `Fetching and checking ${n} of ${of} blocks…`; });
+  list.append(el('li', { id: 'verified-file-step' }, `File ${f.name}: ${humanSize(f.size)}, every block and its git blob ID checked`));
+  if (!locked) return;
+  if (e.kind === 'symlink') {
+    content.replaceChildren(el('p', { id: 'symlink' }, 'Symbolic link to ', el('code', {}, new TextDecoder().decode(f.bytes))));
+  } else if (f.text) {
+    const rr = await kunai.renderer();
+    const div = el('div', { class: 'rendered', id: 'rendered', 'data-source': 'browser', 'data-lang': f.lang });
+    div.innerHTML = rr.render(new TextDecoder().decode(f.bytes), f.lang); // sanitized by kunai-render (ammonia)
+    content.replaceChildren(div);
+  } else {
+    const url = URL.createObjectURL(new Blob([f.bytes], { type: 'application/octet-stream' }));
+    content.replaceChildren(el('div', { id: 'binary' },
+      el('p', {}, `Binary file, ${humanSize(f.size)}. It is not shown here.`),
+      el('p', {}, el('a', { class: 'button', id: 'download', href: url, download: f.name }, 'Download'))));
+  }
+}
+
+function listing(entries, path, d, pk) {
+  if (!entries.length) return el('p', { class: 'muted' }, 'This directory is empty.');
+  const href = (name) => withKey(`${d.base}/files/${encodePath(joinPath(path, name))}`, pk);
+  return el('table', { id: 'listing', class: 'listing', 'data-source': 'browser' },
+    el('thead', {}, el('tr', {}, el('th', {}, 'Name'), el('th', {}, 'Size'))),
+    el('tbody', {}, ...entries.map((e) => el('tr', { 'data-kind': e.kind, 'data-name': e.name },
+      el('td', {}, e.kind === 'gitlink' ? el('span', { class: 'gitlink' }, `${e.name} (submodule)`)
+        : el('a', { href: href(e.name), class: e.kind === 'dir' ? 'dir' : null }, e.kind === 'dir' ? `${e.name}/` : e.kind === 'symlink' ? `${e.name} →` : e.name)),
+      el('td', { class: 'size' }, e.kind === 'dir' || e.kind === 'gitlink' ? '' : humanSize(e.size))))));
 }
 
 const REPLACE_WARNING = 'Replace this pin\'s share link?\n\n'

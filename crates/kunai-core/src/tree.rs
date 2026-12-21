@@ -417,6 +417,15 @@ pub fn build_dir(name: &str, mut children: Vec<Child>, seal: Option<&Sealing>) -
 
 // ---------------------------------------------------------------- reading
 
+/// Whether a file is shown and served as text: a single-block file (at
+/// most one chunk) or a symlink target, whose bytes are UTF-8 without NUL. Everything else is
+/// binary: served as `application/octet-stream`, as an attachment. The
+/// rule needs only the file's one block, so a byte range of a large file
+/// never has to read the whole file to pick its content type.
+pub fn is_text(kind: Kind, bytes: &[u8]) -> bool {
+    matches!(kind, Kind::File | Kind::Symlink) && !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok()
+}
+
 /// A fetcher of blocks by CID. Every block it returns is hash-checked here.
 pub type Fetch<'a> = dyn FnMut(&Cid) -> Result<Vec<u8>> + 'a;
 

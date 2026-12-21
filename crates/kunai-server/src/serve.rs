@@ -19,6 +19,7 @@ use crate::state::AppState;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use crate::browse::{self, Mode};
 use kunai_core::cids;
 use kunai_core::pinid::PinId;
 use kunai_core::records::Signed;
@@ -73,7 +74,23 @@ fn resolve(s: &AppState, want: &Want) -> ApiResult<(PinRow, VersionRow, bool)> {
     Ok((pin, v, fixed))
 }
 
+fn base_of(want: &Want, pin: &PinRow, v: &VersionRow) -> String {
+    match want {
+        Want::Latest(_) => format!("/p/{}", pin.id),
+        Want::Number(..) => format!("/p/{}/v/{}", pin.id, v.n),
+        Want::Version(_) => format!("/v/{}", v.cid),
+    }
+}
+
 async fn serve(s: AppState, want: Want, query: Option<String>, headers: HeaderMap, force_raw: bool) -> ApiResult<Response> {
+    let mode = if force_raw { Mode::Raw } else { Mode::Negotiated };
+    serve_at(s, want, query, headers, mode, None).await
+}
+
+/// Serve a version, or a path inside a repository version (`path` is
+/// `Some` for `/files/…` and `/raw/…`, and for listings and bundles).
+async fn serve_at(s: AppState, want: Want, query: Option<String>, headers: HeaderMap, mode: Mode, path: Option<String>) -> ApiResult<Response> {
+    let force_raw = mode == Mode::Raw;
     let (has_key, key) = key_from_query(&query)?;
     let html = !force_raw && wants_html(&headers);
     let (pin, v, fixed) = resolve(&s, &want)?;
@@ -97,6 +114,31 @@ async fn serve(s: AppState, want: Want, query: Option<String>, headers: HeaderMa
     }
     if s.db.denied(&[&pin.id, &v.cid, &v.content_cid])? {
         return Err(ApiError::denied().plain());
+    }
+    if v.tree {
+        let base = base_of(&want, &pin, &v);
+        let req = browse::Req {
+            pin: &pin,
+            v: &v,
+            base,
+            path: path.unwrap_or_default(),
+            mode,
+            html,
+            headers: &headers,
+            query: query.as_deref(),
+        };
+        let mut res = browse::serve(&s, req).await?;
+        version_headers(&s, &mut res, &pin, &v);
+        // Path routes are never publicly cacheable (see browse.rs).
+        let cache = if has_key { "no-store" } else { "private, no-cache" };
+        res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+        if mode == Mode::Negotiated {
+            res.headers_mut().insert(header::VARY, HeaderValue::from_static("Accept"));
+        }
+        return Ok(res);
+    }
+    if path.is_some() || matches!(mode, Mode::Ls | Mode::Bundle) {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "not_found", "This version is a single file, not a repository: it has no paths.").plain());
     }
     let content = s.store.get_block(&v.content_cid).await?.ok_or_else(|| ApiError::gone("content is no longer stored").plain())?;
     let vbytes = s.store.get_block(&v.cid).await?.ok_or_else(|| ApiError::internal("missing version record"))?;
@@ -152,15 +194,8 @@ async fn serve(s: AppState, want: Want, query: Option<String>, headers: HeaderMa
         h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
         r
     };
+    version_headers(&s, &mut res, &pin, &v);
     let h = res.headers_mut();
-    let hv = |s: String| HeaderValue::from_str(&s).unwrap_or(HeaderValue::from_static(""));
-    h.insert("kunai-pin", hv(pin.id.clone()));
-    h.insert("kunai-version", hv(v.cid.clone()));
-    let number = if v.n == pin.latest_n { format!("{}; latest", v.n) } else { format!("{}; latest={}", v.n, pin.latest_n) };
-    h.insert("kunai-number", hv(number));
-    h.insert("kunai-content", hv(v.content_cid.clone()));
-    h.insert("kunai-permalink", hv(s.url(&format!("/v/{}", v.cid))));
-    h.insert("kunai-labels", HeaderValue::from_static(""));
     let cache = if has_key {
         "no-store"
     } else if !force_raw {
@@ -178,6 +213,47 @@ async fn serve(s: AppState, want: Want, query: Option<String>, headers: HeaderMa
     }
     let _ = now();
     Ok(res)
+}
+
+fn version_headers(s: &AppState, res: &mut Response, pin: &PinRow, v: &VersionRow) {
+    let h = res.headers_mut();
+    let hv = |s: String| HeaderValue::from_str(&s).unwrap_or(HeaderValue::from_static(""));
+    h.insert("kunai-pin", hv(pin.id.clone()));
+    h.insert("kunai-version", hv(v.cid.clone()));
+    let number = if v.n == pin.latest_n { format!("{}; latest", v.n) } else { format!("{}; latest={}", v.n, pin.latest_n) };
+    h.insert("kunai-number", hv(number));
+    h.insert("kunai-content", hv(v.content_cid.clone()));
+    h.insert("kunai-permalink", hv(s.url(&format!("/v/{}", v.cid))));
+    h.insert("kunai-labels", HeaderValue::from_static(""));
+}
+
+// Repository paths. `{*path}` arrives percent-decoded.
+macro_rules! path_routes {
+    ($($name:ident, $mode:expr, $with_path:expr);* $(;)?) => {
+        pub mod pin_paths {
+            use super::*;
+            $(
+                pub async fn $name(State(s): State<AppState>, Path(p): Path<Vec<(String, String)>>, RawQuery(q): RawQuery, h: HeaderMap) -> ApiResult<Response> {
+                    let get = |k: &str| p.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+                    let want = match (get("pin"), get("n"), get("cid")) {
+                        (Some(pin), Some(n), _) => Want::Number(pin, n),
+                        (Some(pin), None, _) => Want::Latest(pin),
+                        (None, _, Some(c)) => Want::Version(c),
+                        _ => return Err(ApiError::not_found("version").plain()),
+                    };
+                    let path = if $with_path { Some(get("path").unwrap_or_default()) } else { None };
+                    serve_at(s, want, q, h, $mode, path.or(Some(String::new()))).await
+                }
+            )*
+        }
+    };
+}
+
+path_routes! {
+    files, Mode::Negotiated, true;
+    raw, Mode::Raw, true;
+    ls, Mode::Ls, true;
+    bundle, Mode::Bundle, false;
 }
 
 pub async fn latest(State(s): State<AppState>, Path(pin): Path<String>, RawQuery(q): RawQuery, h: HeaderMap) -> ApiResult<Response> {

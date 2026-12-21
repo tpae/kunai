@@ -385,6 +385,10 @@ Revoking gives the pin a new link key. Old share links stop working on every ins
 - Anything else gets the exact bytes as `text/plain`. This is what `curl` and agents receive by default.
 - Appending `/raw` forces raw in a browser.
 
+**Paths in a repository**
+
+A path inside a repository version follows any version link: `<version link>/files/<path>` (page or bytes, by `Accept`) and `<version link>/raw/<path>` (bytes). Each name is percent-encoded: every byte but `A-Z a-z 0-9 - . _ ~`. `kunai.io/p/<pin id>/v/3/files/src/main.rs` is `src/main.rs` in version 3; the bare version link names the root. A private repository's link carries its key the same way (`#k=` only, see Serving a repository).
+
 **Agents and mutable links**
 
 A latest link can change under an agent. Agents that act on shared context should store and fetch the permanent link. The raw response always names the permanent link of what was served.
@@ -407,6 +411,9 @@ Writes are authenticated by the signed records themselves, so the API has no ses
 | `POST /api/v1/claim` | Link a pin to an account, or unlink it |
 | `POST /api/v1/usage` | A pin's or account's plan, limits and usage |
 | `GET /p/<pin id>` and the other link forms | Page or raw content, by `Accept` header |
+| `GET <version link>/files/<path>`, `…/raw/<path>` | A file or directory of a repository version (see Serving a repository) |
+| `GET <version link>/ls`, `…/ls/<path>` | JSON: one directory's entries, or one entry |
+| `GET <version link>/bundle` | A tar of a whole repository version, streamed |
 | `GET /api/v1/pins/<pin id>` | JSON: head, version list, signer, encryption state |
 | `GET /api/v1/blocks/<cid>` | Raw block bytes, for clients that verify or decrypt themselves |
 | `GET /api/v1/ipns/<pin id>` | The signed IPNS record |
@@ -454,6 +461,31 @@ The body is the exact content bytes. Provenance goes in headers, so nothing is m
 - Any response to a request that carries a key is `no-store` and is never cached.
 - Query strings are never written to logs. Every page sends `Referrer-Policy: no-referrer`.
 
+## Serving a repository
+
+`<version link>` is `/p/<pin id>`, `/p/<pin id>/v/<n>` or `/v/<version CID>`. A path is resolved from the version's root tree on every request; each directory on it is checked as in Verifying a path. A path that does not exist is 404.
+
+| Request | Answer |
+| --- | --- |
+| A directory, `Accept: text/html` | The repository page: a listing of that one directory |
+| A directory, otherwise, or `/raw` | A plain-text index: one line per entry, `<kind>\t<size>\t<name>`, `/` after a directory's name. Kinds: `file`, `exec`, `dir`, `symlink`, `gitlink`. A name with a control character, `"` or `\` is quoted with C escapes, as git does |
+| A file, `Accept: text/html` | The file page: text rendered (Markdown, or highlighted by its name), binary as a download link |
+| A file, otherwise, or `/raw` | Its bytes |
+| `/ls[/<path>]` | `{pin, version, n, root, path, kind, entries}` for a directory, `{…, kind, entry, raw}` for a file. An entry is `{name, kind, size, cid, git}` (`git` in hex) |
+| `/bundle` | `application/x-tar` attachment: every file, directory and symlink under `<last 8 characters of the pin id>-v<n>/`, file modes 644 or 755, the version's `created` as mtime. GNU long-name entries for paths over 100 bytes. Streamed; every block is checked as it is read, and a failure ends the stream with an error |
+
+**Content types.** A file is text when it is one block (at most 1 MiB, kind `file`) or a symlink target, and its bytes are UTF-8 without NUL. Text is `text/plain; charset=utf-8`. Everything else is `application/octet-stream` with `Content-Disposition: attachment` and the file's name. No user byte is ever served as HTML, SVG, script or style; every response also carries `nosniff` and a CSP of `default-src 'none'` (plus the page's own scripts on pages).
+
+**Ranges.** Raw files take one `Range: bytes=` range (`a-b`, `a-`, `-n`) and answer 206 with `Content-Range`, or 416 with `bytes */<size>` when it cannot be satisfied. Several ranges or another unit get the whole file. A range of a large file reads only the chunks it covers; one answer holds at most 16 MiB, and a longer range gets its first 16 MiB (a shorter 206 is allowed; clients ask again). A file of one block is read and checked whole.
+
+**Large files.** A raw file of more than one block is streamed one chunk at a time; every chunk is hash-checked and the whole file against its git blob ID. A mismatch ends the stream with an error, so a client never sees a clean end.
+
+**Caching.** Path routes (`/files`, `/raw/<path>`, `/ls`, `/bundle`, and a repository version's bare link) are `private, no-cache`, or `no-store` with a key in the query. They are never publicly cacheable: a path is not content-addressed, and a purge cannot name every path of a version. Only `/api/v1/blocks/<cid>` and, for single-file pins, the `/raw` of a fixed version are immutable (DECISIONS D91).
+
+**Private repositories.** The server never opens a private repository, with or without a key: `/raw`, `/ls` and `/bundle` answer 403 `private_repository`, and the page is a shell with no names. The browser opens it with the `#k=` key (see Web client); the CLI with either key form. So names, git IDs and bytes of private content exist in the clear only on the reader's machine (DECISIONS D89).
+
+**Takedowns.** A denied block is refused on every path route (451), so denying one file of a repository holds whatever path names it.
+
 ## Storage and IPFS
 
 R2 serves reads, and Kubo makes the same blocks available to the rest of the IPFS network. Either one can rebuild the other.
@@ -498,6 +530,7 @@ The web client is three server-rendered pages and one small script. The goal is 
 | --- | --- | --- |
 | Editor | `/` | Paste or write, then publish |
 | Pin | `/p/<pin id>` and version links | Rendered content, version switcher, verified panel |
+| Repository | `/p/<pin id>` of a repository, and `…/files/<path>` | One directory or file at a time, version switcher (on the same path), verified panel |
 | Your pins | `/me` | List of pins derived from the seed on this device |
 
 **Publish flow**
@@ -517,6 +550,13 @@ The web client is three server-rendered pages and one small script. The goal is 
 **Verified panel**
 
 A small mark on every pin. Opened, it shows the signer key, version CID, content CID, and history. Verification runs in the browser through WASM against the raw blocks, so it does not rely on the server’s word.
+
+**Repository pages**
+
+- One directory per page: the listing links each entry to its own page. A text file is rendered, a binary file is a download, a symlink shows its target. Breadcrumbs lead back up. Versions in the history link to the same path.
+- There is no multi-file editor: new repository versions come from the CLI.
+- **Verified panel:** the browser verifies the head and version records, fetches only the blocks on the shown path through `/api/v1/blocks`, and checks them in WASM: each directory against the git tree ID and size its parent names, the root's tree ID against the version's signed commit (with the previous version's commit as its parent, when that record is still stored), and a shown file against its git blob ID. It then checks that the server's listing names exactly the verified entries; any difference fails verification. Files over 1 MiB on public pages are downloaded from the server unread; `kunai get` checks them.
+- **Private repositories** are opened only in the browser, from the `#k=` key (or, for the owner, the key on this device): the listing, text and binary downloads are decrypted in WASM; a binary download is a `Blob` saved under the file's name. The server's page holds no names.
 
 **Ownership states**
 
@@ -561,6 +601,12 @@ cat context.md | kunai publish -
 kunai update <link> notes.md      publishes a new version
 kunai get <link>                  fetches, verifies signatures and hashes, decrypts locally
 kunai history <link>
+kunai publish ./project            a directory: a repository pin (skips .git, honours .gitignore)
+kunai update <link> ./project      a new snapshot; uploads only what changed
+kunai get <link> -o ./copy         writes a verified copy of a repository (or of <link>/files/<dir>)
+kunai get <link>/files/src/a.rs    prints one file; a directory prints its listing
+kunai history <link> --path src    what one path was in each version
+kunai diff <link> [--from N] [--to M] [--path P] [--name-only]
 kunai revoke <link>               kills old share links, prints the new one
 kunai unpin <link>
 kunai verify <link> --gateway <url>
@@ -568,6 +614,13 @@ kunai verify <link> --gateway <url>
 
 - `get` never trusts the server. It fetches raw blocks, checks them with `kunai-core`, and decrypts on the machine.
 - `verify --gateway` does the same against any public IPFS gateway, with no kunai server involved.
+- **Directories.** `publish` and `update` take a directory. `.git` is always skipped. `.gitignore` files (in any directory, with git's rules) are honoured unless `--no-ignore`; global excludes and `.git/info/exclude` are not read. Names are normalized to NFC and must be valid names (see Data model); non-UTF-8 names are refused. Symlinks are stored as symlinks, never followed; other special files are skipped with a note. Empty directories are left out, as in git.
+- **Uploads** go as in Uploading a repository: `have` from the root down, then four parallel staging requests of up to 64 blocks and 15 MiB. Progress is shown on a terminal. An interrupted upload resumes when the same command runs again: staged blocks are kept for a day and are not sent twice. Before uploading, the CLI asks the instance for the pin's plan and usage and refuses early what the plan would refuse.
+- **Updates** compare the directory with the current version by git IDs: a file or directory whose git ID, size and mode match keeps its entry and blocks unread, so an update reads, builds and uploads in proportion to what changed, and unchanged blocks of a private pin keep their epoch.
+- **`get -o <dir>`** writes into a new directory next to `<dir>` and renames it into place only after every block, directory git ID, file git blob ID and the commit have been checked. It refuses an existing directory.
+- **`history --path`** resolves the path in each version (the blocks on that path only) and prints `added`, `modified`, `deleted`, `unchanged`, `absent` or `removed`, with kind, size and git ID.
+- **`diff`** compares two versions (by default the one the link names and the one before), skipping every subtree whose block is the same, and prints `A`, `M` or `D` per file with unified hunks for text files of one block. A single-file pin gets a line diff.
+- **Secret scanning** of a public repository covers every file that is UTF-8 without NUL bytes, whatever its size; findings name the path and line.
 - `--instance <url>` points the CLI at a self-hosted instance. The default is `kunai.io`.
 - Output is plain text by default and JSON with `--json`, so agents can parse it.
 
@@ -595,11 +648,12 @@ With no accounts, limits and removal have to work from day one. Moderation acts 
 
 **Secret scanning**
 
-Before a public publish, the client checks the text against patterns for common credentials (cloud keys, tokens, private key headers) and warns. This runs locally in `kunai-core`, so it works in the browser and the CLI.
+Before a public publish, the client checks the text (for a repository, every text file) against patterns for common credentials (cloud keys, tokens, private key headers) and warns. This runs locally in `kunai-core`, so it works in the browser and the CLI.
 
 **Protecting the origin**
 
-- Raw content is always `text/plain` with `nosniff`. User content is never served as HTML without sanitizing.
+- Raw content is always `text/plain` with `nosniff`, or for a repository file that is not text, `application/octet-stream` as an attachment. User content is never served as HTML, SVG, script or style, and never as HTML without sanitizing on a page.
+- Git object IDs and file names of private content never appear outside sealed data: the server neither stores nor serves them in the clear (see Serving a repository).
 - The seed sits in browser storage on this origin, so a script injection would be a key theft. The content security policy allows no inline or third-party script.
 - Kubo’s RPC port is never reachable from outside the box.
 

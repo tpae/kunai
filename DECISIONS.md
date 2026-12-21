@@ -1355,3 +1355,109 @@ was done instead. Each entry: what the spec said, what was done, and why.
   `files` and `bytes` columns of repository versions (left NULL) or the
   check stats; the next publish rereads what it needs. Claims and account
   plans are not in the block store and come from backups.
+
+### D88. URLs for paths in a repository
+- The instructions name a path "under a pin or version" without a form.
+  A path follows the version part of any link: `/files/<path>` (page or
+  bytes by `Accept`, like the bare link), `/raw/<path>` (bytes), plus
+  `/ls[/<path>]` for the JSON listing and `/bundle` for the tar. A fixed
+  word before the path keeps every path apart from the existing `/raw`
+  and `/v/<n>` forms, whatever the file names.
+- Names are percent-encoded with everything but `A-Z a-z 0-9 - . _ ~`
+  escaped; `links::parse` decodes and checks every name. Tested in
+  `link_forms` (native and wasm32). Link syntax is not a block encoding,
+  so it has unit tests, not test vectors.
+
+### D89. The server never reads a private repository
+- Iteration 1 let the server decrypt a private single file for a `?k=`
+  link. Doing the same for repositories would put file names and git IDs
+  of private content in the server's memory, its responses and possibly
+  its logs, against the new rule that they never appear outside sealed
+  data. So for a private repository `/raw`, `/ls` and `/bundle` answer 403
+  `private_repository` even with `?k=`, and the page is a shell with no
+  names: the browser opens it from `#k=` (or the owner's key on the
+  device), the CLI from either key form. Single-file pins keep `?k=`.
+
+### D90. Which repository files are text
+- "Text files are text/plain" needs a rule a server can apply to a byte
+  range without reading the whole file. A file is text when it is one
+  block (kind `file`, at most 1 MiB) or a symlink target, and its bytes
+  are UTF-8 without NUL (`tree::is_text`). A UTF-8 file over 1 MiB is
+  served as a binary attachment; the CLI and secret scanning still treat
+  it as text.
+- Pages render text by the file's name (`lang::by_name`), else by content;
+  everything goes through kunai-render's escaping and sanitizing. A text
+  file of type HTML or SVG is shown as highlighted source, never rendered.
+- One range answers at most 16 MiB (`MAX_RANGE`); a longer one gets its
+  first 16 MiB as a shorter 206, which HTTP allows.
+
+### D91. Caching of repository routes
+- "Only block-by-CID routes are immutable; path routes are not publicly
+  cacheable". Every repository route (path, listing, bundle, and the bare
+  link of a repository version) is `private, no-cache` (`no-store` with a
+  key). The `/raw` of a fixed single-file version (`/v/<cid>/raw`,
+  `/p/<pin>/v/<n>/raw`) stays immutable, as iteration 1 and its
+  canonical-URL tests have it: it names one content block, is purged with
+  the version, and is not a path route. Departure: these two single-file
+  routes are immutable although they are not `/api/v1/blocks/<cid>`.
+
+### D92. Bundles
+- `/bundle` streams a GNU tar (ustar headers, `././@LongLink` for paths
+  and link targets over 100 bytes) written by hand, so files of any size
+  stream chunk by chunk without a dependency. Entries sit under
+  `<last 8 characters of the pin id>-v<n>/` so extracting never scatters
+  files. Owner and group are 0, mtime is the version's `created`.
+  Gitlinks are left out. A bundle reads the whole version, which is the
+  point of a bundle; it is a read, not a publish, update or unpin path.
+- A failure while streaming (a denied or missing block, a hash mismatch)
+  ends the stream with an error, after the 200 status was sent.
+
+### D93. Reading a working directory
+- `.gitignore` files are honoured with git's rules through the `ignore`
+  crate (ripgrep's), in every directory, without a `.git` directory.
+  Global excludes, `.git/info/exclude` and `.ignore` files are not read:
+  what is published should not depend on the machine. `.git` is skipped
+  at every depth, matching `check_name`, which refuses the name.
+- Names are normalized to NFC (macOS file systems may hand back NFD);
+  non-UTF-8 names are refused with the path. Two names that differ only
+  in case are refused by `build_dir`. Sockets, FIFOs and devices are
+  skipped with a note. Empty directories are left out, as git does.
+
+### D94. Updates from a directory reuse unchanged subtrees by git ID
+- An update builds the local tree's git IDs first (local hashing only),
+  then walks the current version from the root, opening a directory only
+  when its git ID or size differs from the local one; a matching file or
+  directory keeps its entry and CID unread. So an update reads and
+  uploads in proportion to the change, and a private pin's unchanged
+  blocks keep the epoch they were sealed under, even right after a
+  revocation (a fresh build would reseal everything under the new epoch
+  and upload the whole repository).
+
+### D95. `get -o` and other CLI reads
+- `get -o <dir>` refuses an existing path, writes to
+  `<dir>.kunai-partial-<pid>`, and renames once everything is checked, so
+  a failed or interrupted get never leaves a tree that looks complete.
+- `get <link>` on a repository prints the listing of the directory a link
+  names, or the bytes of a file; `-o` on a file path writes that file.
+- `history --path` treats a path missing in a version as `absent` (before
+  it first appears) or `deleted`; a version whose root is no longer stored
+  is `removed`. `diff` defaults to the linked version and the one before;
+  hunks are shown only for text files of one block on both sides.
+
+### D96. Browser verification of repository paths
+- The wasm module exposes a `Repo` object holding the verified records
+  and the blocks fetched so far. `resolve(path)` and `read(path)` run the
+  same `kunai-core` code as the CLI and answer `{need: [cids]}` until they
+  have every block on the path; JavaScript fetches those (eight at a time)
+  and hands them back, and each is hash-checked on entry. `read` names all
+  chunks of a large file at once once its chunk lists are in, so the
+  chunks are fetched in parallel.
+- The panel checks that the server-rendered listing names exactly the
+  verified entries (rows carry `data-name`). Files over 1 MiB of public
+  repositories are not read in the browser; their entry is verified and
+  the download comes from the server's raw route.
+- Blocks are fetched with the browser's default cache (they are
+  immutable), unlike records, which are fetched with `no-store`.
+- Bundle size: the wasm module grew from 1,577,403 to 1,825,843 bytes, most
+  of it Unicode normalization tables for name checks and the tree reading
+  code. Not optimized this session.

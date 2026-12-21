@@ -371,3 +371,228 @@ pub fn b64url_encode(b: &[u8]) -> String {
 pub fn b64url_decode(s: &str) -> R<Vec<u8>> {
     kunai_core::util::from_b64url(s).map_err(err)
 }
+
+// --- Repositories ------------------------------------------------------------
+
+/// One repository version, verified, and the blocks fetched for it so far.
+/// JavaScript fetches blocks; every one is hash-checked here. `resolve`
+/// and `read` answer `{need: [cid, ...]}` until they have the blocks on
+/// the path, then the verified result. Nothing is trusted from the server
+/// but bytes: each directory on the path is checked against the git tree
+/// ID and size its parent names, the root against the version's signed
+/// commit, and a file against its git blob ID.
+#[wasm_bindgen]
+pub struct Repo {
+    pin: PinId,
+    head: kunai_core::records::HeadRecord,
+    record: VersionRecord,
+    key: Option<[u8; 32]>,
+    blocks: std::collections::HashMap<Cid, Vec<u8>>,
+    /// The previous version's commit: Some(None) for version 1.
+    parent: Option<Option<kunai_core::git::Oid>>,
+}
+
+#[derive(Serialize)]
+struct EntryOut {
+    name: String,
+    kind: &'static str,
+    size: u64,
+    cid: String,
+}
+
+fn kind_name(c: &kunai_core::tree::Child) -> &'static str {
+    use kunai_core::tree::Kind;
+    match c.entry.kind {
+        Kind::File | Kind::Chunked if c.entry.exec => "exec",
+        Kind::File | Kind::Chunked => "file",
+        Kind::Dir => "dir",
+        Kind::Symlink => "symlink",
+        Kind::Gitlink => "gitlink",
+        Kind::Part => "part",
+    }
+}
+
+fn entry_out(c: &kunai_core::tree::Child) -> EntryOut {
+    EntryOut { name: c.entry.name.clone(), kind: kind_name(c), size: c.entry.size, cid: c.cid.to_string() }
+}
+
+#[derive(Serialize)]
+struct NeedOut {
+    need: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct ResolvedOut {
+    path: String,
+    kind: &'static str,
+    /// The directory's entries, when the path names one.
+    entries: Option<Vec<EntryOut>>,
+    entry: Option<EntryOut>,
+    root: String,
+    root_git: String,
+    /// "checked" (against the previous version's commit too), or
+    /// "unchecked" when the previous record was not given.
+    commit: &'static str,
+    /// Directories checked from the root down, the root included.
+    dirs: usize,
+}
+
+#[derive(Serialize)]
+struct FileOut {
+    name: String,
+    size: u64,
+    #[serde(with = "serde_bytes_compat")]
+    bytes: Vec<u8>,
+    text: bool,
+    lang: String,
+}
+
+enum Step<T> {
+    Need(Vec<Cid>),
+    Done(T),
+}
+
+#[wasm_bindgen]
+impl Repo {
+    /// Verify the head and version records of a repository version.
+    /// `key_b64` is the link key of a private pin.
+    #[wasm_bindgen(constructor)]
+    pub fn new(pin_id: &str, key_b64: Option<String>, head_cid: &str, head: &[u8], version_cid: &str, version: &[u8]) -> R<Repo> {
+        let p = pin(pin_id)?;
+        let head = verify::verify_head(&p, &cid(head_cid)?, head).map_err(err)?;
+        let record = verify::verify_version(&p, &cid(version_cid)?, version).map_err(err)?;
+        if !record.is_tree() {
+            return Err(err("this version is a single file, not a repository"));
+        }
+        let key = key_b64.map(|k| key_from_b64url(&k)).transpose().map_err(err)?;
+        let parent = if record.prev.is_none() { Some(None) } else { None };
+        Ok(Repo { pin: p, head, record, key, blocks: Default::default(), parent })
+    }
+
+    /// Give the previous version record, so the commit's parent is checked.
+    pub fn set_prev(&mut self, prev_cid: &str, prev: &[u8]) -> R<()> {
+        let c = cid(prev_cid)?;
+        let pv = verify::verify_version(&self.pin, &c, prev).map_err(err)?;
+        verify::verify_link(&self.record, &c, &pv).map_err(err)?;
+        let meta = verify::version_meta(&pv, &|e| self.content_key(e)).map_err(err)?;
+        self.parent = Some(Some(meta.git.id20().map_err(err)?));
+        Ok(())
+    }
+
+    /// Add a fetched block; its hash is checked.
+    pub fn put(&mut self, cid_s: &str, bytes: Vec<u8>) -> R<()> {
+        let c = cid(cid_s)?;
+        cids::check(&c, &bytes).map_err(err)?;
+        self.blocks.insert(c, bytes);
+        Ok(())
+    }
+
+    /// The root tree's CID.
+    pub fn root(&self) -> String {
+        self.record.tree.map(|c| c.to_string()).unwrap_or_default()
+    }
+
+    /// Resolve and verify a path. `{need}` or the verified directory or entry.
+    pub fn resolve(&self, path: &str) -> R<JsValue> {
+        match self.with(|access, src| {
+            let root = self.record.tree.unwrap();
+            let r = kunai_core::tree::resolve(access, src, &root, self.epoch(), path)?;
+            let meta = verify::version_meta(&self.record, &|e| self.content_key(e))?;
+            let commit = match &self.parent {
+                Some(p) => {
+                    verify::check_tree_git(&self.record, &meta, &r.root_oid, p.as_ref())?;
+                    "checked"
+                }
+                None => "unchecked",
+            };
+            let segs = kunai_core::tree::segments(path)?;
+            let dirs = 1 + segs.len() - usize::from(r.dir.is_none());
+            let entries = match &r.dir {
+                Some(d) => Some(kunai_core::tree::list_dir(access, src, d)?.iter().map(entry_out).collect()),
+                None => None,
+            };
+            Ok(ResolvedOut {
+                path: segs.join("/"),
+                kind: r.child.as_ref().map(kind_name).unwrap_or("dir"),
+                entries,
+                entry: r.child.as_ref().map(entry_out),
+                root: root.to_string(),
+                root_git: kunai_core::git::hex(&r.root_oid),
+                commit,
+                dirs,
+            })
+        })? {
+            Step::Need(n) => js(&NeedOut { need: n.iter().map(|c| c.to_string()).collect() }),
+            Step::Done(o) => js(&o),
+        }
+    }
+
+    /// Read and verify a file (or symlink target). `{need}` lists every
+    /// missing block it can name at once (all chunks once the chunk lists
+    /// are here), so a large file is fetched in parallel.
+    pub fn read(&self, path: &str) -> R<JsValue> {
+        use kunai_core::tree::{self, Kind};
+        let private = self.record.is_private();
+        match self.with(|access, src| {
+            let root = self.record.tree.unwrap();
+            let r = tree::resolve(access, src, &root, self.epoch(), path)?;
+            let c = r.child.ok_or_else(|| kunai_core::Error::Invalid("the root is a directory".into()))?;
+            if c.entry.kind == Kind::Chunked {
+                let n = usize::try_from(c.entry.size.div_ceil(tree::chunk_size(private) as u64)).unwrap_or(usize::MAX);
+                let leaves = tree::chunk_leaves(src, &c.cid, n, 0, n, tree::FANOUT)?;
+                let missing: Vec<Cid> = leaves.into_iter().filter(|l| !self.blocks.contains_key(l)).collect();
+                if !missing.is_empty() {
+                    return Ok(Err(missing));
+                }
+            }
+            let bytes = tree::read_file(access, src, &c)?;
+            let text = tree::is_text(c.entry.kind, &bytes);
+            let lang = if text { lang::for_file(&c.entry.name, std::str::from_utf8(&bytes).unwrap_or("")).to_string() } else { String::new() };
+            Ok(Ok(FileOut { name: c.entry.name.clone(), size: c.entry.size, bytes, text, lang }))
+        })? {
+            Step::Need(n) | Step::Done(Err(n)) => js(&NeedOut { need: n.iter().map(|c| c.to_string()).collect() }),
+            Step::Done(Ok(o)) => js(&o),
+        }
+    }
+}
+
+impl Repo {
+    fn epoch(&self) -> Option<u64> {
+        self.record.enc.as_ref().map(|e| e.epoch)
+    }
+
+    fn content_key(&self, e: u64) -> kunai_core::Result<[u8; 32]> {
+        match &self.key {
+            Some(k) => verify::unwrap_content_key(&self.head, k, e),
+            None => Err(kunai_core::Error::Decrypt("this repository is private and the link has no key")),
+        }
+    }
+
+    /// Run `f` over the fetched blocks; a missing block becomes `Need`.
+    fn with<T>(&self, f: impl FnOnce(&kunai_core::tree::Access, &mut kunai_core::tree::Fetch) -> kunai_core::Result<T>) -> R<Step<T>> {
+        let need = std::cell::RefCell::new(Vec::new());
+        let mut src = |c: &Cid| match self.blocks.get(c) {
+            Some(b) => Ok(b.clone()),
+            None => {
+                need.borrow_mut().push(*c);
+                Err(kunai_core::Error::Invalid(format!("block {c} not fetched yet")))
+            }
+        };
+        let keys = |e: u64| self.content_key(e);
+        let access = if self.record.is_private() {
+            if self.key.is_none() {
+                return Err(err("this repository is private and the link has no key"));
+            }
+            kunai_core::tree::Access::Private { pin: *self.pin.public(), keys: &keys }
+        } else {
+            kunai_core::tree::Access::Public
+        };
+        let r = f(&access, &mut src);
+        let need = need.into_inner();
+        match r {
+            Ok(v) => Ok(Step::Done(v)),
+            Err(_) if !need.is_empty() => Ok(Step::Need(need)),
+            Err(e) => Err(err(e)),
+        }
+    }
+}

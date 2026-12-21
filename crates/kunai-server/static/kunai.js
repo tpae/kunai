@@ -377,7 +377,9 @@ export async function verifyAndOpen(pin, versionCid, key) {
     K.check_block(target.v.content, content);
     contentOk = true;
     steps.push(`Content ${target.v.content.slice(0, 16)}… matches its hash`);
-    if (target.v.private) {
+    if (target.v.tree) {
+      steps.push('A repository: its root tree is checked path by path below');
+    } else if (target.v.private) {
       if (key) {
         opened = K.open_private(pin, key, s.headCid, s.head, target.cid, target.bytes, content);
         steps.push('Decrypted in this browser');
@@ -390,6 +392,56 @@ export async function verifyAndOpen(pin, versionCid, key) {
     else throw e;
   }
   return { state: s, target, opened, contentOk, steps };
+}
+
+// --- Repositories ----------------------------------------------------------------------
+
+/// A block by CID. Blocks are immutable, so the browser's cache may keep them.
+async function getBlock(cid) {
+  const r = await ok(await fetch(`/api/v1/blocks/${cid}`));
+  return new Uint8Array(await r.arrayBuffer());
+}
+
+/// A verified repository version, from `verifyAndOpen`'s result: the head
+/// and version records are checked by the wasm module, and so is the
+/// previous record (for the commit's parent) when it is still stored.
+export async function openRepo(verified, key) {
+  const s = verified.state;
+  const t = verified.target;
+  const repo = new K.Repo(t.v.pin, key || undefined, s.headCid, s.head, t.cid, t.bytes);
+  if (t.v.prev) {
+    try { repo.set_prev(t.v.prev, await getBlock(t.v.prev)); } catch (e) { if (!(e.status === 404 || e.status === 410)) throw e; }
+  }
+  return repo;
+}
+
+/// Run a repository step until it has every block it needs: each round
+/// fetches the blocks it names, in parallel, and hands them over for
+/// checking.
+async function untilDone(repo, step, onFetch) {
+  let fetched = 0;
+  for (;;) {
+    const r = step();
+    if (!r.need) return { result: r, fetched };
+    const need = r.need;
+    for (let i = 0; i < need.length; i += 8) {
+      const batch = need.slice(i, i + 8);
+      const bytes = await Promise.all(batch.map(getBlock));
+      batch.forEach((c, j) => repo.put(c, bytes[j]));
+      fetched += batch.length;
+      if (onFetch) onFetch(fetched, need.length);
+    }
+  }
+}
+
+/// Verify one path of a repository version: `{result, fetched}`.
+export function repoResolve(repo, path) {
+  return untilDone(repo, () => repo.resolve(path));
+}
+
+/// Read and verify one file of a repository version.
+export function repoRead(repo, path, onFetch) {
+  return untilDone(repo, () => repo.read(path), onFetch);
 }
 
 /// Walk the chain from the latest version back to version 1, verifying

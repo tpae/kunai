@@ -6,6 +6,11 @@
 //!
 //! Private pins carry the link key as `?k=` (server decrypts) or `#k=`
 //! (browser only). A trailing `/raw` forces raw text.
+//!
+//! A path inside a repository version follows the version part:
+//! `<version link>/files/<path>` (page, or bytes when the client does not
+//! ask for HTML) and `<version link>/raw/<path>` (bytes). Each name of the
+//! path is percent-encoded (everything but `A-Z a-z 0-9 - . _ ~`).
 
 use crate::cids::{self, Cid};
 use crate::pinid::PinId;
@@ -28,6 +33,43 @@ pub struct Link {
     /// `scheme://host[:port]` when the link was a full URL.
     pub base: Option<String>,
     pub raw: bool,
+    /// A path inside a repository version (decoded), when the link names one.
+    pub path: Option<String>,
+}
+
+/// Percent-encode one name for a link path.
+pub fn encode_name(name: &str) -> String {
+    let mut s = String::with_capacity(name.len());
+    for b in name.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            s.push(b as char);
+        } else {
+            s.push_str(&format!("%{b:02X}"));
+        }
+    }
+    s
+}
+
+/// Percent-encode a path, name by name.
+pub fn encode_path(path: &str) -> String {
+    path.split('/').filter(|x| !x.is_empty()).map(encode_name).collect::<Vec<_>>().join("/")
+}
+
+fn decode_name(s: &str) -> Result<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let h = s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok());
+            out.push(h.ok_or_else(|| Error::Link(format!("bad escape in {s:?}")))?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| Error::Link(format!("bad name {s:?}")))
 }
 
 fn key_param(s: &str) -> Result<Option<[u8; 32]>> {
@@ -68,10 +110,25 @@ pub fn parse(input: &str) -> Result<Link> {
         return Err(bad("not a kunai link"));
     };
     let mut segs: Vec<&str> = path.split('/').filter(|x| !x.is_empty()).collect();
-    let raw = segs.last() == Some(&"raw");
-    if raw {
-        segs.pop();
-    }
+    // The version part is `p/<id>`, `p/<id>/v/<n>`, `v/<cid>` or `s/<alias>`.
+    let head = match segs.as_slice() {
+        ["p", _, "v", _, ..] => 4,
+        ["p", _, ..] | ["v", _, ..] | ["s", _, ..] => 2,
+        _ => return Err(bad("unknown link form")),
+    };
+    let rest = segs.split_off(head.min(segs.len()));
+    let (raw, file_path) = match rest.as_slice() {
+        [] => (false, None),
+        ["raw"] => (true, None),
+        ["raw" | "files", names @ ..] => {
+            let names = names.iter().map(|n| decode_name(n)).collect::<Result<Vec<_>>>()?;
+            for n in &names {
+                crate::tree::check_name(n).map_err(|_| bad("bad path in link"))?;
+            }
+            (rest[0] == "raw", Some(names.join("/")))
+        }
+        _ => return Err(bad("unknown link form")),
+    };
     let target = match segs.as_slice() {
         ["p", id] => Target::Latest(PinId::parse(id)?),
         ["p", id, "v", n] => {
@@ -82,13 +139,15 @@ pub fn parse(input: &str) -> Result<Link> {
         ["s", alias] => Target::Alias(alias.to_string()),
         _ => return Err(bad("unknown link form")),
     };
-    finish(target, base, raw, query, fragment)
+    let mut l = finish(target, base, raw, query, fragment)?;
+    l.path = file_path;
+    Ok(l)
 }
 
 fn finish(target: Target, base: Option<String>, raw: bool, query: Option<&str>, fragment: Option<&str>) -> Result<Link> {
     let qk = query.map(key_param).transpose()?.flatten();
     let fk = fragment.map(key_param).transpose()?.flatten();
-    Ok(Link { target, key: qk.or(fk), key_in_fragment: qk.is_none() && fk.is_some(), base, raw })
+    Ok(Link { target, key: qk.or(fk), key_in_fragment: qk.is_none() && fk.is_some(), base, raw, path: None })
 }
 
 pub fn path_of(t: &Target) -> String {

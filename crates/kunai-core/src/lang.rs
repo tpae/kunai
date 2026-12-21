@@ -102,6 +102,40 @@ pub fn lang_of(meta: &Meta) -> &str {
     }
 }
 
+/// The language of a file by its name, when the name settles it.
+pub fn by_name(name: &str) -> Option<&'static str> {
+    let lower = name.to_ascii_lowercase();
+    let ext = lower.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+    Some(match ext {
+        "md" | "markdown" => "markdown",
+        "txt" => "text",
+        "rs" => "rust",
+        "py" => "python",
+        "js" | "mjs" | "cjs" | "jsx" => "javascript",
+        "ts" | "tsx" | "mts" => "typescript",
+        "go" => "go",
+        "json" => "json",
+        "yml" | "yaml" => "yaml",
+        "toml" => "toml",
+        "sh" | "bash" | "zsh" => "shell",
+        "html" | "htm" => "html",
+        "css" => "css",
+        "sql" => "sql",
+        "diff" | "patch" => "diff",
+        "c" | "h" => "c",
+        "cc" | "cpp" | "cxx" | "hpp" | "hh" => "cpp",
+        "java" => "java",
+        "rb" => "ruby",
+        _ if lower == "cargo.lock" => "toml",
+        _ => return None,
+    })
+}
+
+/// The language a repository file is shown in: by name, else by content.
+pub fn for_file(name: &str, text: &str) -> &'static str {
+    by_name(name).unwrap_or_else(|| guess(text))
+}
+
 #[cfg(test)]
 mod tests {
     use super::guess;

@@ -144,12 +144,43 @@ i2m0() {
   scripts/browser-test.sh tests/browser/m0-rollback.cjs tests/browser/fixes.cjs
 }
 
+# Iteration 2, milestone B: staged uploads, held counts, GC, plans and accounts.
+i2b() {
+  step "I2 B: staged uploads, tree checks, held counts that follow links, unpin and GC, plans, claims, deny/reindex/backup with trees"
+  step "    (against offline Kubo: batched puts, recursive root pins, removal of unused blocks)"
+  cargo test -q -p kunai-server --lib plans
+  scripts/kubo-offline.sh start
+  KUNAI_TEST_KUBO=http://127.0.0.1:5001 KUNAI_TEST_GATEWAY=http://127.0.0.1:8088 cargo test -q -p kunai-server --test repos -- \
+    versions_cost shared_blocks_at plans_limits staging_rules private_repository reindex_backup
+  scripts/kubo-offline.sh stop
+  step "I2 B: migration from a real schema 2 index"
+  cargo test -q -p kunai-server --test e2e -- migrates_a_schema_2_index
+  step "I2 B: browser: plan and usage on /me (headless Chromium)"
+  scripts/browser-test.sh tests/browser/m5-web.cjs
+}
+
+# Iteration 2, milestone C: serving paths, the CLI on directories, the repository browser.
+i2c() {
+  step "I2 C: link paths (native and wasm32)"
+  cargo test -q -p kunai-core --test vectors -- link_forms
+  cargo test -p kunai-core --target wasm32-unknown-unknown --test vectors link_forms
+  step "I2 C: paths, listings, JSON, bundles, content types, ranges, caching, private repositories never read by the server"
+  cargo test -q -p kunai-server --test repos -- serving_repository_paths
+  step "I2 C: CLI on directories: .git and .gitignore, updates that send only the change, get -o, history and diff per path,"
+  step "    secret scanning of every text file, resume"
+  cargo test -q -p kunai-server --test repos -- cli_publishes_directories
+  step "I2 C: committed browser assets are reproducible from source"
+  assets_reproducible
+  step "I2 C: browser: repository browser, verified paths, private repositories in the browser (headless Chromium)"
+  scripts/browser-test.sh tests/browser/m7-repo.cjs
+}
+
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"; scripts/kubo-offline.sh stop >/dev/null 2>&1 || true' EXIT
 case "${1:-all}" in
-  i2m0) i2m0 ;;
+  i2m0) i2m0 ;; i2b) i2b ;; i2c) i2c ;;
   1) m1 ;; 2) m2 ;; 3) m3 ;; 4) m4 ;; 5) m5 ;; 6) m6 ;; 7) m7 ;; fixes) fixes ;;
-  all) m1; m2; m3; m4; m5; m6; m7; fixes; i2m0 ;;
-  *) echo "usage: $0 1|2|3|4|5|6|7|fixes|i2m0|all" >&2; exit 2 ;;
+  all) m1; m2; m3; m4; m5; m6; m7; fixes; i2m0; i2b; i2c ;;
+  *) echo "usage: $0 1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|all" >&2; exit 2 ;;
 esac
 echo; echo "verify ${1:-all}: passed"

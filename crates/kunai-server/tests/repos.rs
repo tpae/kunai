@@ -549,3 +549,360 @@ fn reindex_backup_and_deny_handle_trees() {
     assert_eq!(r.status(), 451, "a file only the denied version uses is not served");
     assert_eq!(path(&root1, "d0/s0/f0.txt").unwrap(), b"ops file 0/0/0\n", "version 1's blocks are still served");
 }
+
+/// Read a tar stream: (path, type flag, bytes or link target).
+fn untar(b: &[u8]) -> Vec<(String, u8, Vec<u8>)> {
+    let mut out = vec![];
+    let (mut i, mut long_name, mut long_link): (usize, Option<String>, Option<String>) = (0, None, None);
+    let field = |h: &[u8], a: usize, n: usize| -> String { String::from_utf8_lossy(&h[a..a + n]).trim_end_matches('\0').to_string() };
+    while i + 512 <= b.len() {
+        let h = &b[i..i + 512];
+        if h.iter().all(|&x| x == 0) {
+            break;
+        }
+        let sum: u32 = h.iter().enumerate().map(|(j, &x)| if (148..156).contains(&j) { 32 } else { x as u32 }).sum();
+        assert_eq!(u32::from_str_radix(field(h, 148, 6).trim(), 8).unwrap(), sum, "tar header checksum");
+        let size = u64::from_str_radix(field(h, 124, 11).trim(), 8).unwrap() as usize;
+        let kind = h[156];
+        let data = b[i + 512..i + 512 + size].to_vec();
+        i += 512 + size.div_ceil(512) * 512;
+        match kind {
+            b'L' => long_name = Some(String::from_utf8(data).unwrap().trim_end_matches('\0').to_string()),
+            b'K' => long_link = Some(String::from_utf8(data).unwrap().trim_end_matches('\0').to_string()),
+            _ => {
+                let name = long_name.take().unwrap_or_else(|| field(h, 0, 100));
+                let link = long_link.take().unwrap_or_else(|| field(h, 157, 100));
+                out.push((name, kind, if kind == b'2' { link.into_bytes() } else { data }));
+            }
+        }
+    }
+    out
+}
+
+/// Paths under a repository version: listings, pages, raw files with
+/// safe content types and byte ranges, JSON, bundles; private repositories
+/// are never read by the server; nothing on a path is publicly cacheable.
+#[test]
+fn serving_repository_paths() {
+    let srv = start(|_| {});
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let mut files = sample(2, 2, 3, "srv");
+    let deep = format!("{}/leaf.txt", (0..12).map(|i| format!("directory-number-{i:02}")).collect::<Vec<_>>().join("/"));
+    let add = |m: &mut BTreeMap<String, FileNode>, p: &str, d: &[u8]| m.insert(p.into(), FileNode::File { data: d.to_vec(), exec: false });
+    add(&mut files, "docs/a b é.md", b"# Notes\n\nHello *there*.\n");
+    add(&mut files, "web/page.html", b"<script>alert(1)</script>\n");
+    add(&mut files, "web/logo.svg", b"<svg xmlns=\"http://www.w3.org/2000/svg\" onload=\"alert(1)\"/>\n");
+    add(&mut files, "web/blob.dat", b"\x00\x01\x02binary\n");
+    add(&mut files, &deep, b"deep\n");
+    let p = publish_new(&inst, &seed, &files, false, false).unwrap();
+    let pin = p.published.pin.clone();
+    let vcid = inst.pin_info(&PinId::parse(&pin).unwrap()).unwrap()["version"].as_str().unwrap().to_string();
+    let c = reqwest::blocking::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+    let get = |path: &str, html: bool, range: Option<&str>| {
+        let mut r = c.get(format!("{}{path}", srv.base));
+        if html {
+            r = r.header("accept", "text/html");
+        }
+        if let Some(x) = range {
+            r = r.header("range", x);
+        }
+        r.send().unwrap()
+    };
+    let hd = |r: &reqwest::blocking::Response, k: &str| r.headers().get(k).map(|v| v.to_str().unwrap().to_string()).unwrap_or_default();
+    let not_public = |r: &reqwest::blocking::Response| {
+        let cc = hd(r, "cache-control");
+        assert!(!cc.contains("public") && !cc.contains("immutable"), "{cc}");
+    };
+
+    // The root: a page for browsers, a plain-text index otherwise.
+    let r = get(&format!("/p/{pin}"), true, None);
+    assert_eq!(r.status(), 200);
+    assert_eq!(hd(&r, "vary"), "Accept");
+    not_public(&r);
+    let page = r.text().unwrap();
+    assert!(page.contains("id=\"listing\"") && page.contains("d0/") && page.contains("latest →"), "root listing");
+    let r = get(&format!("/p/{pin}"), false, None);
+    assert!(hd(&r, "content-type").starts_with("text/plain"));
+    let idx = r.text().unwrap();
+    assert!(idx.contains("dir\t") && idx.contains("\td0/\n") && idx.contains("symlink\t12\tlatest\n"), "{idx}");
+    assert_eq!(get(&format!("/p/{pin}/raw"), true, None).text().unwrap(), idx, "raw on a directory is the index");
+
+    // A text file, under every version form.
+    for base in [format!("/p/{pin}"), format!("/p/{pin}/v/1"), format!("/v/{vcid}")] {
+        let r = get(&format!("{base}/raw/d1/s0/f2.txt"), false, None);
+        assert_eq!(r.status(), 200, "{base}");
+        assert_eq!(hd(&r, "content-type"), "text/plain; charset=utf-8");
+        assert_eq!(hd(&r, "x-content-type-options"), "nosniff");
+        not_public(&r);
+        assert_eq!(r.text().unwrap(), "srv file 1/0/2\n");
+        let r = get(&format!("{base}/files/d1/s0/f2.txt"), false, None);
+        assert_eq!(r.text().unwrap(), "srv file 1/0/2\n", "negotiated: bytes without text/html");
+    }
+    // Names are percent-encoded in URLs; Markdown renders on the page.
+    let r = get(&format!("/p/{pin}/files/docs/a%20b%20%C3%A9.md"), true, None);
+    assert_eq!(r.status(), 200);
+    assert!(r.text().unwrap().contains("<em>there</em>"));
+    assert_eq!(get(&format!("/p/{pin}/raw/{}", links::encode_path(&deep)), false, None).text().unwrap(), "deep\n");
+
+    // User bytes are never served as something a browser renders or runs.
+    for (path, ctype) in [("web/page.html", "text/plain; charset=utf-8"), ("web/logo.svg", "text/plain; charset=utf-8"), ("web/blob.dat", "application/octet-stream")] {
+        for html in [false, true] {
+            let r = get(&format!("/p/{pin}/raw/{path}"), html, None);
+            assert_eq!(hd(&r, "content-type"), ctype, "{path}");
+            assert_eq!(hd(&r, "x-content-type-options"), "nosniff");
+            assert!(hd(&r, "content-security-policy").contains("default-src 'none'"));
+        }
+    }
+    assert!(hd(&get(&format!("/p/{pin}/raw/web/blob.dat"), false, None), "content-disposition").starts_with("attachment; filename=\"blob.dat\""));
+    let page = get(&format!("/p/{pin}/files/web/page.html"), true, None).text().unwrap();
+    assert!(!page.contains("<script>alert") && page.contains("&lt;</span>") && page.contains(">script</span>"), "text is escaped on the page");
+    assert!(get(&format!("/p/{pin}/files/web/blob.dat"), true, None).text().unwrap().contains("id=\"binary\""));
+
+    // A large binary file: streamed whole, or by range across a chunk boundary.
+    let big = match &files["assets/big.bin"] {
+        FileNode::File { data, .. } => data.clone(),
+        _ => unreachable!(),
+    };
+    let r = get(&format!("/p/{pin}/raw/assets/big.bin"), false, None);
+    assert_eq!(hd(&r, "content-type"), "application/octet-stream");
+    assert!(hd(&r, "content-disposition").starts_with("attachment"));
+    assert_eq!(hd(&r, "accept-ranges"), "bytes");
+    assert_eq!(r.bytes().unwrap().as_ref(), &big[..]);
+    let r = get(&format!("/p/{pin}/raw/assets/big.bin"), false, Some("bytes=1048570-1048585"));
+    assert_eq!(r.status(), 206);
+    assert_eq!(hd(&r, "content-range"), format!("bytes 1048570-1048585/{}", big.len()));
+    assert_eq!(r.bytes().unwrap().as_ref(), &big[1048570..1048586]);
+    let r = get(&format!("/p/{pin}/raw/assets/big.bin"), false, Some("bytes=-10"));
+    assert_eq!(r.bytes().unwrap().as_ref(), &big[big.len() - 10..]);
+    let r = get(&format!("/p/{pin}/raw/d0/s0/f0.txt"), false, Some("bytes=4-7"));
+    assert_eq!((r.status().as_u16(), r.text().unwrap()), (206, "file".to_string()));
+    let r = get(&format!("/p/{pin}/raw/assets/big.bin"), false, Some(&format!("bytes={}-", big.len())));
+    assert_eq!(r.status(), 416);
+    assert_eq!(hd(&r, "content-range"), format!("bytes */{}", big.len()));
+
+    // JSON listing of one directory, and of one file.
+    let j: serde_json::Value = get(&format!("/v/{vcid}/ls/d0"), false, None).json().unwrap();
+    assert_eq!(j["kind"], "dir");
+    let names: Vec<&str> = j["entries"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["s0", "s1"]);
+    let j: serde_json::Value = get(&format!("/p/{pin}/ls/bin/run.sh"), false, None).json().unwrap();
+    assert_eq!((j["kind"].as_str(), j["entry"]["size"].as_u64()), (Some("exec"), Some(18)));
+    let j: serde_json::Value = get(&format!("/p/{pin}/ls"), false, None).json().unwrap();
+    assert!(j["entries"].as_array().unwrap().iter().any(|e| e["name"] == "latest" && e["kind"] == "symlink"));
+
+    // Bundle: every file, mode and symlink, under one directory.
+    let r = get(&format!("/p/{pin}/v/1/bundle"), false, None);
+    assert_eq!(hd(&r, "content-type"), "application/x-tar");
+    assert!(hd(&r, "content-disposition").starts_with("attachment"));
+    not_public(&r);
+    let entries = untar(&r.bytes().unwrap());
+    let prefix = format!("{}-v1/", &pin[pin.len() - 8..]);
+    let get_e = |p: &str| entries.iter().find(|e| e.0 == format!("{prefix}{p}")).unwrap_or_else(|| panic!("{p} in bundle"));
+    assert_eq!(get_e("assets/big.bin").2, big);
+    assert_eq!(get_e("d1/s1/f0.txt").2, b"srv file 1/1/0\n");
+    assert_eq!(get_e(&deep).2, b"deep\n", "long names use GNU long-name entries");
+    assert_eq!((get_e("latest").1, get_e("latest").2.as_slice()), (b'2', &b"d0/s0/f0.txt"[..]));
+    assert_eq!(entries.iter().filter(|e| e.1 == b'0').count(), files.len() - 1, "every file but the symlink");
+
+    // Errors: a missing path, a path below a file, paths of a single file.
+    assert_eq!(get(&format!("/p/{pin}/raw/nope.txt"), false, None).status(), 404);
+    assert_eq!(get(&format!("/p/{pin}/raw/bin/run.sh/x"), false, None).status(), 404);
+    let single = kunai_cli::publish_new(&inst, &seed, b"one file", kunai_core::lang::meta_for("text", None), false).unwrap();
+    assert_eq!(get(&format!("/p/{}/raw/x", single.pin), false, None).status(), 404);
+    assert_eq!(get(&format!("/p/{}/bundle", single.pin), false, None).status(), 404);
+
+    // A denied file stops being served on every path route.
+    let target = kunai_core::cids::raw_cid(b"# Notes\n\nHello *there*.\n").to_string();
+    rt().block_on(kunai_server::admin::deny(srv.cfg.clone(), &target, "test")).unwrap();
+    assert_eq!(get(&format!("/p/{pin}/raw/docs/a%20b%20%C3%A9.md"), false, None).status(), 451);
+    assert_eq!(get(&format!("/p/{pin}/bundle"), false, None).status(), 200, "the stream starts before the denied block");
+
+    // A private repository: the server reads none of it, key or not.
+    let pp = publish_new(&inst, &seed, &files, true, false).unwrap();
+    let ppin = pp.published.pin.clone();
+    let key = pp.published.browser_link.clone().unwrap().split_once("#k=").unwrap().1.to_string();
+    for path in [format!("/p/{ppin}/raw/d0/s0/f0.txt?k={key}"), format!("/p/{ppin}/ls?k={key}"), format!("/p/{ppin}/bundle?k={key}"), format!("/p/{ppin}/raw")] {
+        let r = get(&path, false, None);
+        assert_eq!(r.status(), 403, "{path}");
+        assert!(r.text().unwrap().contains("private"));
+    }
+    let r = get(&format!("/p/{ppin}/files/d0?k={key}"), true, None);
+    assert_eq!(r.status(), 200);
+    assert_eq!(hd(&r, "cache-control"), "no-store");
+    let page = r.text().unwrap();
+    assert!(page.contains("id=\"locked\"") && !page.contains("s0") && !page.contains("f0.txt"), "no names of a private repository");
+}
+
+/// The `kunai` binary, built on first use.
+fn kunai_bin() -> std::path::PathBuf {
+    static BIN: OnceLock<std::path::PathBuf> = OnceLock::new();
+    BIN.get_or_init(|| {
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        let st = std::process::Command::new(cargo).args(["build", "-q", "-p", "kunai-cli", "--bin", "kunai"]).status().unwrap();
+        assert!(st.success(), "building the kunai binary");
+        let target = std::env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| format!("{}/../../target", env!("CARGO_MANIFEST_DIR")));
+        std::path::Path::new(&target).join("debug/kunai")
+    })
+    .clone()
+}
+
+/// Run the CLI with its own key file; Ok(stdout) or Err(stderr).
+fn cli(cfg: &std::path::Path, base: &str, args: &[&str]) -> Result<String, String> {
+    let out = std::process::Command::new(kunai_bin())
+        .args(["--instance", base])
+        .args(args)
+        .env("KUNAI_CONFIG_DIR", cfg)
+        .output()
+        .unwrap();
+    let (o, e) = (String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string());
+    if out.status.success() { Ok(o) } else { Err(e) }
+}
+
+fn json(s: &str) -> serde_json::Value {
+    serde_json::from_str(s).unwrap_or_else(|e| panic!("{e}: {s}"))
+}
+
+/// Files of a directory as path -> (kind, bytes, exec), symlinks not followed.
+fn snapshot(root: &std::path::Path) -> BTreeMap<String, (char, Vec<u8>, bool)> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+    let mut m = BTreeMap::new();
+    fn rec(root: &std::path::Path, d: &std::path::Path, m: &mut BTreeMap<String, (char, Vec<u8>, bool)>) {
+        for e in std::fs::read_dir(d).unwrap() {
+            let e = e.unwrap();
+            let p = e.path();
+            let rel = p.strip_prefix(root).unwrap().to_str().unwrap().to_string();
+            let ft = e.file_type().unwrap();
+            if ft.is_symlink() {
+                m.insert(rel, ('l', std::fs::read_link(&p).unwrap().as_os_str().as_bytes().to_vec(), false));
+            } else if ft.is_dir() {
+                rec(root, &p, m);
+            } else {
+                let exec = e.metadata().unwrap().permissions().mode() & 0o111 != 0;
+                m.insert(rel, ('f', std::fs::read(&p).unwrap(), exec));
+            }
+        }
+    }
+    rec(root, root, &mut m);
+    m
+}
+
+/// The CLI on directories: publish skips .git and honours .gitignore,
+/// update uploads only the change, get -o writes a verified tree, history
+/// and diff work per path, secret scanning covers every text file, and an
+/// interrupted upload resumes from what was staged.
+#[test]
+fn cli_publishes_directories() {
+    use std::os::unix::fs::PermissionsExt;
+    let srv = start(|_| {});
+    let b = srv.base.clone();
+    let cfg = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let src = work.path().join("project");
+    let w = |p: &str, d: &[u8]| {
+        let f = src.join(p);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, d).unwrap();
+    };
+    w("README.md", b"# Project\n\nSome words.\n");
+    w("src/main.rs", b"fn main() {\n    println!(\"one\");\n}\n");
+    w("src/lib.rs", b"pub fn f() {}\n");
+    w(".gitignore", b"target/\n*.log\n");
+    w("target/out.bin", b"build output\n");
+    w("debug.log", b"log\n");
+    w(".git/config", b"[core]\n");
+    w("sub/.gitignore", b"local.txt\n");
+    w("sub/local.txt", b"ignored\n");
+    w("sub/kept.txt", b"kept\n");
+    w("bin/run.sh", b"#!/bin/sh\necho hi\n");
+    std::fs::set_permissions(src.join("bin/run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let big: Vec<u8> = (0..3 * (1 << 20) + 7).map(|i: u32| (i.wrapping_mul(2246822519) >> 11) as u8).collect();
+    w("assets/big.bin", &big);
+    std::os::unix::fs::symlink("README.md", src.join("readme-link")).unwrap();
+    std::fs::create_dir_all(src.join("empty")).unwrap();
+    let s = src.to_str().unwrap();
+
+    // Publish: .git, ignored files and empty directories are left out.
+    let p = json(&cli(cfg.path(), &b, &["--json", "publish", s, "--public", "--title", "proj"]).unwrap());
+    let link = p["link"].as_str().unwrap().to_string();
+    assert_eq!(p["summary"]["files"], 9, "{p}");
+    let listing = cli(cfg.path(), &b, &["get", &link]).unwrap();
+    assert!(listing.contains("dir\t") && listing.contains("src/") && !listing.contains("target") && !listing.contains("debug.log"), "{listing}");
+    assert!(cli(cfg.path(), &b, &["get", &format!("{link}/files/sub/local.txt")]).is_err(), "sub/.gitignore is honoured");
+    assert_eq!(cli(cfg.path(), &b, &["get", &format!("{link}/raw/src/main.rs")]).unwrap(), "fn main() {\n    println!(\"one\");\n}\n");
+
+    // get -o writes the same tree, verified; refuses an existing directory.
+    let out = work.path().join("copy");
+    cli(cfg.path(), &b, &["get", &link, "-o", out.to_str().unwrap()]).unwrap();
+    let (mut want, got) = (snapshot(&src), snapshot(&out));
+    want.retain(|k, _| !k.starts_with(".git/") && !k.starts_with("target/") && k != "debug.log" && k != "sub/local.txt");
+    assert_eq!(want, got);
+    assert!(cli(cfg.path(), &b, &["get", &link, "-o", out.to_str().unwrap()]).unwrap_err().contains("already exists"));
+    let one = work.path().join("one-dir");
+    cli(cfg.path(), &b, &["get", &format!("{link}/files/src"), "-o", one.to_str().unwrap()]).unwrap();
+    assert_eq!(snapshot(&one).keys().collect::<Vec<_>>(), ["lib.rs", "main.rs"]);
+
+    // Update: one file changed, one added, one deleted. Only those files and
+    // the directories above them are uploaded.
+    w("src/main.rs", b"fn main() {\n    println!(\"two\");\n}\n");
+    w("src/new.rs", b"// new\n");
+    std::fs::remove_file(src.join("src/lib.rs")).unwrap();
+    let u = json(&cli(cfg.path(), &b, &["--json", "update", &link, s]).unwrap());
+    assert_eq!(u["sent"]["blocks"], 4, "two files, src/ and the root: {u}");
+    assert_eq!(u["summary"]["files"], 9);
+
+    // Per-path history and diff.
+    let h = json(&cli(cfg.path(), &b, &["--json", "history", &link, "--path", "src/main.rs"]).unwrap());
+    let changes: Vec<&str> = h.as_array().unwrap().iter().map(|e| e["change"].as_str().unwrap()).collect();
+    assert_eq!(changes, ["added", "modified"]);
+    let h = json(&cli(cfg.path(), &b, &["--json", "history", &format!("{link}/files/src/lib.rs")]).unwrap());
+    assert_eq!(h[1]["change"], "deleted");
+    let d = json(&cli(cfg.path(), &b, &["--json", "diff", &link]).unwrap());
+    let names: Vec<String> = d.as_array().unwrap().iter().map(|e| format!("{} {}", e["change"].as_str().unwrap(), e["path"].as_str().unwrap())).collect();
+    assert_eq!(names, ["D src/lib.rs", "M src/main.rs", "A src/new.rs"]);
+    assert!(d[1]["hunks"].as_array().unwrap().iter().any(|l| l == "+    println!(\"two\");"), "{d}");
+    let d = cli(cfg.path(), &b, &["diff", &link, "--from", "1", "--to", "2", "--path", "assets", "--name-only"]).unwrap();
+    assert_eq!(d, "", "nothing changed under assets/");
+
+    // Secrets: every text file of a public repository is scanned.
+    w("config/deep/settings.txt", b"aws = AKIAI44QH8DHBF3KP2XY\n");
+    let e = cli(cfg.path(), &b, &["update", &link, s]).unwrap_err();
+    assert!(e.contains("config/deep/settings.txt:1") && e.contains("secret"), "{e}");
+    let e = cli(cfg.path(), &b, &["publish", s, "--public"]).unwrap_err();
+    assert!(e.contains("secret"), "{e}");
+    cli(cfg.path(), &b, &["publish", s]).expect("a private repository is not scanned");
+    std::fs::remove_dir_all(src.join("config")).unwrap();
+
+    // --no-ignore publishes ignored files (never .git).
+    let p = json(&cli(cfg.path(), &b, &["--json", "publish", s, "--public", "--no-ignore"]).unwrap());
+    assert_eq!(p["summary"]["files"], 12, "debug.log, target/out.bin and sub/local.txt too: {p}");
+
+    // A private repository round-trips with its key.
+    let p = json(&cli(cfg.path(), &b, &["--json", "publish", s]).unwrap());
+    let plink = p["link"].as_str().unwrap().to_string();
+    let pout = work.path().join("private-copy");
+    cli(cfg.path(), &b, &["get", &plink, "-o", pout.to_str().unwrap()]).unwrap();
+    assert_eq!(snapshot(&pout).len(), 9);
+    let nokey = plink.split('?').next().unwrap();
+    assert!(cli(cfg.path(), &b, &["get", nokey]).unwrap_err().contains("key"));
+    w("README.md", b"# Project\n\nChanged.\n");
+    let u = json(&cli(cfg.path(), &b, &["--json", "update", &plink, s]).unwrap());
+    assert_eq!(u["sent"]["blocks"], 2, "the file and the root: {u}");
+
+    // Resume: blocks staged by an interrupted upload are not sent again.
+    w("src/new.rs", b"// newer\n");
+    let seed = Seed::from_text(std::fs::read_to_string(cfg.path().join("seed")).unwrap().trim()).unwrap();
+    let inst = Instance::new(&b);
+    let pin = PinId::parse(link.rsplit('/').next().unwrap()).unwrap();
+    let index = kunai_cli::index_of(&seed, &pin).unwrap();
+    let (files, _) = kunai_cli::dir::read_dir(&src, true).unwrap();
+    let state = kunai_core::fetch::latest(&inst, &pin, kunai_cli::now()).unwrap().0;
+    let mut fetch = |c: &Cid| inst.block(c);
+    let draft = kunai_cli::dir::build_update(&Access::Public, &mut fetch, state.record.tree.map(|r| (r, None)), &files, None).unwrap();
+    let (need, _) = repo::missing(&inst, &seed, index, &draft.root.cid, &draft.blocks).unwrap();
+    assert_eq!(need.len(), 4, "README.md (changed for the private pin above), src/new.rs, src/ and the root");
+    repo::stage_all(&inst, &seed, index, &need[..2], &draft.blocks, &no_progress).unwrap();
+    let u = json(&cli(cfg.path(), &b, &["--json", "update", &link, s]).unwrap());
+    assert_eq!((u["sent"]["blocks"].as_u64(), u["sent"]["skipped"].as_u64().unwrap() >= 2), (Some(2), true), "{u}");
+}

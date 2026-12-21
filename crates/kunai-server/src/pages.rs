@@ -289,3 +289,162 @@ pub fn pin_page(_s: &AppState, c: PageCtx) -> Response {
     };
     page(layout(&format!("{title} · kunai"), "pin", body))
 }
+
+/// What a repository page shows at its path.
+pub enum RepoView {
+    /// A private repository: the browser opens it with the link's key.
+    Locked,
+    Dir(Vec<kunai_core::tree::Child>),
+    /// A file or symlink; `text` when it is shown as text.
+    File { child: kunai_core::tree::Child, text: Option<String> },
+}
+
+pub struct RepoCtx<'a> {
+    pub pin: &'a PinRow,
+    pub version: &'a VersionRow,
+    pub versions: &'a [VersionRow],
+    pub paged_from: Option<u64>,
+    /// The version part of the URL: `/p/<pin>`, `/p/<pin>/v/<n>` or `/v/<cid>`.
+    pub base: &'a str,
+    /// The path inside the version, `""` for the root.
+    pub path: &'a str,
+    pub view: RepoView,
+}
+
+pub fn human_size(n: u64) -> String {
+    const U: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let (mut v, mut i) = (n as f64, 0);
+    while v >= 1024.0 && i + 1 < U.len() {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 { format!("{n} B") } else { format!("{v:.1} {}", U[i]) }
+}
+
+/// A repository page: the listing of a directory or a file, one path at a
+/// time. Public repositories are rendered here; a private one is left to
+/// the browser, which opens it with the `#k=` key. The browser checks the
+/// shown path from the signed root in the verified panel either way.
+pub fn repo_page(c: RepoCtx) -> Response {
+    use kunai_core::links::encode_path;
+    use kunai_core::tree::Kind;
+    let (pin, v) = (c.pin, c.version);
+    let title = if pin.private { None } else { v.title.clone() }.unwrap_or_else(|| "Untitled repository".into());
+    let latest = v.n == pin.latest_n;
+    let file_url = |p: &str| if p.is_empty() { c.base.to_string() } else { format!("{}/files/{}", c.base, encode_path(p)) };
+    let raw_url = |p: &str| if p.is_empty() { format!("{}/raw", c.base) } else { format!("{}/raw/{}", c.base, encode_path(p)) };
+    let join = |name: &str| if c.path.is_empty() { name.to_string() } else { format!("{}/{name}", c.path) };
+    let segs: Vec<&str> = c.path.split('/').filter(|s| !s.is_empty()).collect();
+    let mut history: Vec<&VersionRow> = c.versions.iter().collect();
+    history.sort_by(|a, b| b.n.cmp(&a.n));
+    let body = html! {
+        article #pin .repo data-pin=(pin.id) data-version=(v.cid) data-content=(v.content_cid) data-tree=(v.content_cid)
+            data-n=(v.n) data-latest=(pin.latest_n) data-private=(pin.private) data-repo="true"
+            data-base=(c.base) data-path=(c.path) data-server-decrypted="false" {
+            header.meta-bar {
+                h1 #pin-title { (title) }
+                span.muted #version-label {
+                    "Version " (v.n) " of " (pin.latest_n) " · " time datetime=(v.created) { (utc(v.created)) }
+                    " · " (if pin.private { "private" } else { "public" }) " repository"
+                    @if let (Some(f), Some(b)) = (v.files, v.bytes) { @if !pin.private { " · " (f) " files, " (human_size(b)) } }
+                }
+            }
+            @if !latest {
+                p.notice #newer {
+                    "This is an older version. "
+                    a.keep-key href={ "/p/" (pin.id) (if c.path.is_empty() { String::new() } else { format!("/files/{}", encode_path(c.path)) }) } { "See the latest (version " (pin.latest_n) ")" }
+                }
+            }
+            nav #crumbs .crumbs {
+                a.keep-key href=(file_url("")) { "root" }
+                @for (i, s) in segs.iter().enumerate() {
+                    " / " a.keep-key href=(file_url(&segs[..=i].join("/"))) { (s) }
+                }
+            }
+            details #verified .verified.panel {
+                summary { span #verified-status { "Not yet checked: verification runs in your browser" } }
+                dl #verified-body {
+                    dt { "Signer key (pin ID)" } dd.link { (pin.id) }
+                    dt { "Version record" } dd.link { (v.cid) }
+                    dt { "Root tree" } dd.link { (v.content_cid) }
+                    dt { "Path" } dd #verified-path { "/" (c.path) }
+                }
+                p #verified-steps.muted { "Without JavaScript these are the server's word. With it, your browser fetches the blocks on this path and checks the version's signature, every hash from the root down, each directory's git tree ID and the file's git blob ID itself." }
+            }
+            section #content {
+                @match &c.view {
+                    RepoView::Locked => div #locked {
+                        p { "This repository is private. Its link carries the key as " code { "#k=…" } ": your browser opens it, and kunai cannot read it." }
+                    },
+                    RepoView::Dir(children) => {
+                        @if children.is_empty() { p.muted { "This directory is empty." } }
+                        @else {
+                            table #listing .listing {
+                                thead { tr { th { "Name" } th { "Size" } } }
+                                tbody {
+                                    @for ch in children {
+                                        tr data-kind=(ch.entry.kind.as_str()) data-name=(ch.entry.name) {
+                                            td {
+                                                @match ch.entry.kind {
+                                                    Kind::Dir => a.keep-key.dir href=(file_url(&join(&ch.entry.name))) { (ch.entry.name) "/" },
+                                                    Kind::Gitlink => span.gitlink { (ch.entry.name) " (submodule)" },
+                                                    Kind::Symlink => a.keep-key.symlink href=(file_url(&join(&ch.entry.name))) { (ch.entry.name) " →" },
+                                                    _ => a.keep-key href=(file_url(&join(&ch.entry.name))) { (ch.entry.name) },
+                                                }
+                                            }
+                                            td.size { @if ch.entry.kind != Kind::Dir && ch.entry.kind != Kind::Gitlink { (human_size(ch.entry.size)) } }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    RepoView::File { child, text } => {
+                        @match (child.entry.kind, text) {
+                            (Kind::Symlink, Some(t)) => p #symlink { "Symbolic link to " code { (t) } },
+                            (Kind::Gitlink, _) => p { "A submodule. Its content is not part of this repository." },
+                            (_, Some(t)) => div.rendered #rendered data-lang=(kunai_core::lang::for_file(&child.entry.name, t)) {
+                                (Markup::from_already_escaped(kunai_render::render(t, kunai_core::lang::for_file(&child.entry.name, t))))
+                            },
+                            (_, None) => div #binary {
+                                p { "Binary file, " (human_size(child.entry.size)) ". It is not shown here." }
+                                p { a.keep-key.button #download href=(raw_url(c.path)) { "Download" } }
+                            },
+                        }
+                    },
+                }
+            }
+            nav.row.actions {
+                @if !pin.private {
+                    a.keep-key #raw-link href=(raw_url(c.path)) { "Raw" }
+                    a.keep-key #bundle-link href={ (c.base) "/bundle" } { "Download all (tar)" }
+                }
+                a.keep-key #permalink href=(format!("/v/{}{}", v.cid, if c.path.is_empty() { String::new() } else { format!("/files/{}", encode_path(c.path)) })) { "Permanent link" }
+                span #owner-actions {}
+            }
+            section #history {
+                h2 { "Versions" }
+                @if c.paged_from.is_some_and(|b| b <= pin.latest_n) {
+                    p { a.keep-key #newer-versions href={ "/p/" (pin.id) } { "Newest versions" } }
+                }
+                ol reversed start=(history.first().map(|x| x.n).unwrap_or(0)) {
+                    @for x in &history {
+                        li data-n=(x.n) data-cid=(x.cid) {
+                            @if x.removed {
+                                "Version " (x.n) " · removed by its author"
+                            } @else {
+                                a.keep-key href={ "/p/" (pin.id) "/v/" (x.n) (if c.path.is_empty() { String::new() } else { format!("/files/{}", encode_path(c.path)) }) } { "Version " (x.n) }
+                                " · " (utc(x.created))
+                                @if x.n == v.n { " · " strong { "shown" } }
+                            }
+                        }
+                    }
+                }
+                @if let Some(last) = history.last().filter(|l| l.n > 1 && history.len() as u64 == HISTORY_PAGE) {
+                    p { a.keep-key #older-versions href={ "/p/" (pin.id) "?before=" (last.n) } { "Older versions" } }
+                }
+            }
+        }
+    };
+    page(layout(&format!("{title} · kunai"), "pin", body))
+}

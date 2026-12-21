@@ -7,8 +7,10 @@
 | `exit-test.sh` | **A server with a public IP** | The real exit test against public IPFS gateways |
 | `ipns-measure.sh` | **A server with a public IP**, for a week | Milestone 2: how fast and how reliably IPNS resolves from outside |
 | `m2-check.sh` | Anywhere with Docker | Milestone 2 offline: checks the measurement tool against a fake gateway with known faults, and runs `ipns-measure.sh` end to end |
-| `verify.sh 1\|2\|3\|4\|5\|all` | Anywhere with Docker, Node and Playwright | The milestone gates: every automated check for a milestone. A milestone is done only when its gate passes |
+| `verify.sh 1\|2\|3\|4\|5\|6\|all` | Anywhere with Docker, Node and Playwright | The milestone gates: every automated check for a milestone. A milestone is done only when its gate passes |
 | `browser-test.sh` | Anywhere with Node and Playwright | Headless Chromium tests against a fresh kunai-server |
+| `m6-e2e.sh` | Anywhere with Docker | Milestone 6 with the real binaries: secret refusal in `publish --public` and `update`, key file formats, share-link rotation on every link form |
+| `scan-corpus.sh [max%]` | Anywhere (after a build fills the cargo registry) | Secret-scanner false positives: scans every crate source in the cargo registry plus `web/node_modules`; fails if more than 0.5% of files are flagged |
 
 ## The real exit test (milestone 1)
 

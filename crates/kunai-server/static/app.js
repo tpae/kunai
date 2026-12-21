@@ -127,7 +127,9 @@ async function editorPage() {
     const body = ed.getText();
     if (!body.trim()) return;
     const isPublic = $('#public').checked;
-    if (isPublic) {
+    // A new version is scanned at "Review changes"; publishing the reviewed
+    // text does not ask again.
+    if (isPublic && !(base && reviewed === body)) {
       const hits = K.scan_secrets(body);
       const w = $('#warnings');
       w.hidden = !hits.length;
@@ -308,8 +310,46 @@ async function pinPage() {
         if (!confirm('Remove the whole pin? Every link to it stops working on this instance.')) return;
         try { await kunai.unpin(pin); location.href = '/me'; } catch (e) { alert(e.message); }
       } }, 'Remove pin'));
+    if (d.private === 'true') {
+      own.append(el('button', { type: 'button', id: 'rotate', onclick: async (ev) => {
+        if (!confirm(REPLACE_WARNING)) return;
+        ev.target.disabled = true;
+        try {
+          const r = await kunai.revoke(pin);
+          showShareLinks(pin, r.link_key, 'replaced');
+        } catch (e) { alert(e.message); }
+        ev.target.disabled = false;
+      } }, 'Replace share link'));
+      try { showShareLinks(pin, await kunai.currentKey(pin), 'current'); } catch (e) { console.warn(e); }
+    }
+  }
+
+  // The owner's current links for this private pin. Built from the head
+  // record on this device, so they are right even after a replace elsewhere.
+  function showShareLinks(pin, key, state) {
+    const l = kunai.linksFor(pin, d.version, key);
+    const numbered = `${location.origin}/p/${pin}/v/${d.n}#k=${key}`;
+    const row = (label, id, url) => el('li', {}, `${label}: `, el('span', { class: 'link', id }, url), ' ',
+      el('button', { type: 'button', onclick: () => copy(url) }, 'Copy'));
+    const box = el('section', { id: 'share-links', 'data-state': state },
+      state === 'replaced'
+        ? el('p', { class: 'ok' }, el('strong', {}, 'Share link replaced. '), 'Old links no longer open this pin. Send these instead.')
+        : el('p', {}, 'Share links for this pin (only you see these):'),
+      el('ul', {},
+        row('Share link', 'share-latest', l.share),
+        row('Browser-only link (the key never reaches kunai)', 'share-browser', l.browser),
+        row(`This version (${d.n}), permanently`, 'share-permanent', l.permanent),
+        row(`Version ${d.n} of this pin`, 'share-numbered', numbered)));
+    const old = $('#share-links');
+    if (old) old.replaceWith(box); else $('#owner-actions').after(box);
   }
 }
+
+const REPLACE_WARNING = 'Replace this pin\'s share link?\n\n'
+  + 'Every link you have shared stops working, on every instance. You will get a new link to send.\n\n'
+  + 'This cannot take back what was already read: anyone who opened the old link may have kept the text, '
+  + 'and anyone who also saved this pin\'s old head record can still decrypt the versions published before now. '
+  + 'Versions you publish after this are out of their reach.';
 
 // --- Your pins ---------------------------------------------------------------------------
 

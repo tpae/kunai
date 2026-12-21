@@ -36,6 +36,9 @@ pub fn random_bytes<const N: usize>() -> [u8; N] {
     b
 }
 
+/// Prefix of a seed written as text (key files, exports).
+pub const SEED_TEXT_PREFIX: &str = "kunai-seed-v1:";
+
 /// The 32-byte root secret. Never leaves the device except as an export
 /// file or wrapped under a passkey.
 #[derive(Clone)]
@@ -61,11 +64,16 @@ impl Seed {
         &self.0
     }
     /// Text form used by the key file and `KUNAI_SEED`.
+    /// `kunai-seed-v1:<base64url>`. The prefix makes a pasted key file
+    /// recognizable to secret scanners, kunai's own included.
     pub fn to_text(&self) -> String {
-        b64url(&self.0)
+        format!("{SEED_TEXT_PREFIX}{}", b64url(&self.0))
     }
+    /// Accepts the prefixed form and, for key files written before it, the
+    /// bare base64url form.
     pub fn from_text(s: &str) -> Result<Self> {
-        Ok(Seed(key_from_b64url(s)?))
+        let s = s.trim();
+        Ok(Seed(key_from_b64url(s.strip_prefix(SEED_TEXT_PREFIX).unwrap_or(s))?))
     }
     pub fn pin_key(&self, index: u64) -> PinKey {
         PinKey::from_secret(hkdf32(&self.0, &info_pin(index)))
@@ -108,4 +116,24 @@ pub fn verify_sig(public: &[u8; 32], msg: &[u8], sig: &[u8], what: &'static str)
     let sig: [u8; 64] = sig.try_into().map_err(|_| Error::Signature(what))?;
     vk.verify_strict(msg, &ed25519_dalek::Signature::from_bytes(&sig))
         .map_err(|_| Error::Signature(what))
+}
+
+#[cfg(test)]
+mod seed_text_tests {
+    use super::*;
+
+    #[test]
+    fn seed_text_round_trips_and_reads_old_files() {
+        let s = Seed::generate();
+        let t = s.to_text();
+        assert!(t.starts_with(SEED_TEXT_PREFIX) && t.len() == SEED_TEXT_PREFIX.len() + 43);
+        assert_eq!(Seed::from_text(&t).unwrap().as_bytes(), s.as_bytes());
+        // Key files written before the prefix existed: bare base64url.
+        let bare = t.strip_prefix(SEED_TEXT_PREFIX).unwrap();
+        assert_eq!(Seed::from_text(bare).unwrap().as_bytes(), s.as_bytes());
+        assert_eq!(Seed::from_text(&format!("{t}\n")).unwrap().as_bytes(), s.as_bytes());
+        assert!(Seed::from_text("kunai-seed-v2:abc").is_err());
+        // A key file is something the scanner recognizes.
+        assert_eq!(crate::scan::scan(&t).iter().map(|f| f.kind).collect::<Vec<_>>(), vec!["Kunai key"]);
+    }
 }

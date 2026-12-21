@@ -290,7 +290,7 @@ fn end_to_end() {
 
     // --- Secrets never stored or logged ---------------------------------------------------
     let qidx = kunai_cli::index_of(&seed, &qpin).unwrap();
-    let mut secrets: Vec<Vec<u8>> = vec![seed.as_bytes().to_vec(), seed.to_text().into_bytes()];
+    let mut secrets: Vec<Vec<u8>> = vec![seed.as_bytes().to_vec(), seed.to_text().into_bytes(), b64url(seed.as_bytes()).into_bytes()];
     for g in 0..=1 {
         let lk = seed.link_key(qidx, g);
         let ck = seed.content_key(qidx, g);

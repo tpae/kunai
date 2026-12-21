@@ -381,7 +381,18 @@ fn link_forms() {
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn secret_scan() {
-    let hits = kunai_core::scan::scan("ok\nAKIAABCDEFGHIJKLMNOP\n-----BEGIN OPENSSH PRIVATE KEY-----\n");
-    assert_eq!(hits.iter().map(|h| (h.kind, h.line)).collect::<Vec<_>>(), vec![("AWS access key ID", 2), ("Private key", 3)]);
+    // Runs natively and under wasm32: the browser and the CLI must agree.
+    let text = format!(
+        "ok\nAKIAABCDEFGHIJKLMNOP\n-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA{}\nsk-ant-api03-{}\nkunai-seed-v1:{}\n",
+        "A".repeat(40),
+        "Z".repeat(60),
+        "k".repeat(43)
+    );
+    let hits = kunai_core::scan::scan(&text);
+    assert_eq!(
+        hits.iter().map(|h| (h.kind, h.line)).collect::<Vec<_>>(),
+        vec![("AWS access key ID", 2), ("Private key", 3), ("Anthropic API key", 5), ("Kunai key", 6)]
+    );
     assert!(kunai_core::scan::scan("nothing to see").is_empty());
+    assert!(kunai_core::scan::scan("AKIAIOSFODNN7EXAMPLE http://user:pass@example.net/ -----BEGIN PRIVATE KEY-----").is_empty());
 }

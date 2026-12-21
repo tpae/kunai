@@ -460,10 +460,77 @@ was done instead. Each entry: what the spec said, what was done, and why.
   (opens `/#new-version=<pin>`, which reloads the editor even when followed
   from the editor itself), "Remove this version", "Remove pin". After
   removing the shown version the page goes to the latest one rather than
-  reloading a URL that now answers 410. Key rotation is milestone 6.
+  reloading a URL that now answers 410. Key rotation: D48.
 
 ### D46. Language guess: code fences mean Markdown
 - **Problem (found by the milestone 5 browser test):** a Markdown note with a
   fenced Rust block was guessed as Rust, because the guesser read the fenced
   lines. **Done:** a fence at the start of a line means Markdown (core unit
   test added).
+
+### D47. Secret scanning: which patterns, what happens on a finding
+- **Spec:** "patterns for common credentials (cloud keys, tokens, private key
+  headers)" and "warns", before a public publish, in `kunai-core`.
+- **Patterns:** AWS key ID and secret key, Azure storage key, GitHub, GitLab,
+  Slack (token and webhook), Google API key, Stripe live keys, Anthropic,
+  OpenAI (including `proj-`, `svcacct-`, `admin-`), Hugging Face, npm, PyPI,
+  SendGrid, DigitalOcean, Shopify, private keys, JWTs, passwords in URLs,
+  kunai's own seed, and a kunai link carrying its `k=` key (not a credential,
+  but quoting one in a public pin publishes that private pin). One finding per
+  line and kind; an Anthropic key is not also reported as an OpenAI key.
+- **Departure: a private key header alone is not a finding.** The header must
+  be followed by key material (on the same line after an escaped `\n`, or on
+  the next line that is not blank or an armor header). Real code names the
+  header in docs and parsers far more often than it contains a key; a pasted
+  key always has its body. Also not findings: AWS key IDs ending in `EXAMPLE`
+  (AWS's documented placeholders) and URL passwords that are placeholders
+  (`pass`, `password`, `secret`, `xxx`, `${VAR}`, `{...}`, `<...>`).
+- **Measured:** `scripts/scan-corpus.sh` scans every crate source in the
+  local cargo registry and `web/node_modules` (15,686 files, 236 MB here).
+  Before the three rules above, 32 files were flagged; after, 10 (0.064%),
+  all URL-parser and proxy tests with literal `user:password@host` URLs,
+  which are credential-shaped by design. The gate fails above 0.5%. The
+  corpus is whatever the registry holds, so the counts vary by machine.
+- **On a finding:** the browser lists line numbers and kinds (never the
+  matched text) and asks to confirm; dismissing publishes nothing. For a new
+  version the scan runs at "Review changes" and is not asked again when the
+  reviewed text is published. The CLI prints the same list and refuses unless
+  `--allow-secrets` is given: a command run by an agent cannot answer a
+  prompt, and a warning on stderr alone would be published past. Private pins
+  are not scanned (spec: never in v1).
+- The same `kunai-core` code runs in both; the wasm32 vector test checks the
+  same findings on the same text.
+
+### D48. Replacing a share link in the browser
+- **Spec:** rotation; "the UI says this plainly" (the limit).
+- **Done:** on a private pin's page, the owner sees "Share links" (share,
+  browser-only `#k=`, this version's permanent link, this version by number),
+  derived on the device from the current head record, and "Replace share
+  link". The confirmation says every shared link stops working on every
+  instance, that whoever opened the old link may have kept the text, that
+  whoever also saved the old head record can still decrypt the versions from
+  before now, and that versions published afterwards are out of reach. After
+  it, the new links are shown in place of the old ones. The page's own URL is
+  left as it was.
+- **A page opened with an old `?k=`** gets the server's plain-text 403 ("This
+  link's key does not open this pin. It may have been revoked.", `no-store`);
+  one opened with an old `#k=` shows the same sentence in place of the
+  content, since only the browser knows the key.
+
+### D49. Seed text format
+- **Spec:** the seed can be exported as a file; no format given.
+- **Was:** bare base64url (43 characters), which nothing could recognize as a
+  key. **Now:** `kunai-seed-v1:<base64url>` in key files, `kunai key export`,
+  the browser export, and `KUNAI_SEED`. The prefix lets the secret scanner
+  (and other people's scanners) catch a seed pasted into a public pin, and
+  says which format a file is. Reading accepts the bare form too, so key
+  files written before the change keep working (CLI and browser import both
+  tested).
+
+### D50. `#k=` on every link form
+- **Checked (milestone 6 browser test):** `#k=` opens the latest link, a
+  numbered old version, the permanent `/v/<cid>` link and a short alias (the
+  fragment survives the alias redirect), decrypting and rendering in the
+  browser, and none of the reader's requests carries the key. This settles
+  the claim D28 made without a test. Links on the page (raw, permalink,
+  versions) keep the key in the fragment.

@@ -947,3 +947,30 @@ was done instead. Each entry: what the spec said, what was done, and why.
   bad parameters, the pin page's links). `tests/browser/fixes.cjs`: v2 of
   15 verifies after 4 block fetches, and the button walks all 15.
 
+
+### D68. The revocation limit
+- **Review item:** every head record of a private pin carries one wrapped
+  key per share-link generation, so enough revocations push it past the
+  64 KiB record cap. The builders produced such a head anyway, and the
+  server answered "too large: record".
+- **Spec:** silent on the number. The record cap (64 KiB) and the
+  wrapped-key list are fixed by the record format, which this change keeps.
+- **Done:** `kunai_core::build::MAX_GENERATION = 744`. A wrapped key is 88
+  bytes in DAG-CBOR (for epochs 256 to 65535), and at generation 744 the
+  head is 65,470 bytes with a small seq; a seq up to 2^64 adds at most 6
+  bytes, so 744 fits for every seq. `prepare_revoke` refuses generation 745
+  before building anything, and both builders check the encoded head
+  against the cap as a backstop. The error says the share link cannot be
+  revoked again, why, the limit, and to publish a new pin. The CLI and the
+  web client (through WASM) use these builders. The server checks the head
+  size before decoding and answers 413 `too_large` with the size, the cap
+  and the limit. Documented in README, `kunai revoke --help` and
+  docs/self-hosting.md.
+- **Why a constant and not only the size check:** a client should say "the
+  limit is 744" before trying, and the number is stable because the
+  record format is.
+- **Tested:** `revocations_stop_at_the_record_size_cap` (kunai-core: 744
+  fits and verifies, a new version at 744 fits, 745 and 2000 are refused
+  with the message). `an_oversized_head_record_is_refused_clearly`
+  (server: forged, correctly signed heads at generation 800 posted to
+  revoke and publish get 413 with the message; the pin is unchanged).

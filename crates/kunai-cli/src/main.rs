@@ -50,7 +50,8 @@ enum Cmd {
     Get { link: String },
     /// List a pin's versions, verified back to version 1.
     History { link: String },
-    /// Revoke a private pin's share links and print the new one.
+    /// Revoke a private pin's share links and print the new one. A pin can be
+    /// revoked at most 744 times (the head record size cap).
     Revoke { link: String },
     /// Remove one version (--version N) or the whole pin from the instance.
     Unpin {

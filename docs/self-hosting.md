@@ -168,6 +168,13 @@ protect the server:
 Content is capped at 1 MiB per version and must be text. That cap is fixed
 in `kunai-core`.
 
+A private pin's share link can be revoked at most 744 times. Every head
+record carries one wrapped content key per revocation (88 bytes each), and a
+record must fit in the 64 KiB record cap. The clients refuse a 745th
+revocation, and the server answers 413 (`too_large`) to a head record over
+the cap, naming the limit. Past it, publish the text as a new pin. This is
+fixed in `kunai-core` (`MAX_GENERATION`) and follows from the record format.
+
 ## IPNS republishing
 
 DHT nodes drop IPNS records after 48 hours, so kunai puts every live pin's

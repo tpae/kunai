@@ -396,3 +396,39 @@ fn secret_scan() {
     assert!(kunai_core::scan::scan("nothing to see").is_empty());
     assert!(kunai_core::scan::scan("AKIAIOSFODNN7EXAMPLE http://user:pass@example.net/ -----BEGIN PRIVATE KEY-----").is_empty());
 }
+
+/// Should fix 5: every head record of a private pin carries one wrapped key
+/// per generation, so a pin can be revoked only so many times before its
+/// head record would exceed the record size cap. Building such a head must
+/// fail with a clear error instead of producing a record no one accepts.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn revocations_stop_at_the_record_size_cap() {
+    let seed = Seed::generate();
+    let idx = 4;
+    let now = 1_800_000_000;
+    let draft = Draft { text: b"x", meta: Meta { title: None, mime: "text/plain".into(), lang: None }, private: true };
+    let p = prepare_publish(&seed, idx, None, &draft, now).unwrap();
+    let b = &p.body;
+    let pin = seed.pin_key(idx).pin_id();
+    let (s, _, _) = verify::verify_state(&pin, &b.ipns, &b.head, b.version.as_ref().unwrap(), now).unwrap();
+    let at = |g: u64| verify::PinState { generation: Some(g), ..s.clone() };
+
+    // The last revocation that fits gives a head record under the cap.
+    let max = kunai_core::build::MAX_GENERATION;
+    assert!(max >= 500, "the cap allows hundreds of revocations, got {max}");
+    let last = prepare_revoke(&seed, idx, &at(max - 1), now).unwrap();
+    assert!(last.body.head.len() <= kunai_core::MAX_RECORD);
+    verify::verify_head(&pin, &last.head_cid, &last.body.head).unwrap();
+    // A new version at that generation still fits.
+    let s_max = at(max);
+    prepare_publish(&seed, idx, Some(&s_max), &draft, now).unwrap();
+
+    // One more is refused, clearly.
+    let e = prepare_revoke(&seed, idx, &at(max), now).unwrap_err();
+    let msg = e.to_string();
+    assert!(matches!(e, kunai_core::Error::TooLarge(_)), "{msg}");
+    assert!(msg.contains("revoked") && msg.contains(&max.to_string()) && msg.contains("new pin"), "{msg}");
+    // Far past the cap, too.
+    assert!(prepare_revoke(&seed, idx, &at(2000), now).is_err());
+}

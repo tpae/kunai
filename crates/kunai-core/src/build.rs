@@ -9,7 +9,7 @@ use crate::pinid::PinId;
 use crate::records::{Command, Enc, HeadRecord, Meta, Signed, VersionRecord, WrappedKey, to_cbor};
 use crate::verify::{PinState, check_text};
 use crate::wire::{CommandBody, PublishBody};
-use crate::{Error, MAX_PRIVATE_TEXT, MAX_PUBLIC_TEXT, Result, SCHEMA};
+use crate::{Error, MAX_PRIVATE_TEXT, MAX_RECORD, MAX_PUBLIC_TEXT, Result, SCHEMA};
 
 pub struct Draft<'a> {
     pub text: &'a [u8],
@@ -42,9 +42,29 @@ fn wrapped_keys(seed: &Seed, index: u64, pin: &[u8; 32], generation: u64) -> Vec
         .collect()
 }
 
+/// Refuse a head record over the record size cap, saying why.
+fn check_head(bytes: &[u8], generation: Option<u64>) -> Result<()> {
+    if bytes.len() <= MAX_RECORD { Ok(()) } else { Err(over_cap(generation.unwrap_or(0), Some(bytes.len()))) }
+}
+
+fn over_cap(g: u64, size: Option<usize>) -> Error {
+    let size = size.map_or(String::new(), |n| format!(" ({n} bytes)"));
+    Error::TooLarge(format!(
+        "this pin's share link cannot be revoked again: generation {g} would make the head record larger than the \
+         {MAX_RECORD}-byte record cap{size}, because every head record carries one wrapped key per revocation. \
+         A pin can be revoked at most {MAX_GENERATION} times; publish the text as a new pin"
+    ))
+}
+
 fn ipns_for(seed: &Seed, index: u64, head: &Cid, seq: u64, now: u64) -> Vec<u8> {
     IpnsRecord::sign(&seed.pin_key(index), head, seq, now + DEFAULT_VALIDITY_SECS, DEFAULT_TTL_NS).encode()
 }
+
+/// The highest share-link generation a private pin can reach: every head
+/// record carries one wrapped key per generation (88 bytes each), and
+/// a head record must fit in [`MAX_RECORD`]. So a pin's share link can be
+/// revoked at most this many times.
+pub const MAX_GENERATION: u64 = 744;
 
 /// Build the four parts of a publish: content block, version record, head
 /// record and IPNS record. `prev` is the verified current state of the pin,
@@ -105,6 +125,7 @@ pub fn prepare_publish(seed: &Seed, index: u64, prev: Option<&PinState>, draft: 
     }
     .sign_with(&key);
     let (head_cid, head_bytes) = head.to_block();
+    check_head(&head_bytes, generation)?;
     let ipns = ipns_for(seed, index, &head_cid, seq, now);
     Ok(Prepared {
         body: PublishBody { schema: SCHEMA, content: Some(content), version: Some(version_bytes), head: head_bytes, ipns },
@@ -129,6 +150,9 @@ pub fn prepare_revoke(seed: &Seed, index: u64, state: &PinState, now: u64) -> Re
         return Err(Error::Invalid("state belongs to another pin".into()));
     }
     let g = state.generation.ok_or_else(|| Error::Invalid("only private pins have share links".into()))? + 1;
+    if g > MAX_GENERATION {
+        return Err(over_cap(g, None));
+    }
     let pk = *pin.public();
     let seq = state.seq + 1;
     let head = HeadRecord {
@@ -142,6 +166,7 @@ pub fn prepare_revoke(seed: &Seed, index: u64, state: &PinState, now: u64) -> Re
     }
     .sign_with(&key);
     let (head_cid, head_bytes) = head.to_block();
+    check_head(&head_bytes, Some(g))?;
     let ipns = ipns_for(seed, index, &head_cid, seq, now);
     Ok(Prepared {
         body: PublishBody { schema: SCHEMA, content: None, version: None, head: head_bytes, ipns },

@@ -137,6 +137,19 @@ struct Head {
 }
 
 fn verify_head_and_ipns(body: &PublishBody) -> ApiResult<Head> {
+    if body.head.len() > kunai_core::MAX_RECORD {
+        return Err(ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "too_large",
+            format!(
+                "the head record is {} bytes, over the {}-byte record cap. A private pin's head record carries one \
+                 wrapped key per share-link revocation, so a pin can be revoked at most {} times",
+                body.head.len(),
+                kunai_core::MAX_RECORD,
+                kunai_core::build::MAX_GENERATION
+            ),
+        ));
+    }
     let record: HeadRecord = from_cbor_strict(&body.head)?;
     let pin = record.verify_sig()?;
     record.check_shape()?;

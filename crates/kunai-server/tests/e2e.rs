@@ -1684,3 +1684,58 @@ fn pin_history_is_paged() {
     let v5 = page(&format!("/p/{}/v/5", p.pin));
     assert!(v5.contains("data-n=\"5\""), "the shown version is in the list on its own page");
 }
+
+// --- Revocation limit ------------------------------------------------------------------------
+
+/// Should fix 5: a head record over the record size cap (a pin revoked more
+/// times than its head can hold wrapped keys for) is refused with an error
+/// that names the cap and the revocation limit.
+#[test]
+fn an_oversized_head_record_is_refused_clearly() {
+    use kunai_core::records::{HeadRecord, Signed, WrappedKey};
+    let srv = start(|_| {});
+    let b = srv.base.clone();
+    let inst = Instance::new(&b);
+    let seed = Seed::generate();
+    let q = kunai_cli::publish_new(&inst, &seed, b"private\n", meta_for("text", None), true).unwrap();
+    let pin = PinId::parse(&q.pin).unwrap();
+    let (index, state, _, _) = kunai_cli::owned_state(&inst, &seed, &pin).unwrap();
+
+    // Forge correctly signed heads at generation 800, with a key per generation:
+    // one for a revoke, one for a new version.
+    let key = seed.pin_key(index);
+    let now = kunai_cli::now();
+    let draft = kunai_core::build::Draft { text: b"next\n", meta: meta_for("text", None), private: true };
+    let next = kunai_core::build::prepare_publish(&seed, index, Some(&state), &draft, now).unwrap();
+    let forge = |head: kunai_core::cids::Cid, content: Option<Vec<u8>>, version: Option<Vec<u8>>| {
+        let g = 800u64;
+        let seq = state.seq + 1;
+        let record = HeadRecord {
+            schema: kunai_core::SCHEMA,
+            pin: pin.public().to_vec(),
+            seq,
+            head,
+            generation: Some(g),
+            keys: Some((0..=g).map(|epoch| WrappedKey { epoch, key: vec![7; 72] }).collect()),
+            sig: vec![],
+        }
+        .sign_with(&key);
+        let (head_cid, head_bytes) = record.to_block();
+        assert!(head_bytes.len() > kunai_core::MAX_RECORD);
+        let ipns = kunai_core::ipns::IpnsRecord::sign(&key, &head_cid, seq, now + 3600, kunai_core::ipns::DEFAULT_TTL_NS).encode();
+        kunai_core::wire::PublishBody { schema: kunai_core::SCHEMA, content, version, head: head_bytes, ipns }
+    };
+    let revoke = forge(state.version, None, None);
+    let publish = forge(next.version_cid, next.body.content.clone(), next.body.version.clone());
+    for (path, body) in [("revoke", revoke), ("publish", publish)] {
+        let r = http().post(format!("{b}/api/v1/{path}")).body(body.encode()).send().unwrap();
+        assert_eq!(r.status(), 413, "{path}");
+        let j: serde_json::Value = r.json().unwrap();
+        let msg = j["message"].as_str().unwrap();
+        assert_eq!(j["error"], "too_large");
+        assert!(msg.contains("head record") && msg.contains("65536-byte record cap") && msg.contains("744"), "{path}: {msg}");
+    }
+    // The pin is unchanged.
+    let (_, after, _, _) = kunai_cli::owned_state(&inst, &seed, &pin).unwrap();
+    assert_eq!(after.seq, state.seq);
+}

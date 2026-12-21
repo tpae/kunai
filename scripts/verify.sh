@@ -123,6 +123,9 @@ fixes() {
   cargo test -q -p kunai-server --test e2e -- writes_to_one_pin
   step "Fixes: should 3 and 4, rollback detection in the CLI; paged version lists"
   cargo test -q -p kunai-server --test e2e -- the_cli_refuses pin_history_is_paged
+  step "Fixes: should 5, the revocation limit: a clear error from the builders and the server"
+  cargo test -q -p kunai-core --test vectors -- revocations_stop_at_the_record_size_cap
+  cargo test -q -p kunai-server --test e2e -- an_oversized_head_record
   step "Fixes: browser: rollback refused, freshness note, shown version verified first, history walked on demand (headless Chromium)"
   scripts/browser-test.sh tests/browser/fixes.cjs
 }

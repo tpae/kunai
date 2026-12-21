@@ -277,6 +277,18 @@ impl Db {
         Ok(rows)
     }
 
+    /// The newest version below `n` that its author has not removed.
+    pub fn newest_remaining(&self, pin: &str, below: u64) -> Result<Option<VersionRow>> {
+        Ok(self
+            .conn()
+            .query_row(
+                &format!("SELECT {VERSION_COLS} FROM versions WHERE pin = ?1 AND n < ?2 AND removed = 0 ORDER BY n DESC LIMIT 1"),
+                params![pin, below],
+                version_row,
+            )
+            .optional()?)
+    }
+
     pub fn version_count(&self, pin: &str) -> Result<u64> {
         Ok(self.conn().query_row("SELECT count(*) FROM versions WHERE pin = ?1", [pin], |r| r.get(0))?)
     }

@@ -77,6 +77,21 @@ async fn serve(s: AppState, want: Want, query: Option<String>, headers: HeaderMa
     let (has_key, key) = key_from_query(&query)?;
     let html = !force_raw && wants_html(&headers);
     let (pin, v, fixed) = resolve(&s, &want)?;
+    // The newest version was removed but older ones remain: say so, and
+    // point at the newest that remains instead of a bare 410.
+    if !fixed && !pin.removed && v.removed && !s.db.denied(&[&pin.id])? {
+        if let Some(r) = s.db.newest_remaining(&pin.id, v.n)? {
+            let to = format!("/p/{}/v/{}{}", pin.id, r.n, if force_raw { "/raw" } else { "" });
+            if html {
+                return Ok(pages::removed_latest_page(&pin, v.n, &r));
+            }
+            return Err(ApiError::gone(format!(
+                "This pin's newest version {} was removed by its author. The newest version that remains is {to}",
+                v.n
+            ))
+            .plain());
+        }
+    }
     if pin.removed || v.removed {
         return Err(ApiError::gone("this version was removed by its author").plain());
     }

@@ -187,6 +187,28 @@ pub fn utc(ts: u64) -> String {
 /// which decrypts with a `#k=` key or the owner's own key. Links marked
 /// `keep-key` get the page's key (query or fragment) added in the browser,
 /// so the server never writes a key into a page.
+/// `/p/<pin>` when the newest version was removed and an older one remains.
+/// 410, like a removed version, but with a link to the newest that remains.
+/// `no-store`: the next publish or unpin changes it.
+pub fn removed_latest_page(pin: &PinRow, removed_n: u64, remaining: &VersionRow) -> Response {
+    let body = html! {
+        article #removed-latest data-pin=(pin.id) {
+            h1 { "Version " (removed_n) " was removed" }
+            p #removed-notice {
+                "Version " (removed_n) " of this pin was removed by its author. It was the newest version. "
+                "The " a.keep-key #newest-remaining href={ "/p/" (pin.id) "/v/" (remaining.n) } {
+                    "newest version that remains (version " (remaining.n) ")"
+                }
+                " is still available."
+            }
+        }
+    };
+    let mut r = page(layout("Version removed · kunai", "removed", body));
+    *r.status_mut() = StatusCode::GONE;
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
 pub fn pin_page(_s: &AppState, c: PageCtx) -> Response {
     let (pin, v) = (c.pin, c.version);
     let title = c

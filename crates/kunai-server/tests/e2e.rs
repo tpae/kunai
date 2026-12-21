@@ -1739,3 +1739,55 @@ fn an_oversized_head_record_is_refused_clearly() {
     let (_, after, _, _) = kunai_cli::owned_state(&inst, &seed, &pin).unwrap();
     assert_eq!(after.seq, state.seq);
 }
+
+// --- Removed latest version ------------------------------------------------------------------
+
+/// Should fix 6: when the newest version was removed, `/p/<pin>` shows a page
+/// that says so and links to the newest version that remains.
+#[test]
+fn a_removed_latest_version_points_to_the_newest_remaining() {
+    let srv = start(|_| {});
+    let b = srv.base.clone();
+    let inst = Instance::new(&b);
+    let seed = Seed::generate();
+    let p1 = kunai_cli::publish_new(&inst, &seed, b"one\n", meta_for("text", None), false).unwrap();
+    let pin = PinId::parse(&p1.pin).unwrap();
+    kunai_cli::update(&inst, &seed, &pin, b"two\n", None).unwrap();
+    kunai_cli::update(&inst, &seed, &pin, b"three\n", None).unwrap();
+    kunai_cli::unpin(&inst, &seed, &pin, Some(3)).unwrap();
+    let c = http();
+
+    let r = c.get(format!("{b}/p/{}", p1.pin)).header("accept", "text/html").send().unwrap();
+    assert_eq!(r.status(), 410);
+    assert_eq!(h(&r, "content-type"), "text/html; charset=utf-8");
+    assert_eq!(h(&r, "cache-control"), "no-store");
+    let page = r.text().unwrap();
+    assert!(page.contains("Version 3 of this pin was removed by its author"), "{page}");
+    assert!(page.contains(&format!("href=\"/p/{}/v/2\"", p1.pin)), "{page}");
+    assert!(page.contains("newest version that remains (version 2)"), "{page}");
+
+    // Plain-text clients get the same pointer.
+    for u in [format!("{b}/p/{}", p1.pin), format!("{b}/p/{}/raw", p1.pin)] {
+        let r = c.get(&u).send().unwrap();
+        assert_eq!(r.status(), 410, "{u}");
+        assert_eq!(h(&r, "cache-control"), "no-store");
+        let t = r.text().unwrap();
+        assert!(t.contains("version 3 was removed") && t.contains(&format!("/p/{}/v/2", p1.pin)), "{u}: {t}");
+    }
+    // Version 2 itself still serves.
+    assert_eq!(c.get(format!("{b}/p/{}/v/2/raw", p1.pin)).send().unwrap().text().unwrap(), "two\n");
+
+    // Remove 2 as well: the pointer moves to 1.
+    kunai_cli::unpin(&inst, &seed, &pin, Some(2)).unwrap();
+    let t = c.get(format!("{b}/p/{}/raw", p1.pin)).send().unwrap().text().unwrap();
+    assert!(t.contains(&format!("/p/{}/v/1", p1.pin)), "{t}");
+
+    // A version that is itself removed keeps the plain 410 page; with every
+    // version gone, so does the pin.
+    let r = c.get(format!("{b}/p/{}/v/3", p1.pin)).header("accept", "text/html").send().unwrap();
+    assert_eq!(r.status(), 410);
+    kunai_cli::unpin(&inst, &seed, &pin, None).unwrap();
+    let r = c.get(format!("{b}/p/{}", p1.pin)).header("accept", "text/html").send().unwrap();
+    assert_eq!(r.status(), 410);
+    assert!(!r.text().unwrap().contains("remains"));
+}

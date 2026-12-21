@@ -974,3 +974,31 @@ was done instead. Each entry: what the spec said, what was done, and why.
   with the message). `an_oversized_head_record_is_refused_clearly`
   (server: forged, correctly signed heads at generation 800 posted to
   revoke and publish get 413 with the message; the pin is unchanged).
+
+### D69. A removed latest version
+- **Review item:** when the newest version was removed, `/p/<pin>`
+  answered a bare 410, though older versions remained.
+- **Spec:** says a removed version answers 410; silent on the latest link.
+- **Done:** `/p/<pin>` (and `/p/<pin>/raw`), when the newest version was
+  removed but an older one remains and the pin is not denied, still
+  answers 410, with a body that says so:
+  - for browsers, an HTML page: "Version n of this pin was removed by its
+    author. It was the newest version." and a link to the newest version
+    that remains (`/p/<pin>/v/m`). The link is `keep-key`, so a private
+    pin's key (query or fragment) is carried over by the browser; the
+    server never writes a key into the page.
+  - for other clients, plain text naming the same URL (with `/raw` for
+    raw requests).
+  Both are `no-store`: the next publish or unpin changes the answer. The
+  status stays 410 because the resource asked for (the latest version) is
+  gone; the body is the pointer. A redirect was considered and not taken:
+  it would silently show an older text as if it were the latest.
+  "Newest that remains" is the newest version not removed by its author;
+  if that one is denied, its own page answers 451. A removed version's own
+  URL (`/p/<pin>/v/<n>`) and a fully unpinned pin keep the plain 410.
+- **Tested:** `a_removed_latest_version_points_to_the_newest_remaining`
+  (HTML and plain, the pointer moving from 2 to 1, `no-store`, the plain
+  410 for a removed version's own URL and for a fully removed pin).
+  `tests/browser/fixes.cjs`: a private pin opened with `#k=` shows the
+  notice, the link keeps the key, and following it verifies and decrypts
+  version 1.

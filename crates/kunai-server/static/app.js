@@ -415,6 +415,14 @@ async function mePage() {
   render();
 }
 
-const pages = { editor: editorPage, me: mePage, pin: pinPage };
+// --- Removed latest version ------------------------------------------------------------------
+
+/// The link to the newest remaining version keeps a private pin's key.
+async function removedPage() {
+  const pk = pageKey();
+  for (const a of document.querySelectorAll('a.keep-key')) a.setAttribute('href', withKey(a.getAttribute('href'), pk));
+}
+
+const pages = { editor: editorPage, me: mePage, pin: pinPage, removed: removedPage };
 const run = pages[document.body.dataset.page];
 if (run) run().catch((e) => console.error(e));

@@ -126,7 +126,9 @@ fixes() {
   step "Fixes: should 5, the revocation limit: a clear error from the builders and the server"
   cargo test -q -p kunai-core --test vectors -- revocations_stop_at_the_record_size_cap
   cargo test -q -p kunai-server --test e2e -- an_oversized_head_record
-  step "Fixes: browser: rollback refused, freshness note, shown version verified first, history walked on demand (headless Chromium)"
+  step "Fixes: should 6, a removed latest version points to the newest that remains"
+  cargo test -q -p kunai-server --test e2e -- a_removed_latest_version
+  step "Fixes: browser: rollback refused, freshness note, shown version verified first, history walked on demand, removed latest version (headless Chromium)"
   scripts/browser-test.sh tests/browser/fixes.cjs
 }
 

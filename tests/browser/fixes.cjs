@@ -71,11 +71,35 @@ async function longHistory(browser) {
   await ctx.close();
 }
 
+async function removedLatest(browser) {
+  // A private pin: the link to the remaining version must keep the key.
+  const p1 = JSON.parse(cli(['publish', '-'], 'still here\n'));
+  const pin = pinOf(p1.latest);
+  update(p1.link, 'removed soon\n');
+  cli(['unpin', p1.link, '--version', '2']);
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  const res = await page.goto(p1.browser_link.replace(/\/p\/[a-z0-9]+(\/v\/\d+)?/, `/p/${pin}`));
+  assert.strictEqual(res.status(), 410);
+  const notice = await page.textContent('#removed-notice');
+  assert.match(notice, /Version 2 of this pin was removed by its author/);
+  const href = await page.getAttribute('#newest-remaining', 'href');
+  assert.match(href, new RegExp(`^/p/${pin}/v/1#k=`), href);
+  ok(`/p/<pin> with a removed latest version says so and links the newest remaining (${href.split('#')[0]}), key kept`);
+  await page.click('#newest-remaining');
+  const v = await verifiedState(page);
+  assert.strictEqual(v.state, 'verified', v.status);
+  assert.match(await page.textContent('#content'), /still here/);
+  ok('following the link opens version 1 in the browser');
+  await ctx.close();
+}
+
 (async () => {
   const browser = await chromium.launch();
   try {
     await rollback(browser);
     await longHistory(browser);
+    await removedLatest(browser);
   } finally {
     await browser.close();
   }

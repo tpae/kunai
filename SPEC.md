@@ -276,6 +276,32 @@ Publishing a version adds rows for its new blocks, one count on each link of a n
 
 Kubo gets a version's new blocks in batches (one `block/put` per codec and up to 256 blocks), then a recursive pin on the root, moved from the previous version's root with `pin/update` when there is one. Records are pinned directly, as are single-file contents. When a version is unpinned and no other live version has the same root, its recursive pin goes; blocks are removed from Kubo as the release frees them.
 
+## The git bridge
+
+`git-remote-kunai` is a git remote helper: with it on `PATH`, plain git clones, fetches and pushes pins. It is a client like the CLI: it reads through `kunai-core`'s verified reader and never sends a link key, a content key or the seed in any request.
+
+**URLs.** `kunai://<host>[:<port>]/<pin id>` reads from `https://<host>`, or `http://` for a loopback host (`localhost`, `127.0.0.1`, `[::1]`). `kunai::https://<host>/<pin id>` (and `/p/<pin id>`) names the instance's URL directly. A private pin's link key comes from `KUNAI_LINK_KEY`, or from the URL fragment `#k=<key>`; the owner needs neither: the seed (`KUNAI_SEED` or the key file) opens the pin. With `KUNAI_GATEWAY=<url>`, blocks and IPNS records are read from that IPFS trustless gateway instead of the instance (`/ipfs/<cid>?format=raw`, `/ipns/<pin>?format=ipns-record`); a push still goes to the instance.
+
+**Mapping.** Every git object the helper writes is computed from verified kunai data, and the result is the same object ID that `kunai-core::git` assigns (see [Versions as git commits](#versions-as-git-commits)):
+
+| kunai | git object |
+| --- | --- |
+| `file` or `chunked` entry | blob of the file's bytes; mode `100644`, or `100755` with `exec` |
+| `symlink` entry | blob of the target's bytes; mode `120000` |
+| `dir` entry (tree block, with its parts flattened) | tree of its entries in git order; mode `40000` |
+| `gitlink` entry | a `160000` entry naming the commit ID; no object is fetched |
+| version record of a repository | commit: `tree` the root's tree ID, `parent` the previous version's commit ID (none for version 1), then `meta.git`'s author, committer, headers and message, or the synthesized ones |
+| version record of a single-file pin | commit whose tree holds one blob named `pin.<ext>`, mode `100644` |
+| the pin's head | `refs/heads/main`, and `HEAD` pointing at it |
+
+**What `refs/heads/main` names.** The newest version whose content the source still stores. A removed latest version is skipped, as in the web client.
+
+**Removed versions.** A version whose content was removed (unpinned) ends the history: its child becomes a shallow commit, listed in `$GIT_DIR/shallow`. A clone made before the removal and one made after it have the same IDs for every commit they share.
+
+**Verification before writing.** The head is read and checked as everywhere else: the IPNS record's signature, the head record and the version record's pin signature, the link of every `prev`, and the rollback check against the sequences this machine has seen (`KUNAI_ACCEPT_ROLLBACK=1` accepts a rollback). Every block's hash is checked against the CID that named it. Every tree object is computed from the verified entries and must match the git ID and size the parent entry claims; every commit is computed and must match `meta.git.id`; every file must hash to its entry's blob ID. A single-file version's text is checked against its commit as the CLI checks it. A fetch writes nothing unless every check passes: the objects go into one temporary pack, which is indexed (one `git index-pack`) only after the whole fetch verified.
+
+**Fetching.** The helper walks back from `main` to the first version whose commit git already has (or to version 1, or to a removed version). Tree blocks are fetched a level at a time, 16 requests in parallel, for all those versions together; a directory whose tree object git already has is skipped with everything under it, and so is a file git has. Small files are fetched in parallel batches, large files 16 chunks at a time and streamed into the pack. Existence checks go through one `git cat-file --batch-command` process (git 2.36 or later).
+
 ## Plans and accounts
 
 Limits are instance policy, set per plan in a configuration file. The shipped plans and the file format are in [docs/plans.md](docs/plans.md): `file_size`, `files_per_version`, `bytes_per_version`, `live_bytes_per_pin`, `live_bytes_per_account`, `upload_burst` and `upload_per_hour`, each optional.

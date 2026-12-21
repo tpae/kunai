@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kunai-core", "crates/kunai-render", "crates/kunai-render-wasm", "crates/kunai-server", "crates/kunai-cli", "crates/kunai-wasm", "tools/kunai-tools"]
+members = ["crates/kunai-core", "crates/kunai-render", "crates/kunai-render-wasm", "crates/kunai-server", "crates/kunai-cli", "crates/kunai-wasm", "crates/git-remote-kunai", "tools/kunai-tools"]
 
 [workspace.package]
 version = "0.1.0"

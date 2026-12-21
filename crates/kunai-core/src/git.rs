@@ -74,6 +74,17 @@ pub struct GitEntry<'a> {
 /// git's order (bytewise by name, a directory compared as if its name
 /// ended in `/`).
 pub fn tree_id(entries: &[GitEntry]) -> Oid {
+    object_id("tree", &tree_body(entries))
+}
+
+/// The ID of an object of kind `blob`, `tree` or `commit` with this body.
+pub fn oid_of(kind: &str, body: &[u8]) -> Oid {
+    object_id(kind, body)
+}
+
+/// The bytes of a tree object, without git's `tree <len>\0` header: for
+/// each entry in git's order, `<mode> <name>\0<20-byte id>`.
+pub fn tree_body(entries: &[GitEntry]) -> Vec<u8> {
     let mut sorted: Vec<&GitEntry> = entries.iter().collect();
     let key = |e: &GitEntry| -> Vec<u8> {
         let mut k = e.name.to_vec();
@@ -91,7 +102,7 @@ pub fn tree_id(entries: &[GitEntry]) -> Oid {
         body.push(0);
         body.extend_from_slice(&e.id);
     }
-    object_id("tree", &body)
+    body
 }
 
 /// The bytes of a commit object, without git's `commit <len>\0` header.
@@ -110,6 +121,80 @@ pub fn commit_body(tree: &Oid, parents: &[Oid], author: &[u8], committer: &[u8],
     b.push(b'\n');
     b.extend_from_slice(message);
     b
+}
+
+/// A commit object split into the fields a version stores.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Commit {
+    pub tree: Oid,
+    pub parents: Vec<Oid>,
+    pub fields: Fields,
+}
+
+fn parse_hex(s: &[u8]) -> Option<Oid> {
+    if s.len() != 40 {
+        return None;
+    }
+    let mut out = [0u8; 20];
+    for (i, pair) in s.chunks(2).enumerate() {
+        let txt = std::str::from_utf8(pair).ok()?;
+        if txt.bytes().any(|b| b.is_ascii_uppercase()) {
+            return None;
+        }
+        out[i] = u8::from_str_radix(txt, 16).ok()?;
+    }
+    Some(out)
+}
+
+/// Split the body of a commit object (without the `commit <len>\0`
+/// header) into tree, parents, author, committer, the other header lines
+/// and the message. Only a commit that [`commit_body`] rebuilds byte for
+/// byte is accepted, so a version made from it has the same commit ID.
+pub fn parse_commit(body: &[u8]) -> Result<Commit> {
+    let bad = |why: &str| Error::Invalid(format!("this commit cannot be stored as a kunai version: {why}"));
+    let mut rest = body;
+    let mut line = |want: &[u8]| -> Option<Vec<u8>> {
+        let end = rest.iter().position(|&b| b == b'\n')?;
+        let l = &rest[..end];
+        let v = l.strip_prefix(want)?.to_vec();
+        rest = &rest[end + 1..];
+        Some(v)
+    };
+    let tree = line(b"tree ").and_then(|h| parse_hex(&h)).ok_or_else(|| bad("no tree line"))?;
+    let mut parents = vec![];
+    let author = loop {
+        if let Some(p) = line(b"parent ") {
+            parents.push(parse_hex(&p).ok_or_else(|| bad("a bad parent line"))?);
+            continue;
+        }
+        break line(b"author ").ok_or_else(|| bad("no author line"))?;
+    };
+    let committer = line(b"committer ").ok_or_else(|| bad("no committer line"))?;
+    // Extra headers run to the first empty line; the message follows it.
+    let mut headers = vec![];
+    loop {
+        let end = rest.iter().position(|&b| b == b'\n').ok_or_else(|| bad("no blank line before the message"))?;
+        if end == 0 {
+            rest = &rest[1..];
+            break;
+        }
+        headers.extend_from_slice(&rest[..=end]);
+        rest = &rest[end + 1..];
+    }
+    let fields = Fields { author, committer, headers, message: rest.to_vec() };
+    let c = Commit { tree, parents, fields };
+    if commit_body(&c.tree, &c.parents, &c.fields.author, &c.fields.committer, &c.fields.headers, &c.fields.message) != body {
+        return Err(bad("it is not in git's canonical form"));
+    }
+    let g = Git {
+        id: vec![0; 20],
+        author: Some(c.fields.author.clone()),
+        committer: Some(c.fields.committer.clone()),
+        headers: Some(c.fields.headers.clone()),
+        message: Some(c.fields.message.clone()),
+    };
+    g.check_shape().map_err(|e| bad(&e.to_string()))?;
+    Ok(c)
 }
 
 pub fn commit_id(tree: &Oid, parents: &[Oid], author: &[u8], committer: &[u8], headers: &[u8], message: &[u8]) -> Oid {

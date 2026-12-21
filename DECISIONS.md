@@ -1514,3 +1514,73 @@ was done instead. Each entry: what the spec said, what was done, and why.
   test passed five times alone and the whole gate passed when rerun
   without a parallel build. No code changed; recorded here so a later
   failure under load is recognized.
+
+### D99. The remote helper's capabilities: `fetch`, `push`, `option`
+- Read `gitremote-helpers(7)` and git's `transport-helper.c` first. The
+  choices:
+  - **`fetch`**, not `import`: `import` goes through `git fast-import`,
+    which writes commits from its own fields and cannot reproduce every raw
+    commit byte (a `gpgsig` or `mergetag` header, an unusual author line).
+    With `fetch` the helper writes the objects itself, so their bytes, and
+    therefore their IDs, are exactly the ones kunai's records commit to.
+  - **`push`**, not `export`: `export` gets a `fast-export` stream, which
+    also loses raw commit bytes (it re-encodes signatures and drops
+    unknown headers). With `push` the helper reads the commits from the
+    repository through `git cat-file` and stores their fields as raw bytes.
+  - **`option`** for `verbosity`, `progress` and `dry-run` (a dry run
+    checks and builds everything and sends only read requests). Other
+    options answer `unsupported`, as the protocol allows.
+  - Not **`connect`/`stateless-connect`**: kunai is not a git server and
+    does not speak the pack protocol; the helper is the only place git
+    objects exist.
+  - Not **`check-connectivity`**: git then checks connectivity itself after
+    the fetch, a second check on top of the helper's own.
+- `list` reports `refs/heads/main` and `@refs/heads/main HEAD`; `list
+  for-push` reports the pin's latest version's commit (empty for a pin
+  that does not exist yet). A fetch answers `lock <.keep file>` so git
+  holds the new pack until its refs are updated.
+
+### D100. URL forms
+- `kunai://<host>/<pin>` uses HTTPS, except loopback hosts, which use HTTP
+  so tests and a local instance work without a certificate. Any other
+  scheme is given explicitly: `kunai::http://host:port/<pin>` (git passes
+  the part after `kunai::` to the helper). A `/p/` before the pin ID is
+  accepted so a browser link works.
+- A link key may be in `KUNAI_LINK_KEY` or in the URL as `#k=<key>`. The
+  fragment form is convenient but ends up in `.git/config`; the README
+  recommends the variable. Either way the key is used only locally.
+- `KUNAI_GATEWAY=<url>` switches reads to an IPFS trustless gateway. An
+  environment variable, not a URL form, so that the same remote URL works
+  with and without a gateway, and so the determinism test can compare two
+  clones of one URL.
+
+### D101. `main`, removed versions, and shallow history
+- `main` names the newest version whose content is still stored, the same
+  rule as the web client (fix "should 6"). A push still builds on the
+  pin's real latest version: `list for-push` reports it.
+- A removed version cannot be fetched, so its child commit is written to
+  `$GIT_DIR/shallow` by the helper (git reads the file after a fetch). An
+  experiment with a minimal helper confirmed clone, `fsck` and later
+  fetches all work with a helper-written shallow file. Versions older
+  than a removed one are not fetched even when their content still exists:
+  git history must be connected below a shallow commit only if it is
+  fetched at all, and the simple rule is "history starts after the most
+  recent removal".
+- If every version was removed, the clone fails with that message.
+
+### D102. Verification and writing
+- Nothing reaches the repository before it is checked: objects go to a
+  temporary pack that is deleted on any error, and `git index-pack` runs
+  once at the end. A large file is streamed into the pack while its chunks
+  are hash-checked one by one; its blob ID is checked at the end, before
+  the pack is indexed. (Tested by corrupting a block in the server's
+  store: the fetch fails and the repository has no object, pack or ref.)
+- Objects are written whole, zlib level "fast", no deltas: the pack is a
+  transfer file, and `git gc` repacks it. Performance work is session 3.
+- The tree check compares the computed tree ID *and* size with the
+  parent's entry, so a part split cannot hide or duplicate an entry.
+- Parallelism: 16 concurrent block requests (threads, blocking HTTP), a
+  tree level at a time across every version being fetched. Retries: three
+  attempts for 5xx and connection errors; a 429 waits for `Retry-After`
+  (capped at 60 s) or 2 s.
+- Requires git 2.36 or later (`cat-file --batch-command`).

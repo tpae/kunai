@@ -267,10 +267,10 @@ fn end_to_end() {
     }
     // A stale unpin command is refused.
     let idx = kunai_cli::index_of(&seed, &pin).unwrap();
-    let old = kunai_core::build::prepare_unpin(&seed, idx, None, kunai_cli::now() - 600).encode();
+    let old = kunai_core::build::prepare_unpin(&seed, idx, &srv.base, None, kunai_cli::now() - 600).unwrap().encode();
     assert!(inst.unpin(old).is_err());
     // Someone else's key cannot unpin.
-    let forged = kunai_core::build::prepare_unpin(&Seed::generate(), idx, None, kunai_cli::now());
+    let forged = kunai_core::build::prepare_unpin(&Seed::generate(), idx, &srv.base, None, kunai_cli::now()).unwrap();
     assert!(inst.unpin(forged.encode()).is_err());
     kunai_cli::unpin(&inst, &seed, &pin, None).unwrap();
     assert_eq!(c.get(&p.latest).send().unwrap().status(), 410);
@@ -912,7 +912,7 @@ fn copied_ciphertext_cannot_be_deleted_by_the_copier() {
     let forged = forge_private_copy(&attacker, &ciphertext);
     assert_eq!(forged.content_cid.to_string(), pv.content);
     inst.publish(&forged).unwrap();
-    let cmd = kunai_core::build::prepare_unpin(&attacker, 0, None, kunai_cli::now());
+    let cmd = kunai_core::build::prepare_unpin(&attacker, 0, &srv.base, None, kunai_cli::now()).unwrap();
     inst.unpin(cmd.encode()).unwrap();
     let l = links::parse(&pv.link).unwrap();
     assert_eq!(kunai_cli::get(&inst, &srv.base, &l).unwrap().text, "victim's private text\n", "the share link stopped working");
@@ -956,7 +956,7 @@ fn same_bytes_under_another_codec_stay_in_kubo() {
     let forged = forge_private_copy(&attacker, &head_bytes);
     assert_eq!(forged.content_cid.hash(), kunai_core::cids::parse(&head).unwrap().hash());
     inst.publish(&forged).unwrap();
-    inst.unpin(kunai_core::build::prepare_unpin(&attacker, 0, None, kunai_cli::now()).encode()).unwrap();
+    inst.unpin(kunai_core::build::prepare_unpin(&attacker, 0, &srv.base, None, kunai_cli::now()).unwrap().encode()).unwrap();
     assert_eq!(rt().block_on(k.get_block(&head)).unwrap(), head_bytes, "the victim's head record left Kubo");
     // And the attacker's raw CID is unpinned.
     assert!(!rt().block_on(k.is_pinned(&forged.content_cid.to_string())).unwrap());
@@ -1791,3 +1791,71 @@ fn a_removed_latest_version_points_to_the_newest_remaining() {
     assert_eq!(r.status(), 410);
     assert!(!r.text().unwrap().contains("remains"));
 }
+
+// --- Unpin replay ----------------------------------------------------------------------------
+
+/// Should fix 7: an unpin command signed for one instance is refused by
+/// another instance that holds the same pin.
+#[test]
+fn an_unpin_signed_for_another_origin_is_refused() {
+    let a = start(|_| {});
+    let b = start(|_| {});
+    let seed = Seed::generate();
+    let draft = kunai_core::build::Draft { text: b"mirrored\n", meta: meta_for("text", None), private: false };
+    let p = kunai_core::build::prepare_publish(&seed, 0, None, &draft, kunai_cli::now()).unwrap();
+    for s in [&a, &b] {
+        assert_eq!(publish_raw(&s.base, &p).0, 201);
+    }
+    // The owner unpins at A. Someone who saw the command replays it at B.
+    let cmd = kunai_core::build::prepare_unpin(&seed, 0, &a.base, None, kunai_cli::now()).unwrap().encode();
+    let r = http().post(format!("{}/api/v1/unpin", a.base)).body(cmd.clone()).send().unwrap();
+    assert_eq!(r.status(), 200);
+    let r = http().post(format!("{}/api/v1/unpin", b.base)).body(cmd).send().unwrap();
+    assert_eq!(r.status(), 400, "a replay at another instance is refused");
+    let msg = r.json::<serde_json::Value>().unwrap()["message"].as_str().unwrap().to_string();
+    assert!(msg.contains(&a.base) && msg.contains(&b.base), "{msg}");
+    let r = http().get(format!("{}/p/{}/raw", b.base, p.pin)).send().unwrap();
+    assert_eq!(r.text().unwrap(), "mirrored\n", "the pin is still served at B");
+
+    // Any spelling of B's URL signs B's origin; the command carries it canonically.
+    let spelled = format!("{}/some/path?x=1", b.base.replace("http://", "HTTP://"));
+    let cmd = kunai_core::build::prepare_unpin(&seed, 0, &spelled, None, kunai_cli::now()).unwrap().encode();
+    let c: kunai_core::records::Command = kunai_core::records::from_cbor_strict(&kunai_core::wire::CommandBody::decode(&cmd).unwrap().command).unwrap();
+    assert_eq!(c.origin, b.base);
+
+    // A command signed over a non-canonical origin string is refused.
+    use kunai_core::records::Signed;
+    let key = seed.pin_key(0);
+    let raw = kunai_core::records::Command { schema: 1, op: "unpin".into(), origin: format!("{}/", b.base), pin: key.public().to_vec(), target: None, ts: kunai_cli::now(), sig: vec![] }
+        .sign_with(&key);
+    let body = kunai_core::wire::CommandBody { schema: 1, command: raw.encode() }.encode();
+    assert_eq!(http().post(format!("{}/api/v1/unpin", b.base)).body(body).send().unwrap().status(), 400);
+
+    // A command from an older client, with no origin, gets a clear error.
+    #[derive(serde::Serialize, serde::Deserialize, Clone)]
+    struct Legacy {
+        schema: u64,
+        op: String,
+        #[serde(with = "serde_bytes")]
+        pin: Vec<u8>,
+        target: Option<kunai_core::cids::Cid>,
+        ts: u64,
+        #[serde(with = "serde_bytes", default, skip_serializing_if = "Vec::is_empty")]
+        sig: Vec<u8>,
+    }
+    let mut legacy = Legacy { schema: 1, op: "unpin".into(), pin: key.public().to_vec(), target: None, ts: kunai_cli::now(), sig: vec![] };
+    let mut msg = kunai_core::records::DOMAIN_COMMAND.to_vec();
+    msg.extend(kunai_core::records::to_cbor(&legacy));
+    legacy.sig = key.sign(&msg).to_vec();
+    let body = kunai_core::wire::CommandBody { schema: 1, command: kunai_core::records::to_cbor(&legacy) }.encode();
+    let r = http().post(format!("{}/api/v1/unpin", b.base)).body(body).send().unwrap();
+    assert_eq!(r.status(), 400);
+    let m = r.json::<serde_json::Value>().unwrap()["message"].as_str().unwrap().to_string();
+    assert!(m.contains("older kunai client"), "{m}");
+    assert_eq!(http().get(format!("{}/p/{}/raw", b.base, p.pin)).send().unwrap().status(), 200);
+
+    // B's owner, signing for B, can unpin there.
+    let cmd = kunai_core::build::prepare_unpin(&seed, 0, &b.base, None, kunai_cli::now()).unwrap().encode();
+    assert_eq!(http().post(format!("{}/api/v1/unpin", b.base)).body(cmd).send().unwrap().status(), 200);
+}
+

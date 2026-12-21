@@ -548,6 +548,20 @@ pub async fn revoke(
     Ok(Json(json!({ "pin": pin_s, "head": hs, "generation": g })).into_response())
 }
 
+/// The unpin command before it named its instance (D70). Recognised only to
+/// give older clients a clear error.
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+struct LegacyCommand {
+    schema: u64,
+    op: String,
+    #[serde(with = "serde_bytes")]
+    pin: Vec<u8>,
+    target: Option<kunai_core::cids::Cid>,
+    ts: u64,
+    #[serde(with = "serde_bytes", default, skip_serializing_if = "Vec::is_empty")]
+    sig: Vec<u8>,
+}
+
 pub async fn unpin(
     State(s): State<AppState>,
     headers: HeaderMap,
@@ -557,10 +571,27 @@ pub async fn unpin(
     let ip = client_ip(&s, &headers, addr.map(|a| (a.0).0));
     limit_ip(&s, &ip)?;
     let body = CommandBody::decode(&body)?;
-    let cmd: Command = from_cbor_strict(&body.command)?;
+    let cmd: Command = match from_cbor_strict(&body.command) {
+        Ok(c) => c,
+        Err(_) if from_cbor_strict::<LegacyCommand>(&body.command).is_ok() => {
+            return Err(ApiError::bad(
+                "this unpin command does not name the instance it is for (an older kunai client). Update the client and try again",
+            ));
+        }
+        Err(e) => return Err(e.into()),
+    };
     let pin = cmd.verify_sig()?;
     if cmd.op != "unpin" {
         return Err(ApiError::bad("unknown operation"));
+    }
+    // Bound to this instance: a command seen here cannot be replayed at
+    // another instance that holds the same pin (D70).
+    let here = kunai_core::util::origin(&s.cfg.public_url).map_err(ApiError::internal)?;
+    if kunai_core::util::origin(&cmd.origin).ok().as_deref() != Some(cmd.origin.as_str()) || cmd.origin != here {
+        return Err(ApiError::bad(format!(
+            "this unpin command was signed for {:?}, not for this instance ({here}). Sign it for this instance's URL",
+            cmd.origin
+        )));
     }
     if now().abs_diff(cmd.ts) > 300 {
         return Err(ApiError::bad("the command's timestamp must be within five minutes of the server's clock"));

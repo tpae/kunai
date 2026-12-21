@@ -574,31 +574,35 @@ export function prepare_revoke(s, index, ipns, head, version, now) {
 /**
  * @param {Uint8Array | number[]} s
  * @param {number} index
+ * @param {string} origin
  * @param {string | null | undefined} target
  * @param {number} now
  * @returns {Uint8Array}
  */
-export function prepare_unpin(s, index, target, now) {
-    const val3 = +index;
-    const val4 = +now;
-    let ptr0, len0, ptr1, len1;
+export function prepare_unpin(s, index, origin, target, now) {
+    const val4 = +index;
+    const val5 = +now;
+    let ptr0, len0, ptr1, len1, ptr2, len2;
     try {
         ptr0 = passArray8ToWasm0(s, wasm.__wbindgen_malloc);
         len0 = WASM_VECTOR_LEN;
-        ptr1 = isLikeNone(target) ? 0 : passStringToWasm0(target, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        ptr1 = passStringToWasm0(origin, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         len1 = WASM_VECTOR_LEN;
+        ptr2 = isLikeNone(target) ? 0 : passStringToWasm0(target, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len2 = WASM_VECTOR_LEN;
     } catch (e) {
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
         if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
         if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.prepare_unpin(ptr0, len0, val3, ptr1, len1, val4);
+    const ret = wasm.prepare_unpin(ptr0, len0, val4, ptr1, len1, ptr2, len2, val5);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
-    var v5 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    var v6 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-    return v5;
+    return v6;
 }
 
 /**

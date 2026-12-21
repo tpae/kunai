@@ -20,7 +20,13 @@ scripts/docker-build.sh
 cp deploy/env.example deploy/.env
 ```
 
-Edit `deploy/.env`: at least `KUNAI_PUBLIC_URL`. Then:
+Edit `deploy/.env`: at least `KUNAI_PUBLIC_URL`, the URL people use to
+reach the instance (`https://pin.example`). Its origin is part of every
+signed unpin command: the server refuses a command signed for another
+origin, so one seen here cannot be replayed at another instance. The web
+client signs for the page's origin and the CLI for its `--instance` URL, so
+both must be this public URL (any path or letter case; a default port may
+be left out). Then:
 
 ```bash
 docker compose -f deploy/compose.yaml up -d

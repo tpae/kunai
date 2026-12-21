@@ -128,6 +128,9 @@ fixes() {
   cargo test -q -p kunai-server --test e2e -- an_oversized_head_record
   step "Fixes: should 6, a removed latest version points to the newest that remains"
   cargo test -q -p kunai-server --test e2e -- a_removed_latest_version
+  step "Fixes: should 7, unpin commands are bound to the instance origin"
+  cargo test -q -p kunai-core --test vectors -- instance_origins_are_canonical
+  cargo test -q -p kunai-server --test e2e -- an_unpin_signed_for_another_origin
   step "Fixes: browser: rollback refused, freshness note, shown version verified first, history walked on demand, removed latest version (headless Chromium)"
   scripts/browser-test.sh tests/browser/fixes.cjs
 }

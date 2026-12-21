@@ -276,7 +276,7 @@ fn rule_bodies() {
     assert_eq!(h(&revoke.encode()), s(&f.v["revoke_body"]));
 
     let key = f.seed.pin_key(f.index);
-    let cmd = Command { schema: 1, op: "unpin".into(), pin: f.pk.to_vec(), target: Some(cid(&f.v["public"]["version_cid"])), ts: f.created, sig: vec![] }
+    let cmd = Command { schema: 1, op: "unpin".into(), origin: "https://kunai.example".into(), pin: f.pk.to_vec(), target: Some(cid(&f.v["public"]["version_cid"])), ts: f.created, sig: vec![] }
         .sign_with(&key);
     assert_eq!(h(&cmd.encode()), s(&f.v["command_bytes"]));
     let cb = CommandBody { schema: 1, command: cmd.encode() };
@@ -431,4 +431,26 @@ fn revocations_stop_at_the_record_size_cap() {
     assert!(msg.contains("revoked") && msg.contains(&max.to_string()) && msg.contains("new pin"), "{msg}");
     // Far past the cap, too.
     assert!(prepare_revoke(&seed, idx, &at(2000), now).is_err());
+}
+
+/// Should fix 7: unpin commands carry the instance origin in one spelling.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn instance_origins_are_canonical() {
+    use kunai_core::util::origin;
+    for (url, want) in [
+        ("https://kunai.example", "https://kunai.example"),
+        ("HTTPS://Kunai.Example:443/p/x?k=1#k=2", "https://kunai.example"),
+        ("http://127.0.0.1:8080/", "http://127.0.0.1:8080"),
+        ("http://localhost:80", "http://localhost"),
+        ("https://kunai.example:8443", "https://kunai.example:8443"),
+        ("http://[::1]:8080/x", "http://[::1]:8080"),
+    ] {
+        assert_eq!(origin(url).unwrap(), want, "{url}");
+    }
+    for bad in ["kunai.example", "ftp://kunai.example", "https://", "https://user@kunai.example", "https://kunai.example:x", "https://kunai.example:99999", "https://a:b:c"] {
+        assert!(origin(bad).is_err(), "{bad}");
+    }
+    let seed = Seed::generate();
+    assert!(kunai_core::build::prepare_unpin(&seed, 0, "not a url", None, 0).is_err());
 }

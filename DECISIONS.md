@@ -1002,3 +1002,36 @@ was done instead. Each entry: what the spec said, what was done, and why.
   `tests/browser/fixes.cjs`: a private pin opened with `#k=` shows the
   notice, the link keeps the key, and following it verifies and decrypts
   version 1.
+
+### D70. The instance origin in the signed unpin command
+- **Review item:** an unpin command was valid at any instance for five
+  minutes, so anyone who saw it could replay it at another instance that
+  holds the same pin.
+- **Spec:** "the operation, the pin ID, the target, and a timestamp".
+- **Done:** the command gains `origin`, the instance's origin in one
+  canonical spelling (`kunai_core::util::origin`: lower-case `http` or
+  `https` scheme and host, no default port, no path, no user info; IPv6 in
+  brackets). `prepare_unpin(seed, index, instance_url, target, now)` takes
+  any URL of the instance and signs its origin. The CLI passes its
+  `--instance`; the web client passes `location.origin`. The server
+  compares the signed string with the origin of `KUNAI_PUBLIC_URL`, exactly
+  (a non-canonical string is refused even if it would normalise to the
+  same origin, so there is one valid command per intent), and names both
+  origins in the 400. `KUNAI_PUBLIC_URL` without a valid origin stops the
+  server at start. A command without `origin` (an older client) gets a 400
+  that says to update the client, not a decoding error.
+- **Format:** only the command changes. Stored records, links and
+  encodings do not; commands are never stored. The Python reference
+  (`gen_vectors.py`) signs the new command, and only `command_bytes` and
+  `command_body` changed in `v1.json`. The command keeps `schema: 1`: it
+  is a request, not a stored record, and nothing reads old ones.
+- **Not done:** binding to the instance does not stop a replay at the
+  same instance within five minutes; the timestamp window and the fact
+  that unpin is idempotent cover that, as before.
+- **Tested:** `an_unpin_signed_for_another_origin_is_refused` (a command
+  signed for A is refused at B with both origins named, and the pin stays
+  at B; a differently spelled URL signs the canonical origin; a
+  non-canonical signed origin is refused; an old-format command gets the
+  clear error; a command signed for B works at B).
+  `instance_origins_are_canonical` (kunai-core, native and wasm32). The
+  existing unpin paths (CLI, browser in the M5/M6 tests) now sign origins.

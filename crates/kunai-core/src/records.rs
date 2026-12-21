@@ -111,6 +111,10 @@ pub struct Command {
     pub schema: u64,
     /// `unpin`.
     pub op: String,
+    /// The origin of the instance the command is for, as
+    /// [`crate::util::origin`] writes it. An instance refuses a command
+    /// signed for another origin, so it cannot be replayed elsewhere.
+    pub origin: String,
     #[serde(with = "serde_bytes")]
     pub pin: Vec<u8>,
     /// A version record CID, or null for the whole pin.

@@ -146,9 +146,9 @@ pub fn prepare_revoke(s: &[u8], index: u32, ipns: &[u8], head: &[u8], version: &
 }
 
 #[wasm_bindgen]
-pub fn prepare_unpin(s: &[u8], index: u32, target: Option<String>, now: f64) -> R<Vec<u8>> {
+pub fn prepare_unpin(s: &[u8], index: u32, origin: &str, target: Option<String>, now: f64) -> R<Vec<u8>> {
     let t = target.map(|c| cid(&c)).transpose()?;
-    Ok(core_unpin(&seed(s)?, index as u64, t, now as u64).encode())
+    Ok(core_unpin(&seed(s)?, index as u64, origin, t, now as u64).map_err(err)?.encode())
 }
 
 // --- Verifying and reading ---------------------------------------------------

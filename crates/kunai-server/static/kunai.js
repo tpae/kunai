@@ -237,7 +237,7 @@ export async function revoke(pin) {
 export async function unpin(pin, versionCid) {
   const seed = await ensureSeed();
   const index = await indexOf(seed, pin);
-  const body = K.prepare_unpin(seed, index, versionCid || undefined, now());
+  const body = K.prepare_unpin(seed, index, location.origin, versionCid || undefined, now());
   const r = await postCBOR('/api/v1/unpin', body);
   if (!versionCid) await forgetPin(pin);
   return r;

@@ -51,6 +51,8 @@ impl std::ops::Deref for AppState {
 
 impl AppState {
     pub async fn open(cfg: Config) -> anyhow::Result<Self> {
+        // Unpin commands are signed for this origin (D70).
+        kunai_core::util::origin(&cfg.public_url).map_err(|e| anyhow::anyhow!("KUNAI_PUBLIC_URL: {e}"))?;
         std::fs::create_dir_all(&cfg.data)?;
         let db = Db::open(&format!("{}/kunai.db", cfg.data))?;
         let store = Store::open(&cfg)?;

@@ -180,7 +180,7 @@ v["publish_body"] = H(dagcbor({"schema": 1, "content": pub_text, "version": pv_b
 v["revoke_body"] = H(dagcbor({"schema": 1, "content": None, "version": None, "head": rh_bytes, "ipns": rec}))
 
 # Unpin command
-cmd = {"schema": 1, "op": "unpin", "pin": pub, "target": link(pv_cid), "ts": CREATED}
+cmd = {"schema": 1, "op": "unpin", "origin": "https://kunai.example", "pin": pub, "target": link(pv_cid), "ts": CREATED}
 _, cmd_bytes, _, _ = signed(sk, D_COMMAND, cmd)
 v["command_bytes"] = H(cmd_bytes)
 v["command_body"] = H(dagcbor({"schema": 1, "command": cmd_bytes}))

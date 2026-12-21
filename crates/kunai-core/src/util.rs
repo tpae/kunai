@@ -204,3 +204,39 @@ mod tests {
         }
     }
 }
+
+/// The origin of an http(s) URL in canonical form: lower-case scheme and
+/// host, no default port, no path: `https://pin.example` or
+/// `http://127.0.0.1:8080`. Signed unpin commands carry it (D70).
+pub fn origin(url: &str) -> Result<String> {
+    let bad = || Error::Invalid(format!("not an http(s) URL: {url:?}"));
+    let (scheme, rest) = url.split_once("://").ok_or_else(bad)?;
+    let scheme = scheme.to_ascii_lowercase();
+    let default = match scheme.as_str() {
+        "http" => "80",
+        "https" => "443",
+        _ => return Err(bad()),
+    };
+    let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if auth.is_empty() || auth.contains('@') {
+        return Err(bad());
+    }
+    let (host, port) = if let Some(v6) = auth.strip_prefix('[') {
+        let (h, after) = v6.split_once(']').ok_or_else(bad)?;
+        (format!("[{}]", h.to_ascii_lowercase()), after.strip_prefix(':'))
+    } else {
+        match auth.rsplit_once(':') {
+            Some((h, p)) => (h.to_ascii_lowercase(), Some(p)),
+            None => (auth.to_ascii_lowercase(), None),
+        }
+    };
+    if host.is_empty() || host.chars().any(|c| c.is_whitespace() || c == ':' && !host.starts_with('[')) {
+        return Err(bad());
+    }
+    match port {
+        None => Ok(format!("{scheme}://{host}")),
+        Some(p) if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) || p.parse::<u16>().is_err() => Err(bad()),
+        Some(p) if p.trim_start_matches('0') == default => Ok(format!("{scheme}://{host}")),
+        Some(p) => Ok(format!("{scheme}://{host}:{}", p.parse::<u16>().unwrap())),
+    }
+}

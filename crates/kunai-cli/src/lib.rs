@@ -490,7 +490,7 @@ pub fn unpin(inst: &Instance, seed: &Seed, pin: &PinId, version: Option<u64>) ->
             Some(fetch::walk(inst, pin, (state.version, latest), Some(n))?.pop().unwrap().0)
         }
     };
-    inst.unpin(prepare_unpin(seed, index, target, now()).encode())
+    inst.unpin(prepare_unpin(seed, index, &inst.base, target, now())?.encode())
 }
 
 /// One verified version, decrypted on this machine.

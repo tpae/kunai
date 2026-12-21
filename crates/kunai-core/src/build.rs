@@ -181,12 +181,14 @@ pub fn prepare_revoke(seed: &Seed, index: u64, state: &PinState, now: u64) -> Re
     })
 }
 
-/// A signed unpin command for one version (by record CID) or the whole pin.
-pub fn prepare_unpin(seed: &Seed, index: u64, target: Option<Cid>, now: u64) -> CommandBody {
+/// A signed unpin command for one version (by record CID) or the whole pin,
+/// for the instance at `instance` (any URL of it; its origin is signed).
+pub fn prepare_unpin(seed: &Seed, index: u64, instance: &str, target: Option<Cid>, now: u64) -> Result<CommandBody> {
     let key = seed.pin_key(index);
-    let cmd = Command { schema: SCHEMA, op: "unpin".into(), pin: key.public().to_vec(), target, ts: now, sig: vec![] }
+    let origin = crate::util::origin(instance)?;
+    let cmd = Command { schema: SCHEMA, op: "unpin".into(), origin, pin: key.public().to_vec(), target, ts: now, sig: vec![] }
         .sign_with(&key);
-    CommandBody { schema: SCHEMA, command: cmd.encode() }
+    Ok(CommandBody { schema: SCHEMA, command: cmd.encode() })
 }
 
 /// Find the derivation index of a pin, scanning `0..limit`.

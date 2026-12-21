@@ -35,6 +35,11 @@ def load():
                 if f.endswith(".json"):
                     with open(os.path.join(d, f)) as h:
                         out.setdefault(label, {})[f[:-5]] = json.load(h)
+    # Operations added to the harness later, measured on the baseline's code.
+    for repo, extra in out.pop("baseline-pushmany", {}).items():
+        for cell, ops in extra["ops"].items():
+            if "pushmany" in ops:
+                out["baseline"][repo]["ops"][cell].setdefault("pushmany", ops["pushmany"])
     names = A.labels.split(",") if A.labels else sorted(out, key=lambda x: min(r["started"] for r in out[x].values()))
     return {n: out[n] for n in names if n in out}
 
@@ -83,7 +88,8 @@ def main():
             continue
         print(f"\n### {repo.capitalize()}\n")
         cells = sorted({c for r in runs.values() for c in r["ops"] if c != "git"}, key=lambda c: (not c.startswith("public"), c))
-        git = next((r for r in runs.values() if "git" in r["ops"]), None)
+        # The newest run of git: the same day and harness as the last column.
+        git = max((r for r in runs.values() if "git" in r["ops"]), key=lambda r: r["started"], default=None)
         if A.what == "disk":
             row(["", "After first publish", "After all operations"])
             row(["---", "---:", "---:"])

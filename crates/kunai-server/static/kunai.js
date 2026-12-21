@@ -117,10 +117,27 @@ export async function indexOf(seed, pin) {
 // --- Verified state ---------------------------------------------------------------------
 
 /// Fetch and verify IPNS record → head record → latest version record.
+/// Rollback detection: the highest IPNS sequence this browser has verified
+/// for each pin. Signatures prove who wrote a record, not that it is the
+/// newest, so an instance or cache could serve an older state; a sequence
+/// lower than one seen before is refused.
+export function checkFresh(pin, seq) {
+  const k = `kunai-seen-seq:${pin}`;
+  let seen = null;
+  try { seen = localStorage.getItem(k); } catch { return; }
+  if (seen !== null && seq < Number(seen)) {
+    throw new Error(`rollback: the instance served head sequence ${seq}, but this browser has already verified sequence ${seen} for this pin. It is serving an older state (a rolled-back instance or a stale cache).`);
+  }
+  if (seen === null || seq > Number(seen)) {
+    try { localStorage.setItem(k, String(seq)); } catch { /* storage full or disabled: no memory */ }
+  }
+}
+
 export async function fetchState(pin) {
   await ready;
   const ipns = await getBytes(`/api/v1/ipns/${pin}`);
   const info = K.verify_ipns(pin, ipns, now());
+  checkFresh(pin, Number(info.sequence));
   const head = await getBytes(`/api/v1/blocks/${info.head}`);
   const h = K.verify_head(pin, info.head, head);
   const version = await getBytes(`/api/v1/blocks/${h.version}`);

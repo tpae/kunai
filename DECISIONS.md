@@ -892,3 +892,30 @@ was done instead. Each entry: what the spec said, what was done, and why.
   (checked: the test failed before the change). A hung `pin/rm` is queued
   and done by the next republish cycle.
 
+### D66. Rollback detection in the browser and the CLI
+- **Review item:** an instance (or a cache, or a gateway) can serve an
+  older head: correctly signed, just not the newest. Nothing noticed.
+- **Done:**
+  - **CLI:** `SeenSeqs` keeps the highest verified IPNS sequence per pin in
+    `seen.json` in the config directory. `Checked` wraps any source (an
+    instance or a gateway) and checks each IPNS record before anything else
+    is fetched. A lower sequence is an error that starts `rollback:` and
+    names both sequences. `get`, `history`, `verify` (instance or
+    `--gateway`) and the state read before `update` go through it.
+    `verify` also prints that the latest version is the source's word.
+  - **Browser:** `fetchState` does the same with `localStorage`
+    (`kunai-seen-seq:<pin>`), so the pin page, the verified panel and the
+    editor's update path all refuse a lower sequence. The verified panel
+    now always says: "Freshness is the instance's word: signatures prove
+    who wrote each version, not that no newer one exists."
+  - Only a record whose signature verifies is remembered, so a forged
+    high sequence cannot lock a pin out.
+- **Limits:** this catches a rollback only on a machine or browser that
+  has seen the newer state. A first visit, a private window, or cleared
+  storage accepts whatever the instance serves. Withholding the newest
+  version from a new reader cannot be detected without a second source:
+  `kunai verify --gateway` against another gateway is that check.
+- **Tested:** `the_cli_refuses_a_rolled_back_head` (a source serving the
+  older IPNS record) and `tests/browser/fixes.cjs` (Playwright routes the
+  IPNS request to the older record after the page verified the newer one).
+

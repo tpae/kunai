@@ -216,6 +216,10 @@ pub fn pin_page(_s: &AppState, c: PageCtx) -> Response {
                     dt { "Content" } dd.link { (v.content_cid) }
                 }
                 p #verified-steps.muted { "Without JavaScript these are the server's word. With it, your browser fetches the raw blocks and checks every signature and hash itself." }
+                p #freshness.muted {
+                    "Freshness is the instance's word: signatures prove who wrote each version, not that no newer one exists. "
+                    "This browser remembers the newest sequence it has verified for this pin and refuses an older one."
+                }
             }
             section #content {
                 @match c.opened {

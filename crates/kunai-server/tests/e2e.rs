@@ -1565,3 +1565,50 @@ fn writes_to_one_pin_do_not_wait_for_another() {
     assert_eq!(queued(), 0, "retried by the republish cycle");
     assert!(st.lock().unwrap().arrivals.contains(&format!("pin/rm {}", p.content)));
 }
+
+// --- Rollback detection --------------------------------------------------------------------------
+
+/// A source that serves an older IPNS record for every pin: an instance
+/// (or a cache) rolled back to an earlier state.
+struct RolledBack<'a> {
+    inner: &'a Instance,
+    old_ipns: Vec<u8>,
+}
+
+impl kunai_core::fetch::Source for RolledBack<'_> {
+    fn ipns(&self, _pin: &PinId) -> kunai_core::Result<Vec<u8>> {
+        Ok(self.old_ipns.clone())
+    }
+    fn block(&self, cid: &kunai_core::cids::Cid) -> kunai_core::Result<Vec<u8>> {
+        self.inner.block(cid)
+    }
+}
+
+/// The CLI remembers the highest head sequence it has verified for each
+/// pin and refuses a lower one with a clear message.
+#[test]
+fn the_cli_refuses_a_rolled_back_head() {
+    let srv = start(|_| {});
+    let b = srv.base.clone();
+    let inst = Instance::new(&b);
+    let seed = Seed::generate();
+    let p1 = kunai_cli::publish_new(&inst, &seed, b"v1\n", meta_for("text", None), false).unwrap();
+    let pin = PinId::parse(&p1.pin).unwrap();
+    let old = http().get(format!("{b}/api/v1/ipns/{}", p1.pin)).send().unwrap().bytes().unwrap().to_vec();
+    kunai_cli::update(&inst, &seed, &pin, b"v2\n", None).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let seen = kunai_cli::SeenSeqs::at(dir.path().join("seen.json"));
+    let l = links::parse(&p1.latest).unwrap();
+    let checked = kunai_cli::Checked::new(&inst, seen.clone());
+    assert_eq!(kunai_cli::get(&checked, &b, &l).unwrap().text, "v2\n");
+    assert_eq!(seen.get(&pin), Some(2));
+
+    let rolled = RolledBack { inner: &inst, old_ipns: old };
+    let checked = kunai_cli::Checked::new(&rolled, seen.clone());
+    let err = format!("{:#}", kunai_cli::get(&checked, &b, &l).unwrap_err());
+    assert!(err.contains("rollback") && err.contains("sequence 1") && err.contains("sequence 2"), "{err}");
+    let err = format!("{:#}", kunai_cli::history(&checked, &pin, None).unwrap_err());
+    assert!(err.contains("rollback"), "{err}");
+    assert_eq!(seen.get(&pin), Some(2), "a lower sequence is never recorded");
+}

@@ -104,6 +104,91 @@ fn save_local_state(s: &LocalState) -> Result<()> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Rollback detection
+
+/// The highest head sequence this machine has verified for each pin, kept
+/// in `seen.json` in the config directory. Signatures prove who wrote a
+/// record, not that it is the newest: an instance or cache can serve an
+/// older, correctly signed state. Remembering the highest sequence turns
+/// that into an error, for pins this machine has read before.
+#[derive(Clone)]
+pub struct SeenSeqs {
+    path: PathBuf,
+}
+
+impl SeenSeqs {
+    pub fn at(path: impl Into<PathBuf>) -> Self {
+        SeenSeqs { path: path.into() }
+    }
+
+    /// `seen.json` in the config directory.
+    pub fn default_store() -> Self {
+        Self::at(config_dir().join("seen.json"))
+    }
+
+    fn load(&self) -> std::collections::BTreeMap<String, u64> {
+        std::fs::read_to_string(&self.path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    }
+
+    pub fn get(&self, pin: &PinId) -> Option<u64> {
+        self.load().get(&pin.to_string()).copied()
+    }
+
+    /// Refuse `seq` if a higher one was seen; otherwise remember it.
+    pub fn check(&self, pin: &PinId, seq: u64) -> std::result::Result<(), String> {
+        let mut m = self.load();
+        let key = pin.to_string();
+        match m.get(&key) {
+            Some(&seen) if seq < seen => {
+                return Err(format!(
+                    "rollback: the source served head sequence {seq} for {pin}, but this machine has already verified sequence {seen}. \
+                     It is serving an older state of the pin (a rolled-back instance or a stale cache); refusing it"
+                ));
+            }
+            Some(&seen) if seq == seen => return Ok(()),
+            _ => {}
+        }
+        m.insert(key, seq);
+        if let Some(d) = self.path.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        // Best effort: failing to remember is not a reason to refuse a read.
+        let tmp = self.path.with_extension("tmp");
+        if std::fs::write(&tmp, serde_json::to_string(&m).unwrap_or_default()).is_ok() {
+            let _ = std::fs::rename(&tmp, &self.path);
+        }
+        Ok(())
+    }
+}
+
+/// A source whose IPNS records are checked against `SeenSeqs` before
+/// anything else is fetched.
+pub struct Checked<'a, S: Source + ?Sized> {
+    inner: &'a S,
+    seen: SeenSeqs,
+}
+
+impl<'a, S: Source + ?Sized> Checked<'a, S> {
+    pub fn new(inner: &'a S, seen: SeenSeqs) -> Self {
+        Checked { inner, seen }
+    }
+}
+
+impl<S: Source + ?Sized> Source for Checked<'_, S> {
+    fn ipns(&self, pin: &PinId) -> kunai_core::Result<Vec<u8>> {
+        let rec = self.inner.ipns(pin)?;
+        // Only a record that verifies counts; a bad one fails later anyway.
+        if let Ok(info) = verify::verify_ipns(pin, &rec, now()) {
+            self.seen.check(pin, info.sequence).map_err(kunai_core::Error::Record)?;
+        }
+        Ok(rec)
+    }
+    fn block(&self, cid: &Cid) -> kunai_core::Result<Vec<u8>> {
+        self.inner.block(cid)
+    }
+}
+
 /// The derivation index of a pin this seed owns.
 pub fn index_of(seed: &Seed, pin: &PinId) -> Result<u64> {
     let limit = local_state().next_index + 4096;

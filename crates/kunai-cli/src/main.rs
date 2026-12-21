@@ -137,7 +137,7 @@ fn main() -> Result<()> {
             let (l, inst) = parse_link(&link, &cli.instance)?;
             let seed = load_seed(false)?;
             let pin = pin_of(&l.target, &inst)?;
-            let state = kunai_core::fetch::latest(&inst, &pin, now())?.0;
+            let state = kunai_core::fetch::latest(&Checked::new(&inst, SeenSeqs::default_store()), &pin, now())?.0;
             check_secrets(&text, !state.private, allow_secrets)?;
             let meta = (title.is_some() || lang.is_some()).then(|| meta_for(lang.as_deref().unwrap_or_else(|| guess(&String::from_utf8_lossy(&text))), title));
             let p = update(&inst, &seed, &pin, &text, meta)?;
@@ -145,13 +145,13 @@ fn main() -> Result<()> {
         }
         Cmd::Get { link } => {
             let (l, inst) = parse_link(&link, &cli.instance)?;
-            let g = get(&inst, &inst.base, &l)?;
+            let g = get(&Checked::new(&inst, SeenSeqs::default_store()), &inst.base, &l)?;
             print(json, &g, |g| print!("{}", g.text))
         }
         Cmd::History { link } => {
             let (l, inst) = parse_link(&link, &cli.instance)?;
             let pin = pin_of(&l.target, &inst)?;
-            let h = history(&inst, &pin, l.key.as_ref())?;
+            let h = history(&Checked::new(&inst, SeenSeqs::default_store()), &pin, l.key.as_ref())?;
             print(json, &h, |h| {
                 for e in h {
                     println!(
@@ -192,9 +192,10 @@ fn main() -> Result<()> {
                 Some(g) => (Box::new(Gateway::new(g)), g.clone()),
                 None => (Box::new(Instance::new(&inst.base)), inst.base.clone()),
             };
-            let pin = pin_of(&l.target, src.as_ref())?;
-            let g = get(src.as_ref(), &inst.base, &l)?;
-            let h = history(src.as_ref(), &pin, l.key.as_ref())?;
+            let src = Checked::new(src.as_ref(), SeenSeqs::default_store());
+            let pin = pin_of(&l.target, &src)?;
+            let g = get(&src, &inst.base, &l)?;
+            let h = history(&src, &pin, l.key.as_ref())?;
             #[derive(serde::Serialize)]
             struct Report {
                 source: String,
@@ -214,6 +215,8 @@ fn main() -> Result<()> {
                 println!("  version  v{} of {}  {}", r.n, r.latest, r.version);
                 println!("  content  {} (hash checked)", r.content);
                 println!("  history  {} versions, each signed and linked", r.history.len());
+                println!("  latest   the source's word: signatures cannot show that no newer version exists;");
+                println!("           this machine refuses a head older than one it has verified before");
             })
         }
         Cmd::Alias { link } => {

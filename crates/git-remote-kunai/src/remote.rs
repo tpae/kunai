@@ -4,6 +4,7 @@
 //! or content key is ever sent anywhere.
 
 use anyhow::{Context, Result, anyhow, bail};
+use kunai_cli::car::{CarSource, Spool};
 use kunai_cli::pace::Patience;
 use kunai_cli::{Fresh, SeenSeqs};
 use kunai_core::cids::{self, Cid};
@@ -78,6 +79,33 @@ pub trait Blocks: Send + Sync {
     /// The pin's IPNS record, or `None` if the source has no such pin.
     fn ipns(&self, pin: &PinId) -> Result<Option<Vec<u8>>>;
     fn describe(&self) -> String;
+    /// This source as one of whole-version streams.
+    fn car(&self) -> CarSource;
+}
+
+/// Blocks from streams, and one at a time from `rest` when no stream
+/// brought them.
+pub struct Streamed<'a> {
+    pub spool: Spool,
+    pub rest: &'a dyn Blocks,
+}
+
+impl Blocks for Streamed<'_> {
+    fn block(&self, cid: &Cid) -> Result<Option<Vec<u8>>> {
+        match self.spool.block(cid)? {
+            Some(b) => Ok(Some(b)),
+            None => self.rest.block(cid),
+        }
+    }
+    fn ipns(&self, pin: &PinId) -> Result<Option<Vec<u8>>> {
+        self.rest.ipns(pin)
+    }
+    fn describe(&self) -> String {
+        self.rest.describe()
+    }
+    fn car(&self) -> CarSource {
+        self.rest.car()
+    }
 }
 
 pub(crate) fn client() -> Client {
@@ -150,6 +178,9 @@ impl Blocks for InstanceBlocks {
     fn describe(&self) -> String {
         self.base.clone()
     }
+    fn car(&self) -> CarSource {
+        CarSource::instance(&self.base, self.http.clone())
+    }
 }
 
 /// Any IPFS trustless gateway: no kunai server involved.
@@ -182,6 +213,9 @@ impl Blocks for GatewayBlocks {
     }
     fn describe(&self) -> String {
         format!("the IPFS gateway {}", self.base)
+    }
+    fn car(&self) -> CarSource {
+        CarSource::gateway(&self.base, self.http.clone())
     }
 }
 

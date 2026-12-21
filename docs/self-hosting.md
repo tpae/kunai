@@ -168,6 +168,10 @@ protect the server:
 | `KUNAI_MAX_VERSIONS` | 10000 | Versions per pin |
 | `KUNAI_HEADER_TIMEOUT_SECS` | 15 | Time a client has to send request headers |
 | `KUNAI_REQUEST_TIMEOUT_SECS` | 60 | Time for a whole request, body included |
+| `KUNAI_MAX_STREAMS` | 64 | CAR streams running at once, uploads included; a quarter of them per address |
+| `KUNAI_STREAM_IDLE_SECS` | 30 | A stream on which nothing moves for this long is ended |
+| `KUNAI_STREAM_TIMEOUT_SECS` | 1800 | Time for one uploaded stream |
+| `KUNAI_MAX_BATCH_VERSIONS` | 100 | Versions one batch publish may hold |
 | `KUNAI_MAX_CONNECTIONS` | 1024 | Open connections. More are closed on accept |
 | `KUNAI_KUBO_WRITE_TIMEOUT_SECS` | 15 | A Kubo call while publishing or unpinning. A publish answers 503 after it; an unpin's Kubo removal is queued and retried each republish cycle |
 

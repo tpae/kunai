@@ -16,19 +16,16 @@ use crate::fetch::{Listed, Session, Version};
 use crate::gitdb::GitDb;
 use crate::remote::{Blocks, InstanceBlocks, Src};
 use anyhow::{Context, Result, anyhow, bail};
-use kunai_cli::pace::{self, Patience};
+use kunai_cli::pace::{self, Body, Patience};
 use kunai_cli::repo::Summary;
 use kunai_core::build::{self, Prepared};
 use kunai_core::cids::Cid;
 use kunai_core::git::{self, Oid, hex};
 use kunai_core::tree::{self, Access, Change, Child, Sealing};
 use kunai_core::verify::PinState;
-use kunai_core::wire::{MAX_HAVE, MAX_STAGE_BLOCKS};
+use kunai_core::wire::MAX_HAVE;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-
-/// A staging request closes at this many bytes (below the request cap).
-const STAGE_BYTES: usize = 15 << 20;
 
 /// What became of one destination: pushed, and under which commit ID when
 /// that is not the one git asked for.
@@ -284,7 +281,7 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
     let candidates: Vec<Cid> = blocks.keys().copied().collect();
     let mut need = vec![];
     for chunk in candidates.chunks(MAX_HAVE) {
-        let v = poster.post("/api/v1/have", &mut || Ok(build::prepare_have(&seed, index, &s.url.base, chunk, kunai_cli::now())?.encode()))?;
+        let v = poster.ask("/api/v1/have", &mut || Ok(build::prepare_have(&seed, index, &s.url.base, chunk, kunai_cli::now())?.encode()))?;
         let set: HashSet<String> = ["held", "staged"]
             .iter()
             .flat_map(|k| v[*k].as_array().cloned().unwrap_or_default())
@@ -293,7 +290,7 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
         need.extend(chunk.iter().filter(|c| !set.contains(&c.to_string())).copied());
     }
     let adding: u64 = need.iter().map(|c| blocks[c].len() as u64).sum();
-    let usage = poster.post("/api/v1/usage", &mut || Ok(build::prepare_usage(&seed.pin_key(index), &s.url.base, kunai_cli::now())?.encode()))?;
+    let usage = poster.ask("/api/v1/usage", &mut || Ok(build::prepare_usage(&seed.pin_key(index), &s.url.base, kunai_cli::now())?.encode()))?;
     for d in &drafts {
         kunai_cli::repo::precheck(&usage, &d.summary, adding)
             .map_err(|e| anyhow!("commit {}: {e} (kunai rule: the instance's plan limits)", short(&d.commit)))?;
@@ -305,47 +302,15 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
 
     // Upload.
     note(&format!("{} version(s): sending {} block(s), {}", drafts.len(), need.len(), kunai_cli::repo::human(adding)));
-    let stage = |batch: &[(Cid, Vec<u8>)]| -> Result<()> {
-        poster.post("/api/v1/stage", &mut || Ok(build::prepare_stage(&seed, index, &s.url.base, batch, kunai_cli::now())?.encode())).context("upload interrupted; run git push again to resume (staged blocks are kept for a day)")?;
-        Ok(())
-    };
-    let mut batch: Vec<(Cid, Vec<u8>)> = vec![];
-    let mut size = 0;
-    for c in &need {
-        let b = &blocks[c];
-        if batch.len() == MAX_STAGE_BLOCKS || (size + b.len() > STAGE_BYTES && !batch.is_empty()) {
-            stage(&batch)?;
-            batch.clear();
-            size = 0;
-        }
-        size += b.len();
-        batch.push((*c, b.clone()));
-    }
-    if !batch.is_empty() {
-        stage(&batch)?;
-    }
+    kunai_cli::repo::stage_all(&poster, &seed, index, &need, &blocks, &usage, !private, &|_, _, _, _| {})?;
 
     // Publish one version per commit, in order.
-    let mut prev = state;
-    for d in &drafts {
-        let p: Prepared =
-            build::prepare_publish_commit(&seed, index, prev.as_ref(), &d.root, d.title.clone(), private, Some(&d.fields), kunai_cli::now())?;
-        if let Err(v) = poster.send("/api/v1/publish", &mut || Ok(p.body.encode()))? {
-            bail!(
-                "the pin changed while pushing (another publish reached it first: {}); run `git pull --rebase` and push again",
-                v["message"].as_str().unwrap_or("conflict")
-            );
-        }
-        if let Some(f) = &s.fresh {
-            f.seen.record(&pin, p.seq);
-        }
-        note(&format!("version {} published: commit {}", p.n, short(&d.commit)));
-        let st = kunai_core::fetch::latest(&isrc, &pin, kunai_cli::now()).map_err(|e| anyhow!("{e}"))?.0;
-        if st.version != p.version_cid {
-            bail!("the pin changed while pushing; run `git pull --rebase` and push again");
-        }
-        prev = Some(st);
-    }
+    let prepare = |i: usize, prev: Option<&PinState>| {
+        let d = &drafts[i];
+        build::prepare_publish_commit(&seed, index, prev, &d.root, d.title.clone(), private, Some(&d.fields), kunai_cli::now())
+    };
+    let ids: Vec<Oid> = drafts.iter().map(|d| d.commit).collect();
+    publish_all(s, &poster, &usage, state, &ids, &prepare)?;
     s.listed = None;
     keep_rewritten(&mut db, &rewritten, remote_head)?;
     Ok(answer)
@@ -474,7 +439,7 @@ fn push_single(
         texts.push((*oid, text, meta.clone()));
     }
     let poster = Poster::new(&s.url.base);
-    let usage = poster.post("/api/v1/usage", &mut || Ok(build::prepare_usage(&seed.pin_key(index), &s.url.base, kunai_cli::now())?.encode()))?;
+    let usage = poster.ask("/api/v1/usage", &mut || Ok(build::prepare_usage(&seed.pin_key(index), &s.url.base, kunai_cli::now())?.encode()))?;
     let adding: u64 = texts.iter().map(|(_, t, _)| t.len() as u64).sum();
     for (oid, text, _) in &texts {
         let n = text.len() as u64;
@@ -484,30 +449,79 @@ fn push_single(
     if opts.dry_run {
         return Ok(());
     }
-    let inst_blocks = InstanceBlocks::new(&s.url.base);
-    let isrc = Src { blocks: &inst_blocks, fresh: s.fresh.clone() };
-    let mut prev = state.clone();
-    for (oid, text, meta) in texts {
-        let draft = build::Draft { text: &text, meta, private: state.private };
-        let p = build::prepare_publish(seed, index, Some(&prev), &draft, kunai_cli::now())?;
-        if let Err(v) = poster.send("/api/v1/publish", &mut || Ok(p.body.encode()))? {
-            bail!(
-                "the pin changed while pushing (another publish reached it first: {}); run `git pull --rebase` and push again",
-                v["message"].as_str().unwrap_or("conflict")
-            );
-        }
-        if let Some(f) = &s.fresh {
-            f.seen.record(&pin, p.seq);
-        }
+    let prepare = |i: usize, prev: Option<&PinState>| {
+        let (_, text, meta) = &texts[i];
+        build::prepare_publish(seed, index, prev, &build::Draft { text, meta: meta.clone(), private: state.private }, kunai_cli::now())
+    };
+    let ids: Vec<Oid> = texts.iter().map(|t| t.0).collect();
+    publish_all(s, &poster, &usage, Some(state.clone()), &ids, &prepare)?;
+    s.listed = None;
+    Ok(())
+}
+
+/// Publish one version per commit. Several go in one request, all or
+/// nothing, when the instance takes batches (it says how large in
+/// `usage`); a push of more commits than one batch holds sends several,
+/// and a push cut short is resumed by the next.
+fn publish_all(
+    s: &Session,
+    poster: &Poster,
+    usage: &Value,
+    mut prev: Option<PinState>,
+    commits: &[Oid],
+    prepare: &dyn Fn(usize, Option<&PinState>) -> kunai_core::Result<Prepared>,
+) -> Result<()> {
+    let changed = |v: Value| -> anyhow::Error {
+        anyhow!(
+            "the pin changed while pushing (another publish reached it first: {}); run `git pull --rebase` and push again",
+            v["message"].as_str().unwrap_or("conflict")
+        )
+    };
+    let published = |n: u64, i: usize| {
         if s.progress {
-            eprintln!("kunai: version {} published: commit {}", p.n, short(&oid));
+            eprintln!("kunai: version {n} published: commit {}", short(&commits[i]));
         }
-        prev = kunai_core::fetch::latest(&isrc, &pin, kunai_cli::now()).map_err(|e| anyhow!("{e}"))?.0;
-        if prev.version != p.version_cid {
-            bail!("the pin changed while pushing; run `git pull --rebase` and push again");
+    };
+    let record = |seq: u64| {
+        if let Some(f) = &s.fresh {
+            f.seen.record(&s.url.pin, seq);
+        }
+    };
+    let batch = usage["transfer"]["batch_versions"].as_u64().unwrap_or(1).max(1) as usize;
+    let mut i = 0;
+    while i < commits.len() {
+        let mut count = (commits.len() - i).min(batch);
+        if let (true, Some(state)) = (count > 1, &prev) {
+            let mut p = build::prepare_batch(state, count, &mut |k, at| prepare(i + k, Some(at)))?;
+            // Records and single-file contents have a size; stay under the cap.
+            while p.body.encode().len() > kunai_core::wire::MAX_BATCH_BODY && count > 1 {
+                count = count.div_ceil(2);
+                p = build::prepare_batch(state, count, &mut |k, at| prepare(i + k, Some(at)))?;
+            }
+            poster.send("/api/v1/publish/batch", &mut || Ok(p.body.encode().into()))?.map_err(changed)?;
+            record(p.seq);
+            for (k, (n, _)) in p.versions.iter().enumerate() {
+                published(*n, i + k);
+            }
+            prev = Some(p.state);
+            i += count;
+            continue;
+        }
+        let p = prepare(i, prev.as_ref())?;
+        poster.send("/api/v1/publish", &mut || Ok(p.body.encode().into()))?.map_err(changed)?;
+        record(p.seq);
+        published(p.n, i);
+        i += 1;
+        if i < commits.len() {
+            let inst_blocks = InstanceBlocks::new(&s.url.base);
+            let isrc = Src { blocks: &inst_blocks, fresh: s.fresh.clone() };
+            let st = kunai_core::fetch::latest(&isrc, &s.url.pin, kunai_cli::now()).map_err(|e| anyhow!("{e}"))?.0;
+            if st.version != p.version_cid {
+                bail!("the pin changed while pushing; run `git pull --rebase` and push again");
+            }
+            prev = Some(st);
         }
     }
-    s.listed = None;
     Ok(())
 }
 
@@ -699,27 +713,35 @@ impl Poster {
 
     /// POST a body made by `build` for every attempt: a signed command is
     /// valid for five minutes, and a wait can be longer.
-    fn post(&self, path: &str, build: &mut dyn FnMut() -> Result<Vec<u8>>) -> Result<Value> {
-        match self.send(path, build)? {
-            Ok(v) => Ok(v),
-            Err(v) => bail!("409: {}", v["message"].as_str().unwrap_or("conflict")),
-        }
+    fn ask(&self, path: &str, build: &mut dyn FnMut() -> Result<Vec<u8>>) -> Result<Value> {
+        use kunai_cli::repo::Signed;
+        self.post(path, &mut || Ok(build()?.into()))
     }
 
     /// `Ok(Err(body))` for a 409 conflict.
-    fn send(&self, path: &str, build: &mut dyn FnMut() -> Result<Vec<u8>>) -> Result<std::result::Result<Value, Value>> {
+    fn send(&self, path: &str, build: &mut dyn FnMut() -> Result<Body>) -> Result<std::result::Result<Value, Value>> {
         let url = format!("{}{path}", self.base);
         let r = self
             .patience
-            .send(&mut || Ok(self.http.post(&url).header("Content-Type", "application/cbor").body(build()?)))
+            .send(&mut || Ok(build()?.on(self.http.post(&url))))
             .with_context(|| format!("POST {path}"))?;
         let status = r.status().as_u16();
         let v: Value = r.json().unwrap_or(Value::Null);
-        match status {
-            200..=299 => Ok(Ok(v)),
-            409 => Ok(Err(v)),
-            500..=599 => bail!("POST {path}: {status}: {}", v["message"].as_str().unwrap_or("server error")),
-            _ => bail!("{}", v["message"].as_str().map_or_else(|| format!("POST {path}: {status}"), String::from)),
-        }
+        let text = match status {
+            200..=299 => return Ok(Ok(v)),
+            409 => return Ok(Err(v)),
+            500..=599 => format!("POST {path}: {status}: {}", v["message"].as_str().unwrap_or("server error")),
+            _ => v["message"].as_str().map_or_else(|| format!("POST {path}: {status}"), String::from),
+        };
+        Err(pace::Refused { status, code: v["error"].as_str().map(str::to_string), text }.into())
+    }
+}
+
+impl kunai_cli::repo::Signed for Poster {
+    fn base(&self) -> &str {
+        &self.base
+    }
+    fn post(&self, path: &str, build: &mut dyn FnMut() -> Result<Body>) -> Result<Value> {
+        self.send(path, build)?.map_err(|v| anyhow!("409: {}", v["message"].as_str().unwrap_or("conflict")))
     }
 }

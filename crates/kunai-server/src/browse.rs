@@ -4,7 +4,8 @@
 //!   bytes (a file) or a plain-text index (a directory) otherwise;
 //! * `<version>/raw` and `<version>/raw/<path>`: always bytes or index;
 //! * `<version>/ls` and `<version>/ls/<path>`: one directory as JSON;
-//! * `<version>/bundle`: a tar of the whole version, streamed.
+//! * `<version>/bundle`: a tar of the whole version, streamed;
+//! * `<version>/car`: its blocks as one CAR stream (see `car.rs`).
 //!
 //! `<version>` is `/p/<pin>`, `/p/<pin>/v/<n>` or `/v/<cid>`.
 //!
@@ -40,6 +41,8 @@ pub enum Mode {
     Raw,
     Ls,
     Bundle,
+    /// The version's blocks as one stream (see `car`); every kind of pin.
+    Car,
 }
 
 /// Largest byte range returned at once for a file of more than one block;

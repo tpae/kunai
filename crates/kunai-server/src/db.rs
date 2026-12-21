@@ -189,12 +189,17 @@ pub fn staged_size(c: &Connection, pin: &str, cid: &str) -> rusqlite::Result<Opt
 
 pub const SCHEMA_VERSION: i64 = 3;
 
-/// The multihash of a CID, as stored in `refs.mh`.
+/// The multihash of a CID, as stored in `held.mh` and `staged.mh`.
 pub fn mh(cid: &str) -> String {
     match kunai_core::cids::parse(cid) {
-        Ok(c) => c.hash().digest().iter().map(|b| format!("{b:02x}")).collect(),
+        Ok(c) => mh_of(&c),
         Err(_) => cid.to_string(),
     }
+}
+
+pub fn mh_of(c: &kunai_core::cids::Cid) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    c.hash().digest().iter().flat_map(|b| [HEX[(b >> 4) as usize] as char, HEX[(b & 15) as usize] as char]).collect()
 }
 
 /// Upgrade an index in place. Version 0 (milestones 1 to 7) kept one row
@@ -564,6 +569,23 @@ impl Db {
             }
         }
         Ok(false)
+    }
+
+    /// Which of `cids` are on the denylist.
+    pub fn denied_among(&self, cids: &[kunai_core::cids::Cid]) -> Result<std::collections::HashSet<kunai_core::cids::Cid>> {
+        let c = self.conn();
+        let mut out = std::collections::HashSet::new();
+        // Usually there is nothing to look for.
+        if !c.prepare_cached("SELECT 1 FROM denylist LIMIT 1")?.exists([])? {
+            return Ok(out);
+        }
+        let mut st = c.prepare_cached("SELECT 1 FROM denylist WHERE target = ?1")?;
+        for cid in cids {
+            if st.exists([cid.to_string()])? {
+                out.insert(*cid);
+            }
+        }
+        Ok(out)
     }
 
     /// Live pins to republish, stalest first: never put, then by the time

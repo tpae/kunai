@@ -42,6 +42,8 @@ pub struct Inner {
     pub http: reqwest::Client,
     /// Requests by route, for `stats`.
     pub requests: crate::stats::Timings,
+    /// CAR streams being served or received.
+    pub streams: crate::car::Streams,
 }
 
 #[derive(Clone)]
@@ -74,6 +76,7 @@ impl AppState {
             ip_bytes: Bucket::new(cfg.rate_ip_bytes_burst, cfg.rate_ip_bytes_per_min),
             pin_bytes: Bucket::new(cfg.rate_pin_bytes_burst, cfg.rate_pin_bytes_per_min),
         };
+        let streams = crate::car::Streams::new(cfg.max_streams);
         let s = AppState(Arc::new(Inner {
             cfg,
             db,
@@ -85,6 +88,7 @@ impl AppState {
             locks: Default::default(),
             http: reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?,
             requests: Default::default(),
+            streams,
         }));
         crate::gc::backfill_sizes(&s).await?;
         Ok(s)
@@ -217,6 +221,9 @@ pub fn router(state: AppState) -> Router {
         .route("/p/{pin}/ls", get(serve::pin_paths::ls))
         .route("/p/{pin}/ls/{*path}", get(serve::pin_paths::ls))
         .route("/p/{pin}/bundle", get(serve::pin_paths::bundle))
+        .route("/p/{pin}/car", get(serve::pin_paths::car))
+        .route("/p/{pin}/v/{n}/car", get(serve::pin_paths::car))
+        .route("/v/{cid}/car", get(serve::pin_paths::car))
         .route("/p/{pin}/v/{n}/files", get(serve::pin_paths::files))
         .route("/p/{pin}/v/{n}/files/{*path}", get(serve::pin_paths::files))
         .route("/p/{pin}/v/{n}/raw/{*path}", get(serve::pin_paths::raw))
@@ -245,6 +252,9 @@ pub fn router(state: AppState) -> Router {
         .layer(DefaultBodyLimit::max(kunai_core::wire::MAX_BODY))
         // Staging batches are larger than any other request (D79).
         .route("/api/v1/stage", post(crate::repo::stage).layer(DefaultBodyLimit::max(kunai_core::wire::MAX_STAGE_BODY)))
+        .route("/api/v1/publish/batch", post(api::publish_batch).layer(DefaultBodyLimit::max(kunai_core::wire::MAX_BATCH_BODY)))
+        // Reads its body itself, with its own limits.
+        .route(crate::repo::STAGE_CAR, post(crate::repo::stage_car))
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::stats::count))
         .layer(axum::middleware::from_fn(headers::security))
         .with_state(state)

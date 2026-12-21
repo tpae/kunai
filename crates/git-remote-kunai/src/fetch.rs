@@ -10,9 +10,10 @@
 
 use crate::gitdb::GitDb;
 use crate::pack::{self, Kind as ObjKind, PackWriter};
-use crate::remote::{Blocks, Keys, Src, Url};
+use crate::remote::{Blocks, Keys, Src, Streamed, Url};
 use anyhow::{Context, Result, anyhow, bail};
 use kunai_cli::Fresh;
+use kunai_cli::car::{self, Spool, Transfer};
 use kunai_core::cids::Cid;
 use kunai_core::fetch as kfetch;
 use kunai_core::git::{self, GitEntry, Oid};
@@ -205,6 +206,34 @@ impl Session {
         }
         self.note(&format!("fetching {} version(s)", versions.len()));
 
+        // One stream per version, each leaving out what the version before
+        // it holds when git has that one or gets it from the next stream.
+        let mode = car::transfer()?;
+        let jobs: Vec<car::Job> = versions
+            .iter()
+            .enumerate()
+            .filter(|(_, (v, _))| v.rec.is_tree())
+            .map(|(i, (v, parent))| {
+                let have = match parent {
+                    Some(p) if i + 1 < versions.len() || db.has(p)? => v.rec.prev,
+                    _ => None,
+                };
+                Ok(car::Job { version: v.cid, body: v.rec.body_cid(), have })
+            })
+            .collect::<Result<_>>()?;
+        let streamed = match mode {
+            Transfer::PerBlock => None,
+            _ if jobs.is_empty() => None,
+            _ => Some(Streamed {
+                spool: Spool::start(&self.blocks.car(), jobs, &pack::git_dir().join("objects"), mode == Transfer::Stream)?,
+                rest: &*self.blocks,
+            }),
+        };
+        let blocks: &dyn Blocks = match &streamed {
+            Some(s) => s,
+            None => &*self.blocks,
+        };
+
         let pin_s = self.url.pin.to_string();
         let tmp = pack::git_dir().join("objects/pack").join(format!("tmp-kunai-{}.pack", std::process::id()));
         let mut pack = PackWriter::create(&tmp)?;
@@ -214,7 +243,7 @@ impl Session {
                 Keys::Public => Access::Public,
                 _ => Access::Private { pin: *self.url.pin.public(), keys: &keyf },
             };
-            let mut w = Writer { blocks: &*self.blocks, access, db: &mut db, pack: &mut pack, seen: HashSet::new(), files: vec![], stats: Stats::default() };
+            let mut w = Writer { blocks, access, db: &mut db, pack: &mut pack, seen: HashSet::new(), files: vec![], stats: Stats::default() };
             // Trees of every repository version first, a level at a time
             // across versions; then their files.
             let roots: Vec<(Cid, Option<u64>)> = versions
@@ -267,6 +296,9 @@ impl Session {
             pack::index(&path)?
         };
         pack::add_shallow(&shallow)?;
+        if let Some(r) = streamed.as_ref().map(|s| s.spool.received()).filter(|r| r.blocks > 0) {
+            self.note(&format!("{} blocks came on {} stream(s), {:.1} MiB on the wire", r.blocks, r.streams, r.wire as f64 / (1 << 20) as f64));
+        }
         self.note(&format!(
             "{} objects from {} blocks ({:.1} MiB), every one verified",
             self.stats.objects,

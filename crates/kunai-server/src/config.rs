@@ -68,6 +68,21 @@ pub struct Config {
     /// Open connections accepted at once; more are closed on accept.
     #[arg(long, env = "KUNAI_MAX_CONNECTIONS", default_value_t = 1024)]
     pub max_connections: usize,
+    /// CAR streams served or received at once; one client address gets a
+    /// quarter of them. Clients that find none free fetch and send blocks
+    /// in smaller requests.
+    #[arg(long, env = "KUNAI_MAX_STREAMS", default_value_t = 64)]
+    pub max_streams: usize,
+    /// Seconds a CAR stream may stand still, in either direction, before it
+    /// is ended. (KUNAI_REQUEST_TIMEOUT_SECS does not apply to streams.)
+    #[arg(long, env = "KUNAI_STREAM_IDLE_SECS", default_value_t = 30)]
+    pub stream_idle_secs: u64,
+    /// Seconds an uploaded CAR stream may take in all.
+    #[arg(long, env = "KUNAI_STREAM_TIMEOUT_SECS", default_value_t = 1800)]
+    pub stream_timeout_secs: u64,
+    /// Versions one batch publish may commit.
+    #[arg(long, env = "KUNAI_MAX_BATCH_VERSIONS", default_value_t = 100)]
+    pub max_batch_versions: usize,
     /// Cloudflare zone and API token, to purge cached URLs on publish, unpin and denylist.
     #[arg(long, env = "KUNAI_CF_ZONE")]
     pub cf_zone: Option<String>,
@@ -147,6 +162,10 @@ impl Config {
             header_timeout_secs: 15,
             request_timeout_secs: 60,
             max_connections: 1024,
+            max_streams: 64,
+            stream_idle_secs: 30,
+            stream_timeout_secs: 1800,
+            max_batch_versions: 100,
             cf_zone: None,
             cf_token: None,
             cf_api: "https://api.cloudflare.com".into(),

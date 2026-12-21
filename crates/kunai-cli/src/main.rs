@@ -252,7 +252,7 @@ fn get_repo(json: bool, inst: &Instance, rv: &dir::RepoVersion, path: &str, outp
             let v = serde_json::json!({ "path": path, "bytes": bytes.len(), "version": rv.cid.to_string() });
             return print(json, &v, |_| eprintln!("wrote {} ({} bytes, verified)", o.display(), bytes.len()));
         }
-        let w = dir::write_tree(inst, rv, path, o)?;
+        let w = dir::write_tree(inst, Some(&inst.car()), rv, path, o)?;
         return print(json, &w, |w| {
             eprintln!("wrote {}: {} files, {} directories, {} symlinks, {} (every block verified)", o.display(), w.files, w.dirs, w.symlinks, repo::human(w.bytes))
         });

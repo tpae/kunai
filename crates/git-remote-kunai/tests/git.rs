@@ -231,6 +231,10 @@ fn head_seq(inst: &Instance, pin: &PinId) -> u64 {
     kunai_core::fetch::latest(inst, pin, kunai_cli::now()).unwrap().0.seq
 }
 
+fn latest_n(inst: &Instance, pin: &PinId) -> u64 {
+    kunai_core::fetch::latest(inst, pin, kunai_cli::now()).unwrap().0.latest_n
+}
+
 // ------------------------------------------------------------------ clone and fetch
 
 #[test]
@@ -490,7 +494,8 @@ fn pushed_commits_round_trip_exactly() {
 
     let seq = head_seq(&inst, &pin);
     git(&d, &me, &["push", "-q", "origin", "main"]);
-    assert_eq!(head_seq(&inst, &pin), seq + 3, "one version per commit");
+    assert_eq!(latest_n(&inst, &pin), 4, "one version per commit");
+    assert_eq!(head_seq(&inst, &pin), seq + 1, "in one publish with one head record");
 
     let (_b, e) = clone(&srv, &pin, &Who::reader());
     assert_eq!(log(&e), local, "identical commit IDs after a round trip");
@@ -512,7 +517,7 @@ fn pushed_commits_round_trip_exactly() {
     assert_eq!(log(&d), log(&e));
     // Pushing what the pin has is a no-op.
     git(&d, &me, &["push", "-q", "origin", "main"]);
-    assert_eq!(head_seq(&inst, &pin), seq + 4);
+    assert_eq!(head_seq(&inst, &pin), seq + 2);
 }
 
 #[test]
@@ -642,7 +647,7 @@ fn push_to_a_single_file_pin() {
         write(&d, "pin.md", b"# Notes\n\nthird\n");
         git(&d, &me.clone().with("GIT_COMMITTER_DATE", "2024-01-01T00:00:00+0900"), &["commit", "-q", "-am", "third\n\nbody"]);
         git(&d, &me, &["push", "-q", "origin", "main"]);
-        assert_eq!(head_seq(&inst, &pin), seq + 2);
+        assert_eq!((latest_n(&inst, &pin), head_seq(&inst, &pin)), (3, seq + 1), "two versions, one publish");
         let (_b, e) = clone(&srv, &pin, &me);
         assert_eq!(log(&e), log(&d));
         // The CLI reads the text, with the title kept.
@@ -781,7 +786,7 @@ fn push_after_the_latest_version_was_removed() {
         let o = git_in(&fresh, &me, &["push", "origin", "main"]);
         assert!(o.ok, "from a fresh clone:\n{}", o.stderr);
         assert!(o.stderr.contains("git reset --keep") && o.stderr.contains("signature"), "{}", o.stderr);
-        assert_eq!(head_seq(&inst, &pin), 7);
+        assert_eq!((latest_n(&inst, &pin), head_seq(&inst, &pin)), (7, 5), "three versions, one publish");
         // What was published builds on the removed version's commit, and
         // origin/main names it.
         let (_d, check) = clone(&srv, &pin, &Who { env: vec![], ..me.clone() });
@@ -798,13 +803,13 @@ fn push_after_the_latest_version_was_removed() {
         commit(&fresh, "seven.txt", b"7\n");
         let o = git_in(&fresh, &me, &["push", "origin", "main"]);
         assert!(o.ok && !o.stderr.contains("reset --keep"), "{}", o.stderr);
-        assert_eq!(head_seq(&inst, &pin), 8);
+        assert_eq!((latest_n(&inst, &pin), head_seq(&inst, &pin)), (8, 6));
 
         // A commit on an older version is still not a fast-forward.
         git(&fresh, &me, &["checkout", "-q", "--detach", "HEAD~1"]);
         commit(&fresh, "side.txt", b"x\n");
         assert!(!git_in(&fresh, &me, &["push", "origin", "HEAD:main"]).ok);
-        assert_eq!(head_seq(&inst, &pin), 8);
+        assert_eq!((latest_n(&inst, &pin), head_seq(&inst, &pin)), (8, 6));
     }
 }
 
@@ -883,6 +888,8 @@ fn a_long_push_is_paced_and_can_be_retried() {
     let srv = start(false, |c| {
         c.rate_pin_burst = 10.0;
         c.rate_pin_per_min = 30.0;
+        // One request per commit: a batch would need no pacing.
+        c.max_batch_versions = 1;
     });
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
@@ -906,6 +913,98 @@ fn a_long_push_is_paced_and_can_be_retried() {
     assert_eq!(head_seq(&inst, &pin), seq + 12);
     let (_b, e) = clone(&srv, &pin, &Who::reader());
     assert_eq!(log(&e), log(&d));
+}
+
+// ------------------------------------------------------------------ bulk transfer
+
+/// How many requests the client sent whose line starts with `what`.
+fn requests(srv: &Srv, what: &str) -> usize {
+    let log = srv.log.as_ref().unwrap().lock().unwrap();
+    String::from_utf8_lossy(&log).lines().filter(|l| l.contains(what)).count()
+}
+
+/// Clones and fetches use one stream per version, bring the objects that
+/// single block requests bring, and leave out what git has already.
+#[test]
+fn clone_and_fetch_by_stream() {
+    let srv = start(true, |_| {});
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    for private in [false, true] {
+        let mut files = sample(3, 6, "stream");
+        let pin = publish(&inst, &seed, &files, private);
+        let who = Who::owner(&seed);
+        let (by_stream, by_block) = (who.clone().with("KUNAI_TRANSFER", "stream"), who.with("KUNAI_TRANSFER", "per-block"));
+        let count = || (requests(&srv, "/car"), requests(&srv, "GET /api/v1/blocks/"));
+        let c0 = count();
+        let (_a, a) = clone(&srv, &pin, &by_stream);
+        let c1 = count();
+        assert_eq!(c1.0 - c0.0, 1, "one stream for the one version");
+        assert!(c1.1 - c0.1 <= 3, "head and version records only: {}", c1.1 - c0.1);
+        let (_b, b) = clone(&srv, &pin, &by_block);
+        let c2 = count();
+        assert_eq!(c2.0, c1.0);
+        assert!(c2.1 - c1.1 > 18);
+        assert_eq!(log(&a), log(&b));
+
+        // Two more versions, fetched together: two streams, each with what
+        // the version before it lacks.
+        for i in 0..2 {
+            files.insert(format!("d1/sub/f{i}.txt"), FileNode::File { data: format!("edit {i}\n").into_bytes(), exec: false });
+            change(&inst, &seed, &pin, &format!("d1/sub/f{i}.txt"), format!("edit {i}\n").as_bytes());
+        }
+        let (c3, h3) = (count(), requests(&srv, "/car?have="));
+        git(&a, &by_stream, &["pull", "-q", "--ff-only"]);
+        let c4 = count();
+        assert_eq!(c4.0 - c3.0, 2);
+        assert_eq!(requests(&srv, "/car?have=") - h3, 2);
+        git(&b, &by_block, &["pull", "-q", "--ff-only"]);
+        assert_eq!(log(&a), log(&b));
+        for d in [&a, &b] {
+            git(d, &by_block, &["fsck", "--full", "--strict"]);
+            assert_eq!(rebuilt_tree(d), git(d, &by_block, &["rev-parse", "HEAD^{tree}"]));
+        }
+        // Everything at once, into a new clone.
+        let (_c, c) = clone(&srv, &pin, &by_stream);
+        assert_eq!(log(&c), log(&a));
+        git(&c, &by_stream, &["fsck", "--full", "--strict"]);
+    }
+}
+
+/// A push of several commits is one publish request; one of more commits
+/// than a batch holds is as many as it needs.
+#[test]
+fn a_push_of_several_commits_is_one_batch() {
+    let srv = start(true, |c| c.max_batch_versions = 4);
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    for private in [false, true] {
+        let pin = publish(&inst, &seed, &sample(2, 2, "batch"), private);
+        let me = Who::owner(&seed);
+        let (_a, d) = clone(&srv, &pin, &me);
+        let commit = |n: usize| {
+            for i in 0..n {
+                write(&d, &format!("n/{i}.txt"), format!("{i} {}\n", log(&d).len()).as_bytes());
+                git(&d, &me, &["add", "-A"]);
+                git(&d, &me, &["commit", "-q", "-m", &format!("c{i}")]);
+            }
+        };
+        let seq = head_seq(&inst, &pin);
+        let (b0, s0) = (requests(&srv, "POST /api/v1/publish/batch"), requests(&srv, "POST /api/v1/publish HTTP"));
+        commit(3);
+        git(&d, &me, &["push", "-q", "origin", "main"]);
+        assert_eq!(requests(&srv, "POST /api/v1/publish/batch") - b0, 1);
+        assert_eq!(head_seq(&inst, &pin), seq + 1);
+        commit(9);
+        git(&d, &me, &["push", "-q", "origin", "main"]);
+        // 4, 4 and the last one alone.
+        assert_eq!((requests(&srv, "POST /api/v1/publish/batch") - b0, requests(&srv, "POST /api/v1/publish HTTP") - s0), (3, 1));
+        assert_eq!(head_seq(&inst, &pin), seq + 4);
+        let (_b, e) = clone(&srv, &pin, &me);
+        assert_eq!(log(&e), log(&d));
+        assert_eq!(log(&e).len(), 13);
+        git(&e, &me, &["fsck", "--full", "--strict"]);
+    }
 }
 
 // ------------------------------------------------------------------ scale

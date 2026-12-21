@@ -35,6 +35,56 @@ pub const MAX_STAGE_BLOCKS: usize = 64;
 /// Largest staging request body: 16 full blocks' worth plus framing. A
 /// batch of small blocks is limited by count, a batch of chunks by bytes.
 pub const MAX_STAGE_BODY: usize = 16 * MAX_BLOCK + 64 * 1024;
+/// The header of `POST /api/v1/stage/car` that carries the signed staging
+/// command, in unpadded base64url. The body is a CAR stream whose header
+/// names every block in it, in order: the command's `target` is
+/// [`batch_target`] of that list, so it covers exactly those blocks and is
+/// checked before the first one is read.
+pub const COMMAND_HEADER: &str = "kunai-command";
+/// Most blocks, and most bytes before compression, in one staged stream.
+pub const MAX_CAR_BLOCKS: usize = 10_000;
+pub const MAX_CAR_BYTES: usize = 128 << 20;
+
+/// Largest body of a batch publish.
+pub const MAX_BATCH_BODY: usize = 16 * MAX_BLOCK;
+
+/// One version of a batch publish: its record, and its content if it is a
+/// single file.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct BatchVersion {
+    #[serde(with = "serde_bytes")]
+    pub content: Option<Vec<u8>>,
+    #[serde(with = "serde_bytes")]
+    pub version: Vec<u8>,
+}
+
+/// Body of `POST /api/v1/publish/batch`: versions of an existing pin,
+/// oldest first, each naming the one before it as `prev` and the first
+/// naming the pin's current head; one head record that points at the last,
+/// and one IPNS record.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct BatchBody {
+    pub schema: u64,
+    pub versions: Vec<BatchVersion>,
+    #[serde(with = "serde_bytes")]
+    pub head: Vec<u8>,
+    #[serde(with = "serde_bytes")]
+    pub ipns: Vec<u8>,
+}
+
+impl BatchBody {
+    pub fn encode(&self) -> Vec<u8> {
+        to_cbor(self)
+    }
+    pub fn decode(b: &[u8]) -> Result<Self> {
+        let v: Self = decode_capped(b, MAX_BATCH_BODY)?;
+        if v.schema != SCHEMA {
+            return Err(Error::Record("unsupported schema".into()));
+        }
+        Ok(v)
+    }
+}
+
 /// Most CIDs in one `have` question.
 pub const MAX_HAVE: usize = 10_000;
 

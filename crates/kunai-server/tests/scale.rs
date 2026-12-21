@@ -386,7 +386,7 @@ fn scale_repository() {
     let out2 = work.path().join("restored-copy");
     let rv = dir::open_version(&inst2, &pin, &Target::Latest(pin), None).unwrap();
     let t = Instant::now();
-    let w = dir::write_tree(&inst2, &rv, "", &out2).unwrap();
+    let w = dir::write_tree(&inst2, Some(&inst2.car()), &rv, "", &out2).unwrap();
     let get_secs = t.elapsed().as_secs_f64();
     assert_eq!(w.files, 9996, "9,994 generated files, README and the binary; version 12 added one and deleted one");
     assert_eq!(std::fs::read(out2.join(BIG)).unwrap(), std::fs::read(src.join(BIG)).unwrap());
@@ -407,7 +407,7 @@ fn scale_repository() {
     let key1 = kunai_core::links::parse(&pp.published.link).unwrap().key.unwrap();
     let out = work.path().join("private-copy");
     let rv = dir::open_version(&inst, &ppin, &Target::Latest(ppin), Some(key1)).unwrap();
-    dir::write_tree(&inst, &rv, "", &out).unwrap();
+    dir::write_tree(&inst, Some(&inst.car()), &rv, "", &out).unwrap();
     assert_eq!(std::fs::read(out.join(BIG)).unwrap(), std::fs::read(src.join(BIG)).unwrap());
     assert_eq!(std::fs::read_link(out.join("pkg05/up")).unwrap(), Path::new("../pkg04"));
     {
@@ -439,7 +439,7 @@ fn scale_repository() {
     assert!(up.sent.blocks <= changed.len() * 5 + 1, "after a revocation only the change is uploaded: {}", up.sent.blocks);
     let rv = dir::open_version(&inst, &ppin, &Target::Latest(ppin), Some(key2)).unwrap();
     let out3 = work.path().join("private-after-revoke");
-    dir::write_tree(&inst, &rv, "", &out3).unwrap();
+    dir::write_tree(&inst, Some(&inst.car()), &rv, "", &out3).unwrap();
     assert_eq!(std::fs::read(out3.join(&changed[0])).unwrap(), std::fs::read(src.join(&changed[0])).unwrap());
     let old_key = dir::open_version(&inst, &ppin, &Target::Latest(ppin), Some(key1)).unwrap();
     assert!(dir::resolve(&inst, &old_key, &changed[0]).is_err(), "the old key does not open the new version");
@@ -474,7 +474,7 @@ fn free_plan_refuses_the_scale_repository() {
     // Past the client: staging more than bytes_per_version is refused.
     let draft = repo::build_files(&files, None).unwrap();
     let need: Vec<Cid> = draft.blocks.keys().copied().collect();
-    let e = repo::stage_all(&inst, &seed, 0, &need, &draft.blocks, &no_progress).unwrap_err();
+    let e = repo::stage_all(&inst, &seed, 0, &need, &draft.blocks, &inst.usage(&seed, Some(0)).unwrap(), true, &no_progress).unwrap_err();
     let e = format!("{e:#}");
     assert!(e.contains("the free plan allows 100 MiB per version"), "{e}");
 }

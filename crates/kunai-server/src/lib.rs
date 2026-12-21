@@ -9,6 +9,7 @@
 pub mod admin;
 pub mod api;
 pub mod browse;
+pub mod car;
 pub mod config;
 pub mod db;
 pub mod error;
@@ -50,10 +51,17 @@ pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> anyhow
 
     let cfg = state.cfg.clone();
     gc::spawn(&state);
-    let app = router(state).layer(tower_http::timeout::TimeoutLayer::with_status_code(
-        axum::http::StatusCode::REQUEST_TIMEOUT,
-        Duration::from_secs(cfg.request_timeout_secs),
-    ));
+    let total = Duration::from_secs(cfg.request_timeout_secs);
+    let app = router(state).layer(axum::middleware::from_fn(move |req: axum::extract::Request, next: axum::middleware::Next| async move {
+        // An uploaded stream may take longer; it has limits of its own.
+        if req.uri().path() == repo::STAGE_CAR {
+            return next.run(req).await;
+        }
+        match tokio::time::timeout(total, next.run(req)).await {
+            Ok(r) => r,
+            Err(_) => axum::response::IntoResponse::into_response(axum::http::StatusCode::REQUEST_TIMEOUT),
+        }
+    }));
     let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(cfg.max_connections));
     let header_timeout = Duration::from_secs(cfg.header_timeout_secs);
     loop {

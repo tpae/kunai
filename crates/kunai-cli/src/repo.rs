@@ -5,6 +5,8 @@
 //! resumes: staged blocks stay on the instance until they expire, and the
 //! next `have` reports them.
 
+use crate::car::{self, Transfer};
+use crate::pace::{Body, Refused};
 use crate::{Instance, PublishError, Published, local_state, now, published, save_local_state};
 use anyhow::{Result, anyhow, bail};
 use kunai_core::build::{self, prepare_publish_tree};
@@ -52,10 +54,20 @@ pub struct Sent {
     pub asked: usize,
 }
 
+/// Signed POSTs to an instance: the CLI's, or the git helper's, which is
+/// more patient. `build` is called for every attempt.
+pub trait Signed: Sync {
+    fn base(&self) -> &str;
+    fn post(&self, path: &str, build: &mut dyn FnMut() -> Result<Body>) -> Result<Value>;
+}
+
 /// Parallel staging requests.
 pub const PARALLEL: usize = 4;
 /// A staging batch closes at this many bytes (below the request cap).
 pub const BATCH_BYTES: usize = 15 << 20;
+/// An uploaded stream closes at this many bytes: what is sent again after
+/// a refusal, and what a client holds in memory for each one.
+pub const STREAM_BYTES: usize = 64 << 20;
 
 fn links_of(cid: &Cid, bytes: &[u8]) -> Vec<Cid> {
     if cid.codec() != kunai_core::cids::DAG_CBOR {
@@ -82,7 +94,7 @@ impl Instance {
 
     /// Stage one batch of blocks for pin `index`.
     pub fn stage(&self, seed: &Seed, index: u64, blocks: &[(Cid, Vec<u8>)]) -> Result<Value> {
-        self.post_signed("/api/v1/stage", &mut || Ok(build::prepare_stage(seed, index, &self.base, blocks, now())?.encode())).map_err(err)
+        stage_batch(self, seed, index, blocks)
     }
 
     /// Plan, limits and usage of a pin (signed by its key) or of the
@@ -101,7 +113,7 @@ impl Instance {
     }
 }
 
-fn err(e: PublishError) -> anyhow::Error {
+pub(crate) fn err(e: PublishError) -> anyhow::Error {
     match e {
         PublishError::Conflict(v) => anyhow!("conflict: {v}"),
         PublishError::Other(e) => e,
@@ -141,25 +153,86 @@ pub fn missing(inst: &Instance, seed: &Seed, index: u64, root: &Cid, blocks: &Ha
     Ok((need, sent))
 }
 
-/// Stage `need` in batches, `PARALLEL` requests at a time.
-pub fn stage_all(inst: &Instance, seed: &Seed, index: u64, need: &[Cid], blocks: &HashMap<Cid, Vec<u8>>, progress: Progress) -> Result<(usize, u64)> {
-    let mut batches: Vec<Vec<Cid>> = vec![];
-    let (mut cur, mut cur_bytes) = (vec![], 0usize);
+/// One staging request.
+pub fn stage_batch(to: &dyn Signed, seed: &Seed, index: u64, blocks: &[(Cid, Vec<u8>)]) -> Result<Value> {
+    to.post("/api/v1/stage", &mut || Ok(build::prepare_stage(seed, index, to.base(), blocks, now())?.encode().into()))
+}
+
+/// Send blocks as one CAR stream. `Ok(false)`: the instance would not take
+/// a stream now, and single batches may still go through.
+fn stage_stream(to: &dyn Signed, seed: &Seed, index: u64, cids: &[Cid], blocks: &HashMap<Cid, Vec<u8>>, compress: bool) -> Result<bool> {
+    let body = bytes::Bytes::from(car::encode(cids, blocks, compress)?);
+    let r = to.post("/api/v1/stage/car", &mut || {
+        let cmd = build::sign_command(&seed.pin_key(index), to.base(), "stage", Some(kunai_core::wire::batch_target(cids)), now())?;
+        let mut headers = vec![("Content-Type", kunai_core::car::MEDIA_TYPE.to_string()), (kunai_core::wire::COMMAND_HEADER, kunai_core::util::b64url(&kunai_core::records::to_cbor(&cmd)))];
+        if compress {
+            headers.push(("Content-Encoding", "zstd".into()));
+        }
+        Ok(Body { bytes: body.clone(), headers })
+    });
+    match r {
+        Ok(_) => Ok(true),
+        Err(e) if e.downcast_ref::<Refused>().is_some_and(|r| matches!(r.status, 404 | 405 | 415 | 503)) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Split `need` into runs of at most `count` blocks and `size` bytes.
+fn runs(need: &[Cid], blocks: &HashMap<Cid, Vec<u8>>, count: usize, size: usize) -> Vec<Vec<Cid>> {
+    let mut out: Vec<Vec<Cid>> = vec![];
+    let (mut cur, mut bytes) = (vec![], 0usize);
     for c in need {
         let n = blocks[c].len();
-        if !cur.is_empty() && (cur.len() >= kunai_core::wire::MAX_STAGE_BLOCKS || cur_bytes + n > BATCH_BYTES) {
-            batches.push(std::mem::take(&mut cur));
-            cur_bytes = 0;
+        if !cur.is_empty() && (cur.len() >= count || bytes + n > size) {
+            out.push(std::mem::take(&mut cur));
+            bytes = 0;
         }
         cur.push(*c);
-        cur_bytes += n;
+        bytes += n;
     }
     if !cur.is_empty() {
-        batches.push(cur);
+        out.push(cur);
     }
+    out
+}
+
+/// Stage `need`, `PARALLEL` requests at a time: as CAR streams when the
+/// instance takes them (it says so in `usage`) and there is more than one
+/// batch to send, else in batches. `compress` is for public pins:
+/// ciphertext does not shrink.
+#[allow(clippy::too_many_arguments)]
+pub fn stage_all(
+    to: &dyn Signed,
+    seed: &Seed,
+    index: u64,
+    need: &[Cid],
+    blocks: &HashMap<Cid, Vec<u8>>,
+    usage: &Value,
+    compress: bool,
+    progress: Progress,
+) -> Result<(usize, u64)> {
+    let mode = car::transfer()?;
+    let batches = runs(need, blocks, kunai_core::wire::MAX_STAGE_BLOCKS, BATCH_BYTES);
+    let takes = usage["transfer"]["stage_car_blocks"].as_u64().unwrap_or(0) as usize;
+    if mode == Transfer::Stream && takes == 0 {
+        bail!("KUNAI_TRANSFER=stream: {} takes no CAR streams", to.base());
+    }
+    let stream = match mode {
+        Transfer::PerBlock => false,
+        Transfer::Stream => true,
+        Transfer::Auto => takes > 0 && batches.len() > 1,
+    };
+    // (blocks, whether to send them as a stream)
+    let queue: Vec<(Vec<Cid>, bool)> = if stream {
+        let limit = usage["transfer"]["stage_car_bytes"].as_u64().map_or(STREAM_BYTES, |n| n as usize).min(STREAM_BYTES);
+        runs(need, blocks, takes, limit).into_iter().map(|r| (r, true)).collect()
+    } else {
+        batches.into_iter().map(|r| (r, false)).collect()
+    };
     let total_blocks = need.len();
     let total_bytes: u64 = need.iter().map(|c| blocks[c].len() as u64).sum();
-    let queue = Mutex::new(batches);
+    // Taken from the end.
+    let queue = Mutex::new(queue.into_iter().rev().collect::<Vec<_>>());
     let (done_blocks, done_bytes) = (AtomicUsize::new(0), AtomicU64::new(0));
     let failed: Mutex<Option<anyhow::Error>> = Mutex::new(None);
     progress(0, total_blocks, 0, total_bytes);
@@ -170,16 +243,35 @@ pub fn stage_all(inst: &Instance, seed: &Seed, index: u64, need: &[Cid], blocks:
                     if failed.lock().unwrap().is_some() {
                         return;
                     }
-                    let Some(batch) = queue.lock().unwrap().pop() else { return };
-                    let body: Vec<(Cid, Vec<u8>)> = batch.iter().map(|c| (*c, blocks[c].clone())).collect();
-                    let bytes: u64 = body.iter().map(|b| b.1.len() as u64).sum();
-                    if let Err(e) = inst.stage(seed, index, &body) {
-                        failed.lock().unwrap().get_or_insert(e);
-                        return;
+                    let Some((run, stream)) = queue.lock().unwrap().pop() else { return };
+                    let r = if stream {
+                        stage_stream(to, seed, index, &run, blocks, compress).and_then(|taken| {
+                            if !taken {
+                                if mode == Transfer::Stream {
+                                    bail!("KUNAI_TRANSFER=stream: {} refused a stream", to.base());
+                                }
+                                let small = runs(&run, blocks, kunai_core::wire::MAX_STAGE_BLOCKS, BATCH_BYTES);
+                                queue.lock().unwrap().extend(small.into_iter().map(|r| (r, false)));
+                            }
+                            Ok(taken)
+                        })
+                    } else {
+                        let body: Vec<(Cid, Vec<u8>)> = run.iter().map(|c| (*c, blocks[c].clone())).collect();
+                        stage_batch(to, seed, index, &body).map(|_| true)
+                    };
+                    match r {
+                        Err(e) => {
+                            failed.lock().unwrap().get_or_insert(e);
+                            return;
+                        }
+                        Ok(false) => {}
+                        Ok(true) => {
+                            let bytes: u64 = run.iter().map(|c| blocks[c].len() as u64).sum();
+                            let b = done_blocks.fetch_add(run.len(), Ordering::SeqCst) + run.len();
+                            let y = done_bytes.fetch_add(bytes, Ordering::SeqCst) + bytes;
+                            progress(b, total_blocks, y, total_bytes);
+                        }
                     }
-                    let b = done_blocks.fetch_add(body.len(), Ordering::SeqCst) + body.len();
-                    let y = done_bytes.fetch_add(bytes, Ordering::SeqCst) + bytes;
-                    progress(b, total_blocks, y, total_bytes);
                 }
             });
         }
@@ -273,7 +365,7 @@ fn send(
     let adding: u64 = need.iter().map(|c| draft.blocks[c].len() as u64).sum();
     let usage = inst.usage(seed, Some(index)).map_err(o)?;
     precheck(&usage, &draft.summary, adding).map_err(o)?;
-    let (n, bytes) = stage_all(inst, seed, index, &need, &draft.blocks, progress).map_err(o)?;
+    let (n, bytes) = stage_all(inst, seed, index, &need, &draft.blocks, &usage, !private, progress).map_err(o)?;
     sent.blocks = n;
     sent.bytes = bytes;
     let p = prepare_publish_tree(seed, index, prev, &draft.root, title, private, now()).map_err(|e| o(e.into()))?;

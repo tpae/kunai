@@ -23,7 +23,7 @@ use kunai_core::git::{BlobHasher, blob_id};
 use kunai_core::pinid::PinId;
 use kunai_core::records::{Claim, Command, Signed, from_cbor_strict};
 use kunai_core::tree::{self, Access, ChunkList, FANOUT, Kind, PUBLIC_CHUNK, TreeBlock, decode_block};
-use kunai_core::wire::{ClaimBody, CommandBody, HaveBody, StageBody, batch_target};
+use kunai_core::wire::{COMMAND_HEADER, ClaimBody, CommandBody, HaveBody, MAX_CAR_BLOCKS, MAX_CAR_BYTES, StageBody, batch_target};
 use kunai_core::MAX_BLOCK;
 use rusqlite::params;
 use serde_json::{Value, json};
@@ -278,24 +278,53 @@ pub async fn stage(
     let pin_s = pin.to_string();
     limit_pin(&s, &pin)?;
     check_writable(&s, &pin_s)?;
-    // Only blocks the pin does not hold or have staged are written; the
-    // rest just have their expiry pushed back.
-    let fresh: Vec<usize> = {
-        let c = s.db.conn();
-        let mut fresh = vec![];
-        let mut seen = HashSet::new();
-        for (i, cid) in b.cids.iter().enumerate() {
-            let k = cid.to_string();
-            if seen.insert(k.clone()) && db::held_size(&c, &pin_s, &k)?.is_none() && db::staged_size(&c, &pin_s, &k)?.is_none() {
-                fresh.push(i);
-            }
+    let blocks: Vec<(Cid, Bytes)> = b.cids.into_iter().zip(b.blocks).map(|(c, b)| (c, Bytes::from(b.into_vec()))).collect();
+    let fresh = fresh_for(&s, &pin_s, blocks.iter().map(|b| &b.0))?;
+    let r = store_staged(&s, &ip, &pin_s, &blocks, &fresh).await?;
+    Ok(staged_json(&pin_s, r))
+}
+
+/// What a staging request stored.
+#[derive(Clone, Copy, Default)]
+struct Stored {
+    blocks: usize,
+    bytes: u64,
+    expires: u64,
+}
+
+fn staged_json(pin: &str, r: Stored) -> Response {
+    Json(json!({ "pin": pin, "staged": r.blocks, "bytes": r.bytes, "expires": r.expires })).into_response()
+}
+
+/// Which of `cids` the pin neither holds nor has staged.
+fn fresh_for<'a>(s: &AppState, pin: &str, cids: impl Iterator<Item = &'a Cid>) -> ApiResult<HashSet<Cid>> {
+    let c = s.db.conn();
+    let mut fresh = HashSet::new();
+    for cid in cids {
+        let k = cid.to_string();
+        if !fresh.contains(cid) && db::held_size(&c, pin, &k)?.is_none() && db::staged_size(&c, pin, &k)?.is_none() {
+            fresh.insert(*cid);
         }
-        fresh
-    };
-    let bytes: u64 = fresh.iter().map(|&i| b.blocks[i].len() as u64).sum();
-    let p = plan_of(&s, &pin_s)?;
+    }
+    Ok(fresh)
+}
+
+/// Most blocks a pin may have staged under a plan: room for a version of
+/// the plan's size with a directory block for every file, and its chunks.
+fn max_staged_blocks(p: &Plan) -> Option<u64> {
+    Some(p.files_per_version?.saturating_mul(4) + p.bytes_per_version.unwrap_or(1 << 40) / MAX_BLOCK as u64 + 1024)
+}
+
+/// Store blocks (checked against their CIDs by the caller) for the pin's
+/// next publish, after its plan and the upload budgets. Only those in
+/// `fresh` are written; the rest just have their expiry pushed back.
+async fn store_staged(s: &AppState, ip: &str, pin: &str, blocks: &[(Cid, Bytes)], fresh: &HashSet<Cid>) -> ApiResult<Stored> {
+    let mut once = HashSet::new();
+    let new: Vec<&(Cid, Bytes)> = blocks.iter().filter(|(c, _)| fresh.contains(c) && once.insert(*c)).collect();
+    let bytes: u64 = new.iter().map(|b| b.1.len() as u64).sum();
+    let p = plan_of(s, pin)?;
+    let (had, staged) = s.db.staged_usage(pin)?;
     if let Some(max) = p.plan.bytes_per_version {
-        let (_, staged) = s.db.staged_usage(&pin_s)?;
         if staged + bytes > max {
             return Err(over(
                 "bytes_per_version",
@@ -311,32 +340,220 @@ pub async fn stage(
             ));
         }
     }
+    if let Some(max) = max_staged_blocks(&p.plan) {
+        let n = had + new.len() as u64;
+        if n > max {
+            return Err(over(
+                "staged_blocks",
+                &p.name,
+                format!("this pin has {had} blocks staged and not yet published; the {} plan allows {max}. Publish, or wait for staged blocks to expire", p.name),
+                max,
+                n,
+            ));
+        }
+    }
     if bytes > 0 {
-        take_upload(&s, &ip, &pin_s, &p, bytes)?;
+        take_upload(s, ip, pin, &p, bytes)?;
     }
-    let keys: Vec<String> = b.cids.iter().map(|c| format!("cid:{c}")).collect();
+    let keys: Vec<String> = blocks.iter().map(|b| format!("cid:{}", b.0)).collect();
     let _locks = s.locks.lock_all(keys).await;
-    for &i in &fresh {
-        s.store.put_block(&b.cids[i].to_string(), &b.blocks[i]).await?;
-    }
+    s.store.put_blocks(new.iter().map(|b| (b.0, b.1.clone())).collect()).await?;
     let expires = now() + s.cfg.staged_ttl_secs;
+    let mut c = s.db.conn();
+    let tx = c.transaction()?;
     {
-        let mut c = s.db.conn();
-        let tx = c.transaction().map_err(ApiError::internal)?;
-        for &i in &fresh {
-            let k = b.cids[i].to_string();
-            tx.prepare_cached("INSERT OR REPLACE INTO staged (pin, cid, mh, size, expires) VALUES (?1, ?2, ?3, ?4, ?5)")
-                .and_then(|mut st| st.execute(params![pin_s, k, db::mh(&k), b.blocks[i].len() as u64, expires]))
-                .map_err(ApiError::internal)?;
+        let mut ins = tx.prepare_cached("INSERT OR REPLACE INTO staged (pin, cid, mh, size, expires) VALUES (?1, ?2, ?3, ?4, ?5)")?;
+        for (cid, b) in &new {
+            ins.execute(params![pin, cid.to_string(), db::mh_of(cid), b.len() as u64, expires])?;
         }
-        for cid in &b.cids {
-            tx.prepare_cached("UPDATE staged SET expires = ?3 WHERE pin = ?1 AND cid = ?2")
-                .and_then(|mut st| st.execute(params![pin_s, cid.to_string(), expires]))
-                .map_err(ApiError::internal)?;
+        let mut up = tx.prepare_cached("UPDATE staged SET expires = ?3 WHERE pin = ?1 AND cid = ?2")?;
+        for (cid, _) in blocks.iter().filter(|b| !fresh.contains(&b.0)) {
+            up.execute(params![pin, cid.to_string(), expires])?;
         }
-        tx.commit().map_err(ApiError::internal)?;
     }
-    Ok(Json(json!({ "pin": pin_s, "staged": fresh.len(), "bytes": bytes, "expires": expires })).into_response())
+    tx.commit()?;
+    Ok(Stored { blocks: new.len(), bytes, expires })
+}
+
+/// Blocks of a stream are stored in groups of at most this many, or this
+/// many bytes: each group is one database transaction.
+const GROUP_BLOCKS: usize = 512;
+const GROUP_BYTES: usize = 16 << 20;
+
+pub const STAGE_CAR: &str = "/api/v1/stage/car";
+
+/// `POST /api/v1/stage/car`: `stage` for many blocks on one stream.
+///
+/// The signed command comes in a header and covers the list of CIDs in the
+/// stream's own header, so it is checked before any block is read. Blocks
+/// must come in the listed order; each is checked against its CID as it
+/// arrives, and stored under the same plan and budgets as in `stage`,
+/// group by group: a stream cut short keeps the groups it finished.
+pub async fn stage_car(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    addr: Option<Extension<ConnectInfo<SocketAddr>>>,
+    body: axum::body::Body,
+) -> ApiResult<Response> {
+    let mut body = Upload {
+        body: body.into_data_stream(),
+        idle: std::time::Duration::from_secs(s.cfg.stream_idle_secs),
+        until: tokio::time::Instant::now() + std::time::Duration::from_secs(s.cfg.stream_timeout_secs),
+        wire: 0,
+    };
+    let r = receive_car(&s, &headers, addr, &mut body).await;
+    if r.is_err() {
+        // A client only reads the answer once it has sent the body, so
+        // take the rest of it, up to the size a stream may have.
+        while body.wire <= MAX_CAR_BYTES as u64 && matches!(body.next().await, Ok(Some(_))) {}
+    }
+    r
+}
+
+/// The body of an upload, with its timeouts.
+struct Upload {
+    body: axum::body::BodyDataStream,
+    idle: std::time::Duration,
+    until: tokio::time::Instant,
+    wire: u64,
+}
+
+impl Upload {
+    async fn next(&mut self) -> ApiResult<Option<Bytes>> {
+        use futures::StreamExt;
+        let late = || ApiError::new(StatusCode::REQUEST_TIMEOUT, "timeout", "the upload stood still or took too long; run it again to resume");
+        let by = self.until.min(tokio::time::Instant::now() + self.idle);
+        match tokio::time::timeout_at(by, self.body.next()).await {
+            Err(_) => Err(late()),
+            Ok(None) => Ok(None),
+            Ok(Some(Err(e))) => Err(ApiError::bad(format!("the upload broke off: {e}"))),
+            Ok(Some(Ok(b))) => {
+                self.wire += b.len() as u64;
+                Ok(Some(b))
+            }
+        }
+    }
+}
+
+/// Undoes the stream's compression in bounded steps, so a small piece that
+/// expands to a large one is never in memory at once.
+enum Unpack {
+    Identity,
+    Zstd(zstd::stream::raw::Decoder<'static>, Vec<u8>),
+}
+
+async fn receive_car(s: &AppState, headers: &HeaderMap, addr: Option<Extension<ConnectInfo<SocketAddr>>>, body: &mut Upload) -> ApiResult<Response> {
+    use zstd::stream::raw::{InBuffer, Operation, OutBuffer};
+    let ip = ip_of(s, headers, addr);
+    limit_ip(s, &ip)?;
+    let mut unpack = match headers.get("content-encoding").map(|v| v.to_str().unwrap_or("?")) {
+        None | Some("identity") => Unpack::Identity,
+        Some("zstd") => Unpack::Zstd(zstd::stream::raw::Decoder::new().map_err(ApiError::internal)?, vec![0; 128 << 10]),
+        Some(e) => return Err(ApiError::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, "encoding", format!("content encoding {e:?} is not supported; use zstd or none"))),
+    };
+    let cmd = headers.get(COMMAND_HEADER).and_then(|v| v.to_str().ok()).ok_or_else(|| ApiError::bad(format!("a staged stream carries its signed command in the {COMMAND_HEADER} header")))?;
+    let (pin, cmd) = signed_command(s, &kunai_core::util::from_b64url(cmd)?, "stage")?;
+    limit_pin(s, &pin)?;
+    let pin_s = pin.to_string();
+    check_writable(s, &pin_s)?;
+    let _slot = s.streams.open(&ip)?;
+
+    let mut d = kunai_core::car::Decoder::new(MAX_CAR_BLOCKS * 48 + 1024);
+    let mut list: Option<Vec<Cid>> = None;
+    let mut fresh = HashSet::new();
+    let mut at = 0usize;
+    let mut total = 0usize;
+    let (mut group, mut group_bytes) = (Vec::with_capacity(GROUP_BLOCKS), 0usize);
+    let mut sum = Stored::default();
+    // zstd holds back output that did not fit, so it is asked again with
+    // no input until it has none left.
+    let mut frame_open = false;
+    loop {
+        let piece = body.next().await?;
+        let last = piece.is_none();
+        let piece = piece.unwrap_or_default();
+        let mut used = 0;
+        loop {
+            let more = match &mut unpack {
+                Unpack::Identity => {
+                    d.feed(&piece);
+                    total += piece.len();
+                    false
+                }
+                Unpack::Zstd(z, out) => {
+                    let mut o = OutBuffer::around(&mut out[..]);
+                    let mut i = InBuffer::around(&piece[used..]);
+                    let had = i.src.len();
+                    if had > 0 {
+                        let hint = z.run(&mut i, &mut o).map_err(|e| ApiError::bad(format!("zstd: {e}")))?;
+                        used += i.pos();
+                        frame_open = hint != 0;
+                    } else if frame_open {
+                        let hint = z.run(&mut i, &mut o).map_err(|e| ApiError::bad(format!("zstd: {e}")))?;
+                        frame_open = hint != 0;
+                    }
+                    let n = o.pos();
+                    d.feed(&out[..n]);
+                    total += n;
+                    used < piece.len() || n == out.len()
+                }
+            };
+            if total > MAX_CAR_BYTES + MAX_CAR_BLOCKS * 96 {
+                return Err(ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "too_large", format!("a staged stream holds at most {}", human(MAX_CAR_BYTES as u64))));
+            }
+            if list.is_none() {
+                if let Some(roots) = d.roots()? {
+                    if roots.len() > MAX_CAR_BLOCKS {
+                        return Err(ApiError::bad(format!("a staged stream holds at most {MAX_CAR_BLOCKS} blocks")));
+                    }
+                    if cmd.target != Some(batch_target(roots)) {
+                        return Err(ApiError::bad("the staging command does not sign the CIDs in the stream's header"));
+                    }
+                    let roots = roots.to_vec();
+                    fresh = fresh_for(s, &pin_s, roots.iter())?;
+                    list = Some(roots);
+                }
+            }
+            if let Some(list) = &list {
+                while let Some((cid, b)) = d.next_block()? {
+                    if list.get(at) != Some(&cid) {
+                        return Err(ApiError::bad(format!("block {cid} is not the next one in the stream's header")));
+                    }
+                    at += 1;
+                    group_bytes += b.len();
+                    group.push((cid, Bytes::from(b)));
+                    if group.len() == GROUP_BLOCKS || group_bytes >= GROUP_BYTES {
+                        add(&mut sum, store_staged(s, &ip, &pin_s, &group, &fresh).await?);
+                        // A CID listed twice is stored once.
+                        for (c, _) in group.drain(..) {
+                            fresh.remove(&c);
+                        }
+                        group_bytes = 0;
+                    }
+                }
+            }
+            if !more {
+                break;
+            }
+        }
+        if last {
+            break;
+        }
+    }
+    let whole = d.finish().is_ok() && !frame_open && list.as_ref().is_some_and(|l| l.len() == at);
+    if !group.is_empty() {
+        add(&mut sum, store_staged(s, &ip, &pin_s, &group, &fresh).await?);
+    }
+    if !whole {
+        return Err(ApiError::bad("the stream ended before its last block; run the upload again to resume"));
+    }
+    Ok(staged_json(&pin_s, sum))
+}
+
+fn add(sum: &mut Stored, r: Stored) {
+    sum.blocks += r.blocks;
+    sum.bytes += r.bytes;
+    sum.expires = r.expires;
 }
 
 /// Take staged bytes from the client address's budget and the pin's.
@@ -432,6 +649,8 @@ struct Walker<'a> {
     trees: HashMap<Cid, Vec<u8>>,
     /// Stats worked out here.
     memo: HashMap<Cid, Stats>,
+    /// Blocks visited.
+    done: HashSet<Cid>,
     new: Vec<NewBlock>,
 }
 
@@ -485,7 +704,7 @@ impl Walker<'_> {
     /// reading what must be read. Blocks held and checked are not opened.
     async fn collect(&mut self, root: &Cid) -> ApiResult<()> {
         let mut queue: VecDeque<(Cid, bool)> = VecDeque::from([(*root, false)]);
-        let mut done: HashSet<Cid> = HashSet::new();
+        let mut done = std::mem::take(&mut self.done);
         while let Some((cid, force)) = queue.pop_front() {
             let is_new = self.admit(&cid)?.new;
             if done.contains(&cid) && !(force && cid.codec() == cids::DAG_CBOR && !self.trees.contains_key(&cid)) {
@@ -535,6 +754,7 @@ impl Walker<'_> {
             }
             self.trees.insert(cid, bytes);
         }
+        self.done = done;
         Ok(())
     }
 
@@ -677,6 +897,14 @@ impl Walker<'_> {
 /// public pin, every entry matches what it links to. Returns the root's
 /// stats (whose git ID the caller checks against the version's commit).
 pub async fn check_tree(s: &AppState, pin: &str, private: bool, root: &Cid) -> ApiResult<Walk> {
+    let (mut roots, walk) = check_trees(s, pin, private, &[*root]).await?;
+    Ok(Walk { root: roots.remove(0), ..walk })
+}
+
+/// [`check_tree`] for the versions of a batch, whose blocks are all staged
+/// or held already. A block several of them share is checked once. Returns
+/// each root's stats; the walk's `root` is the last one's.
+pub async fn check_trees(s: &AppState, pin: &str, private: bool, roots: &[Cid]) -> ApiResult<(Vec<Stats>, Walk)> {
     let mut w = Walker {
         s,
         pin: pin.to_string(),
@@ -684,25 +912,31 @@ pub async fn check_tree(s: &AppState, pin: &str, private: bool, root: &Cid) -> A
         seen: HashMap::new(),
         trees: HashMap::new(),
         memo: HashMap::new(),
+        done: HashSet::new(),
         new: vec![],
     };
-    if root.codec() != cids::DAG_CBOR {
-        return Err(ApiError::bad("a version's tree must be a dag-cbor tree block"));
+    let mut out = vec![];
+    for root in roots {
+        if root.codec() != cids::DAG_CBOR {
+            return Err(ApiError::bad("a version's tree must be a dag-cbor tree block"));
+        }
+        w.collect(root).await?;
+        let st = w.stat(root)?;
+        if st.kind != "tree" {
+            return Err(ApiError::bad("a version's tree must be a tree block"));
+        }
+        out.push(st);
     }
-    w.collect(root).await?;
-    let st = w.stat(root)?;
-    if st.kind != "tree" {
-        return Err(ApiError::bad("a version's tree must be a tree block"));
-    }
+    let last = out.last().cloned().ok_or_else(|| ApiError::bad("no versions"))?;
     let stats = w.memo.into_iter().collect();
-    Ok(Walk { root: st, new: w.new, stats })
+    Ok((out, Walk { root: last, new: w.new, stats }))
 }
 
 /// Hold a checked tree in the index (inside the publish transaction):
 /// rows for its new blocks, a count on every link of a new block, one
-/// count on the root for the version, the staged rows used, and the stats
+/// count on the root for each version that has it, the staged rows used, and the stats
 /// worked out. Touches only new blocks and their links.
-pub fn hold_tree(tx: &rusqlite::Transaction, pin: &str, private: bool, root: &Cid, walk: &Walk) -> rusqlite::Result<()> {
+pub fn hold_tree(tx: &rusqlite::Transaction, pin: &str, private: bool, roots: &[Cid], walk: &Walk) -> rusqlite::Result<()> {
     for b in &walk.new {
         db::hold(tx, pin, &b.cid.to_string(), Some(b.size), true, 0)?;
     }
@@ -712,17 +946,19 @@ pub fn hold_tree(tx: &rusqlite::Transaction, pin: &str, private: bool, root: &Ci
         }
         tx.prepare_cached("DELETE FROM staged WHERE pin = ?1 AND cid = ?2")?.execute(params![pin, b.cid.to_string()])?;
     }
-    db::hold(tx, pin, &root.to_string(), None, true, 1)?;
+    for root in roots {
+        db::hold(tx, pin, &root.to_string(), None, true, 1)?;
+    }
     for (cid, st) in &walk.stats {
         db::put_stats(tx, &cid.to_string(), private, st)?;
     }
     Ok(())
 }
 
-/// Put a tree version's new blocks into Kubo in batches, then pin its
-/// root recursively (moving the previous version's pin when there is
-/// one).
-pub async fn kubo_tree(s: &AppState, walk: &Walk, root: &Cid, prev_root: Option<&str>) -> ApiResult<()> {
+/// Put the new blocks of tree versions into Kubo in batches, then pin each
+/// root recursively, oldest first (from the previous version's pin when
+/// there is one, so only what differs is walked).
+pub async fn kubo_tree(s: &AppState, walk: &Walk, roots: &[Cid], prev_root: Option<&str>) -> ApiResult<()> {
     let Some(k) = &s.kubo else { return Ok(()) };
     let fail = |e: String| {
         tracing::error!("kubo: {e}");
@@ -757,11 +993,17 @@ pub async fn kubo_tree(s: &AppState, walk: &Walk, root: &Cid, prev_root: Option<
             flush(k, name, t, &mut batch).await.map_err(fail)?;
         }
     }
-    match tokio::time::timeout(t * 4, k.pin_root(&root.to_string(), prev_root)).await {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(e)) => Err(fail(format!("pin {root}: {e}"))),
-        Err(_) => Err(fail(format!("pin {root}: timed out"))),
+    let mut prev = prev_root.map(str::to_string);
+    for root in roots {
+        let root = root.to_string();
+        match tokio::time::timeout(t * 4, k.pin_root(&root, prev.as_deref())).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return Err(fail(format!("pin {root}: {e}"))),
+            Err(_) => return Err(fail(format!("pin {root}: timed out"))),
+        }
+        prev = Some(root);
     }
+    Ok(())
 }
 
 // ----------------------------------------------------------------- claims
@@ -881,6 +1123,8 @@ pub fn usage_json(s: &AppState, id: &str) -> ApiResult<Value> {
         "id": id, "kind": "pin", "plan": p.name, "limits": limits_json(&p.plan),
         "usage": { "blocks": blocks, "bytes": bytes, "versions": versions, "staged_blocks": staged_blocks, "staged_bytes": staged_bytes },
         "account": account,
+        // What bulk requests this instance takes, for clients to choose by.
+        "transfer": { "stage_car_blocks": MAX_CAR_BLOCKS, "stage_car_bytes": MAX_CAR_BYTES, "batch_versions": s.cfg.max_batch_versions },
         "removed": pin.is_some_and(|r| r.removed),
         "over": over, "read_only": !over.is_empty(),
     }))

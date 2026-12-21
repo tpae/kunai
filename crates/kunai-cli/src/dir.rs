@@ -3,6 +3,7 @@
 //! unchanged subtree of the current version without reading it, write a
 //! verified version back to disk, and per-path history and diff.
 
+use crate::car::{self, CarSource, Job, Spool, Transfer};
 use crate::now;
 use crate::repo::{FileNode, Summary, TreeDraft};
 use anyhow::{Context, Result, anyhow, bail};
@@ -340,7 +341,11 @@ pub struct Written {
 /// block is checked from the signed root: hashes, each directory's git tree
 /// ID and size, each file's git blob ID. The tree is written next to
 /// `dest` and moved into place only once all of it has been verified.
-pub fn write_tree(src: &dyn Source, rv: &RepoVersion, path: &str, dest: &Path) -> Result<Written> {
+///
+/// With `car`, the blocks of a whole version come on one stream where the
+/// source offers it (a directory inside it is fetched block by block:
+/// a stream would bring the rest too).
+pub fn write_tree(src: &dyn Source, car: Option<&CarSource>, rv: &RepoVersion, path: &str, dest: &Path) -> Result<Written> {
     if dest.exists() {
         bail!("{} already exists; choose a new directory", dest.display());
     }
@@ -351,8 +356,23 @@ pub fn write_tree(src: &dyn Source, rv: &RepoVersion, path: &str, dest: &Path) -
     }
     std::fs::create_dir_all(&tmp)?;
     let mut w = Written::default();
+    let mode = car::transfer()?;
+    let spool = match car {
+        Some(c) if mode != Transfer::PerBlock && tree::segments(path)?.is_empty() => {
+            let near = tmp.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            Some(Spool::start(c, vec![Job { version: rv.cid, body: rv.root()?, have: None }], near, mode == Transfer::Stream)?)
+        }
+        _ => None,
+    };
     let res = with_access(rv, |access| {
-        let mut fetch = |c: &Cid| src.block(c);
+        let mut fetch = |c: &Cid| {
+            if let Some(s) = &spool
+                && let Some(b) = s.block(c).map_err(|e| kunai_core::Error::Invalid(format!("{e:#}")))?
+            {
+                return Ok(b);
+            }
+            src.block(c)
+        };
         write_node(access, &mut fetch, &node, &tmp, &mut w)
     });
     if let Err(e) = res {

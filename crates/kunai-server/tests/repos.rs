@@ -362,7 +362,7 @@ fn plans_limits_and_downgrade() {
     let (st, _, _) = fetch::latest(&inst, &pin, kunai_cli::now()).unwrap();
     let i = kunai_cli::index_of(&seed, &pin).unwrap();
     let (need, _) = repo::missing(&inst, &seed, i, &d2.root.cid, &d2.blocks).unwrap();
-    repo::stage_all(&inst, &seed, i, &need, &d2.blocks, &no_progress).unwrap();
+    repo::stage_all(&inst, &seed, i, &need, &d2.blocks, &inst.usage(&seed, Some(i)).unwrap(), true, &no_progress).unwrap();
     let p = kunai_core::build::prepare_publish_tree(&seed, i, Some(&st), &d2.root, None, false, kunai_cli::now()).unwrap();
     let e = format!("{:?}", inst.publish(&p).unwrap_err());
     assert!(e.contains("read-only") && e.contains("reading, unpinning and revoking still work"), "{e}");
@@ -912,7 +912,7 @@ fn cli_publishes_directories() {
     let draft = kunai_cli::dir::build_update(&Access::Public, &mut fetch, state.record.tree.map(|r| (r, None)), &files, None).unwrap();
     let (need, _) = repo::missing(&inst, &seed, index, &draft.root.cid, &draft.blocks).unwrap();
     assert_eq!(need.len(), 4, "README.md (changed for the private pin above), src/new.rs, src/ and the root");
-    repo::stage_all(&inst, &seed, index, &need[..2], &draft.blocks, &no_progress).unwrap();
+    repo::stage_all(&inst, &seed, index, &need[..2], &draft.blocks, &serde_json::Value::Null, true, &no_progress).unwrap();
     let u = json(&cli(cfg.path(), &b, &["--json", "update", &link, s]).unwrap());
     assert_eq!((u["sent"]["blocks"].as_u64(), u["sent"]["skipped"].as_u64().unwrap() >= 2), (Some(2), true), "{u}");
 }

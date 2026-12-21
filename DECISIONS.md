@@ -1711,3 +1711,85 @@ was done instead. Each entry: what the spec said, what was done, and why.
   running after its answer counts towards its CPU, not its time.
 - Seconds in Kubo calls are summed over calls, so concurrent calls can add
   up to more than the wall time.
+
+### D111. Streams are CARv1
+- CARv1 is a list of length-prefixed blocks after a small header: about 40
+  bytes of overhead per block, decodable as it arrives, and what IPFS
+  gateways serve, so one reader (`kunai_core::car`) does for both. A
+  packfile or a format of our own would need git IDs or a new specification
+  and could not come from a gateway.
+- The writer and reader are ours (200 lines): they check hash, codec and
+  size of each block as it is decoded, so nothing downstream sees an
+  unchecked byte.
+- CAR and the endpoints around it are transfer formats. No record or block
+  changed.
+
+### D112. One stream per version, by difference
+- The stream is of one version, never its history: a clone of ten versions
+  asks for ten streams, each with `have` naming the version before it. It
+  keeps one rule on the server ("this version, less that one") and lets a
+  removed version in the middle be skipped.
+- `have` names a version of the same pin, not a list of blocks: git clients
+  know which commit they have, not which blocks. The server compares the
+  two trees level by level and never reads an equal subtree.
+- A client that names a version it does not fully have only hurts itself:
+  the missing blocks are fetched singly.
+- All chunks of a changed large file are sent, because the helper and the
+  CLI keep files, not chunks.
+- The instance leaves denied blocks out rather than refusing the whole
+  stream: the same version stays readable by path, and the client learns
+  the reason from the single request it then makes.
+
+### D113. Streams as a resource
+- A stream holds a connection, a compressor and read-ahead for as long as
+  the client reads, so they are counted: 64 at once, 16 per address. A
+  refused client still has the per-block routes, so a limit costs it speed
+  and not access; that is also why the answer is 503 and not 429.
+- Reads were never rate-limited per request and still are not.
+- Not publicly cacheable: a purge cannot name every stream that holds a
+  block denied later (as D91 for other whole-version routes).
+- zstd level 1 for public pins, none for private ones. Ciphertext sealed
+  per block does not compress.
+- The response has no overall time limit, as other streamed answers; the
+  idle limit ends a stalled one. Uploads are exempt from
+  `KUNAI_REQUEST_TIMEOUT_SECS` and have limits of their own.
+- A stream that fails partway ends with a transport error, never a clean
+  end, and the client in addition misses what was not sent.
+
+### D114. How clients read a stream
+- Blocks go to an unnamed temporary file next to the destination, not to
+  memory: a version may be larger than memory. The verifying readers run
+  unchanged on top and wait for a block until it has arrived, so checks are
+  the same however a block travelled.
+- A source can only send blocks reachable from the version asked for, in an
+  order in which each is linked by an earlier one; anything else ends the
+  stream. So a hostile source cannot fill the disk beyond the version.
+- Any failure falls back to single requests. `KUNAI_TRANSFER=stream` turns
+  the fallback off, for tests and measurements.
+
+### D115. Staging from a stream
+- The signed command names the list of blocks, as for `stage`, but the list
+  now travels in the CAR's `roots`, and the command in a header, so that
+  the signature, the pin's plan and the stream limit are checked before
+  the first block is accepted. CARv1 gives `roots` no meaning of its own.
+- One request takes one rate token, whatever it carries: the per-pin rate
+  exists to bound signature checks and commits. The upload budgets count
+  every byte, as before, and since a token now admits more blocks there is
+  a cap on blocks staged and unpublished (from the plan's file count).
+- Not all or nothing: staged blocks are private to the pin until a publish,
+  and keeping finished groups is what makes an upload resume.
+- Clients use it only for more than one batch; a small update stays one
+  `stage` request.
+
+### D116. Batch publish
+- One transaction, one head record, one IPNS record. The intermediate head
+  records a commit-by-commit push would make are never made; `seq` rises by
+  one per batch, which the head rules allow (higher, not consecutive).
+- Every version must chain from the pin's current head, and a batch cannot
+  create a pin: it is a push of several commits, not an import path. The
+  first version of a pin is still published on its own.
+- New trees of the whole batch are walked together, each block once.
+- The cap (100 versions, 16 MiB of records) bounds the work under the pin's
+  lock. The git helper splits a longer push.
+- A push of several commits therefore succeeds or fails as a whole up to
+  that size; before, it could stop between commits.

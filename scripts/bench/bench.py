@@ -357,9 +357,9 @@ def deep_directory(root):
     return best
 
 
-def edit10(root, files, seed):
+def edit10(root, files, seed, count=10):
     rng = random.Random(f"{A.name}:{seed}")
-    for p in rng.sample(files, 10):
+    for p in rng.sample(files, count):
         with open(os.path.join(root, p), "ab") as f:
             f.write(f"\nbenchmark edit {seed}\n".encode())
 
@@ -408,6 +408,11 @@ def bench_git(files):
             git(src, "commit", "-q", "-a", "-m", f"edit {i}")
             measure(gs, "git", "push10", ["git", "push", "-q", "origin", "main"], cwd=src)
             measure(gs, "git", "fetch10", ["git", "fetch", "-q"], cwd=os.path.join(WORK, "git-c"))
+        for i in range(A.runs):
+            for k in range(10):
+                edit10(src, files, f"gitmany{i}.{k}", 1)
+                git(src, "commit", "-q", "-a", "-m", f"edit {i}.{k}")
+            measure(gs, "git", "pushmany", ["git", "push", "-q", "origin", "main"], cwd=src)
         RESULT["git"]["server_repo_after_all"] = du(os.path.join(gs.root, "r.git"))
         shutil.rmtree(src)
         fresh_dir("git-c")
@@ -464,21 +469,26 @@ def bench_kunai(vis, transfer, files, deep):
             url = "kunai::" + srv.base + "/" + link2["pin"]
         e = dict(env, KUNAI_SEED=run([*kunai, "key", "export"], env=env)[0].strip())
         a, b = os.path.join(WORK, "k-a"), os.path.join(WORK, "k-b")
-        if want("clone") or want("push10") or want("fetch10"):
+        if want("clone") or want("push10") or want("fetch10") or want("pushmany"):
             for i in range(A.runs if want("clone") else 1):
                 measure(srv, cell, "clone", ["git", "clone", "-q", url, fresh_dir("k-b")], env=e)
-        if want("push10") or want("fetch10"):
+        if want("push10") or want("fetch10") or want("pushmany"):
             fresh_dir("k-a")
             shutil.copytree(b, a, symlinks=True)
             raw_bytes(a)
             git(a, "update-index", "-q", "--refresh")
-            for i in range(A.runs):
+            for i in range(A.runs if want("push10") or want("fetch10") else 0):
                 edit10(a, files, f"push{i}")
                 git(a, "commit", "-q", "-a", "-m", f"edit {i}")
                 measure(srv, cell, "push10", ["git", "push", "-q", "origin", "main"], cwd=a, env=e)
                 measure(srv, cell, "fetch10", ["git", "fetch", "-q"], cwd=b, env=e)
-            if git(a, "rev-parse", "HEAD") != git(b, "rev-parse", "origin/main"):
+            if (want("push10") or want("fetch10")) and git(a, "rev-parse", "HEAD") != git(b, "rev-parse", "origin/main"):
                 raise RuntimeError("the fetched commit is not the pushed one")
+            for i in range(A.runs if want("pushmany") else 0):
+                for k in range(10):
+                    edit10(a, files, f"many{i}.{k}", 1)
+                    git(a, "commit", "-q", "-a", "-m", f"edit {i}.{k}")
+                measure(srv, cell, "pushmany", ["git", "push", "-q", "origin", "main"], cwd=a, env=e)
         settle(srv)
         RESULT["disk"][cell]["after_all"] = srv.disk()
         for d in ("k-a", "k-b", "tree"):

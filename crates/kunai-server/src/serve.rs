@@ -16,7 +16,9 @@ use crate::db::{PinRow, VersionRow};
 use crate::error::{ApiError, ApiResult};
 use crate::pages::{self, PageCtx};
 use crate::state::AppState;
-use axum::extract::{Path, RawQuery, State};
+use axum::Extension;
+use axum::extract::{ConnectInfo, Path, RawQuery, State};
+use std::net::SocketAddr;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use crate::browse::{self, Mode};
@@ -84,12 +86,13 @@ fn base_of(want: &Want, pin: &PinRow, v: &VersionRow) -> String {
 
 async fn serve(s: AppState, want: Want, query: Option<String>, headers: HeaderMap, force_raw: bool) -> ApiResult<Response> {
     let mode = if force_raw { Mode::Raw } else { Mode::Negotiated };
-    serve_at(s, want, query, headers, mode, None).await
+    serve_at(s, want, query, headers, mode, None, String::new()).await
 }
 
 /// Serve a version, or a path inside a repository version (`path` is
 /// `Some` for `/files/…` and `/raw/…`, and for listings and bundles).
-async fn serve_at(s: AppState, want: Want, query: Option<String>, headers: HeaderMap, mode: Mode, path: Option<String>) -> ApiResult<Response> {
+/// `ip` is the client's rate-limit key, for CAR streams.
+async fn serve_at(s: AppState, want: Want, query: Option<String>, headers: HeaderMap, mode: Mode, path: Option<String>, ip: String) -> ApiResult<Response> {
     let force_raw = mode == Mode::Raw;
     let (has_key, key) = key_from_query(&query)?;
     let html = !force_raw && wants_html(&headers);
@@ -114,6 +117,11 @@ async fn serve_at(s: AppState, want: Want, query: Option<String>, headers: Heade
     }
     if s.db.denied(&[&pin.id, &v.cid, &v.content_cid])? {
         return Err(ApiError::denied().plain());
+    }
+    if mode == Mode::Car {
+        let mut res = crate::car::serve(&s, &pin, &v, &headers, query.as_deref(), &ip).await?;
+        version_headers(&s, &mut res, &pin, &v);
+        return Ok(res);
     }
     if v.tree {
         let base = base_of(&want, &pin, &v);
@@ -233,7 +241,14 @@ macro_rules! path_routes {
         pub mod pin_paths {
             use super::*;
             $(
-                pub async fn $name(State(s): State<AppState>, Path(p): Path<Vec<(String, String)>>, RawQuery(q): RawQuery, h: HeaderMap) -> ApiResult<Response> {
+                pub async fn $name(
+                    State(s): State<AppState>,
+                    Path(p): Path<Vec<(String, String)>>,
+                    RawQuery(q): RawQuery,
+                    h: HeaderMap,
+                    addr: Option<Extension<ConnectInfo<SocketAddr>>>,
+                ) -> ApiResult<Response> {
+                    let ip = crate::api::client_ip(&s, &h, addr.map(|a| (a.0).0));
                     let get = |k: &str| p.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
                     let want = match (get("pin"), get("n"), get("cid")) {
                         (Some(pin), Some(n), _) => Want::Number(pin, n),
@@ -242,7 +257,7 @@ macro_rules! path_routes {
                         _ => return Err(ApiError::not_found("version").plain()),
                     };
                     let path = if $with_path { Some(get("path").unwrap_or_default()) } else { None };
-                    serve_at(s, want, q, h, $mode, path.or(Some(String::new()))).await
+                    serve_at(s, want, q, h, $mode, path.or(Some(String::new())), ip).await
                 }
             )*
         }
@@ -254,6 +269,7 @@ path_routes! {
     raw, Mode::Raw, true;
     ls, Mode::Ls, true;
     bundle, Mode::Bundle, false;
+    car, Mode::Car, false;
 }
 
 pub async fn latest(State(s): State<AppState>, Path(pin): Path<String>, RawQuery(q): RawQuery, h: HeaderMap) -> ApiResult<Response> {

@@ -18,6 +18,7 @@ use serde_json::Value;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+pub mod car;
 pub mod dir;
 pub mod pace;
 pub mod repo;
@@ -305,9 +306,13 @@ impl Instance {
     /// POST a body made by `build`, which is called again for every
     /// attempt when the instance asks to slow down.
     pub(crate) fn post_signed(&self, path: &str, build: &mut dyn FnMut() -> Result<Vec<u8>>) -> std::result::Result<Value, PublishError> {
+        self.post_body(path, &mut || Ok(build()?.into()))
+    }
+
+    fn post_body(&self, path: &str, build: &mut dyn FnMut() -> Result<pace::Body>) -> std::result::Result<Value, PublishError> {
         let url = format!("{}{path}", self.base);
         let r = Patience::cli()
-            .send(&mut || Ok(self.http.post(&url).header("Content-Type", "application/cbor").body(build()?)))
+            .send(&mut || Ok(build()?.on(self.http.post(&url))))
             .map_err(PublishError::Other)?;
         let status = r.status();
         let v: Value = r.json().unwrap_or(Value::Null);
@@ -318,6 +323,11 @@ impl Instance {
             return Err(PublishError::Other(pace::refusal(status, &v)));
         }
         Ok(v)
+    }
+
+    /// This instance as a source of whole-version streams.
+    pub fn car(&self) -> car::CarSource {
+        car::CarSource::instance(&self.base, self.http.clone())
     }
 
     pub fn publish(&self, p: &Prepared) -> std::result::Result<Value, PublishError> {
@@ -386,6 +396,15 @@ impl Instance {
             return Err(kunai_core::Error::Invalid(format!("GET {path}: {status}")));
         }
         r.bytes().map(|b| b.to_vec()).map_err(|e| kunai_core::Error::Invalid(e.to_string()))
+    }
+}
+
+impl repo::Signed for Instance {
+    fn base(&self) -> &str {
+        &self.base
+    }
+    fn post(&self, path: &str, build: &mut dyn FnMut() -> Result<pace::Body>) -> Result<Value> {
+        self.post_body(path, build).map_err(repo::err)
     }
 }
 

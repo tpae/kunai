@@ -68,6 +68,23 @@ impl Store {
         Ok(())
     }
 
+    /// Several blocks, a few at a time.
+    pub async fn put_blocks(&self, blocks: Vec<(kunai_core::cids::Cid, Bytes)>) -> Result<()> {
+        use futures::StreamExt;
+        futures::stream::iter(blocks)
+            .map(|(c, b)| {
+                let s = self.clone();
+                async move {
+                    bump(&s.1.writes);
+                    s.0.put(&Self::block_path(&c.to_string()), PutPayload::from(b)).await?;
+                    Ok(())
+                }
+            })
+            .buffer_unordered(16)
+            .try_collect()
+            .await
+    }
+
     pub async fn get_block(&self, cid: &str) -> Result<Option<Bytes>> {
         bump(&self.1.reads);
         match self.0.get(&Self::block_path(cid)).await {

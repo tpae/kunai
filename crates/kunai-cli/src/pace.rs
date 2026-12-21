@@ -2,7 +2,7 @@
 //! slow down. A 429 is waited out and the request sent again: for as long
 //! as its `Retry-After` header says, or with growing pauses without one.
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use reqwest::blocking::{RequestBuilder, Response};
 use std::time::{Duration, Instant};
 
@@ -86,7 +86,51 @@ pub fn retry_after(r: &Response) -> Option<Duration> {
     r.headers().get("retry-after")?.to_str().ok()?.trim().parse().ok().map(Duration::from_secs)
 }
 
+/// A request the server refused, with its answer.
+#[derive(Debug, Clone)]
+pub struct Refused {
+    pub status: u16,
+    /// The `error` code of the answer, if it had one.
+    pub code: Option<String>,
+    pub text: String,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl std::error::Error for Refused {}
+
 /// The JSON body of a refused request as an error.
 pub fn refusal(status: reqwest::StatusCode, v: &serde_json::Value) -> anyhow::Error {
-    anyhow!("{status}: {}", v["message"].as_str().unwrap_or("request failed"))
+    Refused {
+        status: status.as_u16(),
+        code: v["error"].as_str().map(str::to_string),
+        text: format!("{status}: {}", v["message"].as_str().unwrap_or("request failed")),
+    }
+    .into()
+}
+
+/// A request body, with the headers that go with it.
+pub struct Body {
+    pub bytes: bytes::Bytes,
+    pub headers: Vec<(&'static str, String)>,
+}
+
+impl From<Vec<u8>> for Body {
+    fn from(b: Vec<u8>) -> Self {
+        Body { bytes: b.into(), headers: vec![("Content-Type", "application/cbor".into())] }
+    }
+}
+
+impl Body {
+    /// Put this body on a request.
+    pub fn on(self, mut rq: RequestBuilder) -> RequestBuilder {
+        for (k, v) in self.headers {
+            rq = rq.header(k, v);
+        }
+        rq.body(self.bytes)
+    }
 }

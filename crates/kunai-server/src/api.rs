@@ -14,7 +14,7 @@ use kunai_core::cids::{self, Cid};
 use kunai_core::pinid::PinId;
 use kunai_core::records::{Command, HeadRecord, Signed, VersionRecord, from_cbor_strict};
 use kunai_core::verify;
-use kunai_core::wire::{CommandBody, PublishBody};
+use kunai_core::wire::{BatchBody, BatchVersion, CommandBody, PublishBody};
 use rusqlite::params;
 use serde_json::{Value, json};
 use std::net::SocketAddr;
@@ -137,32 +137,32 @@ struct Head {
     ipns: Vec<u8>,
 }
 
-fn verify_head_and_ipns(body: &PublishBody) -> ApiResult<Head> {
-    if body.head.len() > kunai_core::MAX_RECORD {
+fn verify_head_and_ipns(head: &[u8], ipns: &[u8]) -> ApiResult<Head> {
+    if head.len() > kunai_core::MAX_RECORD {
         return Err(ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             "too_large",
             format!(
                 "the head record is {} bytes, over the {}-byte record cap. A private pin's head record carries one \
                  wrapped key per share-link revocation, so a pin can be revoked at most {} times",
-                body.head.len(),
+                head.len(),
                 kunai_core::MAX_RECORD,
                 kunai_core::build::MAX_GENERATION
             ),
         ));
     }
-    let record: HeadRecord = from_cbor_strict(&body.head)?;
+    let record: HeadRecord = from_cbor_strict(head)?;
     let pin = record.verify_sig()?;
     record.check_shape()?;
-    let cid = cids::cbor_cid(&body.head);
-    let info = verify::verify_ipns(&pin, &body.ipns, now())?;
+    let cid = cids::cbor_cid(head);
+    let info = verify::verify_ipns(&pin, ipns, now())?;
     if info.head != cid {
         return Err(ApiError::bad("the IPNS record does not point at this head record"));
     }
     if info.sequence != record.seq {
         return Err(ApiError::bad("the IPNS sequence must equal the head record's seq"));
     }
-    Ok(Head { pin, record, cid, bytes: body.head.clone(), ipns: body.ipns.clone() })
+    Ok(Head { pin, record, cid, bytes: head.to_vec(), ipns: ipns.to_vec() })
 }
 
 fn current(row: &crate::db::PinRow) -> Value {
@@ -343,52 +343,115 @@ pub async fn publish(
     limit_ip_bytes(&s, &ip, body.len())?;
     let size = body.len();
     let body = PublishBody::decode(&body)?;
-    let Some(vbytes) = &body.version else {
+    let Some(version) = body.version else {
         return Err(ApiError::bad("a publish carries a version record; use /api/v1/revoke to revoke"));
     };
-    // 1-2. Recompute every CID and verify every signature against the pin key.
-    let head = verify_head_and_ipns(&body)?;
-    let pin = head.pin;
-    let version_cid = cids::cbor_cid(vbytes);
-    let version: VersionRecord = verify::verify_version(&pin, &version_cid, vbytes)?;
-    if head.record.head != version_cid {
-        return Err(ApiError::bad("the head record does not point at this version"));
+    let head = verify_head_and_ipns(&body.head, &body.ipns)?;
+    commit(&s, head, vec![BatchVersion { content: body.content, version }], size).await
+}
+
+/// `POST /api/v1/publish/batch`: several versions of an existing pin in one
+/// commit with one head and one IPNS record, all or nothing (D116). Each
+/// version must have been made on the one before it, and the first on the
+/// pin's current head: it is a push of several commits, not an import.
+pub async fn publish_batch(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    addr: Option<Extension<ConnectInfo<SocketAddr>>>,
+    body: Bytes,
+) -> ApiResult<Response> {
+    let ip = client_ip(&s, &headers, addr.map(|a| (a.0).0));
+    limit_ip(&s, &ip)?;
+    limit_ip_bytes(&s, &ip, body.len())?;
+    let size = body.len();
+    let body = BatchBody::decode(&body)?;
+    let max = s.cfg.max_batch_versions;
+    if body.versions.is_empty() || body.versions.len() > max {
+        return Err(ApiError::bad(format!("a batch publishes 1 to {max} versions; this one has {}", body.versions.len())));
     }
-    if version.uses_reserved() {
+    let head = verify_head_and_ipns(&body.head, &body.ipns)?;
+    if from_cbor_strict::<VersionRecord>(&body.versions[0].version)?.n < 2 {
+        return Err(ApiError::bad("a batch adds versions to an existing pin: publish its first version on its own (history is not imported)"));
+    }
+    commit(&s, head, body.versions, size).await
+}
+
+/// A version of a publish, checked on its own.
+struct Incoming {
+    record: VersionRecord,
+    bytes: Vec<u8>,
+    cid: Cid,
+    /// The content block of a single file.
+    content: Option<Vec<u8>>,
+    /// The content block or root tree.
+    body: Cid,
+}
+
+/// Recompute a version's CID, verify its signature and shape, and check it
+/// against the head it is published under.
+fn incoming(s: &AppState, head: &Head, v: BatchVersion) -> ApiResult<Incoming> {
+    let cid = cids::cbor_cid(&v.version);
+    let record: VersionRecord = verify::verify_version(&head.pin, &cid, &v.version)?;
+    if record.uses_reserved() {
         return Err(ApiError::bad("origin and parents are reserved and must be null"));
     }
     // A single-file version carries its content; a repository version
     // names its root tree, whose blocks were staged (D79).
-    let content: Option<&Vec<u8>> = match (version.is_tree(), &body.content) {
+    match (record.is_tree(), &v.content) {
         (true, Some(_)) => return Err(ApiError::bad("a repository version carries no content: stage its blocks, then publish")),
-        (true, None) => None,
+        (true, None) => {}
         (false, Some(c)) => {
-            verify::verify_content(&version, c)?;
-            Some(c)
+            verify::verify_content(&record, c)?;
+            if !record.is_private() {
+                verify::check_text(c)?;
+            }
         }
         (false, None) => return Err(ApiError::bad("a single-file version carries its content")),
-    };
-    let content_cid = version.body_cid();
-    if version.is_private() != head.record.is_private() {
+    }
+    if record.is_private() != head.record.is_private() {
         return Err(ApiError::bad("head and version disagree on privacy"));
     }
-    if let (Some(e), Some(g)) = (&version.enc, head.record.generation) {
+    if let (Some(e), Some(g)) = (&record.enc, head.record.generation) {
         if e.epoch != g {
             return Err(ApiError::bad("a new version must use the current epoch's content key"));
         }
     }
-    if let (Some(c), false) = (content, version.is_private()) {
-        verify::check_text(c)?;
-    }
-    if version.n > s.cfg.max_versions {
+    if record.n > s.cfg.max_versions {
         return Err(ApiError::bad(format!("a pin can have at most {} versions", s.cfg.max_versions)));
     }
+    Ok(Incoming { body: record.body_cid(), record, bytes: v.version, cid, content: v.content })
+}
+
+/// Check and commit one or more versions under one head, all or nothing.
+/// `size` is the request's size, for the pin's byte budget.
+async fn commit(s: &AppState, head: Head, versions: Vec<BatchVersion>, size: usize) -> ApiResult<Response> {
+    // 1-2. Recompute every CID and verify every signature against the pin key.
+    let pin = head.pin;
+    let vs: Vec<Incoming> = versions.into_iter().map(|v| incoming(s, &head, v)).collect::<ApiResult<_>>()?;
+    let (first, last) = (&vs[0], &vs[vs.len() - 1]);
+    if head.record.head != last.cid {
+        return Err(ApiError::bad("the head record does not point at this version"));
+    }
+    for w in vs.windows(2) {
+        if w[1].record.n != w[0].record.n + 1 || w[1].record.prev != Some(w[0].cid) {
+            return Err(ApiError::bad("the versions of a batch must each name the one before as prev"));
+        }
+        if w[1].record.is_tree() != w[0].record.is_tree() {
+            return Err(ApiError::bad("the versions of a batch must be of one kind: all repositories or all single files"));
+        }
+    }
+    let private = first.record.is_private();
+    let is_tree = first.record.is_tree();
     // 4. Size cap (checked by verify_content), rate limits, denylist.
-    limit_pin(&s, &pin)?;
-    limit_pin_bytes(&s, &pin, size)?;
+    limit_pin(s, &pin)?;
+    limit_pin_bytes(s, &pin, size)?;
     let pin_s = pin.to_string();
-    let (vs, cs, hs) = (version_cid.to_string(), content_cid.to_string(), head.cid.to_string());
-    if s.db.denied(&[&pin_s, &vs, &cs, &hs])? {
+    let hs = head.cid.to_string();
+    let ids: Vec<(String, String)> = vs.iter().map(|v| (v.cid.to_string(), v.body.to_string())).collect();
+    let (last_vs, last_cs) = ids[ids.len() - 1].clone();
+    let mut targets = vec![pin_s.as_str(), hs.as_str()];
+    targets.extend(ids.iter().flat_map(|(v, c)| [v.as_str(), c.as_str()]));
+    if s.db.denied(&targets)? {
         return Err(ApiError::denied());
     }
 
@@ -400,28 +463,28 @@ pub async fn publish(
         if r.removed {
             return Err(ApiError::gone("this pin was removed by its author"));
         }
-        if r.version_cid == vs && r.head_cid == hs {
+        if r.version_cid == last_vs && r.head_cid == hs {
             // Posting the same records twice is a no-op.
-            return Ok(published(&s, &pin_s, version.n, &vs, &cs, &hs, StatusCode::OK));
+            return Ok(published(s, &pin_s, last.record.n, &last_vs, &last_cs, &hs, StatusCode::OK));
         }
-        if version.n == 1 {
+        if first.record.n == 1 {
             return Err(ApiError::conflict("a pin with this key already exists", current(r)));
         }
-        if version.n != r.latest_n + 1 || version.prev.map(|c| c.to_string()) != Some(r.version_cid.clone()) {
+        if first.record.n != r.latest_n + 1 || first.record.prev.map(|c| c.to_string()) != Some(r.version_cid.clone()) {
             return Err(ApiError::conflict("prev is not the current head; fetch it and rebase", current(r)));
         }
         if head.record.seq <= r.seq {
             return Err(ApiError::conflict("head seq must increase", current(r)));
         }
-        if r.private != version.is_private() {
+        if r.private != private {
             return Err(ApiError::bad("a pin cannot change between public and private"));
         }
         if r.generation != head.record.generation {
             return Err(ApiError::bad("publishing cannot change the link generation; use revoke"));
         }
-    } else if version.n != 1 {
+    } else if first.record.n != 1 {
         return Err(ApiError::not_found("pin"));
-    } else if let (Some(used), false) = disk_status(&s) {
+    } else if let (Some(used), false) = disk_status(s) {
         tracing::warn!("disk {used:.1}% full: refusing new pins");
         return Err(ApiError::new(
             StatusCode::INSUFFICIENT_STORAGE,
@@ -435,122 +498,130 @@ pub async fn publish(
         Some(r) => s.db.version_by_cid(&r.version_cid)?,
         None => None,
     };
-    let private = version.is_private();
-    let parent_git = match (&row, private) {
+    let git_of = |v: &VersionRecord| -> ApiResult<[u8; 20]> {
+        Ok(v.meta.as_ref().ok_or_else(|| ApiError::internal("public version without meta"))?.git.id20()?)
+    };
+    let mut parent_git = match (&row, private) {
         (Some(r), false) => {
             let b = s.store.get_block(&r.version_cid).await?.ok_or_else(|| ApiError::internal("previous version record missing"))?;
-            let prev: VersionRecord = from_cbor_strict(&b)?;
-            Some(prev.meta.as_ref().ok_or_else(|| ApiError::internal("public version without meta"))?.git.id20()?)
+            Some(git_of(&from_cbor_strict(&b)?)?)
         }
         _ => None,
     };
 
     // The content check: a single-file version's git commit, or the
     // repository walk (only blocks the pin does not hold already).
-    let records = (vbytes.len() + head.bytes.len()) as u64;
-    let (walk, adds) = match content {
-        Some(c) => {
-            if let Some(m) = &version.meta {
-                verify::check_single_file_git(&version, m, c, parent_git.as_ref())?;
+    let records = (vs.iter().map(|v| v.bytes.len()).sum::<usize>() + head.bytes.len()) as u64;
+    let roots: Vec<Cid> = vs.iter().map(|v| v.body).collect();
+    // What each version holds as a snapshot; `live` is the whole request's.
+    let mut adds: Vec<repo::Adds> = vec![];
+    let walk = if is_tree {
+        let (stats, walk) = repo::check_trees(s, &pin_s, private, &roots).await?;
+        let live = records + walk.new.iter().map(|b| b.size).sum::<u64>();
+        for (v, st) in vs.iter().zip(&stats) {
+            if let Some(m) = &v.record.meta {
+                let oid: [u8; 20] = st.git.as_deref().and_then(|g| g.try_into().ok()).ok_or_else(|| ApiError::internal("public tree without git id"))?;
+                verify::check_tree_git(&v.record, m, &oid, parent_git.as_ref())?;
+                parent_git = Some(git_of(&v.record)?);
             }
-            let held = s.db.holds(&pin_s, &cs)?;
-            let adds = repo::Adds {
-                largest: c.len() as u64,
-                files: 1,
-                version_bytes: c.len() as u64,
-                live: records + if held { 0 } else { c.len() as u64 },
-            };
-            (None, adds)
+            adds.push(repo::Adds { largest: st.largest, files: st.files, version_bytes: st.bytes, live });
         }
-        None => {
-            let walk = repo::check_tree(&s, &pin_s, private, &content_cid).await?;
-            if let Some(m) = &version.meta {
-                let oid: [u8; 20] = walk.root.git.as_deref().and_then(|g| g.try_into().ok()).ok_or_else(|| ApiError::internal("public tree without git id"))?;
-                verify::check_tree_git(&version, m, &oid, parent_git.as_ref())?;
+        Some(walk)
+    } else {
+        let mut live = records;
+        let mut seen = std::collections::HashSet::new();
+        for (v, (_, cs)) in vs.iter().zip(&ids) {
+            let c = v.content.as_ref().expect("checked: a single file carries its content");
+            if let Some(m) = &v.record.meta {
+                verify::check_single_file_git(&v.record, m, c, parent_git.as_ref())?;
+                parent_git = Some(git_of(&v.record)?);
             }
-            let adds = repo::Adds {
-                largest: walk.root.largest,
-                files: walk.root.files,
-                version_bytes: walk.root.bytes,
-                live: records + walk.new.iter().map(|b| b.size).sum::<u64>(),
-            };
-            (Some(walk), adds)
+            let n = c.len() as u64;
+            if seen.insert(cs) && !s.db.holds(&pin_s, cs)? {
+                live += n;
+            }
+            adds.push(repo::Adds { largest: n, files: 1, version_bytes: n, live: 0 });
         }
+        adds.iter_mut().for_each(|a| a.live = live);
+        None
     };
-    repo::enforce(&s, &pin_s, &adds)?;
+    for a in &adds {
+        repo::enforce(s, &pin_s, a)?;
+    }
 
     // 5. Blocks to the store, pinned in Kubo, IPNS published. The blocks'
     //    locks are held until the references are committed, so another
     //    pin's unpin cannot delete a shared block in between. A
     //    repository's new blocks are staged rows until the commit, which
     //    keeps them just as well.
-    let block_locks = s.locks.lock_all([format!("cid:{cs}"), format!("cid:{vs}"), format!("cid:{hs}")]).await;
-    match (content, &walk) {
-        (Some(c), _) => put_block(&s, &content_cid, c).await?,
-        (None, Some(w)) => {
-            let prev_root = prev_row.as_ref().filter(|v| v.tree && !v.removed).map(|v| v.content_cid.clone());
-            repo::kubo_tree(&s, w, &content_cid, prev_root.as_deref()).await?;
-        }
-        (None, None) => unreachable!(),
+    let keys = ids.iter().flat_map(|(v, c)| [format!("cid:{v}"), format!("cid:{c}")]).chain([format!("cid:{hs}")]);
+    let block_locks = s.locks.lock_all(keys).await;
+    if let Some(w) = &walk {
+        let prev_root = prev_row.as_ref().filter(|v| v.tree && !v.removed).map(|v| v.content_cid.clone());
+        repo::kubo_tree(s, w, &roots, prev_root.as_deref()).await?;
     }
-    put_block(&s, &version_cid, vbytes).await?;
-    put_block(&s, &head.cid, &head.bytes).await?;
-    put_ipns(&s, &pin, &head.ipns).await?;
+    for v in &vs {
+        if let Some(c) = &v.content {
+            put_block(s, &v.body, c).await?;
+        }
+        put_block(s, &v.cid, &v.bytes).await?;
+    }
+    put_block(s, &head.cid, &head.bytes).await?;
+    put_ipns(s, &pin, &head.ipns).await?;
 
     // 6. Index.
     let t = now();
-    let meta = version.meta.as_ref();
     {
         let mut c = s.db.conn();
-        let tx = c.transaction().map_err(ApiError::internal)?;
+        let tx = c.transaction()?;
         tx.execute(
             "INSERT INTO pins (id, private, seq, head_cid, version_cid, latest_n, generation, ipns, created, updated)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
              ON CONFLICT(id) DO UPDATE SET seq = ?3, head_cid = ?4, version_cid = ?5, latest_n = ?6, ipns = ?8, updated = ?9, ipns_put = NULL",
-            params![pin_s, private, head.record.seq, hs, vs, version.n, head.record.generation, head.ipns, t],
-        )
-        .map_err(ApiError::internal)?;
-        tx.execute(
-            "INSERT INTO versions (pin, n, cid, content_cid, created, title, mime, lang, tree, files, bytes)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-            params![
-                pin_s,
-                version.n,
-                vs,
-                cs,
-                version.created,
-                meta.and_then(|m| m.title.clone()),
-                meta.map(|m| m.mime.clone()),
-                meta.and_then(|m| m.lang.clone()),
-                walk.is_some(),
-                adds.files,
-                adds.version_bytes
-            ],
-        )
-        .map_err(ApiError::internal)?;
-        match (&walk, content) {
-            (Some(w), _) => repo::hold_tree(&tx, &pin_s, private, &content_cid, w).map_err(ApiError::internal)?,
-            (None, Some(c)) => {
-                crate::db::hold(&tx, &pin_s, &cs, Some(c.len() as u64), true, 1).map_err(ApiError::internal)?;
+            params![pin_s, private, head.record.seq, hs, last_vs, last.record.n, head.record.generation, head.ipns, t],
+        )?;
+        for ((v, (vcid, body)), a) in vs.iter().zip(&ids).zip(&adds) {
+            let meta = v.record.meta.as_ref();
+            tx.execute(
+                "INSERT INTO versions (pin, n, cid, content_cid, created, title, mime, lang, tree, files, bytes)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    pin_s,
+                    v.record.n,
+                    vcid,
+                    body,
+                    v.record.created,
+                    meta.and_then(|m| m.title.clone()),
+                    meta.map(|m| m.mime.clone()),
+                    meta.and_then(|m| m.lang.clone()),
+                    is_tree,
+                    a.files,
+                    a.version_bytes
+                ],
+            )?;
+            if let Some(c) = &v.content {
+                crate::db::hold(&tx, &pin_s, body, Some(c.len() as u64), true, 1)?;
             }
-            (None, None) => unreachable!(),
+            crate::db::hold(&tx, &pin_s, vcid, Some(v.bytes.len() as u64), false, 1)?;
         }
-        crate::db::hold(&tx, &pin_s, &vs, Some(vbytes.len() as u64), false, 1).map_err(ApiError::internal)?;
-        crate::db::hold(&tx, &pin_s, &hs, Some(head.bytes.len() as u64), false, 1).map_err(ApiError::internal)?;
+        if let Some(w) = &walk {
+            repo::hold_tree(&tx, &pin_s, private, &roots, w)?;
+        }
+        crate::db::hold(&tx, &pin_s, &hs, Some(head.bytes.len() as u64), false, 1)?;
         if let Some(r) = &row {
-            unhold_record(&tx, &pin_s, &r.head_cid).map_err(ApiError::internal)?;
+            unhold_record(&tx, &pin_s, &r.head_cid)?;
         }
-        tx.commit().map_err(ApiError::internal)?;
+        tx.commit()?;
     }
     drop(block_locks);
     drop(_pin_lock);
-    announce(&s, &pin, &head.ipns);
+    announce(s, &pin, &head.ipns);
     // The previous head record is superseded; stop hosting it.
     if row.is_some() {
-        crate::gc::delete_freed(&s, 64).await?;
+        crate::gc::delete_freed(s, 64).await?;
     }
-    purge_head_change(&s, &pin_s, row.as_ref().map(|r| r.head_cid.as_str()));
-    Ok(published(&s, &pin_s, version.n, &vs, &cs, &hs, if row.is_some() { StatusCode::OK } else { StatusCode::CREATED }))
+    purge_head_change(s, &pin_s, row.as_ref().map(|r| r.head_cid.as_str()));
+    Ok(published(s, &pin_s, last.record.n, &last_vs, &last_cs, &hs, if row.is_some() { StatusCode::OK } else { StatusCode::CREATED }))
 }
 
 fn published(s: &AppState, pin: &str, n: u64, version: &str, content: &str, head: &str, status: StatusCode) -> Response {
@@ -575,7 +646,7 @@ pub async fn revoke(
     if body.content.is_some() || body.version.is_some() {
         return Err(ApiError::bad("a revoke carries only a head record and an IPNS record"));
     }
-    let head = verify_head_and_ipns(&body)?;
+    let head = verify_head_and_ipns(&body.head, &body.ipns)?;
     let pin_s = head.pin.to_string();
     limit_pin(&s, &head.pin)?;
     limit_pin_bytes(&s, &head.pin, size)?;

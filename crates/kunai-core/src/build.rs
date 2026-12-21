@@ -10,7 +10,7 @@ use crate::records::{Command, Enc, HeadRecord, Meta, Signed, VersionRecord, Wrap
 use crate::git::{self, Oid};
 use crate::tree::{Child, Kind, Sealing};
 use crate::verify::{PinState, check_text};
-use crate::wire::{CommandBody, PublishBody};
+use crate::wire::{BatchBody, BatchVersion, CommandBody, PublishBody};
 use crate::{Error, MAX_PRIVATE_TEXT, MAX_RECORD, MAX_PUBLIC_TEXT, Result, SCHEMA};
 
 pub struct Draft<'a> {
@@ -263,6 +263,51 @@ fn finish(
         link_key: generation.map(|g| seed.link_key(index, g)),
         generation,
     })
+}
+
+/// The pin's state once `p` is its latest version, for preparing the next
+/// one before `p` is sent. The head sequence stays `prev`'s: in a batch
+/// only the last version gets a head, and that head follows `prev`'s.
+fn after(prev: &PinState, p: &Prepared) -> Result<PinState> {
+    let bytes = p.body.version.as_ref().ok_or_else(|| Error::Invalid("not a publish".into()))?;
+    Ok(PinState {
+        version: p.version_cid,
+        latest_n: p.n,
+        record: crate::verify::verify_version(&p.pin, &p.version_cid, bytes)?,
+        ..prev.clone()
+    })
+}
+
+/// Several versions ready to be published together.
+#[derive(Debug, Clone)]
+pub struct PreparedBatch {
+    pub body: BatchBody,
+    /// (n, record) of each version, oldest first.
+    pub versions: Vec<(u64, Cid)>,
+    pub seq: u64,
+    /// The pin's state once the batch is published.
+    pub state: PinState,
+}
+
+/// Chain versions onto `state`: `next(i, prev)` prepares version `i` of
+/// `count` on top of `prev`. Of the heads made on the way only the last,
+/// which points at the last version, is kept.
+pub fn prepare_batch(state: &PinState, count: usize, next: &mut dyn FnMut(usize, &PinState) -> Result<Prepared>) -> Result<PreparedBatch> {
+    let mut at = state.clone();
+    let mut out = vec![];
+    let mut cids = vec![];
+    let mut last = None;
+    for i in 0..count {
+        let mut p = next(i, &at)?;
+        at = after(&at, &p)?;
+        out.push(BatchVersion { content: p.body.content.take(), version: p.body.version.clone().unwrap_or_default() });
+        cids.push((p.n, p.version_cid));
+        last = Some(p);
+    }
+    let p = last.ok_or_else(|| Error::Invalid("an empty batch".into()))?;
+    at.seq = p.seq;
+    at.head_record = p.head_cid;
+    Ok(PreparedBatch { body: BatchBody { schema: SCHEMA, versions: out, head: p.body.head, ipns: p.body.ipns }, versions: cids, seq: p.seq, state: at })
 }
 
 /// Revoke share links: start a new generation and epoch, wrap every

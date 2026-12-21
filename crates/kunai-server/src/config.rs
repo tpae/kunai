@@ -35,6 +35,17 @@ pub struct Config {
     /// Seconds between IPNS re-puts. DHT nodes drop records after 48 hours.
     #[arg(long, env = "KUNAI_REPUBLISH_SECS", default_value_t = 43_200)]
     pub republish_secs: u64,
+    /// IPNS puts in flight at once during a republish cycle. A DHT put can
+    /// take tens of seconds, so this sets how many pins one cycle covers.
+    #[arg(long, env = "KUNAI_REPUBLISH_CONCURRENCY", default_value_t = 32)]
+    pub republish_concurrency: usize,
+    /// Give up on one IPNS put after this many seconds (it is retried next cycle).
+    #[arg(long, env = "KUNAI_REPUBLISH_PUT_TIMEOUT_SECS", default_value_t = 120)]
+    pub republish_put_timeout_secs: u64,
+    /// Warn when a republish cycle takes longer than this: half of the
+    /// 48-hour DHT record expiry by default, leaving room for one retry.
+    #[arg(long, env = "KUNAI_REPUBLISH_WARN_SECS", default_value_t = 86_400)]
+    pub republish_warn_secs: u64,
     /// Take the client IP from CF-Connecting-IP. Only safe when the origin
     /// accepts connections from Cloudflare alone.
     #[arg(long, env = "KUNAI_TRUST_CLOUDFLARE", default_value_t = false)]
@@ -89,6 +100,9 @@ impl Config {
             deny_purge: false,
             kubo_api: kubo,
             republish_secs: 43_200,
+            republish_concurrency: 32,
+            republish_put_timeout_secs: 120,
+            republish_warn_secs: 86_400,
             trust_cloudflare: false,
             client_ip_header: None,
             header_timeout_secs: 15,

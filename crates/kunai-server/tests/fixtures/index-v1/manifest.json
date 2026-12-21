@@ -1,0 +1,12 @@
+{
+  "revision": "5d13e9f",
+  "base": "http://127.0.0.1:8093",
+  "private_link": "http://127.0.0.1:8093/p/k51qzi5uqu5dl23lst8ajpe1cenzcgp9zbdru9ui1udjka2pb2zazl5cv04a9h?k=Zg3oMmgUTSfNSmFqvtGt3EBDWerocRSVu6rfUjFRcr4",
+  "repeats": "http://127.0.0.1:8093/p/k51qzi5uqu5dlfzhxkdt60lqunl8y4574851jfkmujuxh6rq4pou74tj82632z",
+  "repeats_alias": "http://127.0.0.1:8093/s/kvnpvbpvp",
+  "shared_a": "http://127.0.0.1:8093/p/k51qzi5uqu5dhiderrx4leg6k51g7bok4zdwdc52yqcdxoj82s63wy98rde4or",
+  "shared_b": "http://127.0.0.1:8093/p/k51qzi5uqu5dhymvvwezcsow2c9ve8vuw6e43ooqtlqg8b1m66ucfs5cvyysuh",
+  "one_version_unpinned": "http://127.0.0.1:8093/p/k51qzi5uqu5djrabzj7n81jn06auo16ybphpdxdtvg2np71gx54wsvitsmpeps",
+  "unpinned": "http://127.0.0.1:8093/p/k51qzi5uqu5dho1kk8nsxevti32547kr0uicrv6bxxtzbk98jq21tgkrug0uww",
+  "denied": "http://127.0.0.1:8093/p/k51qzi5uqu5djb3691nzmgumw8fioijevvsg9of80xgdcgvj3vdodrb9tlvg2a"
+}

@@ -11,8 +11,9 @@
 # shared-block unpins that schema 0 got wrong, so the fixture is a healthy
 # index to migrate. The seeds are throwaway test keys.
 #
-# The committed fixture crates/kunai-server/tests/fixtures/index-v0 was made with
-#   scripts/make-index-fixture.sh e943c11 crates/kunai-server/tests/fixtures/index-v0
+# The committed fixtures in crates/kunai-server/tests/fixtures were made with
+#   scripts/make-index-fixture.sh e943c11 crates/kunai-server/tests/fixtures/index-v0 (schema 0)
+#   scripts/make-index-fixture.sh 5d13e9f crates/kunai-server/tests/fixtures/index-v1 (schema 1)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 REV=${1:?usage: $0 <git revision> <output dir>}

@@ -10,6 +10,24 @@ use axum::routing::{get, post};
 use std::sync::Arc;
 use std::time::Duration;
 
+/// One republish cycle.
+#[derive(Debug, Default, Clone)]
+pub struct RepublishReport {
+    pub ok: usize,
+    /// Failed or timed out.
+    pub failed: usize,
+    pub timed_out: usize,
+    pub secs: f64,
+    /// Longer than `republish_warn_secs`.
+    pub over_budget: bool,
+}
+
+enum Outcome {
+    Ok,
+    Failed,
+    TimedOut,
+}
+
 pub struct Inner {
     pub cfg: Config,
     pub db: Db,
@@ -60,32 +78,62 @@ impl AppState {
     }
 
     /// Re-put every live pin's signed IPNS record. DHT nodes drop records
-    /// after 48 hours whatever their validity says.
-    pub async fn republish_all(&self) -> (usize, usize) {
-        let Some(kubo) = &self.kubo else { return (0, 0) };
-        let pins = match self.db.live_pins() {
+    /// after 48 hours whatever their validity says, so a cycle must finish
+    /// well within that. Puts run `republish_concurrency` at a time, each
+    /// bounded by `republish_put_timeout_secs`, stalest first; a successful
+    /// put is recorded per pin and the cycle's numbers in `meta`.
+    pub async fn republish_all(&self) -> RepublishReport {
+        use futures::StreamExt;
+        let Some(kubo) = &self.kubo else { return RepublishReport::default() };
+        let started = std::time::Instant::now();
+        let pins = match self.db.pins_to_republish() {
             Ok(p) => p,
             Err(e) => {
                 tracing::error!("republish: {e}");
-                return (0, 0);
+                return RepublishReport::default();
             }
         };
-        let (mut ok, mut failed) = (0, 0);
-        for p in pins {
-            // A denied pin, or one whose head or latest version is denied,
-            // is not announced again.
-            if self.db.denied(&[&p.id, &p.head_cid, &p.version_cid]).unwrap_or(true) {
-                continue;
-            }
-            match kubo.put_ipns(&p.id, &p.ipns).await {
-                Ok(()) => ok += 1,
-                Err(e) => {
-                    failed += 1;
-                    tracing::warn!("republish {}: {e}", p.id);
+        let timeout = Duration::from_secs(self.cfg.republish_put_timeout_secs);
+        // A denied pin, or one whose head or latest version is denied, is
+        // not announced again.
+        let pins: Vec<_> = pins.into_iter().filter(|p| !self.db.denied(&[&p.id, &p.head_cid, &p.version_cid]).unwrap_or(true)).collect();
+        let results: Vec<Outcome> = futures::stream::iter(pins)
+            .map(|p| async move {
+                match tokio::time::timeout(timeout, kubo.put_ipns(&p.id, &p.ipns)).await {
+                    Ok(Ok(())) => {
+                        if let Err(e) = self.db.ipns_put_ok(&p.id, &p.ipns, api::now()) {
+                            tracing::warn!("republish {}: recording the put: {e}", p.id);
+                        }
+                        Outcome::Ok
+                    }
+                    Ok(Err(e)) => {
+                        tracing::warn!("republish {}: {e}", p.id);
+                        Outcome::Failed
+                    }
+                    Err(_) => {
+                        tracing::warn!("republish {}: timed out after {}s", p.id, timeout.as_secs());
+                        Outcome::TimedOut
+                    }
                 }
-            }
+            })
+            .buffer_unordered(self.cfg.republish_concurrency.max(1))
+            .collect()
+            .await;
+        let secs = started.elapsed().as_secs_f64();
+        let ok = results.iter().filter(|o| matches!(o, Outcome::Ok)).count();
+        let timed_out = results.iter().filter(|o| matches!(o, Outcome::TimedOut)).count();
+        let r = RepublishReport { ok, failed: results.len() - ok, timed_out, secs, over_budget: secs > self.cfg.republish_warn_secs as f64 };
+        if r.over_budget {
+            tracing::warn!(
+                "ipns republish cycle took {secs:.0}s, over {}s (half the DHT's 48-hour record expiry): raise KUNAI_REPUBLISH_CONCURRENCY",
+                self.cfg.republish_warn_secs
+            );
         }
-        (ok, failed)
+        let meta = serde_json::json!({ "secs": secs, "finished": api::now(), "ok": r.ok, "failed": r.failed, "timed_out": r.timed_out, "over_budget": r.over_budget });
+        if let Err(e) = self.db.set_meta("republish_last_cycle", &meta.to_string()) {
+            tracing::warn!("republish: recording the cycle: {e}");
+        }
+        r
     }
 
     pub fn spawn_republisher(&self) {
@@ -93,8 +141,8 @@ impl AppState {
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(60)).await;
             loop {
-                let (ok, failed) = s.republish_all().await;
-                tracing::info!("ipns republish: {ok} ok, {failed} failed");
+                let r = s.republish_all().await;
+                tracing::info!("ipns republish: {} ok, {} failed ({} timed out) in {:.0}s", r.ok, r.failed, r.timed_out, r.secs);
                 tokio::time::sleep(Duration::from_secs(s.cfg.republish_secs)).await;
             }
         });

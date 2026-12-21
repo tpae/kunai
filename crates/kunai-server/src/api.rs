@@ -203,19 +203,30 @@ pub async fn evict(s: &AppState, cid: &str, purge: bool) -> ApiResult<()> {
 
 async fn put_ipns(s: &AppState, pin: &PinId, record: &[u8]) -> ApiResult<()> {
     s.store.put_ipns(&pin.to_string(), record).await?;
-    if let Some(k) = s.kubo.clone() {
-        // A DHT put can take tens of seconds; it runs after the response, not
-        // under the write lock. A failure is not fatal: the republisher
-        // re-puts every cycle, and Kubo keeps the record with the highest
-        // sequence if two puts race.
-        let (pin, record) = (pin.to_string(), record.to_vec());
-        tokio::spawn(async move {
-            if let Err(e) = k.put_ipns(&pin, &record).await {
-                tracing::warn!("ipns put for {pin} failed, will retry: {e}");
-            }
-        });
-    }
     Ok(())
+}
+
+/// Put a pin's new IPNS record to the DHT, after the index holds it. A DHT
+/// put can take tens of seconds; it runs after the response, not under the
+/// write lock, bounded by the republish put timeout. A failure is not
+/// fatal: the record's `ipns_put` stays NULL, so the republisher puts it
+/// first next cycle, and Kubo keeps the record with the highest sequence if
+/// two puts race.
+fn announce(s: &AppState, pin: &PinId, record: &[u8]) {
+    let Some(k) = s.kubo.clone() else { return };
+    let (s, pin, record) = (s.clone(), pin.to_string(), record.to_vec());
+    tokio::spawn(async move {
+        let t = std::time::Duration::from_secs(s.cfg.republish_put_timeout_secs);
+        match tokio::time::timeout(t, k.put_ipns(&pin, &record)).await {
+            Ok(Ok(())) => {
+                if let Err(e) = s.db.ipns_put_ok(&pin, &record, now()) {
+                    tracing::warn!("recording the ipns put for {pin}: {e}");
+                }
+            }
+            Ok(Err(e)) => tracing::warn!("ipns put for {pin} failed, will retry: {e}"),
+            Err(_) => tracing::warn!("ipns put for {pin} timed out, will retry"),
+        }
+    });
 }
 
 /// The cached URLs that change when a pin gets a new head.
@@ -333,7 +344,7 @@ pub async fn publish(
         tx.execute(
             "INSERT INTO pins (id, private, seq, head_cid, version_cid, latest_n, generation, ipns, created, updated)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
-             ON CONFLICT(id) DO UPDATE SET seq = ?3, head_cid = ?4, version_cid = ?5, latest_n = ?6, ipns = ?8, updated = ?9",
+             ON CONFLICT(id) DO UPDATE SET seq = ?3, head_cid = ?4, version_cid = ?5, latest_n = ?6, ipns = ?8, updated = ?9, ipns_put = NULL",
             params![pin_s, version.is_private(), head.record.seq, hs, vs, version.n, head.record.generation, head.ipns, t],
         )
         .map_err(ApiError::internal)?;
@@ -350,6 +361,7 @@ pub async fn publish(
         }
         tx.commit().map_err(ApiError::internal)?;
     }
+    announce(&s, &pin, &head.ipns);
     // The previous head record is superseded; stop hosting it.
     if let Some(r) = &row {
         release(&s, [r.head_cid.clone()]).await?;
@@ -414,7 +426,7 @@ pub async fn revoke(
         let mut c = s.db.conn();
         let tx = c.transaction().map_err(ApiError::internal)?;
         tx.execute(
-            "UPDATE pins SET seq = ?2, head_cid = ?3, generation = ?4, ipns = ?5, updated = ?6 WHERE id = ?1",
+            "UPDATE pins SET seq = ?2, head_cid = ?3, generation = ?4, ipns = ?5, updated = ?6, ipns_put = NULL WHERE id = ?1",
             params![pin_s, head.record.seq, hs, g, head.ipns, now()],
         )
         .map_err(ApiError::internal)?;
@@ -422,6 +434,7 @@ pub async fn revoke(
         tx.execute("DELETE FROM refs WHERE cid = ?1 AND pin = ?2 AND kind = 'head'", params![r.head_cid, pin_s]).map_err(ApiError::internal)?;
         tx.commit().map_err(ApiError::internal)?;
     }
+    announce(&s, &head.pin, &head.ipns);
     // Unpin the old head record: old share links stop working here.
     release(&s, [r.head_cid.clone()]).await?;
     purge_head_change(&s, &pin_s, Some(&r.head_cid));
@@ -607,5 +620,18 @@ pub async fn healthz(State(s): State<AppState>) -> Response {
     let store = if s.store.healthy().await { "ok" } else { "down" };
     let ok = kubo != "down" && store == "ok";
     let status = if ok { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
-    (status, Json(json!({ "ok": ok, "kubo": kubo, "blockstore": store }))).into_response()
+    // Republishing: the last full cycle, and the stalest record (seconds
+    // since its last successful put, or since it was received if never).
+    let last: Value = s.db.meta("republish_last_cycle").ok().flatten().and_then(|m| serde_json::from_str(&m).ok()).unwrap_or(Value::Null);
+    let (oldest, never) = s.db.ipns_staleness(now()).unwrap_or((None, 0));
+    let ipns = json!({
+        "last_cycle_secs": last["secs"],
+        "last_cycle_finished": last["finished"],
+        "last_cycle_ok": last["ok"],
+        "last_cycle_failed": last["failed"],
+        "last_cycle_over_budget": last["over_budget"],
+        "oldest_unpublished_secs": oldest,
+        "never_published": never,
+    });
+    (status, Json(json!({ "ok": ok, "kubo": kubo, "blockstore": store, "ipns": ipns }))).into_response()
 }

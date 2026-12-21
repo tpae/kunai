@@ -1070,6 +1070,16 @@ fn unpinned_version_leaves_kubo() {
     assert!(!rt().block_on(k.has_block(&p1.content)), "an unpinned version's content is still in Kubo");
     assert!(rt().block_on(k.has_block(&p2.content)));
     assert_eq!(rt().block_on(k.pin_type(&p2.content)).unwrap().as_deref(), Some("direct"));
+    // The publish's own IPNS put is recorded once it lands in Kubo.
+    let db = kunai_server::db::Db::open(&format!("{}/kunai.db", srv.cfg.data)).unwrap();
+    let put = || db.conn().query_row("SELECT ipns_put FROM pins WHERE id = ?1", [&p1.pin], |r| r.get::<_, Option<i64>>(0)).unwrap();
+    for _ in 0..100 {
+        if put().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(put().is_some(), "the publish path did not record its IPNS put");
 
     // Simulate an older kunai: the head pinned recursively (which keeps the
     // whole chain, including version 1's content), no direct pins.
@@ -1114,7 +1124,18 @@ fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
 /// rules right.
 #[test]
 fn migrates_an_index_from_schema_0() {
-    let fx = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/index-v0");
+    check_migration("index-v0");
+}
+
+/// Schema 1 (the first review fix, made by 5d13e9f) gains `pins.ipns_put`
+/// and `meta`; never-put records go first in the next republish.
+#[test]
+fn migrates_an_index_from_schema_1() {
+    check_migration("index-v1");
+}
+
+fn check_migration(fixture: &str) {
+    let fx = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(fixture);
     let m: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(fx.join("manifest.json")).unwrap()).unwrap();
     let data = tempfile::tempdir().unwrap();
     copy_dir(&fx.join("data"), data.path());
@@ -1135,6 +1156,10 @@ fn migrates_an_index_from_schema_0() {
         let rep_pin = rep.rsplit('/').next().unwrap();
         let content_refs: i64 = c.query_row("SELECT count(*) FROM refs WHERE pin = ?1 AND kind = 'content'", [rep_pin], |r| r.get(0)).unwrap();
         assert_eq!(content_refs, 3, "one content reference per version, even when two versions share a block");
+        let never: i64 = c.query_row("SELECT count(*) FROM pins WHERE removed = 0 AND ipns_put IS NULL", [], |r| r.get(0)).unwrap();
+        let live: i64 = c.query_row("SELECT count(*) FROM pins WHERE removed = 0", [], |r| r.get(0)).unwrap();
+        assert_eq!(never, live, "no put is known for a migrated record");
+        assert_eq!(c.query_row("SELECT count(*) FROM meta", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
     }
     // Everything the old server served is still served.
     let inst = Instance::new(&b);
@@ -1231,4 +1256,153 @@ fn only_canonical_urls_are_publicly_cacheable() {
         }
     }
     assert!(bad.is_empty(), "non-canonical URLs served as publicly cacheable:\n{}", bad.join("\n"));
+}
+
+// --- IPNS republishing at scale --------------------------------------------------------------
+
+#[derive(Default)]
+struct FakeKuboState {
+    inflight: usize,
+    max_inflight: usize,
+    arrivals: Vec<String>,
+    delay_ms: u64,
+    hang: std::collections::HashSet<String>,
+    fail: std::collections::HashSet<String>,
+}
+
+/// A Kubo RPC stand-in that answers `routing/put` after a delay, records
+/// the order and concurrency of the puts, and can hang or fail per pin.
+fn fake_kubo() -> (String, std::sync::Arc<std::sync::Mutex<FakeKuboState>>) {
+    use axum::extract::{Query, State};
+    let st = std::sync::Arc::new(std::sync::Mutex::new(FakeKuboState::default()));
+    async fn put(State(st): State<std::sync::Arc<std::sync::Mutex<FakeKuboState>>>, Query(q): Query<std::collections::HashMap<String, String>>) -> axum::response::Response {
+        use axum::response::IntoResponse;
+        let pin = q.get("arg").cloned().unwrap_or_default().trim_start_matches("/ipns/").to_string();
+        let (delay, hang, fail) = {
+            let mut s = st.lock().unwrap();
+            s.inflight += 1;
+            s.max_inflight = s.max_inflight.max(s.inflight);
+            s.arrivals.push(pin.clone());
+            (s.delay_ms, s.hang.contains(&pin), s.fail.contains(&pin))
+        };
+        // Counted until the handler finishes or is dropped (the client gave
+        // up and closed the connection).
+        struct Done(std::sync::Arc<std::sync::Mutex<FakeKuboState>>);
+        impl Drop for Done {
+            fn drop(&mut self) {
+                self.0.lock().unwrap().inflight -= 1;
+            }
+        }
+        let _done = Done(st.clone());
+        tokio::time::sleep(std::time::Duration::from_millis(if hang { 30_000 } else { delay })).await;
+        if fail {
+            (axum::http::StatusCode::INTERNAL_SERVER_ERROR, r#"{"Message":"routing: not enough peers","Code":0,"Type":"error"}"#).into_response()
+        } else {
+            axum::Json(serde_json::json!({ "ID": "", "Extra": "" })).into_response()
+        }
+    }
+    let app = axum::Router::new().route("/api/v0/routing/put", axum::routing::post(put)).with_state(st.clone());
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    l.set_nonblocking(true).unwrap();
+    std::thread::spawn(move || {
+        tokio::runtime::Runtime::new().unwrap().block_on(async move {
+            axum::serve(tokio::net::TcpListener::from_std(l).unwrap(), app).await.unwrap();
+        })
+    });
+    (base, st)
+}
+
+/// Republishing runs puts concurrently up to a bound, gives each a
+/// timeout, goes stalest first, records each pin's last successful put and
+/// each cycle's duration, and reports both in /healthz.
+#[test]
+fn republishing_is_bounded_concurrent_and_stalest_first() {
+    // No Kubo behind the server itself: its own puts after each publish
+    // would overwrite the put times set below.
+    let srv = start(|c| c.kubo_api = None);
+    let inst = Instance::new(&srv.base);
+    let mut pins = vec![];
+    for i in 0..12 {
+        let p = kunai_cli::publish_new(&inst, &Seed::generate(), format!("pin {i}\n").as_bytes(), meta_for("text", None), false).unwrap();
+        pins.push(p.pin);
+    }
+    // Give the pins distinct last-put times: two never put, the rest in an order unrelated to creation.
+    let db = kunai_server::db::Db::open(&format!("{}/kunai.db", srv.cfg.data)).unwrap();
+    let mut expected: Vec<(Option<i64>, String)> = vec![];
+    for (i, p) in pins.iter().enumerate() {
+        let t = if i == 4 || i == 9 { None } else { Some(1_000 + ((i as i64 * 7) % 12) * 10) };
+        db.conn().execute("UPDATE pins SET ipns_put = ?2 WHERE id = ?1", rusqlite_params(p, t)).unwrap();
+        expected.push((t, p.clone()));
+    }
+    expected.sort_by(|a, b| (a.0.is_some(), a.0).cmp(&(b.0.is_some(), b.0)));
+    let (kubo, st) = fake_kubo();
+    let open = |conc: usize, timeout: u64, warn: u64| {
+        let mut cfg = srv.cfg.clone();
+        cfg.kubo_api = Some(kubo.clone());
+        cfg.republish_concurrency = conc;
+        cfg.republish_put_timeout_secs = timeout;
+        cfg.republish_warn_secs = warn;
+        rt().block_on(kunai_server::state::AppState::open(cfg)).unwrap()
+    };
+
+    // 1. One at a time: strictly stalest first, never-put pins before all.
+    let s = open(1, 5, 86_400);
+    let r = rt().block_on(s.republish_all());
+    assert_eq!((r.ok, r.failed), (12, 0));
+    let order = std::mem::take(&mut st.lock().unwrap().arrivals);
+    let first_two: std::collections::HashSet<_> = order[..2].iter().cloned().collect();
+    assert_eq!(first_two, [pins[4].clone(), pins[9].clone()].into_iter().collect(), "never-put pins first");
+    assert_eq!(order[2..], expected[2..].iter().map(|e| e.1.clone()).collect::<Vec<_>>()[..], "then oldest put first");
+    assert!(!r.over_budget);
+
+    // 2. Bounded concurrency; a hanging put and a failing put do not hold up the rest.
+    {
+        let mut g = st.lock().unwrap();
+        g.delay_ms = 300;
+        g.max_inflight = 0;
+        g.hang.insert(pins[0].clone());
+        g.fail.insert(pins[1].clone());
+    }
+    db.conn().execute("UPDATE pins SET ipns_put = 1000", []).unwrap();
+    let before = kunai_cli::now() as i64;
+    let s = open(3, 1, 0);
+    let t = std::time::Instant::now();
+    let r = rt().block_on(s.republish_all());
+    let took = t.elapsed();
+    assert_eq!((r.ok, r.failed, r.timed_out), (10, 2, 1), "{r:?}");
+    assert_eq!(st.lock().unwrap().max_inflight, 3, "concurrency is bounded at 3 and reached");
+    // 12 puts of 300 ms, 3 at a time, is 1.2 s; the hang costs one slot for its 1 s timeout.
+    assert!(took < std::time::Duration::from_secs(4), "a slow put held up the cycle: {took:?}");
+    assert!(r.over_budget, "a cycle longer than the warning threshold is flagged");
+    let put_at = |p: &str| db.conn().query_row("SELECT ipns_put FROM pins WHERE id = ?1", [p], |r| r.get::<_, Option<i64>>(0)).unwrap();
+    assert!(put_at(&pins[2]).unwrap() >= before, "a successful put is recorded");
+    assert!(put_at(&pins[0]).unwrap_or(0) < before && put_at(&pins[1]).unwrap_or(0) < before, "failed puts are not");
+
+    // 3. Next cycle: the two that failed are now the stalest and go first.
+    st.lock().unwrap().arrivals.clear();
+    {
+        let mut g = st.lock().unwrap();
+        g.hang.clear();
+        g.fail.clear();
+        g.delay_ms = 0;
+    }
+    rt().block_on(open(1, 5, 86_400).republish_all());
+    let order = st.lock().unwrap().arrivals.clone();
+    let first_two: std::collections::HashSet<_> = order[..2].iter().cloned().collect();
+    assert_eq!(first_two, [pins[0].clone(), pins[1].clone()].into_iter().collect());
+
+    // 4. /healthz reports the last cycle and the stalest record.
+    db.conn().execute("UPDATE pins SET ipns_put = ?2 WHERE id = ?1", rusqlite_params(&pins[5], Some(kunai_cli::now() as i64 - 7200))).unwrap();
+    let h: serde_json::Value = http().get(format!("{}/healthz", srv.base)).send().unwrap().json().unwrap();
+    let ipns = &h["ipns"];
+    assert!(ipns["last_cycle_secs"].as_f64().is_some(), "{h}");
+    assert!(ipns["last_cycle_finished"].as_u64().unwrap() >= before as u64, "{h}");
+    assert_eq!(ipns["last_cycle_ok"], 12, "{h}");
+    let oldest = ipns["oldest_unpublished_secs"].as_u64().unwrap();
+    assert!((7200..7300).contains(&oldest), "{h}");
+}
+
+fn rusqlite_params(p: &str, t: Option<i64>) -> (String, Option<i64>) {
+    (p.to_string(), t)
 }

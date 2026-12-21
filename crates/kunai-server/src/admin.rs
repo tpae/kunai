@@ -219,8 +219,8 @@ pub async fn resync_kubo(cfg: Config) -> Result<()> {
             }
         }
     }
-    let (ok, failed) = s.republish_all().await;
-    println!("re-put {n} blocks into Kubo ({converted} recursive pins made direct, {removed} unreferenced blocks removed); ipns {ok} ok, {failed} failed");
+    let r = s.republish_all().await;
+    println!("re-put {n} blocks into Kubo ({converted} recursive pins made direct, {removed} unreferenced blocks removed); ipns {} ok, {} failed", r.ok, r.failed);
     Ok(())
 }
 

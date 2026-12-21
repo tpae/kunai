@@ -791,3 +791,42 @@ was done instead. Each entry: what the spec said, what was done, and why.
   (must not be). Cloudflare settings are in `docs/self-hosting.md`, marked
   unverified.
 
+### D63. Republishing at scale
+- **Defect:** `republish_all` put one record at a time. On the real DHT a
+  put can take tens of seconds and records expire after 48 hours, so one
+  worker covered a few thousand pins, and one hung put stalled the cycle
+  for the HTTP client's 120 s.
+- **Done:**
+  - **Concurrency:** puts run through a bounded stream
+    (`buffer_unordered`), `KUNAI_REPUBLISH_CONCURRENCY` at a time (default
+    32), each under `tokio::time::timeout`
+    (`KUNAI_REPUBLISH_PUT_TIMEOUT_SECS`, default 120). Failures and
+    timeouts are logged and counted, never retried within the cycle.
+  - **Stalest first:** schema 2 adds `pins.ipns_put`, the time of the last
+    successful put of the pin's *current* record. Publish and revoke reset
+    it to NULL. A success is recorded only if the record put is still the
+    pin's record, so a late success for a superseded record does not mark
+    the new one as published. Cycles order by never-put first, then oldest
+    put.
+  - **Publish path:** the first put of a new record now starts after the
+    index commit (it used to start before), with the same timeout, and
+    records its success too.
+  - **Cycle time:** each cycle's duration and counts go into a new `meta`
+    table. A warning is logged when a cycle exceeds
+    `KUNAI_REPUBLISH_WARN_SECS` (default 24 h, half the 48 h expiry).
+    `/healthz` reports the last cycle and `oldest_unpublished_secs`: the
+    age of the stalest record (since its last successful put, or since it
+    was received if never put). It is reported only; `ok` is unchanged.
+  - **Pause:** `KUNAI_REPUBLISH_SECS` is now the pause between cycles, not
+    a period.
+- **Migration:** schema 1 → 2 adds the column, an index on
+  `(removed, ipns_put)` and `meta`. Migrated pins start with NULL, so the
+  first cycle after an upgrade puts everything (as every cycle did before).
+  Tested against `tests/fixtures/index-v1`, written by `5d13e9f`.
+- **Tested** with a fake Kubo RPC that delays, hangs or fails per pin:
+  the bound is reached and never exceeded, a hung put costs one slot for
+  the timeout only, failed puts are not recorded and go first next cycle,
+  ordering is exact at concurrency 1, and `/healthz` shows the numbers.
+  The real DHT put times are not measured (`scripts/ipns-measure.sh` is for a public server).
+- **Not changed:** IPNS record validity (left open by the review).
+

@@ -78,7 +78,7 @@ CREATE INDEX IF NOT EXISTS refs_pin ON refs(pin, n);
 CREATE INDEX IF NOT EXISTS refs_mh ON refs(mh);
 "#;
 
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// The multihash of a CID, as stored in `refs.mh`.
 pub fn mh(cid: &str) -> String {
@@ -99,9 +99,35 @@ fn migrate(c: &mut Connection) -> Result<()> {
     if v > SCHEMA_VERSION {
         anyhow::bail!("the index database is schema version {v}; this kunai-server knows up to {SCHEMA_VERSION}");
     }
-    if v >= 1 {
-        return Ok(());
+    if v < 1 {
+        migrate_0_to_1(c)?;
     }
+    if v < 2 {
+        migrate_1_to_2(c)?;
+    }
+    Ok(())
+}
+
+/// Version 2: the time of each pin's last successful IPNS put
+/// (`pins.ipns_put`, NULL when its current record was never put), so the
+/// republisher goes stalest first, and a `meta` table for the last
+/// republish cycle's numbers.
+fn migrate_1_to_2(c: &mut Connection) -> Result<()> {
+    let tx = c.transaction()?;
+    let has: bool = tx.query_row("SELECT count(*) FROM pragma_table_info('pins') WHERE name = 'ipns_put'", [], |r| r.get::<_, i64>(0))? > 0;
+    if !has {
+        tx.execute_batch("ALTER TABLE pins ADD COLUMN ipns_put INTEGER;")?;
+    }
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS pins_ipns_put ON pins(removed, ipns_put);
+         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         PRAGMA user_version = 2;",
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn migrate_0_to_1(c: &mut Connection) -> Result<()> {
     let tx = c.transaction()?;
     tx.execute_batch(REFS)?;
     let mut rows: Vec<(String, String, u64, &str)> = vec![];
@@ -128,7 +154,7 @@ fn migrate(c: &mut Connection) -> Result<()> {
         tx.execute("INSERT OR IGNORE INTO refs (cid, mh, pin, n, kind) VALUES (?1, ?2, ?3, ?4, ?5)", params![cid, mh(cid), pin, n, kind])?;
     }
     tx.execute_batch("DROP INDEX IF EXISTS blocks_pin; DROP TABLE IF EXISTS blocks;")?;
-    tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
+    tx.execute_batch("PRAGMA user_version = 1;")?;
     tx.commit()?;
     Ok(())
 }
@@ -327,6 +353,42 @@ impl Db {
             }
         }
         Ok(false)
+    }
+
+    /// Live pins to republish, stalest first: never put, then by the time
+    /// of the last successful put.
+    pub fn pins_to_republish(&self) -> Result<Vec<PinRow>> {
+        let c = self.conn();
+        let mut st = c.prepare(&format!(
+            "SELECT {PIN_COLS} FROM pins WHERE removed = 0 ORDER BY ipns_put IS NOT NULL, ipns_put, updated, id"
+        ))?;
+        let rows = st.query_map([], pin_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Record a successful IPNS put of `record`; ignored if the pin has a
+    /// newer record by now.
+    pub fn ipns_put_ok(&self, pin: &str, record: &[u8], at: u64) -> Result<()> {
+        self.conn().execute("UPDATE pins SET ipns_put = ?3 WHERE id = ?1 AND ipns = ?2", params![pin, record, at])?;
+        Ok(())
+    }
+
+    /// Seconds since the stalest live record was last put (or, never put,
+    /// since it was received), and how many were never put.
+    pub fn ipns_staleness(&self, now: u64) -> Result<(Option<u64>, u64)> {
+        let c = self.conn();
+        let oldest: Option<i64> = c.query_row("SELECT min(coalesce(ipns_put, updated)) FROM pins WHERE removed = 0", [], |r| r.get(0))?;
+        let never: u64 = c.query_row("SELECT count(*) FROM pins WHERE removed = 0 AND ipns_put IS NULL", [], |r| r.get(0))?;
+        Ok((oldest.map(|t| now.saturating_sub(t.max(0) as u64)), never))
+    }
+
+    pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
+        self.conn().execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)", params![key, value])?;
+        Ok(())
+    }
+
+    pub fn meta(&self, key: &str) -> Result<Option<String>> {
+        Ok(self.conn().query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0)).optional()?)
     }
 
     pub fn alias(&self, alias: &str) -> Result<Option<String>> {

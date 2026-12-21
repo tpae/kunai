@@ -115,6 +115,8 @@ fixes() {
   scripts/kubo-offline.sh stop
   step "Fixes: must 2, only canonical URLs with no query string are publicly cacheable"
   cargo test -q -p kunai-server --test e2e -- only_canonical_urls
+  step "Fixes: must 3, IPNS republishing: bounded concurrency, per-put timeout, stalest first, cycle time in /healthz, schema 2"
+  cargo test -q -p kunai-server --test e2e -- republishing_is_bounded migrates_an_index
 }
 
 TMP=$(mktemp -d)

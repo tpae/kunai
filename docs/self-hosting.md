@@ -164,6 +164,36 @@ protect the server:
 Content is capped at 1 MiB per version and must be text. That cap is fixed
 in `kunai-core`.
 
+## IPNS republishing
+
+DHT nodes drop IPNS records after 48 hours, so kunai puts every live pin's
+record again each cycle. Puts run in parallel, stalest first (records never
+put, then by the time of their last successful put).
+
+| Variable | Default | What |
+| --- | --- | --- |
+| `KUNAI_REPUBLISH_SECS` | 43200 | Pause between the end of one cycle and the start of the next |
+| `KUNAI_REPUBLISH_CONCURRENCY` | 32 | Puts in flight at once |
+| `KUNAI_REPUBLISH_PUT_TIMEOUT_SECS` | 120 | Give up on one put (it goes first next cycle) |
+| `KUNAI_REPUBLISH_WARN_SECS` | 86400 | Log a warning when a cycle takes longer |
+
+A cycle takes about pins × seconds-per-put ÷ concurrency. At 30 s a put and
+32 in flight, that is about 92,000 pins in 24 hours. These put times are
+guesses: none were measured on the public DHT (`scripts/ipns-measure.sh`
+measures them on your server). `/healthz` reports the last cycle and the
+stalest record:
+
+```json
+"ipns": { "last_cycle_secs": 812.4, "last_cycle_finished": 1766300000, "last_cycle_ok": 5120,
+          "last_cycle_failed": 3, "last_cycle_over_budget": false,
+          "oldest_unpublished_secs": 43890, "never_published": 0 }
+```
+
+Watch `oldest_unpublished_secs`: past 172800 (48 hours) some records have
+expired from the DHT, and those pins resolve only through kunai and through
+Kubo's own copy. Raise `KUNAI_REPUBLISH_CONCURRENCY` if
+`last_cycle_over_budget` is true.
+
 ## Logs
 
 kunai logs one line per request: the method, the path, the status and the

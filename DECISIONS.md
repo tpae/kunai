@@ -855,3 +855,40 @@ was done instead. Each entry: what the spec said, what was done, and why.
   - **Budgets are per process** and reset on restart, like the write
     counts.
 
+### D65. A write lock per pin and per block, and Kubo timeouts on the write path
+- **Review item:** one global write lock serialized every publish, revoke
+  and unpin on the instance, and it was held across Kubo calls with a 120 s
+  client timeout. One slow `block/put` stopped every author.
+- **Done:**
+  - `locks::KeyedLocks`: async mutexes by key, removed from the map when
+    nobody holds or waits for them.
+    - `pin:<id>` is held by publish, revoke and unpin for the whole
+      check-then-write, as the global lock was.
+    - `cid:<cid>` is held by publish and revoke from putting a block until
+      the reference is committed, and by `release` while it checks
+      references and deletes. Without it, per-pin locking would reopen
+      the D59 race between two pins sharing a block: one pin's unpin
+      could see no references and delete the block just after another
+      pin stored it, before that pin committed its reference.
+    - Lock order: a pin lock, then block locks in sorted order, and block
+      locks are dropped before `release` takes them one at a time, so no
+      cycle is possible.
+    - The keychain uses `keychain:<credential>`.
+  - `KUNAI_KUBO_WRITE_TIMEOUT_SECS` (15): every Kubo call on the write path
+    is bounded. A timed-out `block/put` makes the publish fail with 503
+    `ipfs` (retryable, nothing indexed).
+  - An unpin whose Kubo call fails or times out is queued in a new
+    `kubo_unpins` table. Every republish cycle and `resync-kubo` retry the
+    queue, skipping a block that is served again by then. The unpin itself
+    succeeds, and the block is already gone from kunai's store.
+    `kubo_unpins` is created on open like the other tables, with no schema
+    version change: the table is additive and older binaries ignore it.
+- **Not locked:** operator commands run in another process (`deny`,
+  `reindex`, ...) and do not share these locks, as before. Run `reindex`
+  and `restore` with the server stopped.
+- **Tested:** with a fake Kubo whose `block/put` hangs for one pin, another
+  pin's publish completes in well under a second and the stuck one gets
+  503 within the timeout. With the global lock it waited behind the hang
+  (checked: the test failed before the change). A hung `pin/rm` is queued
+  and done by the next republish cycle.
+

@@ -163,6 +163,7 @@ protect the server:
 | `KUNAI_HEADER_TIMEOUT_SECS` | 15 | Time a client has to send request headers |
 | `KUNAI_REQUEST_TIMEOUT_SECS` | 60 | Time for a whole request, body included |
 | `KUNAI_MAX_CONNECTIONS` | 1024 | Open connections. More are closed on accept |
+| `KUNAI_KUBO_WRITE_TIMEOUT_SECS` | 15 | A Kubo call while publishing or unpinning. A publish answers 503 after it; an unpin's Kubo removal is queued and retried each republish cycle |
 
 Content is capped at 1 MiB per version and must be text. That cap is fixed
 in `kunai-core`.

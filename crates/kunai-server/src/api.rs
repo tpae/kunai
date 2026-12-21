@@ -161,13 +161,59 @@ async fn put_block(s: &AppState, cid: &Cid, bytes: &[u8]) -> ApiResult<()> {
     s.store.put_block(&c, bytes).await?;
     if let Some(k) = &s.kubo {
         let codec = if cid.codec() == cids::RAW { "raw" } else { "dag-cbor" };
-        k.put_block(&c, codec, bytes).await.map_err(|e| {
+        let fail = || ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "ipfs", "pinning on IPFS failed; try again");
+        match tokio::time::timeout(kubo_timeout(s), k.put_block(&c, codec, bytes)).await {
+            Ok(Ok(())) => {}
             // The error names Kubo's internal URL; it is logged, not returned.
-            tracing::error!("kubo block/put {c}: {e}");
-            ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "ipfs", "pinning on IPFS failed; try again")
-        })?;
+            Ok(Err(e)) => {
+                tracing::error!("kubo block/put {c}: {e}");
+                return Err(fail());
+            }
+            Err(_) => {
+                tracing::error!("kubo block/put {c}: timed out after {}s", s.cfg.kubo_write_timeout_secs);
+                return Err(fail());
+            }
+        }
     }
     Ok(())
+}
+
+fn kubo_timeout(s: &AppState) -> std::time::Duration {
+    std::time::Duration::from_secs(s.cfg.kubo_write_timeout_secs)
+}
+
+/// Unpin a block from Kubo within the write timeout. One that fails or
+/// times out is queued in `kubo_unpins` and retried by every republish
+/// cycle and by `resync-kubo`, so an unpinned block does not stay on IPFS.
+pub async fn kubo_unpin(s: &AppState, cid: &str, remove_block: bool) {
+    let Some(k) = &s.kubo else { return };
+    let err = match tokio::time::timeout(kubo_timeout(s), k.unpin(cid, remove_block)).await {
+        Ok(Ok(())) => {
+            let _ = s.db.conn().execute("DELETE FROM kubo_unpins WHERE cid = ?1", [cid]);
+            return;
+        }
+        Ok(Err(e)) => e.to_string(),
+        Err(_) => format!("timed out after {}s", s.cfg.kubo_write_timeout_secs),
+    };
+    tracing::warn!("unpin {cid} from kubo: {err}; queued for retry");
+    let _ = s.db.conn().execute("INSERT OR REPLACE INTO kubo_unpins (cid, remove_block) VALUES (?1, ?2)", params![cid, remove_block]);
+}
+
+/// Retry queued Kubo unpins, skipping any block that is referenced again.
+pub async fn retry_kubo_unpins(s: &AppState) {
+    let queued: Vec<(String, bool)> = {
+        let c = s.db.conn();
+        let Ok(mut st) = c.prepare("SELECT cid, remove_block FROM kubo_unpins") else { return };
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default()
+    };
+    for (cid, remove_block) in queued {
+        let _g = s.locks.lock(format!("cid:{cid}")).await;
+        if s.db.block_servable(&cid).ok().flatten() == Some(true) {
+            let _ = s.db.conn().execute("DELETE FROM kubo_unpins WHERE cid = ?1", [&cid]);
+            continue;
+        }
+        kubo_unpin(s, &cid, remove_block).await;
+    }
 }
 
 /// Delete a block from the store and from Kubo. Best effort. Callers check
@@ -177,11 +223,7 @@ async fn delete_block(s: &AppState, cid: &str, remove_from_kubo: bool) {
     if let Err(e) = s.store.delete_block(cid).await {
         tracing::warn!("delete {cid}: {e}");
     }
-    if let Some(k) = &s.kubo {
-        if let Err(e) = k.unpin(cid, remove_from_kubo).await {
-            tracing::warn!("unpin {cid}: {e}");
-        }
-    }
+    kubo_unpin(s, cid, remove_from_kubo).await;
 }
 
 /// After references were removed: delete every block in `cids` that no
@@ -190,7 +232,13 @@ pub async fn release(s: &AppState, cids: impl IntoIterator<Item = String>) -> Ap
     let mut gone = vec![];
     let mut seen = std::collections::HashSet::new();
     for cid in cids {
-        if !seen.insert(cid.clone()) || !s.db.refs(&cid)?.is_empty() {
+        if !seen.insert(cid.clone()) {
+            continue;
+        }
+        // Held while checking and deleting, so a publish that is adding a
+        // reference to the same block (under the same lock) cannot lose it.
+        let _g = s.locks.lock(format!("cid:{cid}")).await;
+        if !s.db.refs(&cid)?.is_empty() {
             continue;
         }
         let shared_hash = !s.db.same_hash(&cid)?.is_empty();
@@ -214,11 +262,7 @@ pub async fn evict(s: &AppState, cid: &str, purge: bool) -> ApiResult<()> {
             tracing::warn!("delete {cid}: {e}");
         }
     }
-    if let Some(k) = &s.kubo {
-        if let Err(e) = k.unpin(cid, !shared_hash).await {
-            tracing::warn!("unpin {cid}: {e}");
-        }
-    }
+    kubo_unpin(s, cid, !shared_hash).await;
     Ok(())
 }
 
@@ -323,7 +367,8 @@ pub async fn publish(
         return Err(ApiError::denied());
     }
 
-    let _guard = s.write_lock.lock().await;
+    // One writer per pin: head checks and index updates cannot interleave.
+    let _pin_lock = s.locks.lock(format!("pin:{pin_s}")).await;
     // 3. n must be the current head plus one and prev the current head.
     let row = s.db.pin(&pin_s)?;
     if let Some(r) = &row {
@@ -360,7 +405,10 @@ pub async fn publish(
         ));
     }
 
-    // 5. Blocks to the store, pinned in Kubo, IPNS published.
+    // 5. Blocks to the store, pinned in Kubo, IPNS published. The blocks'
+    //    locks are held until the references are committed, so another
+    //    pin's unpin cannot delete a shared block in between.
+    let block_locks = s.locks.lock_all([format!("cid:{cs}"), format!("cid:{vs}"), format!("cid:{hs}")]).await;
     put_block(&s, &content_cid, content).await?;
     put_block(&s, &version_cid, vbytes).await?;
     put_block(&s, &head.cid, &head.bytes).await?;
@@ -392,6 +440,7 @@ pub async fn publish(
         }
         tx.commit().map_err(ApiError::internal)?;
     }
+    drop(block_locks);
     announce(&s, &pin, &head.ipns);
     // The previous head record is superseded; stop hosting it.
     if let Some(r) = &row {
@@ -431,7 +480,7 @@ pub async fn revoke(
     if s.db.denied(&[&pin_s, &hs, &head.record.head.to_string()])? {
         return Err(ApiError::denied());
     }
-    let _guard = s.write_lock.lock().await;
+    let _pin_lock = s.locks.lock(format!("pin:{pin_s}")).await;
     let r = s.db.pin(&pin_s)?.ok_or_else(|| ApiError::not_found("pin"))?;
     if r.removed {
         return Err(ApiError::gone("this pin was removed by its author"));
@@ -454,6 +503,7 @@ pub async fn revoke(
     if g <= old {
         return Err(ApiError::bad("a revoke must increase the generation"));
     }
+    let block_lock = s.locks.lock(format!("cid:{hs}")).await;
     put_block(&s, &head.cid, &head.bytes).await?;
     put_ipns(&s, &head.pin, &head.ipns).await?;
     {
@@ -468,6 +518,7 @@ pub async fn revoke(
         tx.execute("DELETE FROM refs WHERE cid = ?1 AND pin = ?2 AND kind = 'head'", params![r.head_cid, pin_s]).map_err(ApiError::internal)?;
         tx.commit().map_err(ApiError::internal)?;
     }
+    drop(block_lock);
     announce(&s, &head.pin, &head.ipns);
     // Unpin the old head record: old share links stop working here.
     release(&s, [r.head_cid.clone()]).await?;
@@ -494,7 +545,7 @@ pub async fn unpin(
     }
     limit_pin(&s, &pin)?;
     let pin_s = pin.to_string();
-    let _guard = s.write_lock.lock().await;
+    let _pin_lock = s.locks.lock(format!("pin:{pin_s}")).await;
     let r = s.db.pin(&pin_s)?.ok_or_else(|| ApiError::not_found("pin"))?;
     let mut purge = latest_urls(&s, &pin_s);
     match cmd.target {

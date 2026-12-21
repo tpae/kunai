@@ -15,6 +15,7 @@ pub mod headers;
 pub mod keychain;
 pub mod kubo;
 pub mod limits;
+pub mod locks;
 pub mod pages;
 pub mod serve;
 pub mod state;

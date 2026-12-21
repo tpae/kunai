@@ -34,8 +34,8 @@ pub struct Inner {
     pub store: Store,
     pub kubo: Option<Kubo>,
     pub limits: Limits,
-    /// Serializes writes so head checks and index updates cannot interleave.
-    pub write_lock: tokio::sync::Mutex<()>,
+    /// Write locks per pin and per block (D65).
+    pub locks: crate::locks::KeyedLocks,
     pub http: reqwest::Client,
 }
 
@@ -70,7 +70,7 @@ impl AppState {
             store,
             kubo,
             limits,
-            write_lock: tokio::sync::Mutex::new(()),
+            locks: Default::default(),
             http: reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?,
         })))
     }
@@ -87,6 +87,7 @@ impl AppState {
     pub async fn republish_all(&self) -> RepublishReport {
         use futures::StreamExt;
         let Some(kubo) = &self.kubo else { return RepublishReport::default() };
+        api::retry_kubo_unpins(self).await;
         let started = std::time::Instant::now();
         let pins = match self.db.pins_to_republish() {
             Ok(p) => p,

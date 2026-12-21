@@ -119,6 +119,8 @@ fixes() {
   cargo test -q -p kunai-server --test e2e -- republishing_is_bounded migrates_an_index
   step "Fixes: should 1, byte budgets per address and per pin, disk high-water mark for new pins"
   cargo test -q -p kunai-server --test e2e -- byte_budgets
+  step "Fixes: should 2, a write lock per pin and per block; Kubo timeouts on the write path; queued Kubo unpins"
+  cargo test -q -p kunai-server --test e2e -- writes_to_one_pin
 }
 
 TMP=$(mktemp -d)

@@ -28,6 +28,10 @@ pub struct Config {
     /// Pass allow-offline when publishing IPNS records (Kubo run with --offline).
     #[arg(long, env = "KUNAI_KUBO_OFFLINE", default_value_t = false)]
     pub kubo_offline: bool,
+    /// Seconds a Kubo call may take on the write path (pinning a block,
+    /// unpinning one). A publish answers 503 when it runs out.
+    #[arg(long, env = "KUNAI_KUBO_WRITE_TIMEOUT_SECS", default_value_t = 15)]
+    pub kubo_write_timeout_secs: u64,
     /// `deny` also deletes denied blocks from the block store (not only
     /// unpins them from Kubo). Blocks another pin still uses are kept.
     #[arg(long, env = "KUNAI_DENY_PURGE", default_value_t = false)]
@@ -113,6 +117,7 @@ impl Config {
             s3_endpoint: None,
             kubo_offline: true,
             deny_purge: false,
+            kubo_write_timeout_secs: 15,
             kubo_api: kubo,
             republish_secs: 43_200,
             republish_concurrency: 32,

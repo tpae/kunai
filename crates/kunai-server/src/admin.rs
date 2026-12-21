@@ -184,6 +184,7 @@ pub async fn reindex(cfg: Config) -> Result<()> {
 pub async fn resync_kubo(cfg: Config) -> Result<()> {
     let s = AppState::open(cfg).await?;
     let k = s.kubo.clone().context("KUNAI_KUBO_API is not set")?;
+    crate::api::retry_kubo_unpins(&s).await;
     let (mut n, mut converted, mut removed) = (0, 0, 0);
     let live = s.db.live_cids()?;
     let mut served = vec![];

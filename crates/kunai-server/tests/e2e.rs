@@ -1301,7 +1301,45 @@ fn fake_kubo() -> (String, std::sync::Arc<std::sync::Mutex<FakeKuboState>>) {
             axum::Json(serde_json::json!({ "ID": "", "Extra": "" })).into_response()
         }
     }
-    let app = axum::Router::new().route("/api/v0/routing/put", axum::routing::post(put)).with_state(st.clone());
+    /// `block/put`: answers with the CID of the uploaded bytes, after the
+    /// configured delay; hangs when the bytes contain `HANG`.
+    async fn block_put(
+        State(st): State<std::sync::Arc<std::sync::Mutex<FakeKuboState>>>,
+        Query(q): Query<std::collections::HashMap<String, String>>,
+        headers: axum::http::HeaderMap,
+        body: axum::body::Bytes,
+    ) -> axum::Json<serde_json::Value> {
+        let ct = headers.get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+        let boundary = ct.split("boundary=").nth(1).unwrap_or_default().to_string();
+        let start = body.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        let end_marker = format!("\r\n--{boundary}--");
+        let end = body.windows(end_marker.len()).rposition(|w| w == end_marker.as_bytes()).unwrap();
+        let bytes = &body[start..end];
+        let codec = if q.get("cid-codec").map(String::as_str) == Some("raw") { kunai_core::cids::RAW } else { kunai_core::cids::DAG_CBOR };
+        let delay = st.lock().unwrap().delay_ms;
+        let hang = bytes.windows(4).any(|w| w == b"HANG");
+        tokio::time::sleep(std::time::Duration::from_millis(if hang { 30_000 } else { delay })).await;
+        axum::Json(serde_json::json!({ "Key": kunai_core::cids::cid_of(codec, bytes).to_string(), "Size": bytes.len() }))
+    }
+    async fn ok() -> axum::Json<serde_json::Value> {
+        axum::Json(serde_json::json!({}))
+    }
+    /// `pin/rm`: hangs for CIDs in `hang`, and records the others.
+    async fn pin_rm(State(st): State<std::sync::Arc<std::sync::Mutex<FakeKuboState>>>, Query(q): Query<std::collections::HashMap<String, String>>) -> axum::Json<serde_json::Value> {
+        let cid = q.get("arg").cloned().unwrap_or_default();
+        let hang = st.lock().unwrap().hang.contains(&cid);
+        if hang {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        }
+        st.lock().unwrap().arrivals.push(format!("pin/rm {cid}"));
+        axum::Json(serde_json::json!({ "Pins": [cid] }))
+    }
+    let app = axum::Router::new()
+        .route("/api/v0/routing/put", axum::routing::post(put))
+        .route("/api/v0/block/put", axum::routing::post(block_put))
+        .route("/api/v0/pin/rm", axum::routing::post(pin_rm))
+        .fallback(ok)
+        .with_state(st.clone());
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", l.local_addr().unwrap());
     l.set_nonblocking(true).unwrap();
@@ -1472,4 +1510,58 @@ fn byte_budgets_and_disk_high_water() {
     let h: serde_json::Value = http().get(format!("{}/healthz", srv.base)).send().unwrap().json().unwrap();
     assert!(h["disk"]["used_pct"].as_f64().is_some(), "{h}");
     assert_eq!(h["disk"]["accepting_new_pins"], false, "{h}");
+}
+
+// --- Write locks ---------------------------------------------------------------------------------
+
+/// Writes to one pin do not wait for another pin's write, and a Kubo call
+/// on the write path gives up after a short, configurable timeout.
+#[test]
+fn writes_to_one_pin_do_not_wait_for_another() {
+    let (kubo, st) = fake_kubo();
+    let kubo2 = kubo.clone();
+    let srv = start(move |c| {
+        c.kubo_api = Some(kubo.clone());
+        c.kubo_write_timeout_secs = 2;
+    });
+    let base = srv.base.clone();
+    let prep = |t: &[u8]| {
+        kunai_core::build::prepare_publish(&Seed::generate(), 0, None, &kunai_core::build::Draft { text: t, meta: meta_for("text", None), private: false }, kunai_cli::now()).unwrap()
+    };
+    // Pin A: Kubo never answers its block/put.
+    let stuck = prep(b"HANG in Kubo\n");
+    let b2 = base.clone();
+    let a = std::thread::spawn(move || {
+        let t = std::time::Instant::now();
+        let code = publish_raw(&b2, &stuck).0;
+        (code, t.elapsed())
+    });
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    // Pin B meanwhile: done at once.
+    let t = std::time::Instant::now();
+    assert_eq!(publish_raw(&base, &prep(b"quick\n")).0, 201);
+    let quick = t.elapsed();
+    let (code, slow) = a.join().unwrap();
+    assert!(quick < std::time::Duration::from_secs(1), "pin B waited {quick:?} for pin A");
+    assert_eq!(code, 503, "a Kubo timeout is a retryable 503");
+    assert!(slow < std::time::Duration::from_secs(5), "the Kubo call on the write path took {slow:?}");
+
+    // An unpin whose Kubo call hangs answers within the timeout, and the
+    // Kubo unpin is queued and done by the next republish cycle.
+    let inst = Instance::new(&base);
+    let seed = Seed::generate();
+    let p = kunai_cli::publish_new(&inst, &seed, b"to unpin\n", meta_for("text", None), false).unwrap();
+    st.lock().unwrap().hang.insert(p.content.clone());
+    let t = std::time::Instant::now();
+    kunai_cli::unpin(&inst, &seed, &PinId::parse(&p.pin).unwrap(), None).unwrap();
+    assert!(t.elapsed() < std::time::Duration::from_secs(10), "unpin waited {:?} for Kubo", t.elapsed());
+    let db = kunai_server::db::Db::open(&format!("{}/kunai.db", srv.cfg.data)).unwrap();
+    let queued = || db.conn().query_row("SELECT count(*) FROM kubo_unpins WHERE cid = ?1", [&p.content], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(queued(), 1, "the hung Kubo unpin is queued");
+    st.lock().unwrap().hang.clear();
+    let mut cfg = srv.cfg.clone();
+    cfg.kubo_api = Some(kubo2);
+    rt().block_on(async { kunai_server::state::AppState::open(cfg).await.unwrap().republish_all().await });
+    assert_eq!(queued(), 0, "retried by the republish cycle");
+    assert!(st.lock().unwrap().arrivals.contains(&format!("pin/rm {}", p.content)));
 }

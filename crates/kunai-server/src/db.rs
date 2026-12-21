@@ -52,6 +52,10 @@ CREATE TABLE IF NOT EXISTS keychains (
     version    INTEGER NOT NULL,
     updated    INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS kubo_unpins (
+    cid          TEXT PRIMARY KEY,
+    remove_block INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS denylist (
     target  TEXT PRIMARY KEY,
     reason  TEXT NOT NULL,

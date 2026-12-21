@@ -79,7 +79,7 @@ pub async fn put(
         e => e.into(),
     })?;
     let cred = b64url(&p.credential);
-    let _g = s.write_lock.lock().await;
+    let _g = s.locks.lock(format!("keychain:{cred}")).await;
     match row(&s, &cred)? {
         None => {
             if p.version != 0 {

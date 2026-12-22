@@ -26,6 +26,7 @@ pub mod pace;
 pub mod par;
 pub mod remote_helper;
 pub mod repo;
+pub mod share;
 
 pub use open::{Reader, open, own_pin};
 

@@ -84,8 +84,10 @@ pub async fn deny(cfg: Config, target: &str, reason: &str) -> Result<()> {
         }
         // Whatever is still wanted by then keeps its pin.
         if PinId::parse(&t).is_ok() {
+            crate::grants::delete_of_pin(&tx, &t)?;
             crate::kubo_queue::drop_pin(&s, &tx, &t)?;
         } else if let Some(v) = &version {
+            crate::grants::delete_of_version(&tx, &v.cid)?;
             crate::kubo_queue::unpin(&s, &tx, &v.pin, &v.cid)?;
             crate::kubo_queue::unpin(&s, &tx, &v.pin, &v.content_cid)?;
         } else {
@@ -96,6 +98,7 @@ pub async fn deny(cfg: Config, target: &str, reason: &str) -> Result<()> {
             }
         }
         tx.commit()?;
+        crate::grants::erase(&c);
     }
     let mut evicted = 0;
     for c in &candidates {
@@ -425,7 +428,10 @@ fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
 /// and block store. Run it with the server stopped. Refuses to replace an
 /// existing index database unless `force` is set. Kubo is not touched: run
 /// `resync-kubo` afterwards to pin everything there again.
-pub async fn restore(cfg: Config, dir: &str, force: bool) -> Result<()> {
+///
+/// Share links are dropped unless `keep_grants` is set: a backup does not
+/// know which were revoked after it was made.
+pub async fn restore(cfg: Config, dir: &str, force: bool, keep_grants: bool) -> Result<()> {
     let root = std::path::Path::new(dir);
     let db_src = root.join("kunai.db");
     if !db_src.exists() {
@@ -441,6 +447,12 @@ pub async fn restore(cfg: Config, dir: &str, force: bool) -> Result<()> {
     }
     std::fs::copy(&db_src, &db_dst)?;
     let s = AppState::open(cfg).await?;
+    let mut dropped = 0;
+    if !keep_grants {
+        let c = s.db.conn();
+        dropped = c.execute("DELETE FROM grants", [])?;
+        crate::grants::erase(&c);
+    }
     let (mut blocks, mut ipns) = (0, 0);
     for e in std::fs::read_dir(root.join("store/blocks"))? {
         let e = e?;
@@ -478,6 +490,9 @@ pub async fn restore(cfg: Config, dir: &str, force: bool) -> Result<()> {
             }
         }
     }
+    if dropped > 0 {
+        println!("dropped {dropped} share links: some may have been revoked since the backup (--keep-grants keeps them)");
+    }
     println!("restored the index, {blocks} blocks and {ipns} IPNS records; run resync-kubo to pin them in Kubo again");
     Ok(())
 }
@@ -511,7 +526,7 @@ pub async fn plan_list(cfg: Config) -> Result<()> {
             Some(n) => n.to_string(),
         };
         println!(
-            "{name}{}: file {}, {} files and {} per version, {} per pin, {} per account, upload {} burst + {}/h",
+            "{name}{}: file {}, {} files and {} per version, {} per pin, {} per account, upload {} burst + {}/h, {} share links per pin",
             if *name == s.plans.default { " (default)" } else { "" },
             lim(p.file_size, true),
             lim(p.files_per_version, false),
@@ -520,6 +535,7 @@ pub async fn plan_list(cfg: Config) -> Result<()> {
             lim(p.live_bytes_per_account, true),
             lim(p.upload_burst, true),
             lim(p.upload_per_hour, true),
+            lim(p.grants_per_pin, false),
         );
     }
     let c = s.db.conn();

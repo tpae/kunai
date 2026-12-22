@@ -67,7 +67,7 @@ pub struct Adds {
     pub live: u64,
 }
 
-fn over(limit: &str, plan: &str, msg: String, allowed: u64, value: u64) -> ApiError {
+pub fn over(limit: &str, plan: &str, msg: String, allowed: u64, value: u64) -> ApiError {
     let mut e = ApiError::new(StatusCode::FORBIDDEN, "plan_limit", msg);
     e.extra = Some(json!({ "limit": limit, "plan": plan, "allowed": allowed, "value": value }));
     e
@@ -218,7 +218,7 @@ pub fn signed_command(s: &AppState, bytes: &[u8], op: &str) -> ApiResult<(PinId,
     Ok((signer, cmd))
 }
 
-fn check_origin(s: &AppState, origin: &str, what: &str) -> ApiResult<()> {
+pub fn check_origin(s: &AppState, origin: &str, what: &str) -> ApiResult<()> {
     let here = kunai_core::util::origin(&s.cfg.public_url).map_err(ApiError::internal)?;
     if kunai_core::util::origin(origin).ok().as_deref() != Some(origin) || origin != here {
         return Err(ApiError::bad(format!(

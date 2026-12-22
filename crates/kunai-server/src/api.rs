@@ -500,7 +500,9 @@ pub async fn unpin(
                 tx.execute("UPDATE versions SET removed = 1 WHERE pin = ?1", [&pin_s]).map_err(ApiError::internal)?;
                 tx.execute("UPDATE pins SET removed = 1, updated = ?2 WHERE id = ?1", params![pin_s, now()]).map_err(ApiError::internal)?;
                 tx.execute("DELETE FROM claims WHERE pin = ?1", [&pin_s]).map_err(ApiError::internal)?;
+                crate::grants::delete_of_pin(&tx, &pin_s).map_err(ApiError::internal)?;
                 tx.commit().map_err(ApiError::internal)?;
+                crate::grants::erase(&c);
             }
         }
         Some(target) => {
@@ -518,7 +520,9 @@ pub async fn unpin(
                 tx.execute("UPDATE versions SET removed = 1 WHERE cid = ?1", [&v.cid]).map_err(ApiError::internal)?;
                 crate::db::enqueue(&tx, &pin_s, &v.content_cid, "dec").map_err(ApiError::internal)?;
                 kubo_queue::unpin(&s, &tx, &pin_s, &v.content_cid).map_err(ApiError::internal)?;
+                crate::grants::delete_of_version(&tx, &v.cid).map_err(ApiError::internal)?;
                 tx.commit().map_err(ApiError::internal)?;
+                crate::grants::erase(&c);
             }
             purge.extend(version_urls(&s, &v));
         }

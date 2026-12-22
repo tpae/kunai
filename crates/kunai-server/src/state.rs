@@ -87,6 +87,8 @@ impl AppState {
             ip_upload: Bucket::new(cfg.rate_ip_upload_burst, cfg.rate_ip_upload_per_hour / 60.0),
             ip: Bucket::new(cfg.rate_ip_burst, cfg.rate_ip_per_min),
             pin: Bucket::new(cfg.rate_pin_burst, cfg.rate_pin_per_min),
+            link: Bucket::new(cfg.rate_link_burst, cfg.rate_link_per_min),
+            link_miss: Bucket::new(cfg.rate_link_miss_burst, cfg.rate_link_miss_per_min),
             ip_bytes: Bucket::new(cfg.rate_ip_bytes_burst, cfg.rate_ip_bytes_per_min),
             pin_bytes: Bucket::new(cfg.rate_pin_bytes_burst, cfg.rate_pin_bytes_per_min),
         };
@@ -235,6 +237,11 @@ pub fn router(state: AppState) -> Router {
         .route("/static/{file}", get(pages::asset_unversioned))
         .route("/p/{*rest}", get(serve::private))
         .route("/v/{*rest}", get(serve::private))
+        .route("/s/{*rest}", get(crate::link::serve))
+        .route("/api/v1/grants", post(crate::grants::create))
+        .route("/api/v1/grants/list", post(crate::grants::list))
+        .route("/api/v1/grants/revoke", post(crate::grants::revoke))
+        .route("/api/v1/grants/{lookup}", get(crate::grants::lookup))
         .route("/api/v1/publish", post(api::publish))
         .route("/api/v1/unpin", post(api::unpin))
         .route("/api/v1/have", post(crate::repo::have))

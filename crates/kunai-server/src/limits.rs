@@ -21,6 +21,14 @@ impl Bucket {
         self.take_n(key, 1.0)
     }
 
+    /// Whether `key` has a token, without taking it.
+    pub fn peek(&self, key: &str) -> Result<(), Duration> {
+        let m = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((t, at)) = m.get(key) else { return Ok(()) };
+        let left = (t + at.elapsed().as_secs_f64() * self.per_sec).min(self.burst);
+        if left >= 1.0 { Ok(()) } else { Err(refill_time(left, 1.0, self.burst, self.per_sec)) }
+    }
+
     /// Take `n` tokens for `key`, or none if fewer are left: then the
     /// error is the time until the bucket holds enough.
     pub fn take_n(&self, key: &str, n: f64) -> Result<(), Duration> {
@@ -88,6 +96,10 @@ pub struct Limits {
     pub ip_upload: Bucket,
     pub ip: Bucket,
     pub pin: Bucket,
+    /// Requests to share links and for grants, per client address.
+    pub link: Bucket,
+    /// Lookups that found no grant, per client address.
+    pub link_miss: Bucket,
     pub ip_bytes: Bucket,
     pub pin_bytes: Bucket,
 }

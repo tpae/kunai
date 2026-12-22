@@ -35,6 +35,9 @@ pub struct Plan {
     pub upload_burst: Option<u64>,
     #[serde(default, deserialize_with = "size")]
     pub upload_per_hour: Option<u64>,
+    /// Most live share links per pin.
+    #[serde(default)]
+    pub grants_per_pin: Option<u64>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -105,6 +108,7 @@ impl Default for Plans {
             live_bytes_per_account: Some(GIB),
             upload_burst: Some(250 * MIB),
             upload_per_hour: Some(100 * MIB),
+            grants_per_pin: Some(25),
         };
         let pro = Plan {
             file_size: Some(100 * MIB),
@@ -114,6 +118,7 @@ impl Default for Plans {
             live_bytes_per_account: Some(50 * GIB),
             upload_burst: Some(5 * GIB),
             upload_per_hour: Some(2 * GIB),
+            grants_per_pin: Some(500),
         };
         Plans { default: "free".into(), plans: BTreeMap::from([("free".into(), free), ("pro".into(), pro)]) }
     }

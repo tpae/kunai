@@ -36,6 +36,11 @@ pub struct Db(Arc<Mutex<Connection>>);
 /// `staged_usage` is the count and size of each pin's staged blocks, kept
 /// by triggers so that no code path can forget it: adding them up anew for
 /// every staging request made a large publish quadratic (D126).
+///
+/// `grants` has one row per live share link (see `grants`, the module):
+/// `record` as its owner signed it, `ends` as things stand, `last_used` to
+/// the minute. `grants_gone` keeps the lookup IDs of deleted grants for the
+/// few minutes in which the request that made them would still be accepted.
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS pins (
     id          TEXT PRIMARY KEY,
@@ -129,6 +134,21 @@ CREATE TABLE IF NOT EXISTS claims (
     created INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS claims_account ON claims(account);
+CREATE TABLE IF NOT EXISTS grants (
+    lookup     BLOB PRIMARY KEY,
+    id         TEXT NOT NULL UNIQUE,
+    pin        TEXT NOT NULL,
+    version    TEXT,
+    record     BLOB NOT NULL,
+    created    INTEGER NOT NULL,
+    first_used INTEGER,
+    last_used  INTEGER,
+    ends       INTEGER
+);
+CREATE INDEX IF NOT EXISTS grants_pin ON grants(pin);
+CREATE INDEX IF NOT EXISTS grants_version ON grants(version) WHERE version IS NOT NULL;
+CREATE INDEX IF NOT EXISTS grants_ends ON grants(ends) WHERE ends IS NOT NULL;
+CREATE TABLE IF NOT EXISTS grants_gone (lookup BLOB PRIMARY KEY, until INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS versions_content ON versions(content_cid);
 CREATE TABLE IF NOT EXISTS kubo_queue (
     id       INTEGER PRIMARY KEY AUTOINCREMENT,

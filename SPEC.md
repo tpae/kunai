@@ -483,6 +483,8 @@ A **grant** is a DAG-CBOR record the pin key signs (domain `kunai/v2/grant\0`). 
 
 **Revoking.** `POST /api/v1/grants/revoke` with a signed command (op `unshare`, `target` = the grant's CID). The row is deleted, and deleted bytes are overwritten in the index (`secure_delete`), before the answer. Revoking a grant that is not there succeeds. So that a copy of the creating request cannot bring the grant back, its lookup ID is remembered as revoked until the signed `created` is too old to be accepted.
 
+The same is kept for a grant that ended or went with its pin.
+
 **Ending.** A grant ends at the earlier of `expires` and `first_used + window`. The first request that uses it, through the server or by its lookup ID, writes `first_used` durably before it is answered. An ended grant is deleted by the request that finds it so, and by a sweep every minute. There is deliberately no strict one-time link: link previews and mail scanners would use it up.
 
 **What else deletes grants.** Unpinning a whole pin, or denying it, deletes all its grants. Unpinning or denying a version deletes the grants that name that version. All in the same transaction as the change.
@@ -603,7 +605,7 @@ The body is the exact content bytes. Provenance goes in headers, so nothing is m
 
 - A block (`/api/v1/blocks/<cid>`) never changes and is ciphertext: it is served as immutable, and purged from the edge when removed.
 - An answer that holds decrypted content is `no-store`, everywhere. So is every answer to a link request or a grant request, whatever its status.
-- The access log has, for each request, the method, the route's pattern, the status and the time; the path itself only for routes that cannot hold a token. A request that matches no route is logged as `(no route)`, because a mistyped link would otherwise be written down. Query strings are never logged. Every response sends `Referrer-Policy: no-referrer`.
+- The access log has, for each request, the method, the route's pattern, the status and the time. Never the path, on any route: a link pasted into the wrong address would be in it. A request that matches no route is logged as `(no route)`. Query strings are never logged. Libraries log at `info` at most, whatever `RUST_LOG` says, because below that they write out what they parse. Every response sends `Referrer-Policy: no-referrer`.
 - A reverse proxy in front has its own log. [docs/self-hosting.md](docs/self-hosting.md) says how to keep `/s/` paths out of it, and the shipped Compose file does.
 
 ## One-stream fetch

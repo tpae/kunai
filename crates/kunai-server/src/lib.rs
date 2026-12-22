@@ -14,11 +14,13 @@ pub mod config;
 pub mod db;
 pub mod error;
 pub mod gc;
+pub mod grants;
 pub mod headers;
 pub mod keychain;
 pub mod kubo;
 pub mod kubo_queue;
 pub mod limits;
+pub mod link;
 pub mod locks;
 pub mod official;
 pub mod pages;
@@ -53,6 +55,7 @@ pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> anyhow
 
     let cfg = state.cfg.clone();
     gc::spawn(&state);
+    grants::spawn(&state);
     kubo_queue::spawn(&state);
     let total = Duration::from_secs(cfg.request_timeout_secs);
     let app = router(state).layer(axum::middleware::from_fn(move |req: axum::extract::Request, next: axum::middleware::Next| async move {

@@ -836,7 +836,9 @@ fn push_after_the_latest_version_of_a_single_file_was_removed() {
     assert_eq!(git(&d, &me, &["rev-parse", "origin/main"]), log(&e)[0]);
 
     // Every version removed: a new repository with one commit continues the pin.
-    let (_t, d, pin) = unpublished(&srv, &seed, 7);
+    // Not the pin above: its index comes from a counter all tests share.
+    let free = if pin == seed.pin_key(7).pin_id() { 8 } else { 7 };
+    let (_t, d, pin) = unpublished(&srv, &seed, free);
     git(&d, &me, &["push", "-q", "origin", "main"]);
     kunai_cli::unpin(&inst, &seed, &pin, Some(1)).unwrap();
     let t = tempfile::tempdir().unwrap();

@@ -1,6 +1,21 @@
 {
  "files_per_repository": 200,
  "kubo_block_rm": {
+  "100": {
+   "1": [
+    0.1805,
+    0.1879,
+    0.1937
+   ],
+   "10": [
+    1.8138,
+    1.8743,
+    1.661
+   ],
+   "100": [
+    17.5623
+   ]
+  },
   "20": {
    "1": [
     0.0359,
@@ -19,6 +34,212 @@
  },
  "runs": 3,
  "sizes": {
+  "100": {
+   "publish": [
+    {
+     "kubo": {
+      "block/put": {
+       "calls": 4,
+       "secs": 0.0359
+      },
+      "pin/add": {
+       "calls": 3,
+       "secs": 0.0118
+      },
+      "routing/put": {
+       "calls": 1,
+       "secs": 0.0022
+      }
+     },
+     "secs": 0.2364,
+     "until_kubo_done": 0.2441
+    },
+    {
+     "kubo": {
+      "block/put": {
+       "calls": 4,
+       "secs": 0.0303
+      },
+      "pin/add": {
+       "calls": 3,
+       "secs": 0.0112
+      },
+      "routing/put": {
+       "calls": 1,
+       "secs": 0.0022
+      }
+     },
+     "secs": 0.2047,
+     "until_kubo_done": 0.2112
+    },
+    {
+     "kubo": {
+      "block/put": {
+       "calls": 4,
+       "secs": 0.0263
+      },
+      "pin/add": {
+       "calls": 3,
+       "secs": 0.008
+      },
+      "routing/put": {
+       "calls": 1,
+       "secs": 0.0019
+      }
+     },
+     "secs": 0.2204,
+     "until_kubo_done": 0.2273
+    }
+   ],
+   "unpin_pin": [
+    {
+     "kubo": {
+      "block/rm": {
+       "calls": 218,
+       "secs": 55.5092
+      },
+      "pin/rm": {
+       "calls": 219,
+       "secs": 0.2502
+      }
+     },
+     "secs": 55.8863,
+     "until_kubo_done": 55.8973
+    },
+    {
+     "kubo": {
+      "block/rm": {
+       "calls": 218,
+       "secs": 54.6684
+      },
+      "pin/rm": {
+       "calls": 219,
+       "secs": 0.2424
+      }
+     },
+     "secs": 55.0351,
+     "until_kubo_done": 55.0432
+    },
+    {
+     "kubo": {
+      "block/rm": {
+       "calls": 218,
+       "secs": 54.1953
+      },
+      "pin/rm": {
+       "calls": 219,
+       "secs": 0.2408
+      }
+     },
+     "secs": 54.566,
+     "until_kubo_done": 54.5742
+    }
+   ],
+   "update": [
+    {
+     "kubo": {
+      "block/put": {
+       "calls": 4,
+       "secs": 0.0041
+      },
+      "block/rm": {
+       "calls": 1,
+       "secs": 0.1803
+      },
+      "pin/add": {
+       "calls": 2,
+       "secs": 0.0028
+      },
+      "pin/ls": {
+       "calls": 1,
+       "secs": 0.0009
+      },
+      "pin/rm": {
+       "calls": 1,
+       "secs": 0.0023
+      },
+      "pin/update": {
+       "calls": 1,
+       "secs": 0.0022
+      },
+      "routing/put": {
+       "calls": 1,
+       "secs": 0.0021
+      }
+     },
+     "secs": 0.2775,
+     "until_kubo_done": 0.2875
+    },
+    {
+     "kubo": {
+      "block/put": {
+       "calls": 4,
+       "secs": 0.0045
+      },
+      "block/rm": {
+       "calls": 1,
+       "secs": 0.1769
+      },
+      "pin/add": {
+       "calls": 2,
+       "secs": 0.0032
+      },
+      "pin/ls": {
+       "calls": 1,
+       "secs": 0.0006
+      },
+      "pin/rm": {
+       "calls": 1,
+       "secs": 0.0018
+      },
+      "pin/update": {
+       "calls": 1,
+       "secs": 0.0032
+      },
+      "routing/put": {
+       "calls": 1,
+       "secs": 0.0014
+      }
+     },
+     "secs": 0.2921,
+     "until_kubo_done": 0.2999
+    },
+    {
+     "kubo": {
+      "block/put": {
+       "calls": 4,
+       "secs": 0.0052
+      },
+      "block/rm": {
+       "calls": 1,
+       "secs": 0.1785
+      },
+      "pin/add": {
+       "calls": 2,
+       "secs": 0.0033
+      },
+      "pin/ls": {
+       "calls": 1,
+       "secs": 0.0009
+      },
+      "pin/rm": {
+       "calls": 1,
+       "secs": 0.0018
+      },
+      "pin/update": {
+       "calls": 1,
+       "secs": 0.0027
+      },
+      "routing/put": {
+       "calls": 1,
+       "secs": 0.0014
+      }
+     },
+     "secs": 0.3192,
+     "until_kubo_done": 0.3257
+    }
+   ]
+  },
   "20": {
    "publish": [
     {
@@ -230,5 +451,6 @@
    ]
   }
  },
- "started": "2026-12-22T01:00:51Z"
+ "started": "2026-12-22T01:00:51Z",
+ "started_100": "2026-12-22T02:52:00Z"
 }

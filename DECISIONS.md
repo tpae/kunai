@@ -1646,6 +1646,11 @@ was done instead. Each entry: what the spec said, what was done, and why.
   the unmodified binaries: a pin whose ID contains `s0` matches, and
   matches nowhere once the ID is taken out. The product was right; the test
   now removes the ID before looking. Everything else passed.
+- The first final `verify.sh all` of the session failed the same way in a
+  test this session had added: it assumed pin index 7 was free, and the
+  index of its other pin comes from a counter all tests in the process
+  share. Forcing the collision reproduced the failure; the test now picks an
+  index its own pin does not use.
 
 ### D107. A new pin from `git push` is private by default
 - `KUNAI_PUBLIC=1` makes it public. `KUNAI_PRIVATE=1`, the old switch, is

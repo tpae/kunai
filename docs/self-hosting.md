@@ -193,6 +193,7 @@ protect the server:
 | `KUNAI_STREAM_TIMEOUT_SECS` | 1800 | Time for one uploaded stream |
 | `KUNAI_MAX_BATCH_VERSIONS` | 100 | Versions one batch publish may hold |
 | `KUNAI_CONTACT_EMAIL` | none | Who to write to about the instance, shown on its About page |
+| `KUNAI_OFFICIAL` | none | The file that names this instance's official pins (see [Official pins](#official-pins)) |
 | `KUNAI_INSTALL_COMMAND` | the README's | The command the app shows for installing the CLI and the git helper |
 | `KUNAI_STATS` | off | `true` adds `GET /api/v1/stats`: request counts, times and Kubo calls, for benchmarks. It is public, so leave it off on a real instance |
 | `KUNAI_MAX_CONNECTIONS` | 1024 | Open connections. More are closed on accept |
@@ -266,6 +267,27 @@ A collection deletes everything on the node that nothing pins, also what
 you put there yourself without pinning it. Keep the node for kunai alone, and
 leave Kubo's own `--enable-gc` off: kunai runs collections when no
 publish is half imported, and Kubo does not know when that is.
+
+## Official pins
+
+An instance can name pins as its own: a welcome page, the CLI guide, About, or
+any other public pin. They are listed for visitors who are not signed in and
+carry an "Official" badge. Only the file that `KUNAI_OFFICIAL` names gives the badge.
+
+On the machine that holds your key, not on the server, with `kunai` and
+`kunai-server` on the path and the server's own settings for the text:
+
+```bash
+KUNAI_PUBLIC_URL=https://pin.example KUNAI_CONTACT_EMAIL=abuse@pin.example scripts/official-pins.sh official.toml
+```
+
+Copy `official.toml` to the server, set `KUNAI_OFFICIAL` to its path (with
+Compose, mount the file into the `kunai` container) and restart kunai. Run the
+script again after an upgrade that changes the guides: changed guides get a new
+version of the same pin. Pins you added to the file by hand are kept.
+
+Without `KUNAI_OFFICIAL`, `/welcome`, `/cli` and `/about` show the text that
+comes with the server.
 
 ## Logs
 

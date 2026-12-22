@@ -228,6 +228,12 @@ s5() {
   scripts/install-test.sh
   step "S5 0: /healthz is 200 with only Kubo down, 503 when the index takes no writes"
   cargo test -q -p kunai-server --test e2e -- healthz_is
+  step "S5 A-D, F: every browser test: each artboard's screen in both themes and at phone width, keyboard-only use, folders, memory"
+  cargo test -q -p kunai-pick-wasm
+  scripts/browser-test.sh
+  step "S5 E: official pins: the file is checked; published by script, listed, badged only by configuration"
+  cargo test -q -p kunai-server --lib -- official
+  scripts/official-test.sh
 }
 
 TMP=$(mktemp -d)

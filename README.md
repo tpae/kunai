@@ -18,8 +18,10 @@ verified, and how, is in [REPORT.md](REPORT.md).
 | `crates/kunai-server` | HTTP API, pages, block store, Kubo client, IPNS republisher, operator commands |
 | `crates/kunai-cli` | The `kunai` command, and `git-remote-kunai`, the git remote helper: `git clone kunai://<instance>/<pin>` |
 | `crates/kunai-render` | Markdown and code rendering, sanitized |
-| `crates/kunai-wasm`, `crates/kunai-render-wasm` | The browser builds of core and render |
-| `crates/kunai-server/static` | Browser glue (plain ES modules) and the committed WASM and editor builds |
+| `crates/kunai-wasm`, `crates/kunai-render-wasm`, `crates/kunai-pick-wasm` | The browser builds of core, render and the `.gitignore` matcher |
+| `crates/kunai-server/static` | The app's scripts (plain ES modules), styles, fonts and the committed WASM builds |
+| `docs/design`, `docs/screens` | The artboards the app was built from, and a picture of each built screen |
+| `docs/official` | The guides an instance can publish as its official pins |
 | `tools/kunai-tools` | The exit test and the IPNS measurement tool |
 | `deploy/` | Docker Compose for self-hosting |
 | `scripts/` | Milestone gates, end-to-end scripts, and the two measurements for a public server ([scripts/README.md](scripts/README.md)) |
@@ -144,6 +146,8 @@ moves a few GiB and takes minutes. Run `scripts/scale-test.sh`; it writes
 `target/scale-report.json`.
 
 `scripts/verify.sh s3` is the gate of session 3 (bulk transfer).
+`scripts/verify.sh s5` is the gate of session 5 (the web app).
+`scripts/browser-test.sh` runs every browser test in about two minutes.
 `scripts/bench.sh <label> [small|medium|large]` measures kunai beside git on
 real repositories; the results are in [docs/performance.md](docs/performance.md).
 
@@ -167,9 +171,6 @@ these sessions run in:
   managed); point `KUNAI_VECTOR_PYTHON` at it.
 - **Playwright and Chromium** are preinstalled globally; browser tests
   find them through `NODE_PATH=$(npm root -g)`. Do not reinstall them.
-- **Running every browser test against one server** (`scripts/browser-test.sh`
-  with no argument) can hit the per-address write limit, since every test
-  publishes from 127.0.0.1; verify.sh starts a fresh server per test.
 - **Disk** is a fixed allowance; the scale test needs about 4 GiB free
   (repository, block store, Kubo, backup and copies).
 

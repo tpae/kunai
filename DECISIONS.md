@@ -2020,3 +2020,97 @@ was done instead. Each entry: what the spec said, what was done, and why.
   rolled back, so a read-only or locked database is seen.
 - A disk over the high-water mark is `degraded`, not `down`: existing pins
   still take new versions, and everything is served.
+
+### D130. Plain modules, and what the canvas made unnecessary
+- The app is ES modules served as written. CodeMirror is gone: the canvas's
+  editor is a plain text area, and a keyboard user can Tab out of it.
+- `syntect` is gone: the canvas colours code in weights and greys, which a
+  small lexer in `kunai-render` does.
+- Three WebAssembly modules, loaded when a page needs them, so that reading a
+  public pin does not fetch the Markdown renderer or the `.gitignore` matcher.
+- The development build optimises the hash and cipher crates. Without that the
+  folder tests take minutes.
+
+### D131. The app makes only `#k=` links
+- `?k=` still works for curl and agents. Opened in the app, the key moves
+  behind the `#` with `replaceState`, so it is not in later requests or in a
+  copied address. The first request of such a link did carry it; that is the
+  form's nature.
+
+### D132. Errors are pages
+- For `Accept: text/html`, the same status codes with the canvas's words.
+  Other clients get the text they always did.
+- An old key on a pin whose link was replaced gets "This link was turned
+  off". A pasted key that never fit says so and leaves the field open.
+
+### D133. Alt+N, not ⌘N
+- The canvas shows ⌘N for a new pin. Browsers do not let a page have it. Search
+  is Ctrl+K or ⌘K as drawn.
+- Pressing the theme switch back to what the system has returns to following
+  the system.
+
+### D134. The secret warning is for private pins too
+- As in the canvas, and live while typing. A link can be passed on, and what
+  was in a version stays until it is unpinned. "Pin anyway" goes on.
+- Folders are scanned before the upload, file by file.
+
+### D135. A paste too large for a text pin stays out of the editor
+- 27 MB in a text area stopped Chromium for 8 to 20 seconds. Text over 1 MiB is
+  held beside the editor and offered as a file; over the plan it is refused.
+
+### D136. The folder chooser leaves out more than the CLI
+- The canvas leaves `.env`, `.DS_Store`, dependencies and build output
+  unticked. `kunai publish` leaves out only what `.gitignore` names and
+  `.git`. So the same folder gives the same root tree when the same files are
+  chosen, not by default in both when such files are there. The test does
+  both: with nothing to leave out, and with everything ticked back in.
+- `.git` is shown, but cannot be ticked: the CLI has no way to pin it either.
+- Symlinks: Chromium's folder picker leaves them out and does not say so.
+  Seen in a test: with a link `dl -> d` beside a real folder `d`, it left out
+  the files of `d` as well. The page cannot tell. `kunai publish` handles both.
+- Changing the CLI's default would change what existing users publish, so it
+  was left.
+
+### D137. A folder is sealed in a worker, a few MiB at a time
+- On the page's own thread, sealing made Cancel take 8 seconds. In a worker it
+  takes effect at once.
+- Two streams of 6 MiB at a time. Buffers are given back as soon as they are
+  used; waiting for the browser to collect them made memory drift up with the
+  folder. `tests/browser/s5-memory.cjs` compares 24 MiB with 96 MiB in a
+  browser with no debugger attached, because a debugger keeps the bodies.
+- A 429 is waited out and said so. Text pins wait up to 10 seconds, folders as
+  long as the server asks.
+- An upload that was cancelled is not resumed where it stopped. Pressing the
+  button again starts over; blocks already staged are not kept in Kubo.
+
+### D138. "Turn off" is a revoke
+- There is no other way to turn a link off in v1: a new link key, which this
+  browser then does not show. The owner can make a new link at any time.
+
+### D139. What the lists say
+- "+a −b" beside versions and "vN" beside files are worked out in the browser
+  from stored versions, for single files and over at most 20 versions. The
+  server does no extra work for them.
+- "Free, 12%" is stored bytes over `live_bytes_per_account`, counting the
+  account and pins of this key not linked to it.
+- `/pins` asks the server about the listed pins at most every five minutes.
+
+### D140. Official pins come from a file
+- `KUNAI_OFFICIAL` is a TOML file and not a signed list: whoever can write it
+  can already replace the server. The pins are signed; the badge is the
+  operator's word.
+- The operator's key is the CLI's. `scripts/official-pins.sh` runs wherever
+  that key is and never on the server.
+- Without the setting, `/welcome`, `/cli` and `/about` show the text built into
+  the server, with no badge.
+- The canvas's "[WHO MAKES KUNAI, AND WHERE]" is left out of About. Nobody has
+  said what belongs there.
+
+### D141. Contrast
+- Two of the canvas's greys are under 4.5 to 1 on their backgrounds (`#5e5e5e`
+  in both themes, `#8f8f8f` as mapped in light) and were moved just far enough.
+
+### D142. Browser tests run side by side
+- `scripts/browser-test.sh` gives each test its own server and runs three at a
+  time. The per-address write limit is raised there, since every person in the
+  tests has the same address; the 429 behaviour has its own tests.

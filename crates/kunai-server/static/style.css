@@ -485,7 +485,7 @@ ul.rows{display:block;min-width:0;font-family:inherit;border-bottom:1px solid va
   .mby[data-state="bad"]>svg{outline:2px solid var(--gff);border-radius:4px}
   .by>.line{display:none}
   .by,.view:has(#content) .by{padding:0 20px 14px;max-width:none}
-  .by:not(:has(.verified:not([hidden]))){padding:0}
+  .view:has(#content) .by:not(:has(.verified:not([hidden]))),.by:not(:has(.verified:not([hidden]))){padding:0}
   .doc{padding:8px 20px 28px;font-size:17px;line-height:1.65}
   .doc>*{margin-bottom:16px}
   .doc h1{font-size:34px;letter-spacing:-.025em;line-height:1.1}

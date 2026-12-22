@@ -65,13 +65,13 @@ This replaces the earlier Worker plus queue plus sidecar idea. Kubo needs a box 
 | `kunai-render` | Markdown and code to sanitized HTML | native, wasm32 |
 | `kunai-server` | HTTP API, pages, storage, Kubo client, IPNS republisher, rate limits | native |
 | `kunai-cli` | Publish, fetch, verify, history | native |
-| `kunai-wasm` | Thin `wasm-bindgen` wrapper around core and render for the browser | wasm32 |
+| `kunai-wasm`, `kunai-render-wasm`, `kunai-pick-wasm` | Thin `wasm-bindgen` wrappers for the browser, loaded when needed: core; render; the `.gitignore` matcher for folders | wasm32 |
 
 One `kunai-core` is used by the server, the CLI, and the browser. Hash and signature parity is then a property of the build, not something three implementations have to agree on.
 
 **Where Rust stops**
 
-- **Editor and passkey calls are JavaScript.** CodeMirror and WebAuthn are browser APIs. Keep this to a small glue file. Everything that touches bytes goes through WASM.
+- **Editor and passkey calls are JavaScript.** The editor is a plain text area and WebAuthn is a browser API. Everything that touches bytes goes through WASM.
 - **Kubo is Go.** Replacing it with a Rust libp2p node is possible later and is not worth the risk in v1.
 - **No Rust frontend framework.** Pages are server-rendered HTML. That is lighter than shipping a WASM app.
 
@@ -88,7 +88,7 @@ One `kunai-core` is used by the server, the CLI, and the browser. Hash and signa
 | CIDs and records | `cid`, `multihash`, `serde_ipld_dagcbor` |
 | IPNS records | `rust-ipns`, or a small in-house encoder if it does not build for wasm32 |
 | Passkeys, server side | `webauthn-rs` |
-| Markdown, sanitizing, highlighting | `pulldown-cmark`, `ammonia`, `syntect` |
+| Markdown, sanitizing, highlighting | `pulldown-cmark`, `ammonia`, a lexer of our own |
 | HTML templates | `maud` |
 | CLI | `clap` |
 
@@ -412,8 +412,8 @@ There are two kinds of link: one that follows the latest version and one that is
 
 **Private pins**
 
-- **Share link:** `kunai.io/p/<pin id>?k=<key>`. The server decrypts per request. Works in a browser and with `curl`.
-- **Browser-only link:** `kunai.io/p/<pin id>#k=<key>`. The key never reaches the server and the page decrypts in WASM. Agents cannot use this form.
+- **For curl and agents:** `kunai.io/p/<pin id>?k=<key>`. The server decrypts per request. Opened in a browser it also works.
+- **What the app makes:** `kunai.io/p/<pin id>#k=<key>`. The key never reaches the server and the page decrypts in WASM. The CLI takes this form too; a plain fetch cannot.
 - The key is 32 bytes, base64url encoded, 43 characters.
 
 Revoking gives the pin a new link key. Old share links stop working on every instance. Permanent version links keep working once the new key is appended.
@@ -589,61 +589,75 @@ IPNS over the DHT can be slow and occasionally fails to resolve. Kunai does not 
 
 ## Web client
 
-The web client is three server-rendered pages and one small script. The goal is that pasting and sharing takes seconds and never asks for anything first.
+Server-rendered pages, then plain ES modules on top. No framework, no bundler, no third-party scripts, no analytics, no request to another host. The look, layout and copy follow the artboards in `docs/design/`; a picture of each built screen is in `docs/screens/`.
 
 **Pages**
 
 | Page | Path | What it does |
 | --- | --- | --- |
-| Editor | `/` | Paste or write, then publish |
-| Pin | `/p/<pin id>` and version links | Rendered content, version switcher, verified panel |
-| Repository | `/p/<pin id>` of a repository, and `…/files/<path>` | One directory or file at a time, version switcher (on the same path), verified panel |
-| Your pins | `/me` | List of pins derived from the seed on this device |
+| New pin | `/` | Write, paste, drop files or a folder, then pin. Private unless Public is chosen |
+| Pin | `/p/<pin id>` and version links | The content, versions, link, and the verification |
+| Repository | the same, and `…/files/<path>` | One directory or file, the git clone line |
+| Your pins | `/pins` | The signed-in person's pins, search, filter by kind |
+| Account | `/me` | The key, plan and usage, key file, sign out |
+| Sign in | `/signin` | With a passkey, by making one, or with a key file |
+| Plans | `/plans` | The limits of this instance's plans |
+| Guides | `/welcome`, `/cli`, `/about` | The official pin of that name, or the guide built into the server |
 
-**Publish flow**
+Errors a person can meet (no such pin, removed, denied, a wrong key) are pages with the same status code as before. Without `text/html` in `Accept` every answer is what it was: raw bytes and plain-text errors.
 
-1. The editor is focused on load. Pasting sets the language guess, which the user can override.
-2. Publish runs in the browser: derive the pin key, encrypt if private, compute CIDs, sign both records.
-3. The link is shown and copied before the upload finishes, because the pin ID and CIDs are already known.
-4. A short “sealed” state shows the time and a fingerprint of the version.
-5. If the upload fails, the link is marked unpublished and retried. It is never shown as live until the server confirms.
+**Without scripts** a public pin shows its content, versions, clone line and downloads. Controls that need a script are not shown.
 
-**New version**
+**Content-Security-Policy** of every page: `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`. No inline script or style. Images in a pin are shown from a `blob:` of bytes the browser fetched from `/api/v1/blocks` and checked; no element is pointed at a URL that serves user bytes.
 
-- The action is named “New version”, never “Edit”.
-- The editor opens with the current text. A diff is shown before publishing.
-- Old versions show a “newer version available” note with a link to the latest.
+**The link key** is read from the part after the `#`. The app never puts it in a request. A page opened with `?k=` (the form for curl and agents) moves the key behind the `#` in the address bar, and every link the app makes has the `#k=` form.
 
-**Verified panel**
+**What the browser keeps.** The seed and the list of pins are in IndexedDB. Search filters that list in the browser; nothing about it is sent. Usage comes from `/api/v1/usage`, for the account and for pins of this key not linked to it, as a share of the plan's `live_bytes_per_account`.
 
-A small mark on every pin. Opened, it shows the signer key, version CID, content CID, and history. Verification runs in the browser through WASM against the raw blocks, so it does not rely on the server’s word.
+**Pinning**
 
-**Repository pages**
+1. The text is scanned for secrets while it is written, private or public. A finding names the line and the kind, and the button becomes "Pin anyway".
+2. The browser derives the pin key, encrypts if private, computes CIDs and signs, all in `kunai-core`. The link is copied before the upload finishes.
+3. "Pinned. Your link is copied." is shown when the server has confirmed. If the upload fails the link is marked unpublished and can be sent again.
+4. While the key is in this browser only, "Keep this pin yours" offers a passkey.
+5. Text over 1 MiB is not a text pin; the app offers to pin it as a file. Something over the plan is refused before upload.
 
-- One directory per page: the listing links each entry to its own page. A text file is rendered, a binary file is a download, a symlink shows its target. Breadcrumbs lead back up. Versions in the history link to the same path.
-- There is no multi-file editor: new repository versions come from the CLI.
-- **Verified panel:** the browser verifies the head and version records, fetches only the blocks on the shown path through `/api/v1/blocks`, and checks them in WASM: each directory against the git tree ID and size its parent names, the root's tree ID against the version's signed commit (with the previous version's commit as its parent, when that record is still stored), and a shown file against its git blob ID. It then checks that the server's listing names exactly the verified entries; any difference fails verification. Files over 1 MiB on public pages are downloaded from the server unread; `kunai get` checks them.
-- **Private repositories** are opened only in the browser, from the `#k=` key (or, for the owner, the key on this device): the listing, text and binary downloads are decrypted in WASM; a binary download is a `Blob` saved under the file's name. The server's page holds no names.
+**A new version** opens with the current text and shows the difference as it is edited. Folders get new versions from the CLI or git.
 
-**Ownership states**
+**A folder from the browser**
 
-- **This device only:** the default after first publish, shown plainly without nagging.
-- **Passkey prompt:** offered on the second pin or the first new version.
-- **Secured:** a passkey holds the keychain. The seed can still be exported.
+- The chooser lists what was dropped. Left out unless ticked: what `.gitignore` files name (`kunai-pick-wasm`, the CLI's matcher), system files, files that may hold secrets such as `.env`, dependencies and build output. `.git` is never pinned.
+- Plan limits are checked against what is ticked, before anything is sent. Files are scanned for secrets first.
+- A worker reads, hashes, seals and packs a few MiB at a time through `kunai-core` and sends CAR streams to `/api/v1/stage/car`, then publishes. Memory does not grow with the folder. A `429` is waited out for as long as `Retry-After` says.
+- The same files give the same root tree as `kunai publish`. A browser tells a page nothing about symlinks or executable bits: symlinks are missing, and every file has mode 644. A folder with either has a different tree from the CLI's, and the CLI is the right tool for it (DECISIONS D136).
 
-**Rendering**
+**Signed and unchanged**
 
-- Markdown through `pulldown-cmark`, sanitized with `ammonia`. Code highlighted with `syntect`.
-- Public pins render on the server. Browser-only private links render in WASM with the same crate.
-- Language detection in v1 is a simple guess from the first lines, always overridable. A better detector can come later.
+Verification runs in the browser against the raw blocks: the head and version records, then for a repository every directory on the shown path against the tree ID its parent names, the root against the version's signed commit, and a shown file against its git blob ID. The server's listing must name exactly the verified entries. The panel states the result, the signer, the fingerprint, the `kunai verify` line, and that a signature proves which key published, not who holds it.
 
-**Script budget**
+**Private repositories** are opened only in the browser, with the `#k=` key or the owner's own. The server's page holds no names.
 
-CodeMirror 6 for the editor, the WASM module, and a glue file for WebAuthn and clipboard. No framework, no third-party scripts, no analytics.
+**Links.** "New key" and "Turn off" both sign a revoke; "Turn off" also remembers in this browser that no new link should be shown. A key from before a revoke gets "This link was turned off". "Unpin" removes the version shown or the whole pin.
 
-**Design**
+**Rendering.** Markdown through `pulldown-cmark`, sanitized with `ammonia`. Code is coloured by a small lexer in `kunai-render`, in weights and greys. CSV, TSV and JSON rows are a table, sorted in the browser, with the source one click away. HTML shows its source only and is never run. The same crate renders on the server and, for private pins, in WebAssembly.
 
-Visual design is not specified here. It needs its own pass with mockups of the editor, the sealed state, and the pin page.
+**Versions of files and pins in lists.** "+a −b" beside a version is computed in the browser from the texts of single-file pins. The version beside a file of a repository is found by walking back through at most 20 versions.
+
+**Official pins.** `KUNAI_OFFICIAL` names a TOML file:
+
+```toml
+[[pin]]
+slug = "welcome"          # welcome, cli or about; left out for any other
+name = "welcome.md"
+pin = "k51qzi5uqu5d…"
+author = "Kunai"          # the default
+```
+
+These pins are listed for signed-out visitors and carry a badge. Only this file gives the badge; nothing in a pin, a title or a request can. They are ordinary public pins signed by a key the operator holds, and the server never has it. `kunai-server guides <dir>` writes the guides from `docs/official/`, filled in for the instance, and `scripts/official-pins.sh` publishes them and writes the file.
+
+**Accessibility and themes.** Dark and light, following the system until switched. Every control is a button or a link with a visible focus and is reached by keyboard; text contrast is at least 4.5 to 1. New pin is Alt+N and search is Ctrl+K or ⌘K, because browsers keep ⌘N and Ctrl+N for themselves.
+
+**Not built:** showing an HTML pin as a page, and counting views.
 
 ## CLI and agents
 
@@ -754,7 +768,6 @@ The build order is riskiest first. The first milestone has no UI and proves the 
 - **IPNS is unreliable from outside:** keep signing and publishing records, but describe the version chain as the guarantee.
 - **`rust-ipns` does not build for wasm32:** write a small encoder in core. The record format is short and specified.
 - **PRF fails on a major platform:** ship device keys plus seed export first and add passkeys per platform.
-- **`syntect` makes the WASM bundle too large:** highlight on the server only and render browser-only private pins without highlighting.
 
 ## Encoding rules
 

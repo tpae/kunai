@@ -70,11 +70,6 @@ fn plain(e: PublishError) -> anyhow::Error {
     }
 }
 
-/// Which of the scan's findings a link to `path` reaches.
-pub fn reached<'a>(findings: &'a [Finding], path: &str) -> Vec<&'a Finding> {
-    findings.iter().filter(|f| path.is_empty() || f.path == path || f.path.strip_prefix(path).is_some_and(|r| r.starts_with('/'))).collect()
-}
-
 /// What the scans of this pin have found so far, from the owner's note in
 /// its latest version.
 pub fn findings(inst: &Instance, seed: &Seed, pin: &PinId) -> Result<Vec<Finding>> {

@@ -35,7 +35,15 @@ impl Reader {
         let g = inst.grant(token)?;
         let access = g.open(&token.wrap())?;
         let which = match (g.version, n) {
-            (Some(v), _) => Which::Version(v),
+            (Some(v), n) => {
+                if let Some(n) = n {
+                    let only = kunai_core::verify::verify_version(&g.pin_id()?, &v, &inst.block(&v)?)?.n;
+                    if only != n {
+                        bail!("this link is for version {only} only");
+                    }
+                }
+                Which::Version(v)
+            }
             (None, Some(n)) => Which::Number(n),
             (None, None) => Which::Latest,
         };

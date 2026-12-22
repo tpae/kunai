@@ -1,5 +1,5 @@
-//! Repositories on disk: read a working directory into files (skipping
-//! `.git`, honouring `.gitignore`), build an update that reuses every
+//! Repositories on disk: read a working directory into files (without what
+//! the browser's folder chooser leaves out), build an update that reuses every
 //! unchanged subtree of the current version without reading it, write a
 //! verified version back to disk, and per-path history and diff.
 
@@ -13,6 +13,7 @@ use kunai_core::cids::Cid;
 use kunai_core::fetch::{self, Source};
 use kunai_core::git::{self, Oid};
 use kunai_core::keys::NodeKey;
+use kunai_core::pick::{self, Picker};
 use kunai_core::pinid::PinId;
 use kunai_core::records::VersionRecord;
 use kunai_core::tree::{self, Child, Kind, Node};
@@ -23,60 +24,94 @@ use std::path::{Path, PathBuf};
 
 // ---------------------------------------------------------------- reading a directory
 
-/// Files of a working directory, by `/`-separated path. `.git` is always
-/// skipped; `.gitignore` files are honoured unless `use_ignore` is false.
-/// Names are normalized to NFC. Empty directories are left out (as git
-/// does). Returns the files and notes on what was skipped.
-pub fn read_dir(root: &Path, use_ignore: bool) -> Result<(BTreeMap<String, FileNode>, Vec<String>)> {
-    use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::PermissionsExt;
-    let mut wb = ignore::WalkBuilder::new(root);
-    wb.hidden(false)
-        .parents(false)
-        .ignore(false)
-        .git_global(false)
-        .git_exclude(false)
-        .require_git(false)
-        .git_ignore(use_ignore)
-        .follow_links(false)
-        .filter_entry(|e| !e.file_name().to_str().is_some_and(|n| n.eq_ignore_ascii_case(".git")));
-    let mut files = BTreeMap::new();
-    let mut notes = vec![];
-    for entry in wb.build() {
-        let e = entry?;
-        if e.depth() == 0 {
-            continue;
-        }
-        let Some(ft) = e.file_type() else { continue };
-        if ft.is_dir() {
-            continue;
-        }
-        let rel = e.path().strip_prefix(root)?;
-        let mut names = vec![];
-        for comp in rel.components() {
-            let n = comp.as_os_str().to_str().ok_or_else(|| anyhow!("{}: file names must be UTF-8", rel.display()))?;
-            let n = tree::nfc(n);
-            tree::check_name(&n).with_context(|| format!("{}", rel.display()))?;
-            names.push(n);
-        }
-        let path = names.join("/");
-        let node = if ft.is_symlink() {
-            let t = std::fs::read_link(e.path())?;
-            FileNode::Symlink(t.as_os_str().as_bytes().to_vec())
-        } else if ft.is_file() {
-            let data = std::fs::read(e.path()).with_context(|| format!("reading {}", e.path().display()))?;
-            let exec = e.metadata()?.permissions().mode() & 0o111 != 0;
-            FileNode::File { data, exec }
-        } else {
-            notes.push(format!("skipped {path}: not a file, directory or symlink"));
-            continue;
-        };
-        files.insert(path, node);
+/// Which files of a folder to take. `.git` is never one of them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Keep {
+    /// What the browser's folder chooser ticks (`kunai_core::pick`).
+    Source,
+    /// That, and what `.gitignore` files name.
+    Ignored,
+    /// All of them.
+    All,
+}
+
+/// Files of a working directory, by `/`-separated path, but for what `keep`
+/// leaves out. Names are normalized to NFC. Empty directories are left out
+/// (as git does). Returns the files and notes on what was skipped.
+pub fn read_dir(root: &Path, keep: Keep) -> Result<(BTreeMap<String, FileNode>, Vec<String>)> {
+    let mut w = Walk { keep, picker: Picker::default(), files: BTreeMap::new(), notes: vec![], left_out: BTreeMap::new() };
+    w.dir(root, "")?;
+    if !w.left_out.is_empty() {
+        let n: usize = w.left_out.values().map(Vec::len).sum();
+        let list: Vec<String> = w
+            .left_out
+            .iter()
+            .map(|(why, at)| {
+                let more = if at.len() > 5 { format!(" and {} more", at.len() - 5) } else { String::new() };
+                format!("{} ({why}){more}", at.iter().take(5).cloned().collect::<Vec<_>>().join(", "))
+            })
+            .collect();
+        w.notes.push(format!("left out {n}: {}. --include-all takes them too", list.join("; ")));
     }
-    if files.is_empty() {
-        bail!("{} has no files to publish", root.display());
+    if w.files.is_empty() {
+        bail!("{} has no files to publish{}", root.display(), w.notes.iter().map(|n| format!("; {n}")).collect::<String>());
     }
-    Ok((files, notes))
+    Ok((w.files, w.notes))
+}
+
+struct Walk {
+    keep: Keep,
+    picker: Picker,
+    files: BTreeMap<String, FileNode>,
+    notes: Vec<String>,
+    /// Paths by the reason they were left out, in lower case.
+    left_out: BTreeMap<String, Vec<String>>,
+}
+
+impl Walk {
+    fn dir(&mut self, dir: &Path, at: &str) -> Result<()> {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::PermissionsExt;
+        let reading = || format!("reading {}", dir.display());
+        if self.keep == Keep::Source {
+            let f = dir.join(".gitignore");
+            if f.symlink_metadata().is_ok_and(|m| m.is_file()) {
+                self.picker.add(at, &String::from_utf8_lossy(&std::fs::read(&f).with_context(reading)?));
+            }
+        }
+        let mut entries = std::fs::read_dir(dir).with_context(reading)?.collect::<std::io::Result<Vec<_>>>().with_context(reading)?;
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            let (p, ft, name) = (e.path(), e.file_type()?, e.file_name());
+            let utf8 = name.to_str().map(tree::nfc);
+            if utf8.as_deref().is_some_and(pick::is_git) {
+                continue;
+            }
+            let path = utf8.as_deref().map(|n| if at.is_empty() { n.to_string() } else { format!("{at}/{n}") });
+            if let (Some(path), true) = (&path, self.keep != Keep::All)
+                && let Some(why) = self.picker.why(path, ft.is_dir())
+            {
+                self.left_out.entry(why.to_lowercase().replace(".gitignore", "a .gitignore")).or_default().push(path.clone());
+                continue;
+            }
+            let path = path.ok_or_else(|| anyhow!("{}: file names must be UTF-8", p.display()))?;
+            tree::check_name(utf8.as_deref().unwrap_or_default()).with_context(|| p.display().to_string())?;
+            let node = if ft.is_dir() {
+                self.dir(&p, &path)?;
+                continue;
+            } else if ft.is_symlink() {
+                FileNode::Symlink(std::fs::read_link(&p)?.as_os_str().as_bytes().to_vec())
+            } else if ft.is_file() {
+                let data = std::fs::read(&p).with_context(|| format!("reading {}", p.display()))?;
+                FileNode::File { data, exec: e.metadata()?.permissions().mode() & 0o111 != 0 }
+            } else {
+                self.notes.push(format!("skipped {path}: not a file, directory or symlink"));
+                continue;
+            };
+            self.files.insert(path, node);
+        }
+        Ok(())
+    }
 }
 
 /// Possible secrets in the text files: (path, line, kind). Every file of

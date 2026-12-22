@@ -23,6 +23,12 @@ sha1 = { version = "0.11", default-features = false }
 hmac = "0.13"
 unicode-normalization = { version = "0.1", default-features = false }
 
+# Its .gitignore matcher, for `pick`.
+ignore = { version = "0.4", optional = true }
+
+[features]
+pick = ["dep:ignore"]
+
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 getrandom = { workspace = true, features = ["wasm_js"] }
 

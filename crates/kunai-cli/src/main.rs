@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use kunai_cli::*;
-use kunai_core::build::findings;
+use kunai_core::build::{findings, reached};
 use kunai_core::fetch::{Source, Which};
 use kunai_core::lang::{guess, meta_for};
 use kunai_core::records::Finding;
@@ -23,10 +23,13 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Publish a file (or - for stdin), or a directory as a repository, as a
-    /// new pin. Prints the pin's address, which only you can open.
+    /// new pin. Prints the pin's address, which only you can open; with
+    /// --share, a share link instead.
     Publish {
-        /// A file, `-` for stdin, or a directory. A directory skips `.git` and
-        /// honours `.gitignore` files.
+        /// A file, `-` for stdin, or a directory. Of a directory, `.git` is
+        /// never taken, and what `.gitignore` files name, system files,
+        /// files that may hold secrets such as `.env`, dependencies and
+        /// build output are left out.
         file: String,
         #[arg(long)]
         title: Option<String>,
@@ -37,17 +40,21 @@ enum Cmd {
         /// account's plan applies to it (see `kunai account`). Off by default.
         #[arg(long)]
         account: bool,
-        /// Publish files that `.gitignore` files exclude too (`.git` is always skipped).
-        #[arg(long)]
-        no_ignore: bool,
+        /// Make a share link too, which ends after 1h, 7d, ... or never.
+        #[arg(long, value_name = "EXPIRES")]
+        share: Option<String>,
+        /// Make the share link although the scan found possible secrets.
+        #[arg(long, requires = "share")]
+        allow_secrets: bool,
+        #[command(flatten)]
+        take: Take,
     },
     /// Publish a new version of a pin you own, from a file or a directory.
     Update {
         link: String,
         file: String,
-        /// Include files that `.gitignore` files exclude (`.git` is always skipped).
-        #[arg(long)]
-        no_ignore: bool,
+        #[command(flatten)]
+        take: Take,
         #[arg(long)]
         title: Option<String>,
         #[arg(long)]
@@ -102,6 +109,34 @@ enum Cmd {
         #[arg(long)]
         accept_rollback: bool,
     },
+    /// Make a share link for one of your pins, or for one file or folder in
+    /// it. Prints the link. Whoever has it can read what it covers until it
+    /// ends or you revoke it. This is the only copy: it cannot be shown again.
+    Share {
+        /// The pin's ID or address.
+        pin: String,
+        /// A file or folder in the pin. All of it when left out.
+        path: Option<String>,
+        /// When the link ends: 1h, 1d, 7d, ... or never.
+        #[arg(long, default_value = "7d")]
+        expires: String,
+        /// End this long after the link is first used, too: 10m, 1h, ...
+        #[arg(long)]
+        window: Option<String>,
+        /// Share this version only, instead of following the latest.
+        #[arg(long)]
+        version: Option<u64>,
+        /// A note that only you can read, shown by `kunai links`.
+        #[arg(long)]
+        label: Option<String>,
+        /// Make the link although it reaches possible secrets.
+        #[arg(long)]
+        allow_secrets: bool,
+    },
+    /// List the share links of one of your pins.
+    Links { pin: String },
+    /// Turn off a share link: give the link itself, or its ID from `kunai links`.
+    Unshare { pin: String, link: String },
     /// Remove one version (--version N) or the whole pin from the instance.
     Unpin {
         link: String,
@@ -130,6 +165,27 @@ enum Cmd {
         #[command(subcommand)]
         cmd: KeyCmd,
     },
+}
+
+/// What to take from a directory besides its source.
+#[derive(clap::Args)]
+struct Take {
+    /// Take every file of a directory but `.git`.
+    #[arg(long)]
+    include_all: bool,
+    /// Take files that `.gitignore` files name.
+    #[arg(long)]
+    no_ignore: bool,
+}
+
+impl Take {
+    fn keep(&self) -> dir::Keep {
+        match (self.include_all, self.no_ignore) {
+            (true, _) => dir::Keep::All,
+            (_, true) => dir::Keep::Ignored,
+            _ => dir::Keep::Source,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -177,6 +233,82 @@ fn warn(found: &[Finding], name: &str) {
     if !found.is_empty() {
         eprintln!("only you can open this pin, so it is published; a share link that reaches this needs --allow-secrets");
     }
+}
+
+/// Seconds in `10m`, `1h`, `7d`.
+fn span(s: &str) -> Option<u64> {
+    let (n, unit) = s.split_at_checked(s.len().checked_sub(1)?)?;
+    let unit = match unit {
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86_400,
+        _ => return None,
+    };
+    n.bytes().all(|b| b.is_ascii_digit()).then_some(n)?.parse::<u64>().ok().filter(|n| (1..=36_500).contains(n)).map(|n| n * unit)
+}
+
+/// `--expires` and `--share`: seconds from now, or None for `never`.
+fn lifetime(s: &str) -> Result<Option<u64>> {
+    if s == "never" {
+        return Ok(None);
+    }
+    span(s).map(Some).with_context(|| format!("{s:?} is not a time a link can end after: give 1h, 7d or never"))
+}
+
+fn plural(n: u64, unit: &str) -> String {
+    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
+}
+
+/// About how long `secs` is.
+fn human_span(secs: u64) -> String {
+    match secs {
+        0..60 => "less than a minute".into(),
+        60..3600 => plural(secs / 60, "minute"),
+        3600..86_400 => plural(secs / 3600, "hour"),
+        _ => plural(secs / 86_400, "day"),
+    }
+}
+
+fn covers(path: &str) -> &str {
+    if path.is_empty() { "the whole pin" } else { path }
+}
+
+/// Make a link unless it reaches something the scans found, and say on
+/// stderr what it is.
+fn share_cmd(inst: &Instance, seed: &kunai_core::keys::Seed, pin: &kunai_core::pinid::PinId, ask: &share::Ask, allow_secrets: bool) -> Result<share::NewLink> {
+    let found = share::findings(inst, seed, pin)?;
+    let found = reached(&found, ask.path.trim_matches('/'), ask.version);
+    if !found.is_empty() && !allow_secrets {
+        for f in &found {
+            let path = if f.path.is_empty() { "line" } else { &f.path };
+            eprintln!("warning: {path}:{} looked like a {} in version {}", f.line, f.kind, f.n);
+        }
+        bail!("this link would show possible secrets to whoever has it, in older versions too; --allow-secrets makes it anyway");
+    }
+    let l = share::create(inst, seed, pin, ask)?;
+    let ends = match l.expires {
+        Some(e) => format!("ends in {}", human_span(e.saturating_sub(now()) + 30)),
+        None => "has no end".into(),
+    };
+    let window = l.window.map(|w| format!(", or {} after it is first used", human_span(w))).unwrap_or_default();
+    eprintln!("this link shows {} and {ends}{window}. Keep it: it cannot be shown again. ID {}", covers(&l.path), l.short);
+    Ok(l)
+}
+
+/// A link for a pin just published. The pin is there whatever happens now.
+fn share_new(inst: &Instance, seed: &kunai_core::keys::Seed, p: &Published, life: Option<u64>, allow_secrets: bool) -> Result<share::NewLink> {
+    let pin = kunai_core::pinid::PinId::parse(&p.pin)?;
+    let ask = share::Ask { expires: life.map(|s| now() + s), ..Default::default() };
+    share_cmd(inst, seed, &pin, &ask, allow_secrets).with_context(|| format!("published {}, but made no link", p.address))
+}
+
+/// Print what was published: its address, or the link made for it.
+fn print_published<T: serde::Serialize>(json: bool, v: &T, address: &str, link: Option<share::NewLink>) -> Result<()> {
+    let mut j = serde_json::to_value(v)?;
+    if let Some(l) = &link {
+        j["share"] = serde_json::to_value(l)?;
+    }
+    print(json, &j, |_| println!("{}", link.as_ref().map_or(address, |l| &l.link)))
 }
 
 fn scan_text(text: &[u8]) -> Vec<Finding> {
@@ -423,9 +555,10 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     let json = cli.json;
     match cli.cmd {
-        Cmd::Publish { file, title, lang, account, no_ignore } if std::path::Path::new(&file).is_dir() => {
+        Cmd::Publish { file, title, lang, account, share, allow_secrets, take } if std::path::Path::new(&file).is_dir() => {
             let _ = lang;
-            let (files, notes) = dir::read_dir(std::path::Path::new(&file), !no_ignore)?;
+            let life = share.as_deref().map(lifetime).transpose()?;
+            let (files, notes) = dir::read_dir(std::path::Path::new(&file), take.keep())?;
             for n in &notes {
                 eprintln!("{n}");
             }
@@ -434,9 +567,11 @@ fn main() -> Result<()> {
             let inst = Instance::new(&cli.instance).with_fresh(fresh(false));
             let p = repo::publish_tree_new(&inst, &seed, title, account, &|root| Ok(repo::TreeDraft { findings: found.clone(), ..repo::build_files(&files, root)? }), &progress)?;
             report_upload(&p);
-            print(json, &p, |p| println!("{}", p.published.address))
+            let link = life.map(|l| share_new(&inst, &seed, &p.published, l, allow_secrets)).transpose()?;
+            print_published(json, &p, &p.published.address, link)
         }
-        Cmd::Publish { file, title, lang, account, .. } => {
+        Cmd::Publish { file, title, lang, account, share, allow_secrets, .. } => {
+            let life = share.as_deref().map(lifetime).transpose()?;
             let text = read_input(&file)?;
             let found = scan_text(&text);
             let lang = lang.unwrap_or_else(|| guess(&String::from_utf8_lossy(&text)).to_string());
@@ -447,7 +582,8 @@ fn main() -> Result<()> {
                 let pin = kunai_core::pinid::PinId::parse(&p.pin)?;
                 repo::claim(&inst, &seed, &pin, "claim")?;
             }
-            print(json, &p, |p| println!("{}", p.address))
+            let link = life.map(|l| share_new(&inst, &seed, &p, l, allow_secrets)).transpose()?;
+            print_published(json, &p, &p.address, link)
         }
         Cmd::Account => {
             let seed = load_seed(false)?;
@@ -457,8 +593,8 @@ fn main() -> Result<()> {
         }
         Cmd::Claim { link } => claim_cmd(&cli.instance, json, &link, "claim"),
         Cmd::Unclaim { link } => claim_cmd(&cli.instance, json, &link, "unclaim"),
-        Cmd::Update { link, file, title, lang: _, accept_rollback, no_ignore } if std::path::Path::new(&file).is_dir() => {
-            let (files, notes) = dir::read_dir(std::path::Path::new(&file), !no_ignore)?;
+        Cmd::Update { link, file, title, lang: _, accept_rollback, take } if std::path::Path::new(&file).is_dir() => {
+            let (files, notes) = dir::read_dir(std::path::Path::new(&file), take.keep())?;
             for n in &notes {
                 eprintln!("{n}");
             }
@@ -552,6 +688,43 @@ fn main() -> Result<()> {
                     );
                 }
             })
+        }
+        Cmd::Share { pin, path, expires, window, version, label, allow_secrets } => {
+            let life = lifetime(&expires)?;
+            let window = window.map(|w| span(&w).with_context(|| format!("{w:?} is not a length of time: give 10m, 1h or 1d"))).transpose()?;
+            let (l, inst) = parse_link(&pin, &cli.instance)?;
+            let inst = inst.with_fresh(fresh(false));
+            let pin = own_pin(&inst, &l)?;
+            let seed = load_seed(false)?;
+            let ask = share::Ask { path: path.or(l.path).unwrap_or_default(), expires: life.map(|s| now() + s), window, version, label };
+            let made = share_cmd(&inst, &seed, &pin, &ask, allow_secrets)?;
+            print(json, &made, |m| println!("{}", m.link))
+        }
+        Cmd::Links { pin } => {
+            let (l, inst) = parse_link(&pin, &cli.instance)?;
+            let pin = own_pin(&inst, &l)?;
+            let (rows, limit) = share::list(&inst, &load_seed(false)?, &pin)?;
+            print(json, &serde_json::json!({ "links": rows, "limit": limit }), |_| {
+                if rows.is_empty() {
+                    eprintln!("no share links: only you can open this pin");
+                }
+                let t = now();
+                for r in &rows {
+                    let what = if r.path.is_empty() { "whole pin" } else { &r.path };
+                    let version = if r.version.is_some() { " (one version)" } else { "" };
+                    let ends = r.ends.map_or("no end".into(), |e| format!("ends in {}", human_span(e.saturating_sub(t))));
+                    let used = r.last_used.map_or("never used".into(), |u| format!("used {} ago", human_span(t.saturating_sub(u))));
+                    println!("{}\t{what}{version}\t{ends}\t{used}\t{}", r.short, r.label.as_deref().unwrap_or("-"));
+                }
+            })
+        }
+        Cmd::Unshare { pin, link } => {
+            let (l, inst) = parse_link(&pin, &cli.instance)?;
+            let pin = own_pin(&inst, &l)?;
+            let seed = load_seed(false)?;
+            let r = share::find(&share::list(&inst, &seed, &pin)?.0, &link)?;
+            share::revoke(&inst, &seed, &pin, &kunai_core::cids::parse(&r.id)?)?;
+            print(json, &serde_json::json!({ "revoked": r.id }), |_| println!("revoked {}: that link no longer opens {}", r.short, covers(&r.path)))
         }
         Cmd::Unpin { link, version } => {
             let (l, inst) = parse_link(&link, &cli.instance)?;

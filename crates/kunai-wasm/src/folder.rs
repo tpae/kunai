@@ -267,7 +267,7 @@ mod tests {
     fn same_tree_as_the_cli() {
         let d = tempfile::tempdir().unwrap();
         write(d.path(), &sample());
-        let (files, _) = kunai_cli::dir::read_dir(d.path(), true).unwrap();
+        let (files, _) = kunai_cli::dir::read_dir(d.path(), kunai_cli::dir::Keep::Source).unwrap();
         let seed = Seed::generate();
         let cli = kunai_cli::repo::build_files(&files, &build::root_key(&seed, 7, None)).unwrap();
         let mut b = Builder::new(seed, 7);

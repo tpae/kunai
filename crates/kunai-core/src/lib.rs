@@ -19,6 +19,8 @@ pub mod keychain;
 pub mod keys;
 pub mod lang;
 pub mod links;
+#[cfg(feature = "pick")]
+pub mod pick;
 pub mod pinid;
 pub mod records;
 pub mod scan;

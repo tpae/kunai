@@ -33,11 +33,11 @@ services:
     env_file: !override $WORK/.env
 YAML
 DC=(docker compose -p $P -f deploy/compose.yaml -f "$WORK/override.yaml")
-cleankubo_done() { for _ in $(seq 300); do curl -s "$KUNAI_INSTANCE/healthz" | grep -q '"depth":0' && return; sleep 0.2; done; echo "FAIL Kubo's queue did not empty"; exit 1; }
-up() { "${DC[@]}" down -v >/dev/null 2>&1 || true; rm -rf "$WORK"; }
+cleanup() { "${DC[@]}" down -v >/dev/null 2>&1 || true; rm -rf "$WORK"; }
 trap cleanup EXIT
 pass() { echo "ok   $*"; }
 fail() { echo "FAIL $*"; "${DC[@]}" logs --tail 30 >&2 || true; exit 1; }
+kubo_done() { for _ in $(seq 300); do curl -s "$KUNAI_INSTANCE/healthz" | grep -q '"depth":0' && return; sleep 0.2; done; echo "FAIL Kubo's queue did not empty"; exit 1; }
 up() { "${DC[@]}" up -d --no-build --wait --wait-timeout 120 >/dev/null 2>&1 || fail "stack did not become healthy"; }
 
 up

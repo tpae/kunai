@@ -13,6 +13,7 @@ import os
 import random
 import shutil
 import signal
+import socket
 import statistics
 import subprocess
 import sys
@@ -21,7 +22,7 @@ import time
 import urllib.request
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../.."))
-BIN = os.path.join(ROOT, "target/release")
+BIN = os.path.abspath(A.bin) if A.bin else os.path.join(ROOT, "target/release")
 TICK = os.sysconf("SC_CLK_TCK")
 
 ap = argparse.ArgumentParser()
@@ -38,6 +39,7 @@ ap.add_argument("--skip-git", action="store_true", help="leave out the git basel
 ap.add_argument("--only", default="", help="comma-separated operations to run")
 ap.add_argument("--no-kubo", action="store_true")
 ap.add_argument("--instance", default="", help="measure this running instance instead of starting one (no server-side numbers)")
+ap.add_argument("--bin", default="", help="directory of the binaries to measure (default: target/release)")
 ap.add_argument("--work", default="", help="working directory (default: a temporary one)")
 A = ap.parse_args()
 ONLY = set(filter(None, A.only.split(",")))
@@ -177,6 +179,9 @@ class Server:
                  KUNAI_PLANS=plans, KUNAI_STATS="true", RUST_LOG="warn")
         if KUBO:
             e.update(KUNAI_KUBO_API="http://127.0.0.1:5001", KUNAI_KUBO_OFFLINE="true")
+        with socket.socket() as probe:  # a server left over would answer in place of ours
+            if probe.connect_ex(("127.0.0.1", PORT)) == 0:
+                raise RuntimeError(f"port {PORT} is in use")
         self.logf = open(os.path.join(WORK, "server.log"), "ab")
         self.p = subprocess.Popen([os.path.join(BIN, "kunai-server"), "serve"], env=e, stdout=self.logf, stderr=self.logf)
         for _ in range(100):

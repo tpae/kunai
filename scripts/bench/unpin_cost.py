@@ -15,8 +15,11 @@ import argparse
 import json
 import os
 import shutil
+import signal
+import socket
 import statistics
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -64,13 +67,15 @@ def tree():
     return d
 
 
-def kunai(*args):
+def kunai(*args, wait=True):
     env = dict(ENV, KUNAI_INSTANCE=BASE, KUNAI_CONFIG_DIR=os.path.join(WORK, "cli"))
     a, t = stats(), time.perf_counter()
     r = subprocess.run([os.path.join(BIN, "kunai"), "--json", *args], env=env, capture_output=True, text=True)
     secs = time.perf_counter() - t
     if r.returncode:
         raise RuntimeError(f"kunai {args}: {r.stderr[-2000:]}")
+    if not wait:
+        return json.loads(r.stdout), None
     # Work left running after the answer. A server with a queue for Kubo
     # says when it is empty, and when the removed blocks were collected.
     # Without one: until Kubo has been quiet for a while.
@@ -181,6 +186,7 @@ def kubo_gc(count):
 
 
 def main():
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # clean up all the same
     shutil.rmtree(WORK, ignore_errors=True)
     os.makedirs(WORK)
     subprocess.run([os.path.join(ROOT, "scripts/kubo-offline.sh"), "start"], check=True, stdout=subprocess.DEVNULL)
@@ -189,9 +195,13 @@ def main():
                KUNAI_BIND=f"127.0.0.1:{PORT}", KUNAI_PUBLIC_URL=BASE, KUNAI_STATS="true", RUST_LOG="warn", KUNAI_KUBO_API="http://127.0.0.1:5001", KUNAI_KUBO_OFFLINE="true",
                # A collection after every operation, to time each one.
                KUNAI_KUBO_GC_MIN_GAP_SECS="0")
+    # A server left over from another run would answer in place of ours.
+    with socket.socket() as probe:
+        if probe.connect_ex(("127.0.0.1", PORT)) == 0:
+            sys.exit(f"port {PORT} is in use")
     log = open(os.path.join(WORK, "server.log"), "wb")
     srv = subprocess.Popen([os.path.join(BIN, "kunai-server"), "serve"], env=env, stdout=log, stderr=log)
-    out = {"files_per_repository": A.files, "runs": A.runs, "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "sizes": {}}
+    out = {"queue": None, "files_per_repository": A.files, "runs": A.runs, "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "sizes": {}}
     try:
         for _ in range(100):
             try:
@@ -199,11 +209,12 @@ def main():
                 break
             except OSError:
                 time.sleep(0.1)
+        out["queue"] = "kubo_queue" in health()
         have = 0
         for size in map(int, A.sizes.split(",")):
             while have < size:
-                kunai("publish", "--public", tree())
                 have += 1
+                kunai("publish", "--public", tree(), wait=have == size)
             res = out["sizes"][str(size)] = {"publish": [], "update": [], "unpin_pin": []}
             for _ in range(0 if A.only_kubo else A.runs):
                 d = tree()

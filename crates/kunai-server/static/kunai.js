@@ -271,10 +271,10 @@ async function remembered(p) {
   await kvSet('usage', null);
 }
 
-/// Publish a folder built by the wasm module's `Folder`, whose blocks are
-/// all staged. `at` is what `takeIndex` returned.
-export async function publishFolder(folder, at, title, priv, { onRetry } = {}) {
-  const p = folder.publish(title || undefined, now());
+/// Publish a folder whose blocks are all staged: `sign(title, now)` gives
+/// its signed publish. `at` is what `takeIndex` returned.
+export async function publishFolder(sign, at, title, priv, { onRetry } = {}) {
+  const p = await sign(title || undefined, now());
   const out = { ...p, index: at.index, private: priv, title: title || null, kind: 'folder', links: linksFor(p.pin, p.version, p.link_key) };
   return retryNew(out, { onRetry });
 }

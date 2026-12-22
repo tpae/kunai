@@ -22,11 +22,13 @@ async function person(browser, { signedIn = false, theme = null, viewport = { wi
   const ctx = await browser.newContext({ viewport, deviceScaleFactor: scale, hasTouch: phone, acceptDownloads: true, colorScheme: 'dark' });
   await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
   const bad = [];
+  const me = { ctx, bad, requests: [], keysAllowed: false };
   ctx.on('request', (r) => {
     const u = r.url();
+    me.requests.push(Buffer.concat([Buffer.from(`${u} `), r.postDataBuffer() || Buffer.alloc(0)]));
     if (/^(data|blob):/.test(u)) return;
     if (new URL(u).origin !== base) bad.push(`request to another host: ${u}`);
-    if (/[?&]k=/.test(u) && !person.keysAllowed) bad.push(`a link key in a request: ${u}`);
+    if (/[?&]k=/.test(u) && !me.keysAllowed) bad.push(`a link key in a request: ${u}`);
     const ref = r.headers().referer;
     if (ref && /k=/.test(ref)) bad.push(`a link key in a referrer: ${ref}`);
   });
@@ -42,7 +44,7 @@ async function person(browser, { signedIn = false, theme = null, viewport = { wi
   people.push({ page, bad });
   page.setDefaultTimeout(15000);
   const auth = await passkeys(ctx, page);
-  const me = { ctx, page, bad, auth, clean: (what) => assert.deepStrictEqual(bad, [], what || 'no console errors, broken policy, foreign requests or keys in requests') };
+  Object.assign(me, { page, auth, clean: (what) => assert.deepStrictEqual(bad, [], what || 'no console errors, broken policy, foreign requests or keys in requests') });
   if (signedIn) {
     await go(page, '/signin');
     await page.click('#passkey-new');
@@ -99,6 +101,11 @@ async function verdict(page) {
   return page.$eval('#verified', (v) => ({ state: v.dataset.state, words: document.querySelector('#verified-status').textContent, problem: document.querySelector('#verify-problem').textContent }));
 }
 
+/// Open the panel with versions and link, if it is not open already.
+async function details(page) {
+  if (!(await page.isVisible('#unpin'))) await page.click('#details-toggle');
+}
+
 /// The CLI holding the key of a browser profile.
 async function cliFor(page) {
   const seed = await page.evaluate(async () => {
@@ -117,6 +124,14 @@ function cliIn(dir) {
   run.env = env;
   return run;
 }
+
+/// The CLI with the key scripts/browser-test.sh gave it.
+const cli = (args, input) => execFileSync(process.env.KUNAI_CLI, ['--json', '--instance', base, ...args], { input, encoding: 'utf8', maxBuffer: 1 << 28 });
+
+/// A module of the page, to call what the page calls.
+const kunai = (page) => page.evaluateHandle(() => import(document.querySelector('script[type=module]').src.replace(/app\.js$/, 'kunai.js')));
+const text = async (url) => (await fetch(url, { headers: { accept: 'text/plain' } })).text();
+const seen = (page, pin) => page.evaluate((p) => localStorage.getItem(`kunai-seen-seq:${p}`), pin);
 
 /// Write files into a new folder: `{ 'a/b.txt': 'text' }`.
 function folder(name, files) {
@@ -176,7 +191,7 @@ function run(name, body) {
   let checks = 0;
   const ok = (msg) => { checks++; console.log('ok  ', msg); };
   (async () => {
-    const browser = await chromium.launch();
+    const browser = await chromium.launch({ env: { ...process.env, LC_ALL: 'C.UTF-8' } });
     await body(browser, ok);
     await browser.close();
     console.log(`${name}: ${checks} checks passed`);
@@ -193,4 +208,4 @@ function run(name, body) {
   });
 }
 
-module.exports = { base, person, passkeys, ready, go, pin, newVersion, idOf, verdict, cliFor, cliIn, folder, accessible, run, assert, fs, os, path, execFileSync };
+module.exports = { base, person, passkeys, ready, go, pin, newVersion, idOf, verdict, details, cli, kunai, text, seen, cliFor, cliIn, folder, accessible, run, assert, fs, os, path, execFileSync };

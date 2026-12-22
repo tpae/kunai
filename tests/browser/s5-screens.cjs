@@ -87,7 +87,7 @@ run('s5-screens', async (browser, ok) => {
   const repo = await p.getAttribute('#share-link', 'href');
   const cli = await cliFor(p);
   fs.writeFileSync(path.join(dir, 'src/main.rs'), 'mod pin;\n\nfn main() {\n    println!("pinned, and signed");\n}\n');
-  cli('update', repo, dir);
+  cli('update', repo, dir, '--title', 'kunai-cli');
   const off = await pin(p, 'plan.md', '# Plan\n');
   await go(p, off);
   await p.click('#details-toggle');

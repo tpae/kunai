@@ -6,7 +6,8 @@ cd "$(dirname "$0")/.."
 cargo build --quiet -p kunai-server -p kunai-cli
 WORK=$(mktemp -d)
 PORT=${KUNAI_BROWSER_PORT:-8091}
-KUNAI_DATA=$WORK/data KUNAI_BIND=127.0.0.1:$PORT KUNAI_PUBLIC_URL=http://localhost:$PORT RUST_LOG=warn \
+# Everybody in these tests comes from one address, which no real instance sees.
+KUNAI_RATE_IP_BURST=1000 KUNAI_DATA=$WORK/data KUNAI_BIND=127.0.0.1:$PORT KUNAI_PUBLIC_URL=http://localhost:$PORT RUST_LOG=warn \
   target/debug/kunai-server serve & SERVER=$!
 trap 'kill $SERVER 2>/dev/null; rm -rf "$WORK"' EXIT
 for _ in $(seq 50); do curl -sf "http://127.0.0.1:$PORT/healthz" >/dev/null && break; sleep 0.2; done

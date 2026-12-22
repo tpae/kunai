@@ -33,6 +33,7 @@ fn assets() -> &'static (HashMap<&'static str, Asset>, String) {
             ("shell.js", Asset { bytes: include_bytes!("../static/shell.js"), ctype: JS }),
             ("compose.js", Asset { bytes: include_bytes!("../static/compose.js"), ctype: JS }),
             ("folder.js", Asset { bytes: include_bytes!("../static/folder.js"), ctype: JS }),
+            ("seal.js", Asset { bytes: include_bytes!("../static/seal.js"), ctype: JS }),
             ("pin.js", Asset { bytes: include_bytes!("../static/pin.js"), ctype: JS }),
             ("account.js", Asset { bytes: include_bytes!("../static/account.js"), ctype: JS }),
             ("kunai.js", Asset { bytes: include_bytes!("../static/kunai.js"), ctype: JS }),
@@ -262,7 +263,7 @@ pub async fn editor(State(s): State<AppState>) -> Response {
             }
             div.scroll.col #compose {
                 form.composer #publish-form {
-                    div.card {
+                    div.card.js {
                         div.namerow {
                             span #name-icon { (icon("doc", 18)) }
                             label.vh for="fname" { "File name" }
@@ -385,8 +386,8 @@ pub async fn pins(State(s): State<AppState>) -> Response {
     let main = html! {
         main.pane #main tabindex="-1" {
             div.pinshead {
-                div.line { h1 { "Pins" } div.search { (icon("search", 18)) label.vh for="pq" { "Search" } input #pq type="search" autocomplete="off" spellcheck="false"; } }
-                div.seg #types role="group" aria-label="Type" {
+                div.line { h1 { "Pins" } div.search.js { (icon("search", 18)) label.vh for="pq" { "Search" } input #pq type="search" autocomplete="off" spellcheck="false"; } }
+                div.seg.js #types role="group" aria-label="Type" {
                     button type="button" data-type="" aria-label="All" aria-pressed="true" { "0" }
                     @for (t, label, i) in types { button type="button" data-type=(t) aria-label=(label) title=(label) aria-pressed="false" { (icon(i, 20)) } }
                 }
@@ -623,7 +624,7 @@ impl Frame<'_> {
                         span #author { @match self.official { Some(o) => (o.author), None => (short_key(&pin.id)) } }
                         span.sub { @if self.official.is_some() { (badge()) } @else { (short_key(&pin.id)) } " · v" (v.n) " · " (day(v.created)) }
                     }
-                    button.verify #verify-toggle type="button" data-do="verify" aria-expanded="false" aria-controls="verified" { (icon("shield", 17)) span.verify-words #verified-status role="status" { "Signed" } }
+                    button.verify.js #verify-toggle type="button" data-do="verify" aria-expanded="false" aria-controls="verified" { (icon("shield", 17)) span.verify-words #verified-status role="status" { "Signed" } }
                 }
                 div.verified #verified hidden {
                     p.ok-line { (icon("check", 18)) span { "This version was signed by " span.mono.strong #signer { (pin.id) } } }

@@ -1,107 +1,83 @@
-// Milestone 4 in a real browser (headless Chromium):
-//  1. publish from the page: the pin is prepared, signed and encrypted in
-//     WASM, and the CLI then verifies and decrypts it independently;
-//  2. the passkey flow with a virtual authenticator that supports PRF:
-//     protect the key, lose the device's storage, restore from the passkey.
-// Usage: node m4-passkey.cjs <base-url>   (base must use "localhost")
-const { chromium } = require('playwright');
-const { execFileSync } = require('child_process');
-const assert = require('assert');
+// A key and its passkey, in a real browser with a virtual authenticator
+// that supports PRF: publish without signing in, keep the pin with a
+// passkey, lose the device's storage, sign in again, carry on; the key
+// file; signing out. Usage: node m4-passkey.cjs <base-url>
+const { base, person, passkeys, go, ready, pin: publish, idOf, verdict, cliFor, kunai, text, run, assert, fs } = require('./lib.cjs');
 
-const base = process.argv[2];
-const cli = process.env.KUNAI_CLI;
+run('m4-passkey', async (browser, ok) => {
+  const u = await person(browser, { expected: /NotAllowedError/ });
+  const { page, auth } = u;
+  const seed = async () => (await kunai(page)).evaluate((k) => k.exportSeed());
 
-(async () => {
-  const browser = await chromium.launch();
-  const ctx = await browser.newContext();
-  const page = await ctx.newPage();
-  const errors = [];
-  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
-  page.on('pageerror', (e) => errors.push(String(e)));
-
-  // 1. Publish from the page.
-  await page.goto(base + '/');
-  await page.waitForFunction(() => document.querySelector('#lang').options.length > 0);
-  // The editor is CodeMirror; type into it as a person would.
-  await page.waitForSelector('.cm-content');
-  await page.click('.cm-content');
-  await page.keyboard.insertText('# From the browser\n\nSigned and sealed in WASM.\n');
-  await page.fill('#title', 'Browser pin');
-  await page.click('#publish');
-  await page.waitForSelector('#share-link[data-status="live"]', { timeout: 20000 });
-  const link = await page.textContent('#share-link');
-  assert(link.includes('?k='), 'private by default');
-  console.log('ok   published from the page:', link);
-  if (cli) {
-    const out = execFileSync(cli, ['get', link], { encoding: 'utf8' });
-    assert.strictEqual(out, '# From the browser\n\nSigned and sealed in WASM.\n');
-    console.log('ok   the CLI verified and decrypted the browser-made pin');
-  }
-  const r = await page.request.get(link);
+  const md = '# From the browser\n\nSigned and sealed in WASM.\n';
+  const link = await publish(page, 'browser.md', md);
+  assert(link.includes('#k=') && !link.includes('?k='), link);
+  const cli = await cliFor(page);
+  assert.strictEqual(cli('get', link), md);
+  ok('a pin made in the page, private, opens with the CLI');
+  const r = await page.request.get(link.replace('#k=', '?k='));
   assert.strictEqual(r.headers()['cache-control'], 'no-store');
+  assert.strictEqual(await r.text().then((t) => t.includes('Signed and sealed')), true);
+  ok('the ?k= form of the link still answers, and is not cacheable');
 
-  // 2. Passkey with PRF.
-  const cdp = await ctx.newCDPSession(page);
-  await cdp.send('WebAuthn.enable');
-  const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', {
-    options: { protocol: 'ctap2', ctap2Version: 'ctap2_1', transport: 'internal', hasResidentKey: true,
-      hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true },
-  });
-  await page.goto(base + '/me');
-  await page.waitForSelector('#pins table');
-  const seedBefore = await page.evaluate(async () => (await import(document.querySelector('script[type=module]').src.replace(/app\.js$/, 'kunai.js'))).exportSeed());
-  await page.click('#passkey-create');
-  await page.waitForFunction(() => /protected by a passkey/.test(document.querySelector('#key-status').textContent)
-    || document.querySelector('#key-status').className === 'bad', { timeout: 20000 });
-  const st = await page.textContent('#key-status');
-  assert(/protected by a passkey/.test(st), st);
-  console.log('ok   passkey created; key stored on the server encrypted under its PRF output');
-  const creds = await cdp.send('WebAuthn.getCredentials', { authenticatorId });
+  // "Keep this pin yours".
+  const before = await (await kunai(page)).evaluate((k) => k.getSeed().then((s) => [...s]));
+  await page.click('#keep-passkey');
+  await page.waitForFunction(() => /This pin is yours/.test(document.querySelector('#keep-it').textContent));
+  const creds = await auth.cdp.send('WebAuthn.getCredentials', { authenticatorId: auth.authenticatorId });
   assert.strictEqual(creds.credentials.length, 1);
+  await go(page, '/me');
+  assert.match(await page.textContent('#ownership'), /kept with a passkey/);
+  ok('"Keep this pin yours" adds a passkey; the key is stored encrypted under it');
 
-  // Simulate a new device: wipe this origin's IndexedDB, keep the passkey.
-  // Delete from a page with no open connection, and wait for real success:
-  // a delete that is "blocked" by an open connection has not happened yet.
-  await page.goto(base + '/healthz');
-  const del = await page.evaluate(() => new Promise((res) => {
-    const r = indexedDB.deleteDatabase('kunai');
-    r.onsuccess = () => res('deleted'); r.onerror = () => res('error'); r.onblocked = () => res('blocked');
-  }));
-  assert.strictEqual(del, 'deleted');
-  await page.goto(base + '/me');
-  await page.waitForFunction(() => /not published anything/.test(document.querySelector('#ownership').textContent), null, { timeout: 10000 });
-  await page.click('#passkey-restore');
-  await page.waitForFunction(() => document.querySelector('#key-status').textContent.length > 0, { timeout: 20000 });
-  const rs = await page.textContent('#key-status');
-  assert.match(rs, /Key restored\. Found 1 pin/, rs);
-  const seedAfter = await page.evaluate(async () => (await import(document.querySelector('script[type=module]').src.replace(/app\.js$/, 'kunai.js'))).exportSeed());
-  assert.strictEqual(seedAfter, seedBefore, 'same seed after restore');
-  await page.waitForSelector('#pins table');
-  console.log('ok   restored the same key from the passkey and rediscovered the pin');
+  // A new device: this origin's storage gone, the passkey still there.
+  await page.click('#sign-out');
+  await page.click('#really-out');
+  await page.waitForURL(`${base}/`);
+  await ready(page);
+  await go(page, '/me');
+  assert.match(await page.textContent('#ownership'), /not pinned anything/);
+  ok('signing out leaves no key in the browser');
+  await go(page, '/signin');
+  await page.click('#passkey-go');
+  await page.waitForURL(`${base}/pins`);
+  await page.waitForSelector('#pinlist li');
+  assert.match(await page.textContent('#pinlist'), /browser\.md/);
+  const after = await (await kunai(page)).evaluate((k) => k.getSeed().then((s) => [...s]));
+  assert.deepStrictEqual(after, before);
+  ok('signing in with the passkey brings back the same key and finds the pin, name and all');
 
-  // The restored key can publish a new version of the old pin.
-  const pin = new URL(link).pathname.split('/')[2];
-  const v = await page.evaluate(async (pin) => (await import(document.querySelector('script[type=module]').src.replace(/app\.js$/, 'kunai.js'))).publishVersion(pin, 'version two\n', 'text', 'Browser pin'), pin);
+  const v = await (await kunai(page)).evaluate((k, p) => k.publishVersion(p, 'version two\n', 'text', 'browser.md'), idOf(link));
   assert.strictEqual(v.n, 2);
-  const r2 = await page.request.get(link);
-  assert.strictEqual(await r2.text(), 'version two\n');
-  console.log('ok   the restored key published version 2; the old share link still opens it');
+  assert.strictEqual(await text(link.replace('#k=', '?k=')), 'version two\n');
+  ok('the restored key publishes version 2; the old link still opens it');
 
-  // A different passkey cannot read this keychain.
-  await cdp.send('WebAuthn.removeVirtualAuthenticator', { authenticatorId });
-  await cdp.send('WebAuthn.addVirtualAuthenticator', {
-    options: { protocol: 'ctap2', ctap2Version: 'ctap2_1', transport: 'internal', hasResidentKey: true,
-      hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true },
-  });
-  const msg = await page.evaluate(async () => { try { await (await import(document.querySelector('script[type=module]').src.replace(/app\.js$/, 'kunai.js'))).passkeyRestore(); return 'restored'; } catch (e) { return e.message; } });
-  assert.notStrictEqual(msg, 'restored');
-  // This fails inside WebAuthn (the new authenticator has no credential for
-  // this site), so it never reaches the server. The server-side check, a GET
-  // or PUT signed by another passkey's keys gets 401, is in the server's
-  // keychain_endpoints test.
-  console.log('ok   a different authenticator has no credential to restore with:', msg.slice(0, 60));
+  // The key file: saved here, used in another browser.
+  const seedText = await seed();
+  assert.match(seedText, /^kunai-seed-v1:[A-Za-z0-9_-]{43}$/);
+  await go(page, '/me');
+  const [file] = await Promise.all([page.waitForEvent('download'), page.click('#seed-export')]);
+  assert.strictEqual(file.suggestedFilename(), 'kunai-key.txt');
+  assert.strictEqual(fs.readFileSync(await file.path(), 'utf8'), `${seedText}\n`);
+  const other = await person(browser);
+  await go(other.page, '/signin');
+  await other.page.setInputFiles('#seed-import', { name: 'photo.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('not a key') });
+  await other.page.waitForSelector('#key-status[data-state="bad"]');
+  await other.page.setInputFiles('#seed-import', await file.path());
+  await other.page.waitForURL(`${base}/pins`);
+  await other.page.waitForSelector('#pinlist li');
+  await go(other.page, `/p/${idOf(link)}`);
+  assert.strictEqual((await verdict(other.page)).state, 'verified');
+  assert.match(await other.page.textContent('#rendered'), /version two/);
+  assert.strictEqual(await other.page.textContent('#link-b'), new URL(link).hash);
+  ok('the key file opens the pins in another browser; a file that is no key says so');
 
-  assert.deepStrictEqual(errors.filter((e) => !/NotAllowedError|status of 404/.test(e)), [], 'no console errors (including CSP violations)');
-  await browser.close();
-  console.log('milestone 4 browser checks passed');
-})().catch((e) => { console.error(e); process.exit(1); });
+  // Another passkey has nothing to restore with.
+  await auth.cdp.send('WebAuthn.removeVirtualAuthenticator', { authenticatorId: auth.authenticatorId });
+  await passkeys(u.ctx, page);
+  const msg = await (await kunai(page)).evaluate(async (k) => { try { await k.passkeyRestore(); return 'restored'; } catch (e) { return e.name; } });
+  assert.strictEqual(msg, 'NotAllowedError');
+  ok('a different authenticator has no credential to sign in with');
+  u.clean();
+  other.clean();
+});

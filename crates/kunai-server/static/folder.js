@@ -9,8 +9,30 @@ import { $, $$, el, icon, size, human, count, limits, planName, fileIcon } from 
 const STREAM = 6 * 1024 * 1024;
 const AT_ONCE = 2;
 const STREAM_BLOCKS = 2000;
+/// How long one stream may be told to wait, in all.
+const PATIENCE = 5 * 60 * 1000;
 /// Rows drawn at a time while a large folder uploads.
 const WINDOW = 200;
+
+/// The worker in seal.js: `ask('add', path, file)` answers with a promise.
+/// Closing it ends whatever it is doing at once, and frees its memory.
+function sealer() {
+  const w = new Worker(new URL('./seal.js', import.meta.url), { type: 'module' });
+  const open = new Map();
+  let n = 0;
+  const end = (e) => { for (const [, no] of open.values()) no(e); open.clear(); };
+  w.addEventListener('message', (ev) => {
+    const [id, problem, value] = ev.data;
+    const [yes, no] = open.get(id);
+    open.delete(id);
+    if (problem) no(Object.assign(new Error(problem), { fatal: true })); else yes(value);
+  });
+  w.addEventListener('error', () => end(Object.assign(new Error('The folder could not be prepared in this browser'), { fatal: true })));
+  return {
+    ask: (what, ...args) => new Promise((yes, no) => { open.set(++n, [yes, no]); w.postMessage([n, what, args]); }),
+    close: () => { w.terminate(); end(new DOMException('cancelled', 'AbortError')); },
+  };
+}
 
 // --- What was dropped ----------------------------------------------------------------------
 
@@ -169,23 +191,19 @@ export async function chooser(list, ui) {
   /// Read every chosen file once, looking for keys and passwords.
   async function warnings(some) {
     const found = [];
-    for (let i = 0; i < some.length; i++) {
-      const f = some[i];
-      if (!f.found) f.found = K.scan_file(f.path, await read(f));
-      found.push(...f.found);
-      if (i % 50 === 49) ui.label(`Checking ${i + 1} of ${some.length}…`);
+    const w = sealer();
+    try {
+      for (let i = 0; i < some.length; i++) {
+        const f = some[i];
+        if (!f.found) f.found = await w.ask('scan', f.path, f.file);
+        found.push(...f.found);
+        if (i % 50 === 49) ui.label(`Checking ${i + 1} of ${some.length}…`);
+      }
+    } finally {
+      w.close();
     }
     return found;
   }
-
-  async function read(f) {
-    try {
-      return new Uint8Array(await f.file.arrayBuffer());
-    } catch (_) {
-      throw fatal(`${f.path} could not be read. It may have changed since you picked it. Pick the folder again`);
-    }
-  }
-  const fatal = (msg) => Object.assign(new Error(msg), { fatal: true });
 
   // --- The upload -------------------------------------------------------------------------------
 
@@ -227,7 +245,8 @@ export async function chooser(list, ui) {
       if (!job) {
         const at = await kunai.takeIndex();
         const priv = !ui.isPublic();
-        job = { at, priv, title, files: some, total: total(some), folder: new K.Folder(at.seed, at.index, priv), i: 0, ends: [], pushed: 0, packed: 0, streams: [], sent: 0, flying: new Set(), stop: new AbortController(), drawn: -1 };
+        job = { at, priv, title, files: some, total: total(some), seal: sealer(), i: 0, waiting: { bytes: 0, blocks: 0 }, whole: false, pause: 0, ends: [], pushed: 0, packed: 0, streams: [], sent: 0, flying: new Set(), stop: new AbortController(), drawn: -1 };
+        job.seal.ask('open', at.seed, at.index, priv).catch(() => {}); // a failure shows at the first file
       }
       job.stop = new AbortController();
       job.failed = null;
@@ -235,7 +254,7 @@ export async function chooser(list, ui) {
       const p = await run(job);
       state = 'done';
       await ui.landed(p, null);
-      job.folder.free();
+      job.seal.close();
       job = null;
     } catch (e) {
       if (!job) { if (e.name !== 'AbortError') console.error(e); return; }
@@ -261,8 +280,8 @@ export async function chooser(list, ui) {
     job = null;
     if (!j) return;
     j.stop.abort();
+    j.seal.close();
     await Promise.allSettled([...j.flying]);
-    j.folder.free();
     await kunai.returnIndex(j.at.index);
   }
 
@@ -280,26 +299,23 @@ export async function chooser(list, ui) {
     for (const s of j.streams.filter((x) => !x.done)) await send(j, s);
     while (j.i < j.files.length) {
       const f = j.files[j.i];
-      const bytes = await read(f);
-      if (bytes.length !== f.bytes) throw fatal(`${f.path} changed since you picked it. Pick the folder again`);
-      if (job !== j) throw new DOMException('cancelled', 'AbortError');
-      try { j.folder.add(f.path, bytes); } catch (e) { throw fatal(e.message); }
-      j.pushed = j.packed + j.folder.waiting();
-      j.ends.push(j.pushed);
+      j.waiting = await j.seal.ask('add', f.path, f.file);
+      j.ends.push(j.packed + j.waiting.bytes);
       j.i++;
-      while (j.folder.waiting() >= STREAM || j.folder.waiting_blocks() >= STREAM_BLOCKS) await pack(j);
+      while (j.waiting.bytes >= STREAM || j.waiting.blocks >= STREAM_BLOCKS) await pack(j);
     }
-    if (!j.folder.root()) { try { j.folder.finish(); } catch (e) { throw fatal(e.message); } }
-    while (j.folder.waiting_blocks()) await pack(j);
+    if (!j.whole) { j.waiting = await j.seal.ask('finish'); j.whole = true; }
+    while (j.waiting.blocks) await pack(j);
     await Promise.all([...j.flying]);
     if (j.failed) throw j.failed;
-    return kunai.publishFolder(j.folder, j.at, j.title, j.priv, { onRetry: (n) => ui.say('failed', 'Not up yet', `Everything has arrived. Trying again to publish it (${n})…`, [], 'unpublished') });
+    return kunai.publishFolder((title, now) => j.seal.ask('publish', title, now), j.at, j.title, j.priv, { onRetry: (n) => ui.say('failed', 'Not up yet', `Everything has arrived. Trying again to publish it (${n})…`, [], 'unpublished') });
   }
 
   async function pack(j) {
-    const [id, n] = j.folder.pack(STREAM);
-    j.packed += n;
-    const s = { id, bytes: n, end: j.packed, done: false };
+    const { id, bytes, waiting } = await j.seal.ask('pack', STREAM);
+    j.waiting = waiting;
+    j.packed += bytes;
+    const s = { id, bytes, end: j.packed, done: false };
     j.streams.push(s);
     await send(j, s);
   }
@@ -311,32 +327,47 @@ export async function chooser(list, ui) {
     const p = post(j, s).then(() => {
       s.done = true;
       j.sent += s.bytes;
-      if (job === j) { j.folder.arrived(s.id); progress(); }
+      if (job === j) { j.seal.ask('arrived', s.id).catch(() => {}); progress(); }
     }, (e) => { j.failed = j.failed || e; }).finally(() => j.flying.delete(p));
     j.flying.add(p);
   }
 
   async function post(j, s) {
-    for (let attempt = 0; ; attempt++) {
+    const quits = Date.now() + PATIENCE;
+    for (let failures = 0; ;) {
+      await sleep(j, j.pause - Date.now());
       let r = null;
       let problem;
       try {
-        r = await fetch('/api/v1/stage/car', { method: 'POST', body: j.folder.body(s.id), signal: j.stop.signal,
-          headers: { 'Content-Type': 'application/vnd.ipld.car', 'Kunai-Command': j.folder.command(s.id, location.origin, kunai.now()) } });
-        if (r.ok) return;
+        const { command, body } = await j.seal.ask('stream', s.id, location.origin, kunai.now());
+        r = await fetch('/api/v1/stage/car', { method: 'POST', body, signal: j.stop.signal, headers: { 'Content-Type': 'application/vnd.ipld.car', 'Kunai-Command': command } });
+        if (r.ok) { await r.arrayBuffer(); return; } // read out, so the browser lets go of what was sent
         problem = new Error((await r.json().catch(() => ({}))).message || `the server answered ${r.status}`);
       } catch (e) {
-        if (e.name === 'AbortError') throw e;
+        if (e.name === 'AbortError' || e.fatal) throw e;
         problem = new Error('The connection broke off');
       }
-      const again = !r || r.status >= 500 || r.status === 429 || r.status === 408;
-      const wait = Math.max(1000 * 2 ** attempt, 1000 * Number((r && r.headers.get('Retry-After')) || 0));
-      if (!again || attempt >= 3 || wait > 60000) throw problem;
-      await new Promise((resolve, reject) => {
-        const t = setTimeout(resolve, wait);
-        j.stop.signal.addEventListener('abort', () => { clearTimeout(t); reject(new DOMException('cancelled', 'AbortError')); }, { once: true });
-      });
+      // Asked to slow down: every stream waits as long as the server says.
+      // That is no failure, unless it is longer than anyone would sit here.
+      const asked = r && r.status === 429 ? 1000 * Number(r.headers.get('Retry-After') || 1) : 0;
+      if (asked) {
+        if (Date.now() + asked > quits) throw problem;
+        j.pause = Math.max(j.pause, Date.now() + asked);
+        continue;
+      }
+      if ((r && r.status < 500 && r.status !== 408) || failures >= 3) throw problem;
+      await sleep(j, 1000 * 2 ** failures++);
     }
+  }
+
+  function sleep(j, ms) {
+    if (!(ms > 0)) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const stop = () => { clearTimeout(t); reject(new DOMException('cancelled', 'AbortError')); };
+      const t = setTimeout(() => { j.stop.signal.removeEventListener('abort', stop); if (job === j) progress(); resolve(); }, ms);
+      j.stop.signal.addEventListener('abort', stop, { once: true });
+      if (job === j) progress();
+    });
   }
 
   /// Which files have arrived whole, and how far the rest is.
@@ -356,11 +387,13 @@ export async function chooser(list, ui) {
       box.replaceChildren(
         el('div', { class: 'upload' }, el('div', { class: 'l' }, el('strong', {}), el('span', { class: 'bytes' }), el('span', { class: 'pct' })),
           el('div', { class: 'track', role: 'progressbar', 'aria-label': 'Upload progress', 'aria-valuemin': 0, 'aria-valuemax': 100 }, el('div', {})),
-          el('p', {}, j.priv ? 'Each file is locked on this device, then sent. Keep this tab open.' : 'Each file gets its fingerprint on this device, then is sent. Keep this tab open.')),
+          el('p', { class: 'how' })),
         el('ul', { class: 'picks', 'aria-label': 'Files' }, ...j.files.slice(from, from + WINDOW).map((f) => el('li', {}, el('span', { class: 'state' }),
           el('span', { class: 'what' }, icon(fileIcon(f.path), 18), el('span', { class: 'fname' }, f.path)), el('span', { class: 'bytes' }, size(f.bytes))))));
     }
     $('.upload strong', box).textContent = `Uploading ${now} of ${j.files.length}`;
+    $('.upload .how', box).textContent = j.pause > Date.now() + 1500 ? 'The server asked for a short pause. The upload goes on by itself. Keep this tab open.'
+      : j.priv ? 'Each file is locked on this device, then sent. Keep this tab open.' : 'Each file gets its fingerprint on this device, then is sent. Keep this tab open.';
     $('.upload .bytes', box).textContent = `${size(bytes)} of ${size(j.total)}`;
     $('.upload .pct', box).textContent = `${pct}%`;
     $('.track', box).setAttribute('aria-valuenow', pct);

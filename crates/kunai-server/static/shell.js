@@ -225,6 +225,7 @@ export async function shell() {
   });
   document.addEventListener('keydown', keys);
   $('#q').addEventListener('input', showMine);
+  $('#q').addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && ev.target.value.trim()) $('#mine-list a')?.click(); });
   document.addEventListener('pins-changed', () => refreshAccount().catch(console.error));
   // Another tab may have made a pin or signed in.
   window.addEventListener('pageshow', (ev) => { if (ev.persisted) refreshAccount().catch(console.error); });

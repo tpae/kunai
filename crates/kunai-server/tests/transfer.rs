@@ -287,13 +287,16 @@ fn private_streams_are_ciphertext() {
     let srv = start(|_| {});
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
-    let files = sample(2, 3, "hidden words");
+    let mut files = sample(2, 3, "hidden words");
+    files.insert("private-directory/private-file.txt".into(), FileNode::File { data: b"hidden words\n".to_vec(), exec: false });
     let pin = publish(&inst, &seed, &files, true);
     let (v, root) = version(&inst, &pin, 1);
     let r = get(&format!("{}/v/{v}/car", srv.base), "zstd");
     assert!(r.headers().get("content-encoding").is_none(), "ciphertext is not compressed again");
     let b = r.bytes().unwrap();
-    for word in ["hidden words", "README", "sub", "big.bin"] {
+    // Long words only: two megabytes of ciphertext hold any given three
+    // bytes about once in eight runs.
+    for word in ["hidden words", "README", "big.bin", "private-directory", "private-file"] {
         assert!(!b.windows(word.len()).any(|w| w == word.as_bytes()), "{word:?} in the clear");
     }
 

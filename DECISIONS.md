@@ -1651,6 +1651,12 @@ was done instead. Each entry: what the spec said, what was done, and why.
   index of its other pin comes from a counter all tests in the process
   share. Forcing the collision reproduced the failure; the test now picks an
   index its own pin does not use.
+- The next runs found three more tests at fault, not the product. Two
+  expected Kubo to be rid of every block at once, which D119 changed; they
+  now wait, with a deadline. One looked for the three letters "sub" in two
+  megabytes of ciphertext, which hold them by chance about once in eight
+  runs (10 of 120 when counted); it now looks for long names, none of which
+  appeared in those 120 runs.
 
 ### D107. A new pin from `git push` is private by default
 - `KUNAI_PUBLIC=1` makes it public. `KUNAI_PRIVATE=1`, the old switch, is

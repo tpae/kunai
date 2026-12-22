@@ -8,8 +8,8 @@
 //! the work follows the difference and not the repository.
 //!
 //! The blocks are the stored ones: ciphertext, which does not shrink, so
-//! the stream is not compressed, and no key is read here. A block on the denylist is left out; a client
-//! that asks for it on its own is told why.
+//! the stream is not compressed, and no key is read here. A block on the
+//! denylist is left out; a client that asks for it on its own is told why.
 
 use crate::db::{PinRow, VersionRow};
 use crate::error::{ApiError, ApiResult};

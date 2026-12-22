@@ -90,7 +90,7 @@ impl CarSource {
         };
         // The client's timeout is per read here, so a stream may take as
         // long as it needs while bytes keep coming.
-        let r = rq.header("Accept-Encoding", "zstd").send()?;
+        let r = rq.header("Accept-Encoding", "identity").send()?;
         let is_car = r.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|t| t.starts_with(car::MEDIA_TYPE));
         Ok((r.status().is_success() && is_car).then_some(r))
     }
@@ -115,7 +115,7 @@ pub struct Received {
     pub streams: usize,
     pub blocks: usize,
     pub bytes: u64,
-    /// Bytes on the wire (compressed, with framing).
+    /// Bytes on the wire (with framing).
     pub wire: u64,
 }
 
@@ -250,12 +250,10 @@ impl Drop for Spool {
 fn receive(shared: &Shared, job: &Job, r: Response, gateway: bool) -> Result<()> {
     let coding = r.headers().get("content-encoding").and_then(|v| v.to_str().ok()).unwrap_or("identity").to_string();
     let wire = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let r = Counted { r, n: wire.clone() };
-    let mut r: Box<dyn Read> = match coding.as_str() {
-        "identity" | "" => Box::new(r),
-        "zstd" => Box::new(zstd::stream::read::Decoder::new(r)?),
-        c => bail!("unknown content encoding {c:?}"),
-    };
+    let mut r = Counted { r, n: wire.clone() };
+    if !matches!(coding.as_str(), "identity" | "") {
+        bail!("unknown content encoding {coding:?}");
+    }
     let mut d = Decoder::new(64 << 10);
     let mut expected: HashSet<Cid> = HashSet::from([if gateway { job.body } else { job.version }]);
     let mut taken: HashSet<Cid> = HashSet::new();

@@ -1,6 +1,6 @@
 //! Milestone 2: measure IPNS from outside, as kunai would use it.
 //!
-//! `setup` creates throwaway public pins and publishes them through a local
+//! `setup` creates throwaway pins and publishes them through a local
 //! Kubo node. `run` keeps them alive exactly as kunai-server does (re-put
 //! every 12 hours), publishes a new version now and then, and probes each
 //! pin through public gateways, delegated routing and optionally a second
@@ -129,12 +129,10 @@ fn publish_version(k: &Kubo, seed: &Seed, e: &mut PinEntry, offline: bool) -> Re
         head_record: kunai_core::cids::parse(&e.head_record).unwrap(),
         version: kunai_core::cids::parse(&e.version).unwrap(),
         latest_n: e.latest_n,
-        private: false,
-        generation: None,
         record: kunai_core::records::from_cbor_strict(&unhex(&e.version_hex)).expect("state file has the version record"),
     });
     let text = format!("ipns measurement pin {}, version {}, {}\n", e.index, e.latest_n + 1, now());
-    let d = Draft { text: text.as_bytes(), meta: meta_for("text", None), private: false };
+    let d = Draft { text: text.as_bytes(), meta: meta_for("text", None), findings: vec![] };
     let p = prepare_publish(seed, e.index, prev.as_ref(), &d, now())?;
     k.put_body(&p.body, &pin, offline)?;
     e.seq = p.seq;
@@ -142,7 +140,7 @@ fn publish_version(k: &Kubo, seed: &Seed, e: &mut PinEntry, offline: bool) -> Re
     e.version = p.version_cid.to_string();
     e.head_record = p.head_cid.to_string();
     e.ipns_hex = hex(&p.body.ipns);
-    e.version_hex = hex(p.body.version.as_ref().unwrap());
+    e.version_hex = hex(&p.body.version);
     Ok(())
 }
 

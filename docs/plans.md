@@ -19,6 +19,7 @@ default for every pin and account.
 | `live_bytes_per_account`: bytes stored by all pins linked to an account | 1 GiB | 50 GiB |
 | `upload_burst`: bytes a pin may stage at once | 250 MiB | 5 GiB |
 | `upload_per_hour`: bytes of upload budget regained per hour | 100 MiB | 2 GiB |
+| `grants_per_pin`: share links one pin has at a time | 25 | 500 |
 
 Every block counts once per pin however many versions use it, so a
 repository with many versions of a few changed files costs little more
@@ -53,7 +54,7 @@ plans and the accounts with an assigned plan.
 - A pin over a live-bytes limit, for example after a downgrade, is
   **read-only**: it takes no new versions until unpins bring it under the
   limit or it moves to a larger plan. Nothing is ever deleted because of a
-  plan, and reading, unpinning and revoking always work.
+  plan, and reading, unpinning and turning off share links always work.
 
 ## Defining plans (self-hosting)
 

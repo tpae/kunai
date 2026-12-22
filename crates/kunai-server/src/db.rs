@@ -238,6 +238,12 @@ pub fn mh_of(c: &kunai_core::cids::Cid) -> String {
 /// Refuse an index this server cannot read, before touching it. Versions 1
 /// to 4 (and 0, which only the first milestones wrote) index protocol 1
 /// pins, some of them public plaintext: they are never migrated or guessed at.
+/// Whether the index at `path` is one this server reads, without opening it
+/// for writing.
+pub fn check_file(path: &std::path::Path) -> Result<()> {
+    check_version(&Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?)
+}
+
 fn check_version(c: &Connection) -> Result<()> {
     let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     let pins: bool = c.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pins'")?.exists([])?;

@@ -78,6 +78,22 @@ and stops Kubo's gateway from fetching anything it does not already have.
 kunai runs as uid 10001. Its data is in the `kunai` volume, and Kubo's is in
 the `kubo` volume.
 
+## Share links and the proxy's log
+
+A share link's address holds its token, and whoever has the token can read
+what the link covers. kunai logs the pattern of a route and never a path. A
+proxy in front has its own log, so keep paths under `/s/` out of it:
+
+- **Caddy** writes no access log unless you ask for one. If you do, skip these
+  requests: `@share path /s/*` and `log_skip @share`.
+- **nginx** logs every path by default. Add
+  `location /s/ { access_log off; proxy_pass http://127.0.0.1:8080; }` with the
+  same proxy headers as the rest, and keep `error_log` at `crit` for it.
+- **Cloudflare** shows paths in its own analytics and in any Logpush job you
+  set up. Leave `/s/` out of the job. Cloudflare terminates TLS, so it sees
+  each request to a link, as any proxy does. `kunai get` and `git clone` never
+  send the token.
+
 ## TLS and client addresses
 
 Write limits work per client address. Behind a proxy, every request seems to
@@ -167,7 +183,7 @@ Run these with `docker compose -f deploy/compose.yaml exec kunai kunai-server <c
 
 | Command | What it does |
 | --- | --- |
-| `deny <pin or CID> --reason "..."` | Stops serving it, refuses re-publishing, queues its removal from Kubo, and purges Cloudflare. Run `collect` afterwards for a takedown that cannot wait. Denying a public version CID also denies its text. A block that another pin still uses (the same text, or a copy of the same ciphertext) keeps being served for that pin. Set `KUNAI_DENY_PURGE=1` to delete denied blocks from the store too |
+| `deny <pin or CID> --reason "..."` | Stops serving it, refuses re-publishing, queues its removal from Kubo, and purges Cloudflare. Run `collect` afterwards for a takedown that cannot wait. Denying a pin deletes its share links, denying a version deletes the links to that version. You can only judge what someone shows you through a link: `/s/<token>` answers with the pin and version in the `kunai-pin` and `kunai-version` headers. Set `KUNAI_DENY_PURGE=1` to delete denied blocks from the store too |
 | `allow <pin or CID>` | Undoes a deny. Run `resync-kubo` afterwards to pin it again |
 | `collect` | Deletes everything removed so far from Kubo now, without waiting for the minimum gap, and says how many blocks went |
 | `denylist` | Lists denied targets and reasons |
@@ -182,8 +198,11 @@ protect the server:
 | --- | --- | --- |
 | `KUNAI_RATE_IP_BURST` / `_PER_MIN` | 30 / 30 | Writes per client address (per /64 for IPv6) |
 | `KUNAI_RATE_PIN_BURST` / `_PER_MIN` | 20 / 12 | Writes per pin key |
-| `KUNAI_RATE_IP_BYTES_BURST` / `_PER_MIN` | 16 MiB / 4 MiB | Bytes written per client address (publish and revoke bodies) |
+| `KUNAI_RATE_IP_BYTES_BURST` / `_PER_MIN` | 16 MiB / 4 MiB | Bytes written per client address |
 | `KUNAI_RATE_PIN_BYTES_BURST` / `_PER_MIN` | 8 MiB / 2 MiB | Bytes written per pin key |
+| `KUNAI_RATE_LINK_BURST` / `_PER_MIN` | 300 / 300 | Requests that use a share link, per client address |
+| `KUNAI_RATE_LINK_MISS_BURST` / `_PER_MIN` | 30 / 10 | Links that do not work, per client address. Over it, all links are refused for that address with 429 |
+| `KUNAI_GRANT_SWEEP_SECS` | 60 | How often ended share links are deleted. One that ended is refused, and deleted, before that too |
 | `KUNAI_DISK_HIGH_WATER_PCT` | 90 | Refuse new pins (507, `instance_full`) while the data directory's disk is fuller than this. Updates to existing pins are still accepted. `/healthz` shows `disk.used_pct` |
 | `KUNAI_MAX_VERSIONS` | 10000 | Versions per pin |
 | `KUNAI_HEADER_TIMEOUT_SECS` | 15 | Time a client has to send request headers |
@@ -291,10 +310,15 @@ comes with the server.
 
 ## Logs
 
-kunai logs one line per request: the method, the path, the status and the
-time taken. A query string shows as `?…`, so share-link keys never reach
-the log. The server never receives seeds or pin keys. It sees a link key only
-while serving a `?k=` request, and the key is neither logged nor stored.
+kunai logs one line per request: the method, the pattern of the route (such
+as `/s/{*rest}`, never the path itself), the status and the time taken. So a
+share link's token never reaches the log, even when it is pasted into the
+wrong address. The server never receives seeds or pin keys. It can read a pin
+only while a share link for it exists and only during a request that uses the
+link, and it neither logs nor stores the token or an opened key.
+
+`RUST_LOG` sets the level for kunai itself. Libraries stay at `info` at most,
+because below that they write out what they handle.
 
 ## Backups
 
@@ -324,8 +348,10 @@ docker compose -f deploy/compose.yaml cp kunai:/data/backup ./kunai-backup
 ```
 
 Then copy `./kunai-backup` to other storage (restic, rsync, a bucket). A
-backup holds no keys, because the server never has any. Private pins are
-ciphertext in it. Public pins are public anyway.
+backup holds no key that opens a pin: pins are ciphertext in it, and the keys
+behind share links are wrapped by tokens the server does not have. But someone
+with a backup *and* a link can use the link for as long as they keep both, even
+after it was turned off, so treat backups as you would the pins.
 
 **Restore** onto a fresh box, or after losing the `kunai` volume:
 
@@ -337,7 +363,10 @@ docker compose -f deploy/compose.yaml up -d
 ```
 
 `restore` checks every block against its CID and every IPNS record's
-signature before writing it. `--force` is needed when an index database
+signature before writing it. **Share links are not restored:** a link that was
+turned off after the backup would work again. Owners make new ones.
+`--keep-grants` brings them back, for a move to another box in which nothing
+happened since the backup. `--force` is needed when an index database
 already exists. `resync-kubo` pins everything in Kubo again and re-publishes
 the IPNS records; it skips denied content. Run it after `reindex` or `restore` too: the
 queue of work for Kubo is part of the index.

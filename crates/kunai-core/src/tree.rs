@@ -652,7 +652,7 @@ pub fn segments(path: &str) -> Result<Vec<&str>> {
     }
     let segs: Vec<&str> = p.split('/').collect();
     for s in &segs {
-        check_name(s).map_err(|_| Error::Invalid(format!("bad path {path:?}")))?;
+        check_name(s).map_err(|e| Error::Invalid(format!("bad path {path:?}: {e}")))?;
     }
     Ok(segs)
 }

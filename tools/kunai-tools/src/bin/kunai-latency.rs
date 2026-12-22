@@ -1,26 +1,27 @@
 //! Time many requests for a repository page or a directory listing, one
 //! after another over a kept-alive connection, and print percentiles.
 //!
-//! For a public pin the server answers: the HTML page, or the JSON of
-//! `/ls/<path>`. A private pin the server cannot read, so its page and
-//! listings are worked out by the client, as the browser does: the IPNS
-//! record, the head, the version and each directory block on the path,
-//! every one verified and decrypted here. Each sample starts from nothing.
+//! For a share link the server answers: the HTML page, or the JSON of
+//! `/ls/<path>`. At a pin's own address the server can read nothing, so the
+//! page and listings are worked out by its owner's client, as the browser
+//! does: the IPNS record, the head, the version and each directory block on
+//! the path, every one verified and decrypted here. Each sample starts from
+//! nothing.
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 use kunai_cli::Instance;
+use kunai_core::access::Access;
 use kunai_core::cids::Cid;
 use kunai_core::fetch::{self, Source};
 use kunai_core::links::{self, Target};
-use kunai_core::tree::{self, Access, Kind};
-use kunai_core::verify;
+use kunai_core::tree::{self, Kind};
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 #[derive(Parser)]
 struct Args {
-    /// The pin's link, with its key for a private pin.
+    /// A share link, or the address of a pin that this machine's seed made.
     #[arg(long)]
     link: String,
     /// Directory to list, for `--what listing`.
@@ -49,7 +50,6 @@ impl Source for Counted<'_> {
 fn main() -> Result<()> {
     let a = Args::parse();
     let link = links::parse(&a.link)?;
-    let Target::Latest(pin) = &link.target else { bail!("give a pin's latest link") };
     let base = link.base.clone().context("the link names no instance")?;
     let inst = Instance::new(&base);
     let http = reqwest::blocking::Client::new();
@@ -59,33 +59,42 @@ fn main() -> Result<()> {
         let r = http.get(format!("{base}{path}")).header("Accept", accept).send()?.error_for_status()?;
         Ok(r.bytes()?.len())
     };
-    // Entries of a directory of a private pin, verified and decrypted.
-    let private = |path: &str, key: &[u8; 32]| -> Result<usize> {
-        let src = Counted(&inst, &requests);
-        let (_, head, v) = fetch::latest(&src, pin, kunai_cli::now())?;
-        let keys = |e: u64| verify::unwrap_content_key(&head, key, e);
-        let access = Access::Private { pin: *pin.public(), keys: &keys };
-        let root = v.tree.context("not a repository")?;
-        let mut f = |c: &Cid| src.block(c);
-        let mut node = tree::load_node(&access, &mut f, &root, v.enc.as_ref().map(|e| e.epoch))?;
-        for s in tree::segments(path)? {
-            let c = tree::lookup(&access, &mut f, &node, s)?.with_context(|| format!("{path}: no {s}"))?;
-            if c.entry.kind != Kind::Dir {
-                bail!("{path} is not a directory");
-            }
-            node = tree::load_node(&access, &mut f, &c.cid, c.entry.epoch)?;
+    let shared = match &link.target {
+        Target::Share(t, None) => Some(format!("/s/{}", t.text())),
+        _ => None,
+    };
+    let own = match &link.target {
+        Target::Latest(pin) => {
+            let seed = kunai_cli::load_seed(false)?;
+            Some((*pin, Access::Owner { index: kunai_cli::index_of(&seed, pin)?, seed }))
         }
-        Ok(tree::list_dir(&access, &mut f, &node)?.len())
+        _ => None,
+    };
+    // Entries of a directory of an own pin, verified and decrypted.
+    let owner = |path: &str| -> Result<usize> {
+        let (pin, access) = own.as_ref().context("give a share link or a pin's own address")?;
+        let src = Counted(&inst, &requests);
+        let (_, _, v) = fetch::latest(&src, pin, kunai_cli::now())?;
+        let mut f = |c: &Cid| src.block(c);
+        let at = access.find(&mut f, &v, path)?.with_context(|| format!("no {path}"))?;
+        if at.child.entry.kind != Kind::Dir {
+            bail!("{path} is not a directory");
+        }
+        let node = tree::load_node(&mut f, &at.child.cid, &at.child.key)?;
+        Ok(tree::list_dir(&mut f, &node)?.len())
     };
     let one = || -> Result<usize> {
-        match (a.what.as_str(), &link.key) {
-            ("page", None) => get(&format!("/p/{pin}"), "text/html"),
-            ("page", Some(k)) => {
-                get(&format!("/p/{pin}"), "text/html")?;
-                private("", k)
+        match (a.what.as_str(), &shared) {
+            ("page", Some(l)) => get(l, "text/html"),
+            ("page", None) => {
+                let (pin, _) = own.as_ref().context("give a share link or a pin's own address")?;
+                // The same empty page for every pin, with 403.
+                requests.set(requests.get() + 1);
+                http.get(format!("{base}/p/{pin}")).header("Accept", "text/html").send()?.bytes()?;
+                owner("")
             }
-            ("listing", None) => get(&format!("/p/{pin}/ls/{}", links::encode_path(&a.path)), "application/json"),
-            ("listing", Some(k)) => private(&a.path, k),
+            ("listing", Some(l)) => get(&format!("{l}/ls/{}", links::encode_path(&a.path)), "application/json"),
+            ("listing", None) => owner(&a.path),
             (w, _) => bail!("--what {w}: page or listing"),
         }
     };

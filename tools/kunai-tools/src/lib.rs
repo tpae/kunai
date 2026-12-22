@@ -56,10 +56,8 @@ impl Kubo {
             let got = self.block_put("raw", c)?;
             ensure!(got == cids::raw_cid(c).to_string(), "content CID mismatch: kubo {got}");
         }
-        if let Some(v) = &body.version {
-            let got = self.block_put("dag-cbor", v)?;
-            ensure!(got == cids::cbor_cid(v).to_string(), "version CID mismatch: kubo {got}");
-        }
+        let got = self.block_put("dag-cbor", &body.version)?;
+        ensure!(got == cids::cbor_cid(&body.version).to_string(), "version CID mismatch: kubo {got}");
         let got = self.block_put("dag-cbor", &body.head)?;
         ensure!(got == cids::cbor_cid(&body.head).to_string(), "head CID mismatch: kubo {got}");
         self.ipns_put(pin, &body.ipns, offline)

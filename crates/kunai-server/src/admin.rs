@@ -442,6 +442,7 @@ pub async fn restore(cfg: Config, dir: &str, force: bool, keep_grants: bool) -> 
     if db_dst.exists() && !force {
         bail!("{} exists; stop the server and pass --force to replace it", db_dst.display());
     }
+    crate::db::check_file(&db_src).with_context(|| format!("the backup in {}", root.display()))?;
     for ext in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{ext}", db_dst.display()));
     }

@@ -30,8 +30,6 @@ hyper-util = { version = "0.1", features = ["server-auto", "tokio", "http1", "ht
 tower = { version = "0.5", features = ["util"] }
 
 libc = "0.2"
-zstd = { version = "0.13", default-features = false }
-flate2 = "1"
 toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
 
 [dev-dependencies]

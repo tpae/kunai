@@ -2205,3 +2205,33 @@ are the choices behind it.
 ### D153. Re-keying is described, not built
 - See SPEC.md. Epochs are in every entry and all builders carry them over, so
   a client that raises one can come later without a new format.
+
+### D154. The access log has patterns, not paths
+- The rule was "not the path of a link request". A test that searches the log
+  for tokens found one anyway: a link pasted after `/api/v1/blocks/`. A list of
+  routes whose path may hold a secret is always one route short, so no path is
+  logged.
+- The same test at `RUST_LOG=debug` found decrypted text: the HTML sanitiser
+  logs what it parses. Libraries are capped at `info` in the server binary,
+  whatever `RUST_LOG` says.
+
+### D155. A restored backup has no share links
+- A backup may be older than a revoke. Restoring its grants would turn links
+  back on that their owners turned off, without a trace. `restore` drops them;
+  `--keep-grants` is for moving a box.
+- Losing the index loses the links too. `reindex` rebuilds pins from blocks,
+  and a grant is not a block.
+
+### D156. A following link shows the newest version that remains
+- An owner who removes the latest version means it, and the pin goes on. So a
+  link that follows the pin steps back rather than dying. A link to one version
+  dies with it.
+
+### D157. Every dead link costs the same
+- Unknown, expired, revoked and malformed tokens get one answer, one status and
+  one count in the miss budget. Only the budget (429) tells more, and it says
+  the same for a live link from that address.
+
+### D158. No compressed upload streams
+- Blocks are ciphertext, so `Content-Encoding: zstd` on `/api/v1/stage/car`
+  saved nothing and needed a guard against bodies that expand. It is refused.

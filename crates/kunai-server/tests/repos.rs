@@ -1202,14 +1202,17 @@ fn pending_deletes_survive_a_restart() {
 
     let server = serve();
     let left = || heads.iter().any(|h| on_disk(h));
+    // The file goes first, then its entry in the list, so that a kill between
+    // the two forgets nothing. Wait for both.
+    let listed = || sql("SELECT cid FROM gc_blocks");
     for _ in 0..200 {
-        if !left() {
+        if !left() && listed().is_empty() {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     assert!(!left(), "a replaced head is still stored after the restart");
-    assert_eq!(sql("SELECT cid FROM gc_blocks"), Vec::<String>::new());
+    assert_eq!(listed(), Vec::<String>::new());
     assert_eq!(read(&inst, &pin, None, None, "d0/s0/f0.txt").unwrap(), b"change 1\n");
     drop(server);
 }

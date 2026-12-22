@@ -40,7 +40,25 @@ scripts/verify.sh all
 
 `scripts/verify.sh s4` runs only this session's gate.
 
-@@GATES@@
+**Final checks, on the final code:**
+
+- `scripts/verify.sh all` passes: every gate, no failed test, 27 minutes.
+- `scripts/scale-test.sh` passes: 10,000 files and 21 versions through real Kubo, first publish
+  2.4 s, `kunai get` 1.1 s (session 3: 4.5 s and 1.5 s).
+- `scripts/git-scale-test.sh` passes: clone 7.0 s, push of one commit 0.19 s, push of
+  ten 0.52 s (session 3: 7.9 s, 0.25 s and 0.70 s).
+
+It took four runs of `verify.sh all` to get there. None of the failures was in the product:
+
+- Two test servers got the same port: a test let go of the port it had picked before its server took it.
+- An edit of mine broke the clean-up function of `scripts/m7-compose.sh`.
+- Docker Hub refused the base images (429, too many requests). They arrived on a later try.
+
+The scale test failed once too: it counted store reads while the import before was still running. It now
+waits, and counts the import with the version it belongs to. Existing tests that expected Kubo to be done when a
+request answers now wait for the queue, or force a collection. One limit was raised: a small publish may
+now read 14 blocks from the store instead of 12, because the import reads the two new records back. The check that
+Kubo deletions survive a kill moved from `repos.rs` to `kubo_queue.rs`.
 
 ## What changed, and the command that shows it
 
@@ -53,9 +71,9 @@ scripts/verify.sh all
 | 2 | `/healthz` shows the last collection and the oldest removal not collected | same |
 | 3 | Measurements, below | `scripts/bench/unpin_cost.py`, `scripts/bench.sh` |
 | Fix | A push to a public pin scans every new or changed file of every commit before anything is sent, and names file, line and rule. `KUNAI_ALLOW_SECRETS=1` overrides | `cargo test -p git-remote-kunai --test git -- a_secret` |
-| Fix | A staging request costs the same whatever is staged | `cargo test --release -p kunai-server --test staging` |
+| Fix | What a staging request costs hardly depends on how much is staged (5 ms with nothing, 9 ms with 80,000 blocks) | `cargo test --release -p kunai-server --test staging` |
 
-Each had a failing test first. An existing index is upgraded in place (schema 4), and what the old
+Each had a failing test first, except the index upgrade, whose test came after the code. An existing index is upgraded in place (schema 4), and what the old
 server still owed Kubo moves into the queue.
 
 ## Numbers

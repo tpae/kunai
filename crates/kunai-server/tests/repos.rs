@@ -132,6 +132,18 @@ fn gc(srv: &Srv) {
     rt().block_on(async { while kunai_server::gc::run(&srv.state, 100_000).await.unwrap() {} });
 }
 
+/// Wait for a block to leave Kubo. An unpin deletes from Kubo for a few
+/// seconds and leaves the rest to the background loop (D119).
+async fn left_kubo(k: &kunai_server::kubo::Kubo, cid: &str) -> bool {
+    for _ in 0..240 {
+        if !k.has_block(cid).await {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    false
+}
+
 fn all_cids(d: &TreeDraft) -> HashSet<String> {
     d.blocks.keys().map(|c| c.to_string()).collect()
 }
@@ -223,7 +235,7 @@ fn versions_cost_what_changed() {
             assert_eq!(k.pin_type(&d3.root.cid.to_string()).await.unwrap().as_deref(), Some("recursive"));
             assert_eq!(k.pin_type(&d2.root.cid.to_string()).await.unwrap(), None, "version 2's root is unpinned");
             for c in &only_v2 {
-                assert!(!k.has_block(c).await, "{c} removed from Kubo");
+                assert!(left_kubo(&k, c).await, "{c} removed from Kubo");
             }
             assert!(k.has_block(&d1.root.cid.to_string()).await);
         });
@@ -241,7 +253,7 @@ fn versions_cost_what_changed() {
     if let Some(k) = kubo() {
         rt().block_on(async {
             assert_eq!(k.pin_type(&d1.root.cid.to_string()).await.unwrap(), None);
-            assert!(!k.has_block(&d1.root.cid.to_string()).await);
+            assert!(left_kubo(&k, &d1.root.cid.to_string()).await);
         });
     }
 }

@@ -218,6 +218,18 @@ fn change(root: &Path, v: u64, rng: &mut Rng) -> Vec<String> {
     changed
 }
 
+/// Wait for a block to leave Kubo. An unpin deletes from Kubo for a few
+/// seconds and leaves the rest to the background loop (D119).
+async fn left_kubo(k: &kunai_server::kubo::Kubo, cid: &str) -> bool {
+    for _ in 0..240 {
+        if !k.has_block(cid).await {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    false
+}
+
 #[test]
 #[ignore = "moves a few GiB; run scripts/scale-test.sh"]
 fn scale_repository() {
@@ -336,10 +348,14 @@ fn scale_repository() {
     let v11 = all_blocks(&data, &root_of(11));
     let only11: Vec<&Cid> = v11.iter().filter(|c| !others.contains(c)).collect();
     assert!(!only11.is_empty() && only11.len() < 60, "{} blocks only in version 11", only11.len());
+    let gc = || rt().block_on(async { while kunai_server::gc::run(&srv.state, 100_000).await.unwrap() {} });
+    // First what the 20 updates left to delete: the heads they replaced. The
+    // background loop may have deleted some already.
+    gc();
     let (_, _, d0) = srv.state.store.1.get();
     let t = Instant::now();
     kunai_cli::unpin(&inst, &seed, &pin, Some(11)).unwrap();
-    rt().block_on(async { while kunai_server::gc::run(&srv.state, 100_000).await.unwrap() {} });
+    gc();
     let unpin_secs = t.elapsed().as_secs_f64();
     let (_, _, d1) = srv.state.store.1.get();
     assert_eq!(d1 - d0, only11.len() as u64, "deletes: exactly the blocks only version 11 used");
@@ -350,7 +366,7 @@ fn scale_repository() {
             assert_eq!(k.pin_type(&root_of(11).to_string()).await.unwrap(), None, "version 11's root is unpinned");
             assert_eq!(k.pin_type(&root_of(21).to_string()).await.unwrap().as_deref(), Some("recursive"));
             for c in &only11 {
-                assert!(!k.has_block(&c.to_string()).await, "{c} left Kubo");
+                assert!(left_kubo(&k, &c.to_string()).await, "{c} left Kubo");
             }
             assert!(k.has_block(&root_of(10).to_string()).await);
         });

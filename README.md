@@ -80,8 +80,9 @@ version per commit, with no merges, tags, other branches or submodules.
 A new pin starts from one commit with no parent: to bring a project with
 history, run `kunai publish <dir>` and clone the pin. A new pin is private
 unless you set `KUNAI_PUBLIC=1`; `kunai link <link>` prints the share link
-of a private pin. Readers of a private
-pin set `KUNAI_LINK_KEY=<key>` (a `#k=<key>` in the URL also works, but is
+of a private pin. A push to a public pin is refused if a new or changed file
+looks like it holds a secret; `KUNAI_ALLOW_SECRETS=1` lets it through.
+Readers of a private pin set `KUNAI_LINK_KEY=<key>` (a `#k=<key>` in the URL also works, but is
 saved in `.git/config`). The owner's key file or `KUNAI_SEED` opens it and
 is needed to push. `KUNAI_GATEWAY=<url>` reads from an IPFS gateway instead
 of the instance.
@@ -110,6 +111,9 @@ scripts/docker-build.sh
 cp deploy/env.example deploy/.env
 docker compose -f deploy/compose.yaml up -d
 ```
+
+Removed content is gone from the instance at once, and from its IPFS node
+within an hour by default. Copies others already fetched are out of its reach.
 
 Ports, TLS, limits, the denylist, backups and recovery are covered in
 [docs/self-hosting.md](docs/self-hosting.md).

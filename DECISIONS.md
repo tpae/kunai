@@ -1876,3 +1876,120 @@ was done instead. Each entry: what the spec said, what was done, and why.
   0.08 seconds. A streamed answer leaves in several small writes, and
   without `TCP_NODELAY` the last one can wait for the client's delayed
   acknowledgement. The server now sets it on every connection.
+
+## Iteration 2, session 4: Kubo off the request path
+
+### D122. Kubo follows, through a durable queue
+- **Before (D53, D65, D119):** a publish put its blocks into Kubo and pinned
+  them before it answered, and answered 503 when Kubo did not. Unpin,
+  revoke and deny called Kubo too, with their own retry table.
+- **Now:** kunai answers from its own store and index. What Kubo has to be
+  told is a row in the table `kubo_queue`, written in the same SQLite
+  transaction as the change. So a server killed at any point either did not
+  make the change or still knows what it owes Kubo.
+- **Operations:** `import` (the new blocks of some versions, then their
+  pins), `sync` (a whole pin, for `resync-kubo`), `unpin`, `drop` (a whole
+  pin), `ipns`. An import keeps the list of new block IDs, not the bytes:
+  those are read from the block store when it runs.
+- **Order:** operations on one pin's blocks run one at a time, in order.
+  Four pins are worked on at once, so one that hangs holds up only itself.
+  An IPNS put waits for the imports queued before it, but nothing waits for
+  it: on the public network it can take a minute. Several puts for one
+  pin become one, of the current record.
+- **Every operation looks at the index when it runs** and does what is right
+  by then: it does not pin what was removed meanwhile, nor unpin what
+  another pin still uses. So each one can be repeated from its start, and
+  one cut short by a crash simply is.
+- **Retries** wait 0.5 s after the first failure and twice as long after each
+  more, up to a minute (ten for IPNS). When something fails, kunai asks Kubo
+  whether it is there at all. While it is not, nothing is tried, and
+  when it answers again everything is tried at once. Each retry also gets
+  twice the time, since a call can be slow without being stuck.
+- **One process works on the queue**, holding a lock on `kubo.lock` in the
+  data directory. The commands `resync-kubo` and `collect` do the work
+  themselves when no server runs, and otherwise wait for the server to.
+- **What this costs:** for a moment after a publish (the measured times are
+  in docs/performance.md) the content is served by kunai but not yet by the
+  IPFS node. `/healthz` shows how many operations wait and how old the
+  oldest is.
+- `/healthz` still answers 503 while Kubo is down, as before, though kunai
+  keeps working: the operator should know. A load balancer that acts on it
+  would take a working instance out of service. Its own question to Kubo is limited
+  to two seconds.
+- The republish cycle does not go through the queue. It is a loop over the
+  index that starts again by itself, so there is nothing to lose.
+- Losing the index loses the queue with it. `resync-kubo` after `reindex`
+  or `restore` makes Kubo right again.
+
+### D123. An import trusts earlier pins until one fails
+- An import sends only the blocks the pin did not hold before, because the
+  pins of earlier versions keep the others in Kubo. That is wrong if someone
+  else cleaned the node, its datastore was lost, or the earlier version is not in Kubo.
+- Where the index shows it (a removed version still being released, a
+  denied one), the import is marked `whole` and puts every block of its
+  versions again. Otherwise the recursive pin notices: Kubo has to walk the
+  tree to pin it. When a pin fails while Kubo is healthy, the next try is a `whole` one.
+- An online Kubo does not fail on a missing child block. It searches
+  the network for it, `offline=true` or not (tried on 0.41 with a node that had
+  no peers), so that failure shows as a timeout.
+
+### D124. Garbage collection instead of `block/rm`
+- **Before:** kunai deleted every freed block from Kubo by CID. Kubo walks
+  every pinned tree on the node for each one.
+- **Now:** an unpin or a replaced record only removes the pin. Kubo's
+  `repo/gc` deletes everything unpinned in one walk. It costs about as
+  much as one `block/rm` of one block did (measured).
+- **When:** once something was unpinned, a collection runs as soon as no
+  work on blocks is waiting, but at least `KUNAI_KUBO_GC_MIN_GAP_SECS` (600)
+  after the last one. Close to `KUNAI_KUBO_GC_CEILING_SECS` (3600) after the oldest
+  removal it no longer waits for the queue to empty. "Close" is one minute
+  plus twice the last collection's time, at most half the ceiling. A ceiling
+  below twice the gap is refused at start.
+- **Clock:** a removal's age counts from the request, not from the moment Kubo was told.
+  It passes from the queue to the `meta` table in the transaction that ends
+  the unpin, so it is always in one of the two.
+- **Imports are safe from it.** Between putting a block and pinning its root
+  nothing protects the block, and Kubo does accept `block/put` during a
+  collection. So operations hold a lock for reading and a collection holds
+  it for writing: it starts when none is half done, and none starts until it ends. An import
+  that failed or was cut off by a crash starts again from its first block, so a
+  collection in between costs only time.
+- **The ceiling needs a Kubo that answers.** While it is down nothing can be
+  deleted there. An operation that is still running (Kubo slow, but
+  there) is waited for as well.
+- **By hand:** `kunai-server collect` runs one now, whatever the gap, after
+  the removals queued so far (waiting up to 30 s for them). `deny` prints this.
+- Everything unpinned goes, also what others put on the same node without
+  pinning it. The node is kunai's; it should not be shared.
+- Kubo's own periodic collection (`--enable-gc`) must stay off, as it is in
+  our Compose file. It knows nothing of the lock. If it does hit an
+  import, D123 repairs it.
+
+### D125. A denied block inside a repository
+- Denying one block inside a repository stopped kunai from serving it, but Kubo
+  kept it, because the repository's recursive pin did. This was so before and was
+  found while testing deny.
+- Kubo pins a tree whole or not at all. So the versions holding a denied block
+  are unpinned in Kubo and listed in `kubo_withheld`. kunai still serves
+  their other files. Later versions that still have the block are withheld as
+  well when their import runs.
+- `allow` clears the entries; `resync-kubo` then pins the versions again.
+
+### D126. Staged totals are kept, not counted
+- Every staging request added up all blocks the pin had staged, to check the
+  plan's limits. Measured: 0.3 ms with nothing staged, 116 ms with 80,000
+  blocks, on every request.
+- The totals are now a row per pin in `staged_usage`, kept by SQLite triggers
+  on the `staged` table, so no code path can forget to update them.
+
+### D127. `git push` scans for secrets
+- A push to a public pin scans every new or changed text file of every
+  pushed commit, before anything is sent, with the CLI's rules and scanner. It
+  names the file, line, rule and commit, never the secret.
+  `KUNAI_ALLOW_SECRETS=1` lets the push through and still prints the findings.
+- Every commit counts, also when a later one in the same push removes the
+  secret: each commit becomes a version that anyone can read.
+- `--dry-run` refuses as well. A file whose content did not change is not
+  scanned again when only its mode did.
+- Commit messages, author lines, file names and symlink targets are not
+  scanned. The CLI does not look at them either.

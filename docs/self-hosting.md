@@ -38,8 +38,24 @@ Check it:
 curl -s http://127.0.0.1:8080/healthz
 ```
 
-`{"ok":true,"kubo":"ok","blockstore":"ok"}` means kunai reaches Kubo and its
-block store.
+`"ok":true` with `"kubo":"ok"` and `"blockstore":"ok"` means kunai reaches
+Kubo and its block store.
+
+Kubo works behind kunai, so publishing and removing go on when it is slow or
+down. `/healthz` then answers 503 and shows what waits:
+
+```json
+"kubo_queue": { "depth": 3, "ipns": 1, "oldest_secs": 12 },
+"kubo_gc": { "last_finished": 1766300000, "last_secs": 0.2, "last_removed_blocks": 214,
+             "oldest_removal_secs": 95, "ceiling_secs": 3600 }
+```
+
+- `kubo_queue.depth`: operations Kubo still has to do (`ipns` of them are
+  IPNS puts), and the age of the oldest. If `oldest_secs` keeps growing
+  while Kubo is up, look in kunai's log.
+- `kubo_gc`: Kubo's last garbage collection, and the age of the oldest
+  removal it has not collected yet (`null`: none). `oldest_removal_secs` over
+  `ceiling_secs` means the promise below is not being kept.
 
 ## What is exposed
 
@@ -148,8 +164,9 @@ Run these with `docker compose -f deploy/compose.yaml exec kunai kunai-server <c
 
 | Command | What it does |
 | --- | --- |
-| `deny <pin or CID> --reason "..."` | Stops serving it, refuses re-publishing, unpins it from Kubo, and purges Cloudflare. Denying a public version CID also denies its text. A block that another pin still uses (the same text, or a copy of the same ciphertext) keeps being served for that pin. Set `KUNAI_DENY_PURGE=1` to delete denied blocks from the store too |
+| `deny <pin or CID> --reason "..."` | Stops serving it, refuses re-publishing, queues its removal from Kubo, and purges Cloudflare. Run `collect` afterwards for a takedown that cannot wait. Denying a public version CID also denies its text. A block that another pin still uses (the same text, or a copy of the same ciphertext) keeps being served for that pin. Set `KUNAI_DENY_PURGE=1` to delete denied blocks from the store too |
 | `allow <pin or CID>` | Undoes a deny. Run `resync-kubo` afterwards to pin it again |
+| `collect` | Deletes everything removed so far from Kubo now, without waiting for the minimum gap, and says how many blocks went |
 | `denylist` | Lists denied targets and reasons |
 | `backup <dir>` | See below |
 | `reindex`, `resync-kubo`, `restore-store` | Recovery. See below |
@@ -174,7 +191,9 @@ protect the server:
 | `KUNAI_MAX_BATCH_VERSIONS` | 100 | Versions one batch publish may hold |
 | `KUNAI_STATS` | off | `true` adds `GET /api/v1/stats`: request counts, times and Kubo calls, for benchmarks. It is public, so leave it off on a real instance |
 | `KUNAI_MAX_CONNECTIONS` | 1024 | Open connections. More are closed on accept |
-| `KUNAI_KUBO_WRITE_TIMEOUT_SECS` | 15 | A Kubo call while publishing or unpinning. A publish answers 503 after it; an unpin's Kubo removal is queued and retried each republish cycle |
+| `KUNAI_KUBO_WRITE_TIMEOUT_SECS` | 15 | First time limit of a Kubo call in the background; each retry gets twice as long. No request waits for these calls |
+| `KUNAI_KUBO_GC_MIN_GAP_SECS` | 600 | Least time between two garbage collections in Kubo. While one runs, Kubo keeps its own pin calls waiting |
+| `KUNAI_KUBO_GC_CEILING_SECS` | 3600 | Removed content leaves Kubo no later than this. At least twice the gap |
 
 Content is capped at 1 MiB per version and must be text. That cap is fixed
 in `kunai-core`.
@@ -215,6 +234,31 @@ Watch `oldest_unpublished_secs`: past 172800 (48 hours) some records have
 expired from the DHT, and those pins resolve only through kunai and through
 Kubo's own copy. Raise `KUNAI_REPUBLISH_CONCURRENCY` if
 `last_cycle_over_budget` is true.
+
+## Removing content
+
+When someone unpins a version or a pin, or you `deny` one:
+
+- **It is gone from the instance at once.** Its links and its blocks are
+  refused as soon as the request or the command has answered.
+- **It is gone from the instance's IPFS node within the ceiling**
+  (`KUNAI_KUBO_GC_CEILING_SECS`, one hour by default), as long as Kubo is
+  up and answering. Until then an IPFS peer that knows a block's CID can still
+  get it from your node. To do it now:
+
+```bash
+docker compose -f deploy/compose.yaml exec kunai kunai-server collect
+```
+
+- **What others have is outside kunai's control.** Copies that other nodes,
+  gateways, caches or people have already fetched stay where they are. So do the
+  provider records on the IPFS network that say your node had the
+  content, until they expire.
+
+A collection deletes everything on the node that nothing pins, also what
+you put there yourself without pinning it. Keep the node for kunai alone, and
+leave Kubo's own `--enable-gc` off: kunai runs collections when no
+publish is half imported, and Kubo does not know when that is.
 
 ## Logs
 
@@ -266,7 +310,8 @@ docker compose -f deploy/compose.yaml up -d
 `restore` checks every block against its CID and every IPNS record's
 signature before writing it. `--force` is needed when an index database
 already exists. `resync-kubo` pins everything in Kubo again and re-publishes
-the IPNS records; it skips denied content.
+the IPNS records; it skips denied content. Run it after `reindex` or `restore` too: the
+queue of work for Kubo is part of the index.
 
 `scripts/m7-compose.sh` runs this whole cycle: back up from the running
 stack, delete the data volume, restore, and check that the links still work.
@@ -291,6 +336,9 @@ Back up first. The index database carries a schema version
 (`PRAGMA user_version`). A newer kunai-server upgrades an older index in
 place when it starts, in one transaction, and refuses to open an index newer
 than itself.
+
+The change to schema 4 moves the removals Kubo still owed into the new
+queue. An older kunai-server cannot open the index afterwards.
 
 After upgrading from a milestone 7 build (schema 0), run `resync-kubo` once.
 It turns kunai's old recursive Kubo pins into direct pins, so that unpinning

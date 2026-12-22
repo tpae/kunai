@@ -96,7 +96,7 @@ One `kunai-core` is used by the server, the CLI, and the browser. Hash and signa
 
 - **Box:** 2 vCPU, 2 GB RAM, small SSD. Runs `kunai-server` and Kubo 0.39 or newer.
 - **Kubo:** `server` profile, swarm port 4001 open on TCP and UDP, RPC and gateway bound to localhost.
-- **R2:** primary block store. Kubo’s local datastore is the second copy.
+- **R2:** primary block store. Kubo’s local datastore is the second copy, moments behind it (see Kubo follows).
 - **Cloudflare:** proxies HTTP to the box and caches immutable responses. It never sees libp2p traffic.
 
 A single box is a single point of failure for writes. Reads of public pins survive an outage through the Cloudflare cache and through IPFS.
@@ -274,9 +274,9 @@ The index keeps one row per block per pin (`held`) with a count of what keeps th
 - one for each link to it from another block the pin holds (a tree block's links, a chunk list's chunks), counted with repeats;
 - one for a version record (kept until the whole pin is unpinned, so the history stays walkable) or the current head record.
 
-Publishing a version adds rows for its new blocks, one count on each link of a new block, and one on the root: the writes follow the change. Unpinning a version takes one count off its root; a block whose count reaches zero takes one off each of its links, and so on down. A block is deleted from the block store and from Kubo once no pin holds or stages it. This release work is queued in the index and runs in bounded steps, part of it before the unpin answers and the rest in the background, so it survives a restart. A block shared by two pins, or by two versions of one pin, stays while either uses it. The head record a publish replaces is refused as soon as the publish answers and deleted in the background, within a minute; one replaced by a revoke is deleted before the revoke answers.
+Publishing a version adds rows for its new blocks, one count on each link of a new block, and one on the root: the writes follow the change. Unpinning a version takes one count off its root; a block whose count reaches zero takes one off each of its links, and so on down. A block is deleted from the block store once no pin holds or stages it; Kubo deletes its copy in its next collection (see Kubo follows). This release work is queued in the index and runs in bounded steps, part of it before the unpin answers and the rest in the background, so it survives a restart. A block shared by two pins, or by two versions of one pin, stays while either uses it. The head record a publish replaces is refused as soon as the publish answers and deleted in the background, within a minute; one replaced by a revoke is deleted from the block store before the revoke answers.
 
-Kubo gets a version's new blocks in batches (one `block/put` per codec and up to 256 blocks), then a recursive pin on the root, moved from the previous version's root with `pin/update` when there is one. Records are pinned directly, as are single-file contents. When a version is unpinned and no other live version has the same root, its recursive pin goes; blocks are removed from Kubo as the release frees them.
+After the publish has answered, Kubo gets the version's new blocks in batches (one `block/put` per codec and up to 256 blocks), then a recursive pin on the root, moved from the previous version's root with `pin/update` when there is one. Records are pinned directly, as are single-file contents. When a version is unpinned and no other live version has the same root, its recursive pin goes. A version that holds a denied block has no pin in Kubo, because Kubo pins a tree whole or not at all; kunai still serves its other files.
 
 ## The git bridge
 
@@ -389,7 +389,7 @@ To revoke, the client:
 
 1. Derives the next link key and starts a new epoch with a new content key.
 2. Wraps every content key under the new link key and signs a new head record.
-3. Sends it with a new IPNS record. The server pins it and unpins the old head record.
+3. Sends it with a new IPNS record. The server stores it, stops serving the old head record, and has Kubo pin the one and unpin the other.
 
 After that, the old link fails on every instance, because the old link key unwraps nothing in the current head record. Content blocks and version CIDs do not change, so permanent version links keep working with the new key.
 
@@ -461,7 +461,7 @@ Writes are authenticated by the signed records themselves, so the API has no ses
 | `GET /api/v1/ipns/<pin id>` | The signed IPNS record |
 | `POST /api/v1/alias` | Create a short alias for a pin |
 | `GET` and `PUT /api/v1/keychain` | Fetch or store the passkey-encrypted keychain |
-| `GET /healthz` | Liveness, plus Kubo and block store status |
+| `GET /healthz` | Liveness, plus Kubo and block store status, the queue of work Kubo still has to do (`kubo_queue`: `depth`, `ipns`, `oldest_secs`) and its collections (`kubo_gc`: `last_finished`, `last_secs`, `last_removed_blocks`, `oldest_removal_secs`, `ceiling_secs`). 503 when Kubo or the block store does not answer, though without Kubo everything else still works |
 
 **Publish**
 
@@ -472,7 +472,7 @@ The body carries the signed version record, the signed head record, the signed I
 3. Checks that `n` is the current head plus one and that `prev` is the current head.
 4. Applies the size cap, rate limits, and denylist.
 5. Checks the content: a public single-file version's git commit, or a repository's tree from its root (only blocks the pin does not hold yet), then the plan's limits.
-6. Writes the blocks to the block store, pins them in Kubo, and publishes the IPNS record.
+6. Writes the blocks to the block store and, in one index transaction, records the version and queues what Kubo has to do: import and pin the blocks, unpin the old head, put the IPNS record. No request waits for Kubo.
 7. Updates the index and returns the pin ID, version CID, and links.
 
 Posting the same records twice is a no-op. A stale `prev` returns a conflict with the current head, so the client can rebase.
@@ -554,8 +554,14 @@ R2 serves reads, and Kubo makes the same blocks available to the rest of the IPF
 **Blocks**
 
 - **R2:** every block is stored under `blocks/<cid>`. The `object_store` crate also supports local disk, which is the self-host default.
-- **Kubo:** on publish, the server puts each block with `block/put`, using the same codec and hash so the CIDs match. Records and single-file contents are pinned directly; a repository version's blocks are put in batches and its root tree is pinned recursively (see Storing a repository).
+- **Kubo:** after a publish, the server puts each block with `block/put`, using the same codec and hash so the CIDs match. Records and single-file contents are pinned directly; a repository version's blocks are put in batches and its root tree is pinned recursively (see Storing a repository).
 - **Only what kunai pinned is served.** The server never fetches unknown CIDs from the network on demand.
+
+**Kubo follows**
+
+- Publish, update, revoke, unpin and deny answer from kunai's own store and index and never wait for Kubo. What Kubo has to be told is written to a queue in the index, in the same transaction as the change. The queue survives a restart or a crash at any point, is applied in order per pin, and is retried until it succeeds.
+- An unpin or a replaced record only removes the pin in Kubo. Its garbage collection deletes the blocks. kunai starts one after a removal, at least a minimum gap (default 10 minutes) after the last one and no later than a ceiling (default one hour) after the removal. An operator can run one at once with `kunai-server collect`. No collection runs while an import is half done.
+- **What removal promises.** Removed content is gone from the instance at once: its links and its blocks are refused as soon as the request has answered. It is gone from the instance's IPFS node within the ceiling, as long as that node is up and answering. Copies that others have already fetched, and the provider records on the IPFS network that say where the content was, are outside kunai's control.
 
 **Announcing to the network**
 
@@ -686,7 +692,7 @@ kunai verify <link> --gateway <url>
 - **`get -o <dir>`** writes into a new directory next to `<dir>` and renames it into place only after every block, directory git ID, file git blob ID and the commit have been checked. It refuses an existing directory.
 - **`history --path`** resolves the path in each version (the blocks on that path only) and prints `added`, `modified`, `deleted`, `unchanged`, `absent` or `removed`, with kind, size and git ID.
 - **`diff`** compares two versions (by default the one the link names and the one before), skipping every subtree whose block is the same, and prints `A`, `M` or `D` per file with unified hunks for text files of one block. A single-file pin gets a line diff.
-- **Secret scanning** of a public repository covers every file that is UTF-8 without NUL bytes, whatever its size; findings name the path and line.
+- **Secret scanning** of a public repository covers every file that is UTF-8 without NUL bytes, whatever its size; findings name the path and line. `git push` to a public pin applies the same rules to every new or changed file of every pushed commit before anything is sent, and refuses the push; `KUNAI_ALLOW_SECRETS=1` overrides, as `--allow-secrets` does in the CLI.
 - `--instance <url>` points the CLI at a self-hosted instance. The default is `kunai.io`.
 - Output is plain text by default and JSON with `--json`, so agents can parse it.
 
@@ -708,7 +714,7 @@ With no accounts, limits and removal have to work from day one. Moderation acts 
 
 **Removal**
 
-- **Unpin by the author:** removes blocks from R2 and Kubo for one version or the whole pin, except blocks another version or pin still uses. The version number stays in history as “removed”.
+- **Unpin by the author:** removes blocks for one version or the whole pin, except blocks another version or pin still uses: from the instance at once, and from its IPFS node within the collection ceiling (see Kubo follows). The version number stays in history as “removed”.
 - **Denylist by the operator:** blocks a CID or a pin from being served or re-published. Used for takedowns and malware. Denying a repository version also denies the blocks of its tree that no other live version uses.
 - **Honest limit:** removal stops kunai from hosting content. Copies that other IPFS nodes already fetched are outside kunai’s control. Private pins are ciphertext there.
 

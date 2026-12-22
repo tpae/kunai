@@ -39,6 +39,7 @@ ap.add_argument("--only", default="", help="comma-separated operations to run")
 ap.add_argument("--no-kubo", action="store_true")
 ap.add_argument("--instance", default="", help="measure this running instance instead of starting one (no server-side numbers)")
 ap.add_argument("--bin", default="", help="directory of the binaries to measure (default: target/release)")
+ap.add_argument("--server-env", action="append", default=[], help="KEY=VALUE for the server; repeatable")
 ap.add_argument("--work", default="", help="working directory (default: a temporary one)")
 A = ap.parse_args()
 BIN = os.path.abspath(A.bin) if A.bin else os.path.join(ROOT, "target/release")
@@ -182,6 +183,7 @@ class Server:
         with socket.socket() as probe:  # a server left over would answer in place of ours
             if probe.connect_ex(("127.0.0.1", PORT)) == 0:
                 raise RuntimeError(f"port {PORT} is in use")
+        e.update(kv.split("=", 1) for kv in A.server_env)
         self.logf = open(os.path.join(WORK, "server.log"), "ab")
         self.p = subprocess.Popen([os.path.join(BIN, "kunai-server"), "serve"], env=e, stdout=self.logf, stderr=self.logf)
         for _ in range(100):
@@ -270,7 +272,7 @@ RESULT = {
     "name": A.name, "label": A.label, "source": A.source, "runs": A.runs, "kubo": KUBO, "instance": A.instance or "local",
     "commit": subprocess.run(["git", "describe", "--always", "--dirty", "--abbrev=12", "--exclude=*"], cwd=ROOT, capture_output=True, text=True).stdout.strip(),
     "cpus": os.cpu_count(), "git_version": subprocess.run(["git", "--version"], capture_output=True, text=True).stdout.strip(),
-    "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "server_config": SERVER_CONFIG, "ops": {},
+    "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "server_config": {**SERVER_CONFIG, **dict(kv.split("=", 1) for kv in A.server_env)}, "ops": {},
 }
 
 
@@ -324,7 +326,9 @@ def measure(srv, cell, op, args, cwd=None, env=None):
     s = {"secs": round(wall, 4), "client_cpu_secs": round(ccpu, 3), "client_peak_kib": cpeak}
     if before is not None:
         peak = proc_peak(srv.p.pid) if isinstance(srv, Server) else None
+        t = time.perf_counter()
         settle(srv)
+        measure.settled = round(time.perf_counter() - t, 3)
         s["server"] = diff(before, srv.snap())
         s["server"].pop("max_rss_kib", None)
         # An operation starts whether or not Kubo has caught up with the
@@ -456,6 +460,12 @@ def bench_kunai(vis, transfer, files, deep):
             srv = Server()
             env["KUNAI_INSTANCE"] = srv.base
             out = measure(srv, cell, "publish", [*kunai, "publish", *flags, "--no-ignore", tree], env=env)
+            if srv.kubo_pid:  # how far behind Kubo is, after the answer
+                t = time.perf_counter()
+                while srv.owed():
+                    time.sleep(0.02)
+                waited = RESULT["ops"][cell]["publish"][-1]["kubo_behind_secs"] = {"settling": measure.settled, "then": round(time.perf_counter() - t, 3)}
+                log(f"  {cell:22} Kubo caught up {sum(waited.values()):.2f} s after the answer")
         p = json.loads(out)
         link, pin = p["link"], p["pin"]
         url = "kunai::" + srv.base + "/" + pin
@@ -482,7 +492,8 @@ def bench_kunai(vis, transfer, files, deep):
             # Back to a pin with one version for the clone.
             link2 = json.loads(run([*kunai, "publish", *flags, "--no-ignore", A.snapshot], env=env)[0])
             url = "kunai::" + srv.base + "/" + link2["pin"]
-        e = dict(env, KUNAI_SEED=run([*kunai, "key", "export"], env=env)[0].strip())
+        # As --allow-secrets above: the scan runs, its findings do not stop the push.
+        e = dict(env, KUNAI_ALLOW_SECRETS="1", KUNAI_SEED=run([*kunai, "key", "export"], env=env)[0].strip())
         a, b = os.path.join(WORK, "k-a"), os.path.join(WORK, "k-b")
         if want("clone") or want("push10") or want("fetch10") or want("pushmany"):
             for i in range(A.runs if want("clone") else 1):

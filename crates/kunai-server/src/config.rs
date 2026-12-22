@@ -158,6 +158,10 @@ pub struct Config {
     /// The command the app shows for installing the CLI and the git helper.
     #[arg(long, env = "KUNAI_INSTALL_COMMAND", default_value = INSTALL_COMMAND)]
     pub install_command: String,
+    /// The pins this instance names as its own (TOML, see
+    /// docs/self-hosting.md). They carry a badge and are listed for visitors.
+    #[arg(long, env = "KUNAI_OFFICIAL")]
+    pub official: Option<String>,
 }
 
 impl Config {
@@ -208,6 +212,7 @@ impl Config {
             stats: false,
             contact_email: None,
             install_command: INSTALL_COMMAND.into(),
+            official: None,
         }
     }
 }

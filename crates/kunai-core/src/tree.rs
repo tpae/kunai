@@ -415,6 +415,42 @@ pub fn build_dir(name: &str, mut children: Vec<Child>, seal: Option<&Sealing>) -
     }
 }
 
+#[derive(Default)]
+struct DirDraft {
+    files: Vec<Child>,
+    dirs: std::collections::BTreeMap<String, DirDraft>,
+}
+
+/// The directories of a whole version, from its built files by path
+/// (`a/b/c.txt`). New blocks go to `sink`; the root's entry is returned.
+/// The CLI and the browser both build a version with this, so the same
+/// files give the same root.
+pub fn build_root(files: Vec<(String, Child)>, seal: Option<&Sealing>, sink: &mut dyn FnMut(Block)) -> Result<Child> {
+    fn dir(name: &str, d: DirDraft, seal: Option<&Sealing>, sink: &mut dyn FnMut(Block)) -> Result<Child> {
+        let mut children = d.files;
+        for (n, sub) in d.dirs {
+            children.push(dir(&n, sub, seal, sink)?);
+        }
+        let (c, blocks) = build_dir(name, children, seal)?;
+        blocks.into_iter().for_each(sink);
+        Ok(c)
+    }
+    let mut root = DirDraft::default();
+    for (path, child) in files {
+        let segs = segments(&path)?;
+        let (last, dirs) = segs.split_last().ok_or_else(|| Error::Invalid("empty path".into()))?;
+        if *last != child.entry.name {
+            return Err(Error::Invalid(format!("the entry for {path:?} is named {:?}", child.entry.name)));
+        }
+        let mut d = &mut root;
+        for s in dirs {
+            d = d.dirs.entry(s.to_string()).or_default();
+        }
+        d.files.push(child);
+    }
+    dir("", root, seal, sink)
+}
+
 // ---------------------------------------------------------------- reading
 
 /// Whether a file is shown and served as text: a single-block file (at

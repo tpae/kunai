@@ -43,6 +43,9 @@ enum Cmd {
         #[command(subcommand)]
         cmd: PlanCmd,
     },
+    /// Write the welcome, CLI and About guides, filled in for this instance,
+    /// into a directory (scripts/official-pins.sh publishes them).
+    Guides { dir: String },
     /// Exit 0 if the server on KUNAI_BIND's port answers /healthz with 200
     /// (for container health checks).
     Healthcheck,
@@ -78,6 +81,7 @@ async fn main() -> anyhow::Result<()> {
         Cmd::Plan { cmd: PlanCmd::Set { account, plan } } => admin::plan_set(cli.cfg, &account, &plan).await,
         Cmd::Plan { cmd: PlanCmd::List } => admin::plan_list(cli.cfg).await,
         Cmd::Plan { cmd: PlanCmd::Usage { id } } => admin::plan_usage(cli.cfg, &id).await,
+        Cmd::Guides { dir } => kunai_server::official::write_guides(&cli.cfg, &dir),
         Cmd::Healthcheck => admin::healthcheck(cli.cfg).await,
     }
 }

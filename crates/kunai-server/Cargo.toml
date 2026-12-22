@@ -22,7 +22,7 @@ futures.workspace = true
 bytes.workspace = true
 clap.workspace = true
 maud = "0.28"
-kunai-render = { workspace = true, features = ["highlight"] }
+kunai-render.workspace = true
 sha2.workspace = true
 hyper = "1"
 http-body-util = "0.1"

@@ -5,6 +5,8 @@
 //! Byte arrays cross as `Uint8Array`; structured results as plain objects.
 //! Keys in links are base64url strings. Times are Unix seconds.
 
+pub mod folder;
+
 use kunai_core::build::{Draft, Prepared, find_index as core_find_index, prepare_publish as core_publish, prepare_revoke as core_revoke, prepare_unpin as core_unpin};
 use kunai_core::cids::{self, Cid};
 use kunai_core::keychain::{self, KeychainKeys, KeychainPut};
@@ -290,6 +292,25 @@ pub fn open_own(s: &[u8], index: u32, version_cid: &str, version: &[u8], content
     }
 }
 
+#[derive(Serialize)]
+struct OwnMetaOut {
+    title: Option<String>,
+    lang: String,
+    tree: bool,
+    n: u64,
+    created: u64,
+}
+
+/// The title and kind of a version of a pin this seed owns, from its
+/// record alone: what a list of pins needs.
+#[wasm_bindgen]
+pub fn own_meta(s: &[u8], index: u32, version_cid: &str, version: &[u8]) -> R<JsValue> {
+    let sd = seed(s)?;
+    let v = verify::verify_version(&sd.pin_key(index as u64).pin_id(), &cid(version_cid)?, version).map_err(err)?;
+    let m = verify::version_meta(&v, &|e| Ok(sd.content_key(index as u64, e))).map_err(err)?;
+    js(&OwnMetaOut { title: m.title.clone(), lang: lang::lang_of(&m).to_string(), tree: v.is_tree(), n: v.n, created: v.created })
+}
+
 // --- Links and text helpers --------------------------------------------------
 
 #[wasm_bindgen]
@@ -301,6 +322,30 @@ pub fn format_link(base: &str, pin_id: &str, key_b64: Option<String>, fragment: 
 #[wasm_bindgen]
 pub fn guess_lang(text: &str) -> String {
     lang::guess(text).to_string()
+}
+
+/// The language of a file, by its name when the name settles it, else by
+/// its text.
+#[wasm_bindgen]
+pub fn lang_for(name: &str, text: &str) -> String {
+    lang::for_file(name, text).to_string()
+}
+
+/// `text`, `code`, `html` or `data`: which icon a file gets in a list.
+#[wasm_bindgen]
+pub fn kind_of(name: &str, lang: &str) -> String {
+    kunai_render::kind_of(name, lang).as_str().into()
+}
+
+/// The media type of a picture the page can show, or nothing.
+#[wasm_bindgen]
+pub fn image_type(name: &str, bytes: &[u8]) -> Option<String> {
+    lang::image_type(name, bytes).map(str::to_string)
+}
+
+#[wasm_bindgen]
+pub fn is_readme(name: &str) -> bool {
+    lang::is_readme(name)
 }
 
 #[wasm_bindgen]
@@ -485,6 +530,11 @@ impl Repo {
         cids::check(&c, &bytes).map_err(err)?;
         self.blocks.insert(c, bytes);
         Ok(())
+    }
+
+    /// The name the version was given.
+    pub fn title(&self) -> R<Option<String>> {
+        Ok(verify::version_meta(&self.record, &|e| self.content_key(e)).map_err(err)?.title)
     }
 
     /// The root tree's CID.

@@ -35,6 +35,7 @@ pub struct Inner {
     pub kubo: Option<Kubo>,
     pub limits: Limits,
     pub plans: crate::plans::Plans,
+    pub official: crate::official::Officials,
     /// Wakes the background garbage collector (see `gc`).
     pub gc_wake: tokio::sync::Notify,
     /// Wakes the worker on the Kubo queue (see `kubo_queue`).
@@ -80,6 +81,7 @@ impl AppState {
             tracing::warn!("KUNAI_KUBO_API is not set: blocks are stored but not pinned on IPFS");
         }
         let plans = crate::plans::Plans::load(cfg.plans.as_deref())?;
+        let official = crate::official::Officials::load(cfg.official.as_deref())?;
         let limits = Limits {
             pin_upload: Default::default(),
             ip_upload: Bucket::new(cfg.rate_ip_upload_burst, cfg.rate_ip_upload_per_hour / 60.0),
@@ -96,6 +98,7 @@ impl AppState {
             kubo,
             limits,
             plans,
+            official,
             gc_wake: Default::default(),
             kubo_wake: Default::default(),
             kubo_ops: Default::default(),
@@ -222,7 +225,13 @@ impl AppState {
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(pages::editor))
+        .route("/pins", get(pages::pins))
         .route("/me", get(pages::me))
+        .route("/signin", get(pages::signin))
+        .route("/plans", get(pages::plans))
+        .route("/welcome", get(pages::guide))
+        .route("/cli", get(pages::guide))
+        .route("/about", get(pages::guide))
         .route("/static/{build}/{file}", get(pages::asset))
         .route("/static/{file}", get(pages::asset_unversioned))
         .route("/p/{pin}", get(serve::latest))

@@ -2,13 +2,16 @@
 //!
 //! * `markdown`: pulldown-cmark, then ammonia. Images become links, because
 //!   loading a third-party image would tell its host who is reading.
-//! * any other language: one `<pre>` block, highlighted when the
-//!   `highlight` feature is on and the text is small enough.
+//! * any other language: numbered lines, with keywords, strings and
+//!   comments marked (see [`lex`]).
 //! * `text`: an escaped `<pre>`.
+//! * CSV, TSV and JSON rows: a table, and the source beside it.
 //!
-//! Highlighting emits classes prefixed `hl-`; [`highlight_css`] gives the
-//! matching style sheet. ammonia keeps only `hl-` classes, so a pin cannot
-//! borrow the page's own classes.
+//! Marks are the classes `hl-k`, `hl-s` and `hl-c`. ammonia keeps only `hl-`
+//! classes, so a pin cannot borrow the page's own classes.
+
+pub mod lex;
+pub mod table;
 
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
@@ -30,13 +33,125 @@ pub fn escape(s: &str) -> String {
     o
 }
 
+/// How a file is shown.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Text,
+    Code,
+    Html,
+    Data,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Text => "text",
+            Kind::Code => "code",
+            Kind::Html => "html",
+            Kind::Data => "data",
+        }
+    }
+}
+
+/// The kind of a file by its name and language, without reading it: what a
+/// list of pins shows. A JSON file counts as code here; [`view`] finds out
+/// whether it holds rows.
+pub fn kind_of(name: &str, lang: &str) -> Kind {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    match (ext.as_str(), lang) {
+        ("csv" | "tsv", _) => Kind::Data,
+        (_, "html") => Kind::Html,
+        (_, "markdown" | "text" | "") => Kind::Text,
+        _ => Kind::Code,
+    }
+}
+
+pub struct View {
+    pub kind: Kind,
+    pub html: String,
+}
+
+/// A whole file as the page shows it: HTML is shown as source and never
+/// run; rows get a table with the source behind a button.
+pub fn view(name: &str, lang: &str, text: &str) -> View {
+    if let Some(t) = table::parse(name, lang, text) {
+        let source = code_lines(text, lang);
+        let html = format!("<div class=\"seg view-as\" role=\"group\" aria-label=\"View\"><button type=\"button\" data-show=\"table\" aria-pressed=\"true\">Table</button><button type=\"button\" data-show=\"source\" aria-pressed=\"false\">Source</button></div><div class=\"as-table\">{}</div><div class=\"as-source\" hidden>{source}</div>", table_html(&t));
+        return View { kind: Kind::Data, html };
+    }
+    let kind = kind_of(name, lang);
+    View { kind, html: if kind == Kind::Data { code_lines(text, lang) } else { render(text, lang) } }
+}
+
 /// Render `text` written in `lang` (one of `kunai_core::lang::LANGS`).
 pub fn render(text: &str, lang: &str) -> String {
     match lang {
-        "markdown" => markdown(text),
+        "markdown" => format!("<div class=\"doc\">{}</div>", markdown(text)),
         "text" | "" => format!("<pre class=\"plain\">{}</pre>", escape(text)),
-        l => format!("<pre class=\"code hl-code\"><code>{}</code></pre>", code(text, l)),
+        l => code_lines(text, l),
     }
+}
+
+/// Lines as an editor counts them: a last line end does not start another.
+pub fn line_count(text: &str) -> usize {
+    text.strip_suffix('\n').unwrap_or(text).split('\n').count()
+}
+
+/// Numbered lines of code.
+pub fn code_lines(text: &str, lang: &str) -> String {
+    let body = text.strip_suffix('\n').unwrap_or(text);
+    let marked = if text.len() > MAX_HIGHLIGHT { None } else { lex::lines(body, lang) };
+    let mut o = String::with_capacity(text.len() * 2);
+    o.push_str("<div class=\"lines\" data-lang=\"");
+    o.push_str(&escape(lang));
+    o.push_str("\"><div>");
+    for (i, line) in body.split('\n').enumerate() {
+        o.push_str(&format!("<div class=\"ln\"><span class=\"no\" aria-hidden=\"true\">{}</span><code>", i + 1));
+        match &marked {
+            Some(m) => marks(&mut o, &m[i]),
+            None => o.push_str(&escape(line.strip_suffix('\r').unwrap_or(line))),
+        }
+        o.push_str("</code></div>\n");
+    }
+    o.push_str("</div></div>");
+    o
+}
+
+fn marks(o: &mut String, line: &[(lex::Class, &str)]) {
+    for (c, s) in line {
+        let class = match c {
+            lex::Class::Plain => {
+                o.push_str(&escape(s));
+                continue;
+            }
+            lex::Class::Keyword => "hl-k",
+            lex::Class::Comment => "hl-c",
+            lex::Class::Str => "hl-s",
+        };
+        o.push_str(&format!("<span class=\"{class}\">{}</span>", escape(s)));
+    }
+}
+
+/// The table of a data pin. The header buttons sort in the browser.
+fn table_html(t: &table::Table) -> String {
+    let num: Vec<bool> = (0..t.columns.len()).map(|c| t.numeric(c)).collect();
+    let mut o = String::from("<table class=\"rows\"><thead><tr>");
+    for (c, n) in t.columns.iter().zip(&num) {
+        let class = if *n { " class=\"num\"" } else { "" };
+        o.push_str(&format!("<th scope=\"col\"{class}><button type=\"button\">{} <span class=\"dir\" aria-hidden=\"true\"></span></button></th>", escape(c)));
+    }
+    o.push_str("</tr></thead><tbody>\n");
+    for r in &t.rows {
+        o.push_str("<tr>");
+        for (i, c) in r.iter().enumerate() {
+            let class = if num[i] { " class=\"num\"" } else { "" };
+            let (open, close) = if i == 0 { ("th scope=\"row\"", "th") } else { ("td", "td") };
+            o.push_str(&format!("<{open}{class}>{}</{close}>", escape(c)));
+        }
+        o.push_str("</tr>\n");
+    }
+    o.push_str("</tbody></table>");
+    o
 }
 
 fn markdown(text: &str) -> String {
@@ -80,6 +195,11 @@ fn sanitizer() -> ammonia::Builder<'static> {
     b.add_tag_attributes("span", &["class"])
         .add_tag_attributes("code", &["class"])
         .add_tag_attributes("pre", &["class"])
+        // Task lists: a box that says its state and does nothing.
+        .add_tags(&["input"])
+        .add_tag_attributes("input", &["checked", "disabled"])
+        .add_tag_attribute_values("input", "type", &["checkbox"])
+        .set_tag_attribute_value("input", "disabled", "")
         .attribute_filter(|_el, attr, value| {
             if attr != "class" {
                 return Some(value.into());
@@ -90,64 +210,16 @@ fn sanitizer() -> ammonia::Builder<'static> {
     b
 }
 
-#[cfg(feature = "highlight")]
-mod hl {
-    use std::sync::OnceLock;
-    use syntect::html::{ClassStyle, ClassedHTMLGenerator, css_for_theme_with_class_style};
-    use syntect::parsing::SyntaxSet;
-    use syntect::util::LinesWithEndings;
-
-    pub const STYLE: ClassStyle = ClassStyle::SpacedPrefixed { prefix: "hl-" };
-
-    fn set() -> &'static SyntaxSet {
-        static S: OnceLock<SyntaxSet> = OnceLock::new();
-        S.get_or_init(SyntaxSet::load_defaults_newlines)
-    }
-
-    /// kunai language names and common fence names to syntect tokens.
-    fn token(lang: &str) -> &str {
-        match lang {
-            "typescript" | "ts" | "tsx" | "jsx" => "js",
-            "shell" | "bash" | "zsh" | "console" => "sh",
-            "python" => "py",
-            "rust" => "rs",
-            "ruby" => "rb",
-            "javascript" => "js",
-            other => other,
+/// The inside of a fenced code block.
+fn code(text: &str, lang: &str) -> String {
+    let marked = if text.len() > MAX_HIGHLIGHT { None } else { lex::lines(text, lang) };
+    let Some(lines) = marked else { return escape(text) };
+    let mut o = String::with_capacity(text.len() * 2);
+    for (i, l) in lines.iter().enumerate() {
+        if i > 0 {
+            o.push('\n');
         }
+        marks(&mut o, l);
     }
-
-    pub fn code(text: &str, lang: &str) -> Option<String> {
-        if text.len() > super::MAX_HIGHLIGHT {
-            return None;
-        }
-        let ss = set();
-        let syntax = ss.find_syntax_by_token(token(lang))?;
-        let mut g = ClassedHTMLGenerator::new_with_class_style(syntax, ss, STYLE);
-        for line in LinesWithEndings::from(text) {
-            g.parse_html_for_line_which_includes_newline(line).ok()?;
-        }
-        Some(g.finalize())
-    }
-
-    pub fn css() -> String {
-        let ts = syntect::highlighting::ThemeSet::load_defaults();
-        css_for_theme_with_class_style(&ts.themes["InspiredGitHub"], STYLE).unwrap_or_default()
-    }
-}
-
-fn code(text: &str, _lang: &str) -> String {
-    #[cfg(feature = "highlight")]
-    if let Some(h) = hl::code(text, _lang) {
-        return h;
-    }
-    escape(text)
-}
-
-/// Style sheet for highlighted code. Empty without the `highlight` feature.
-pub fn highlight_css() -> String {
-    #[cfg(feature = "highlight")]
-    return hl::css();
-    #[cfg(not(feature = "highlight"))]
-    String::new()
+    o
 }

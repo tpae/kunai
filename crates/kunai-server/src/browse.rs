@@ -50,6 +50,9 @@ pub enum Mode {
 /// allowed, and clients ask again for the rest).
 pub const MAX_RANGE: u64 = 16 << 20;
 
+/// Largest README shown under a listing.
+pub const README_MAX: usize = 256 << 10;
+
 /// Why a block could not be read.
 #[derive(Clone, Copy)]
 enum Why {
@@ -160,7 +163,7 @@ pub async fn serve(s: &AppState, r: Req<'_>) -> ApiResult<Response> {
             )
             .plain());
         }
-        return Ok(repo_page(s, &r, &path, pages::RepoView::Locked)?);
+        return repo_page(s, &r, &path, pages::RepoView::Locked);
     }
     let root = kunai_core::cids::parse(&r.v.content_cid).map_err(ApiError::from)?;
     if r.mode == Mode::Bundle {
@@ -172,7 +175,10 @@ pub async fn serve(s: &AppState, r: Req<'_>) -> ApiResult<Response> {
     }
     if page {
         let view = match found {
-            Found::Dir(children) => pages::RepoView::Dir(children),
+            Found::Dir(children) => {
+                let readme = readme(s, &children).await;
+                pages::RepoView::Dir(children, readme)
+            }
             Found::Small(c, b) => {
                 let text = tree::is_text(c.entry.kind, &b).then(|| String::from_utf8(b).unwrap_or_default());
                 pages::RepoView::File { child: c, text }
@@ -198,6 +204,14 @@ pub async fn serve(s: &AppState, r: Req<'_>) -> ApiResult<Response> {
     }
 }
 
+/// A directory's README, when it is a file of one block that holds text.
+async fn readme(s: &AppState, children: &[Child]) -> Option<(String, String)> {
+    let c = children.iter().find(|c| c.entry.kind == Kind::File && kunai_core::lang::is_readme(&c.entry.name))?.clone();
+    let name = c.entry.name.clone();
+    let bytes = blocking(s, move |src| tree::read_file(&Access::Public, src, &c)).await.ok()?;
+    (bytes.len() <= README_MAX && tree::is_text(Kind::File, &bytes)).then(|| (name, String::from_utf8(bytes).unwrap_or_default()))
+}
+
 fn repo_page(s: &AppState, r: &Req, path: &str, view: pages::RepoView) -> ApiResult<Response> {
     let before = match crate::api::query_param(r.query, "before") {
         Some(b) => Some(crate::api::canonical_number(b).map_err(ApiError::plain)?),
@@ -205,7 +219,7 @@ fn repo_page(s: &AppState, r: &Req, path: &str, view: pages::RepoView) -> ApiRes
         None => None,
     };
     let versions = s.db.versions_page(&r.pin.id, before, pages::HISTORY_PAGE)?;
-    Ok(pages::repo_page(pages::RepoCtx {
+    Ok(pages::repo_page(s, pages::RepoCtx {
         pin: r.pin,
         version: r.v,
         versions: &versions,

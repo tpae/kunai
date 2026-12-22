@@ -93,6 +93,16 @@ async fn serve(s: AppState, want: Want, query: Option<String>, headers: HeaderMa
 /// `Some` for `/files/…` and `/raw/…`, and for listings and bundles).
 /// `ip` is the client's rate-limit key, for CAR streams.
 async fn serve_at(s: AppState, want: Want, query: Option<String>, headers: HeaderMap, mode: Mode, path: Option<String>, ip: String) -> ApiResult<Response> {
+    let page = mode == Mode::Negotiated && wants_html(&headers);
+    let st = s.clone();
+    match answer(s, want, query, headers, mode, path, ip).await {
+        // A person gets a page that says it in words; the status is the same.
+        Err(e) if page && e.status != StatusCode::BAD_REQUEST && e.status != StatusCode::TOO_MANY_REQUESTS => Ok(pages::error_page(&st, e.status)),
+        r => r,
+    }
+}
+
+async fn answer(s: AppState, want: Want, query: Option<String>, headers: HeaderMap, mode: Mode, path: Option<String>, ip: String) -> ApiResult<Response> {
     let force_raw = mode == Mode::Raw;
     let (has_key, key) = key_from_query(&query)?;
     let html = !force_raw && wants_html(&headers);
@@ -103,7 +113,7 @@ async fn serve_at(s: AppState, want: Want, query: Option<String>, headers: Heade
         if let Some(r) = s.db.newest_remaining(&pin.id, v.n)? {
             let to = format!("/p/{}/v/{}{}", pin.id, r.n, if force_raw { "/raw" } else { "" });
             if html {
-                return Ok(pages::removed_latest_page(&pin, v.n, &r));
+                return Ok(pages::removed_latest_page(&s, &pin, v.n, &r));
             }
             return Err(ApiError::gone(format!(
                 "This pin's newest version {} was removed by its author. The newest version that remains is {to}",

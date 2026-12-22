@@ -102,6 +102,38 @@ pub fn lang_of(meta: &Meta) -> &str {
     }
 }
 
+/// The type of a picture a browser may show, by its first bytes (for SVG,
+/// also by its name). The page makes the picture from bytes it has checked
+/// and hands them to an `<img>`, where an SVG runs no script and loads
+/// nothing; no server ever sends them with this type.
+pub fn image_type(name: &str, b: &[u8]) -> Option<&'static str> {
+    let at = |i: usize, m: &[u8]| b.len() >= i + m.len() && &b[i..i + m.len()] == m;
+    if at(0, b"\x89PNG\r\n\x1a\n") {
+        return Some("image/png");
+    }
+    if at(0, b"\xff\xd8\xff") {
+        return Some("image/jpeg");
+    }
+    if at(0, b"GIF87a") || at(0, b"GIF89a") {
+        return Some("image/gif");
+    }
+    if at(0, b"RIFF") && at(8, b"WEBP") {
+        return Some("image/webp");
+    }
+    if at(4, b"ftypavif") || at(4, b"ftypavis") {
+        return Some("image/avif");
+    }
+    if name.to_ascii_lowercase().ends_with(".svg") && std::str::from_utf8(b).is_ok_and(|t| t.contains("<svg")) {
+        return Some("image/svg+xml");
+    }
+    None
+}
+
+/// Whether a file name is a README, shown under a directory's listing.
+pub fn is_readme(name: &str) -> bool {
+    matches!(name.to_ascii_lowercase().as_str(), "readme" | "readme.md" | "readme.markdown" | "readme.txt")
+}
+
 /// The language of a file by its name, when the name settles it.
 pub fn by_name(name: &str) -> Option<&'static str> {
     let lower = name.to_ascii_lowercase();
@@ -138,7 +170,7 @@ pub fn for_file(name: &str, text: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::guess;
+    use super::{guess, image_type};
     #[test]
     fn guesses() {
         assert_eq!(guess("# Title\n\nSome *text*."), "markdown");
@@ -154,5 +186,14 @@ mod tests {
         assert_eq!(guess("# Notes\n\n```rust\nfn main() {}\n```\n"), "markdown");
         assert_eq!(guess("Run this:\n\n```\nimport os\ndef f(): pass\n```\n"), "markdown");
         assert_eq!(guess("{\"a\": \"```\"}"), "json");
+    }
+
+    #[test]
+    fn pictures_are_known_by_their_bytes() {
+        assert_eq!(image_type("x.bin", b"\x89PNG\r\n\x1a\nrest"), Some("image/png"));
+        assert_eq!(image_type("x.png", b"<html>"), None);
+        assert_eq!(image_type("logo.SVG", b"<?xml?><svg xmlns='http://www.w3.org/2000/svg'/>"), Some("image/svg+xml"));
+        assert_eq!(image_type("logo.txt", b"<svg/>"), None);
+        assert_eq!(image_type("a.webp", b"RIFF\0\0\0\0WEBPVP8 "), Some("image/webp"));
     }
 }

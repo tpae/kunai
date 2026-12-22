@@ -20,6 +20,7 @@ pub mod kubo;
 pub mod kubo_queue;
 pub mod limits;
 pub mod locks;
+pub mod official;
 pub mod pages;
 pub mod plans;
 pub mod repo;

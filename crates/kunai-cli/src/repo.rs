@@ -458,14 +458,6 @@ pub enum FileNode {
     Symlink(Vec<u8>),
 }
 
-type Built = (Child, Vec<(Cid, Vec<u8>)>);
-
-#[derive(Default)]
-struct DirNode {
-    files: std::collections::BTreeMap<String, Built>,
-    dirs: std::collections::BTreeMap<String, DirNode>,
-}
-
 /// Build a whole version from paths (`a/b/c.txt`, `/`-separated) to
 /// files. Every block of the version is returned; `missing` then finds
 /// the ones the pin lacks.
@@ -475,8 +467,8 @@ pub fn build_files(files: &std::collections::BTreeMap<String, FileNode>, seal: O
     let mut list = vec![];
     for (path, node) in files {
         let segs = tree::segments(path)?;
-        let (last, dirs) = segs.split_last().ok_or_else(|| anyhow!("empty path"))?;
-        list.push((dirs.to_vec(), last.to_string(), node));
+        let last = segs.last().ok_or_else(|| anyhow!("empty path"))?;
+        list.push((path.clone(), last.to_string(), node));
         summary.files += 1;
         match node {
             FileNode::File { data, .. } => {
@@ -490,32 +482,17 @@ pub fn build_files(files: &std::collections::BTreeMap<String, FileNode>, seal: O
         FileNode::File { data, exec } => tree::build_file(n, data, *exec, seal),
         FileNode::Symlink(t) => tree::build_symlink(n, t, seal),
     });
-    let mut root = DirNode::default();
-    for ((dirs, last, _), b) in list.into_iter().zip(built) {
-        let mut d = &mut root;
-        for s in dirs {
-            d = d.dirs.entry(s.to_string()).or_default();
-        }
-        let (c, blocks) = b?;
-        d.files.insert(last, (c, blocks.into_iter().collect()));
-    }
     let mut blocks = HashMap::new();
-    let root = build_dir_node("", root, seal, &mut blocks)?;
+    let mut entries = vec![];
+    for ((path, _, _), b) in list.into_iter().zip(built) {
+        let (c, bl) = b?;
+        blocks.extend(bl);
+        entries.push((path, c));
+    }
+    let root = tree::build_root(entries, seal, &mut |(c, b)| {
+        blocks.insert(c, b);
+    })?;
     Ok(TreeDraft { root, blocks, summary })
-}
-
-fn build_dir_node(name: &str, d: DirNode, seal: Option<&Sealing>, out: &mut HashMap<Cid, Vec<u8>>) -> Result<Child> {
-    let mut children = vec![];
-    for (_, (c, bl)) in d.files {
-        out.extend(bl);
-        children.push(c);
-    }
-    for (n, sub) in d.dirs {
-        children.push(build_dir_node(&n, sub, seal, out)?);
-    }
-    let (c, bl) = kunai_core::tree::build_dir(name, children, seal)?;
-    out.extend(bl);
-    Ok(c)
 }
 
 /// The root directory of a version as a child entry, for `tree::apply`.

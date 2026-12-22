@@ -22,7 +22,6 @@ import time
 import urllib.request
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../.."))
-BIN = os.path.abspath(A.bin) if A.bin else os.path.join(ROOT, "target/release")
 TICK = os.sysconf("SC_CLK_TCK")
 
 ap = argparse.ArgumentParser()
@@ -42,6 +41,7 @@ ap.add_argument("--instance", default="", help="measure this running instance in
 ap.add_argument("--bin", default="", help="directory of the binaries to measure (default: target/release)")
 ap.add_argument("--work", default="", help="working directory (default: a temporary one)")
 A = ap.parse_args()
+BIN = os.path.abspath(A.bin) if A.bin else os.path.join(ROOT, "target/release")
 ONLY = set(filter(None, A.only.split(",")))
 KUBO = not A.no_kubo and not A.instance
 WORK = tempfile.mkdtemp(prefix="kunai-bench-", dir=A.work or None)

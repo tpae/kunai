@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Milestone gates. Each gate must pass before work on the next milestone
-# starts. Usage: scripts/verify.sh 1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|all
+# starts. Usage: scripts/verify.sh 1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|all
 # Requires Docker (offline Kubo), the wasm32 target, wasm-bindgen-cli, Node
 # with Playwright, and the Python venv for the reference vectors
 # (KUNAI_VECTOR_PYTHON, see crates/kunai-core/vectors/gen_vectors.py).
@@ -28,7 +28,8 @@ m2() {
 
 m3() {
   step "M3: server and CLI tests without Kubo"
-  cargo test -q -p kunai-server -p kunai-cli
+  cargo test -q -p kunai-server
+  cargo test -q -p kunai-cli --lib --bins
   step "M3: server tests against offline Kubo"
   scripts/kubo-offline.sh start
   KUNAI_TEST_KUBO=http://127.0.0.1:5001 KUNAI_TEST_GATEWAY=http://127.0.0.1:8088 cargo test -q -p kunai-server
@@ -183,7 +184,7 @@ s2() {
   step "    removed versions as shallow history, corrupted blocks, refused pushes, pacing and retry, recorded requests,"
   step "    and identical clones from the instance and from offline Kubo's gateway"
   scripts/kubo-offline.sh start
-  KUNAI_TEST_KUBO=http://127.0.0.1:5001 KUNAI_TEST_GATEWAY=http://127.0.0.1:8088 cargo test -q -p git-remote-kunai
+  KUNAI_TEST_KUBO=http://127.0.0.1:5001 KUNAI_TEST_GATEWAY=http://127.0.0.1:8088 cargo test -q -p kunai-cli --test git
   scripts/kubo-offline.sh stop
   step "S2 B: browser: a pin published in the browser, cloned and pushed to with git (headless Chromium)"
   scripts/browser-test.sh tests/browser/s2-git.cjs
@@ -192,13 +193,13 @@ s2() {
 # Iteration 2, session 3: bulk transfer. (Benchmarks: scripts/bench.sh.)
 s3() {
   step "S3 0: a git push makes private pins, pushes after a removed latest version, Retry-After"
-  cargo test -q -p git-remote-kunai --test git -- a_new_pin_from_git_push push_after clients_honour a_long_push
+  cargo test -q -p kunai-cli --test git -- a_new_pin_from_git_push push_after clients_honour a_long_push
   step "S3: secret scanning by literals finds what every pattern on every line finds"
   cargo test -q -p kunai-core -- scan car
   step "S3 B+C: one-stream fetch (instance and offline Kubo's gateway), staging from a stream, batch publish"
   scripts/kubo-offline.sh start
   KUNAI_TEST_KUBO=http://127.0.0.1:5001 KUNAI_TEST_GATEWAY=http://127.0.0.1:8088 cargo test -q -p kunai-server --test transfer
-  KUNAI_TEST_KUBO=http://127.0.0.1:5001 KUNAI_TEST_GATEWAY=http://127.0.0.1:8088 cargo test -q -p git-remote-kunai --test git -- \
+  KUNAI_TEST_KUBO=http://127.0.0.1:5001 KUNAI_TEST_GATEWAY=http://127.0.0.1:8088 cargo test -q -p kunai-cli --test git -- \
     by_stream one_batch identical corrupted
   step "S3 D: deletions left to the background survive a killed server"
   KUNAI_TEST_KUBO=http://127.0.0.1:5001 cargo test -q -p kunai-server --test repos pending_deletes
@@ -219,15 +220,23 @@ s4() {
   step "S4: a staging request costs the same whatever is staged"
   cargo test -q --release -p kunai-server --test staging
   step "S4: a push to a public pin is scanned for secrets"
-  cargo test -q -p git-remote-kunai --test git -- a_secret
+  cargo test -q -p kunai-cli --test git -- a_secret
+}
+
+# Session 5: the web app.
+s5() {
+  step "S5 0: the documented install command gives kunai and git-remote-kunai"
+  scripts/install-test.sh
+  step "S5 0: /healthz is 200 with only Kubo down, 503 when the index takes no writes"
+  cargo test -q -p kunai-server --test e2e -- healthz_is
 }
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"; scripts/kubo-offline.sh stop >/dev/null 2>&1 || true' EXIT
 case "${1:-all}" in
-  i2m0) i2m0 ;; i2b) i2b ;; i2c) i2c ;; s2) s2 ;; s3) s3 ;; s4) s4 ;;
+  i2m0) i2m0 ;; i2b) i2b ;; i2c) i2c ;; s2) s2 ;; s3) s3 ;; s4) s4 ;; s5) s5 ;;
   1) m1 ;; 2) m2 ;; 3) m3 ;; 4) m4 ;; 5) m5 ;; 6) m6 ;; 7) m7 ;; fixes) fixes ;;
-  all) m1; m2; m3; m4; m5; m6; m7; fixes; i2m0; i2b; i2c; s2; s3; s4 ;;
-  *) echo "usage: $0 1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|all" >&2; exit 2 ;;
+  all) m1; m2; m3; m4; m5; m6; m7; fixes; i2m0; i2b; i2c; s2; s3; s4; s5 ;;
+  *) echo "usage: $0 1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|all" >&2; exit 2 ;;
 esac
 echo; echo "verify ${1:-all}: passed"

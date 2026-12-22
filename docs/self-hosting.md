@@ -38,11 +38,14 @@ Check it:
 curl -s http://127.0.0.1:8080/healthz
 ```
 
-`"ok":true` with `"kubo":"ok"` and `"blockstore":"ok"` means kunai reaches
+`"status":"ok"` with `"kubo":"ok"` and `"blockstore":"ok"` means kunai reaches
 Kubo and its block store.
 
 Kubo works behind kunai, so publishing and removing go on when it is slow or
-down. `/healthz` then answers 503 and shows what waits:
+down. `/healthz` then still answers 200, with `"status":"degraded"` and
+`"degraded":["kubo"]`, and shows what waits. Alert on that, and restart Kubo
+rather than kunai. It answers 503 only when kunai cannot serve or cannot
+accept writes: the block store does not answer, or the index takes no writes.
 
 ```json
 "kubo_queue": { "depth": 3, "ipns": 1, "oldest_secs": 12 },
@@ -189,6 +192,8 @@ protect the server:
 | `KUNAI_STREAM_IDLE_SECS` | 30 | A stream on which nothing moves for this long is ended |
 | `KUNAI_STREAM_TIMEOUT_SECS` | 1800 | Time for one uploaded stream |
 | `KUNAI_MAX_BATCH_VERSIONS` | 100 | Versions one batch publish may hold |
+| `KUNAI_CONTACT_EMAIL` | none | Who to write to about the instance, shown on its About page |
+| `KUNAI_INSTALL_COMMAND` | the README's | The command the app shows for installing the CLI and the git helper |
 | `KUNAI_STATS` | off | `true` adds `GET /api/v1/stats`: request counts, times and Kubo calls, for benchmarks. It is public, so leave it off on a real instance |
 | `KUNAI_MAX_CONNECTIONS` | 1024 | Open connections. More are closed on accept |
 | `KUNAI_KUBO_WRITE_TIMEOUT_SECS` | 15 | First time limit of a Kubo call in the background; each retry gets twice as long. No request waits for these calls |

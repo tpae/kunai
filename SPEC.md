@@ -280,7 +280,7 @@ After the publish has answered, Kubo gets the version's new blocks in batches (o
 
 ## The git bridge
 
-`git-remote-kunai` is a git remote helper: with it on `PATH`, plain git clones, fetches and pushes pins. It is a client like the CLI: it reads through `kunai-core`'s verified reader and never sends a link key, a content key or the seed in any request.
+`git-remote-kunai` is a git remote helper, installed by the same command as the CLI: with it on `PATH`, plain git clones, fetches and pushes pins. It is a client like the CLI: it reads through `kunai-core`'s verified reader and never sends a link key, a content key or the seed in any request.
 
 **URLs.** `kunai://<host>[:<port>]/<pin id>` reads from `https://<host>`, or `http://` for a loopback host (`localhost`, `127.0.0.1`, `[::1]`). `kunai::https://<host>/<pin id>` (and `/p/<pin id>`) names the instance's URL directly. A private pin's link key comes from `KUNAI_LINK_KEY`, or from the URL fragment `#k=<key>`; the owner needs neither: the seed (`KUNAI_SEED` or the key file) opens the pin. With `KUNAI_GATEWAY=<url>`, blocks and IPNS records are read from that IPFS trustless gateway instead of the instance (`/ipfs/<cid>?format=raw`, `/ipns/<pin>?format=ipns-record`); a push still goes to the instance.
 
@@ -461,7 +461,7 @@ Writes are authenticated by the signed records themselves, so the API has no ses
 | `GET /api/v1/ipns/<pin id>` | The signed IPNS record |
 | `POST /api/v1/alias` | Create a short alias for a pin |
 | `GET` and `PUT /api/v1/keychain` | Fetch or store the passkey-encrypted keychain |
-| `GET /healthz` | Liveness, plus Kubo and block store status, the queue of work Kubo still has to do (`kubo_queue`: `depth`, `ipns`, `oldest_secs`) and its collections (`kubo_gc`: `last_finished`, `last_secs`, `last_removed_blocks`, `oldest_removal_secs`, `ceiling_secs`). 503 when Kubo or the block store does not answer, though without Kubo everything else still works |
+| `GET /healthz` | Liveness, plus Kubo and block store status, the queue of work Kubo still has to do (`kubo_queue`: `depth`, `ipns`, `oldest_secs`) and its collections (`kubo_gc`: `last_finished`, `last_secs`, `last_removed_blocks`, `oldest_removal_secs`, `ceiling_secs`). 200 while kunai can serve and accept writes, 503 when the block store does not answer or the index takes no writes. `status` is `ok`, `degraded` or `down`; `degraded` lists what is not right but stops nothing: `kubo` (Kubo does not answer) and `disk` (over the high-water mark: new pins are refused) |
 
 **Publish**
 

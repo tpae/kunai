@@ -22,6 +22,7 @@ pub mod car;
 pub mod dir;
 pub mod pace;
 pub mod par;
+pub mod remote_helper;
 pub mod repo;
 
 pub const DEFAULT_INSTANCE: &str = "https://kunai.io";

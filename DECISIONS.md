@@ -1993,3 +1993,30 @@ was done instead. Each entry: what the spec said, what was done, and why.
   scanned again when only its mode did.
 - Commit messages, author lines, file names and symlink targets are not
   scanned. The CLI does not look at them either.
+
+## Iteration 2, session 5: the web app
+
+### D128. One package gives both tools
+- **Before:** `kunai` and `git-remote-kunai` were two packages, so two
+  `cargo install` commands. The app and the README promise git clone lines,
+  which fail without the second.
+- **Now:** the helper is a second binary of `kunai-cli` (its code is
+  `kunai_cli::remote_helper`). `cargo install` of that package puts both on the
+  path. The other way round, a wrapper package depending on both, would have
+  built the same binary names twice in one workspace.
+- **The command** is `cargo install --git https://github.com/tpae/kunai kunai-cli --locked`.
+  The crates are not on crates.io, so the canvas's `cargo install kunai-cli`
+  would not work. `scripts/install-test.sh` takes the command out of the README, checks
+  that the app shows the same one, and runs it against a clone.
+- `KUNAI_INSTALL_COMMAND` changes what the app shows, for an instance that
+  ships packages.
+
+### D129. `/healthz` is about kunai, not Kubo
+- 200 while kunai can serve and accept writes. Kubo works behind the queue (D122), so
+  a Kubo outage no longer makes the container unhealthy: restarting kunai
+  would not bring Kubo back.
+- `ok` keeps its meaning of "200". New: `status` (`ok`, `degraded`, `down`),
+  `degraded` (a list) and `index`. The index is checked with a write that is
+  rolled back, so a read-only or locked database is seen.
+- A disk over the high-water mark is `degraded`, not `down`: existing pins
+  still take new versions, and everything is served.

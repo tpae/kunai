@@ -11,13 +11,13 @@
 //! again, and a retry starts after the last version that was published.
 //! Requests the instance rate-limits are paced and retried.
 
-use crate::Options;
-use crate::fetch::{Listed, Session, Version};
-use crate::gitdb::GitDb;
-use crate::remote::{Blocks, InstanceBlocks, Src};
+use crate::remote_helper::Options;
+use crate::remote_helper::fetch::{Listed, Session, Version};
+use crate::remote_helper::gitdb::GitDb;
+use crate::remote_helper::remote::{Blocks, InstanceBlocks, Src};
 use anyhow::{Context, Result, anyhow, bail};
-use kunai_cli::pace::{self, Body, Patience};
-use kunai_cli::repo::Summary;
+use crate::pace::{self, Body, Patience};
+use crate::repo::Summary;
 use kunai_core::build::{self, Prepared};
 use kunai_core::cids::Cid;
 use kunai_core::git::{self, Oid, hex};
@@ -122,7 +122,7 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
     let inst_blocks = InstanceBlocks::new(&s.url.base);
     let isrc = Src { blocks: &inst_blocks, fresh: s.fresh.clone() };
     let state: Option<PinState> = match inst_blocks.ipns(&pin)? {
-        Some(_) => Some(kunai_core::fetch::latest(&isrc, &pin, kunai_cli::now()).map_err(|e| anyhow!("{e}"))?.0),
+        Some(_) => Some(kunai_core::fetch::latest(&isrc, &pin, crate::now()).map_err(|e| anyhow!("{e}"))?.0),
         None => None,
     };
     let remote_head: Option<Oid> = build::parent_commit(&seed, index, state.as_ref())?;
@@ -234,7 +234,7 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
         Some((rec, commit)) => {
             let root = rec.tree.ok_or_else(|| anyhow!("version {} is not a repository", rec.n))?;
             let mut src = |c: &Cid| kunai_core::fetch::Source::block(&isrc, c);
-            let root = kunai_cli::repo::root_child(&access, &mut src, &root, rec.enc.as_ref().map(|e| e.epoch))?;
+            let root = crate::repo::root_child(&access, &mut src, &root, rec.enc.as_ref().map(|e| e.epoch))?;
             let t = commit_tree(&mut db, &commit)?;
             if root.entry.oid() != t {
                 bail!("version {} does not match its commit {} (its tree differs)", rec.n, short(&commit));
@@ -277,7 +277,7 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
         let title = title_of(&c.fields.message);
         // Catch what the builder refuses (a version record over the record
         // cap) before anything is sent.
-        build::prepare_publish_commit(&seed, index, state.as_ref(), &root, title.clone(), private, Some(&c.fields), kunai_cli::now())
+        build::prepare_publish_commit(&seed, index, state.as_ref(), &root, title.clone(), private, Some(&c.fields), crate::now())
             .map_err(|e| anyhow!("commit {}: {e}", short(oid)))?;
         drafts.push(Draft { commit: *oid, fields: c.fields.clone(), title, root: root.clone(), summary });
         base = root;
@@ -293,7 +293,7 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
     let candidates: Vec<Cid> = blocks.keys().copied().collect();
     let mut need = vec![];
     for chunk in candidates.chunks(MAX_HAVE) {
-        let v = poster.ask("/api/v1/have", &mut || Ok(build::prepare_have(&seed, index, &s.url.base, chunk, kunai_cli::now())?.encode()))?;
+        let v = poster.ask("/api/v1/have", &mut || Ok(build::prepare_have(&seed, index, &s.url.base, chunk, crate::now())?.encode()))?;
         let set: HashSet<String> = ["held", "staged"]
             .iter()
             .flat_map(|k| v[*k].as_array().cloned().unwrap_or_default())
@@ -302,9 +302,9 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
         need.extend(chunk.iter().filter(|c| !set.contains(&c.to_string())).copied());
     }
     let adding: u64 = need.iter().map(|c| blocks[c].len() as u64).sum();
-    let usage = poster.ask("/api/v1/usage", &mut || Ok(build::prepare_usage(&seed.pin_key(index), &s.url.base, kunai_cli::now())?.encode()))?;
+    let usage = poster.ask("/api/v1/usage", &mut || Ok(build::prepare_usage(&seed.pin_key(index), &s.url.base, crate::now())?.encode()))?;
     for d in &drafts {
-        kunai_cli::repo::precheck(&usage, &d.summary, adding)
+        crate::repo::precheck(&usage, &d.summary, adding)
             .map_err(|e| anyhow!("commit {}: {e} (kunai rule: the instance's plan limits)", short(&d.commit)))?;
     }
     if opts.dry_run {
@@ -313,13 +313,13 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
     }
 
     // Upload.
-    note(&format!("{} version(s): sending {} block(s), {}", drafts.len(), need.len(), kunai_cli::repo::human(adding)));
-    kunai_cli::repo::stage_all(&poster, &seed, index, &need, &blocks, &usage, !private, &|_, _, _, _| {})?;
+    note(&format!("{} version(s): sending {} block(s), {}", drafts.len(), need.len(), crate::repo::human(adding)));
+    crate::repo::stage_all(&poster, &seed, index, &need, &blocks, &usage, !private, &|_, _, _, _| {})?;
 
     // Publish one version per commit, in order.
     let prepare = |i: usize, prev: Option<&PinState>| {
         let d = &drafts[i];
-        build::prepare_publish_commit(&seed, index, prev, &d.root, d.title.clone(), private, Some(&d.fields), kunai_cli::now())
+        build::prepare_publish_commit(&seed, index, prev, &d.root, d.title.clone(), private, Some(&d.fields), crate::now())
     };
     let ids: Vec<Oid> = drafts.iter().map(|d| d.commit).collect();
     publish_all(s, &poster, &usage, state, &ids, &prepare)?;
@@ -393,10 +393,10 @@ fn keep_rewritten(db: &mut GitDb, commits: &[(Oid, Vec<u8>)], head: Option<Oid>)
     };
     let has_parent = db.has(&head)?;
     for (oid, body) in commits {
-        crate::gitdb::write_commit(oid, body)?;
+        crate::remote_helper::gitdb::write_commit(oid, body)?;
     }
     if !has_parent {
-        crate::pack::add_shallow(&[*first])?;
+        crate::remote_helper::pack::add_shallow(&[*first])?;
     }
     eprintln!(
         "kunai: the pin's latest version (commit {}) was removed by its author, so your {} commit(s) were published on top of it with \
@@ -449,7 +449,7 @@ fn push_single(
             bail!("commit {}: its tree is not the pin's single-file tree", short(oid));
         }
         let draft = build::Draft { text: &text, meta: meta.clone(), private: state.private };
-        build::prepare_publish(seed, index, Some(state), &draft, kunai_cli::now()).map_err(|e| anyhow!("commit {}: {e}", short(oid)))?;
+        build::prepare_publish(seed, index, Some(state), &draft, crate::now()).map_err(|e| anyhow!("commit {}: {e}", short(oid)))?;
         texts.push((*oid, text, meta.clone()));
     }
     if !state.private {
@@ -460,11 +460,11 @@ fn push_single(
         Secrets { hits: hits.collect(), ..Default::default() }.check()?;
     }
     let poster = Poster::new(&s.url.base);
-    let usage = poster.ask("/api/v1/usage", &mut || Ok(build::prepare_usage(&seed.pin_key(index), &s.url.base, kunai_cli::now())?.encode()))?;
+    let usage = poster.ask("/api/v1/usage", &mut || Ok(build::prepare_usage(&seed.pin_key(index), &s.url.base, crate::now())?.encode()))?;
     let adding: u64 = texts.iter().map(|(_, t, _)| t.len() as u64).sum();
     for (oid, text, _) in &texts {
         let n = text.len() as u64;
-        kunai_cli::repo::precheck(&usage, &Summary { files: 1, bytes: n, largest: n }, adding)
+        crate::repo::precheck(&usage, &Summary { files: 1, bytes: n, largest: n }, adding)
             .map_err(|e| anyhow!("commit {}: {e} (kunai rule: the instance's plan limits)", short(oid)))?;
     }
     if opts.dry_run {
@@ -472,7 +472,7 @@ fn push_single(
     }
     let prepare = |i: usize, prev: Option<&PinState>| {
         let (_, text, meta) = &texts[i];
-        build::prepare_publish(seed, index, prev, &build::Draft { text, meta: meta.clone(), private: state.private }, kunai_cli::now())
+        build::prepare_publish(seed, index, prev, &build::Draft { text, meta: meta.clone(), private: state.private }, crate::now())
     };
     let ids: Vec<Oid> = texts.iter().map(|t| t.0).collect();
     publish_all(s, &poster, &usage, Some(state.clone()), &ids, &prepare)?;
@@ -536,7 +536,7 @@ fn publish_all(
         if i < commits.len() {
             let inst_blocks = InstanceBlocks::new(&s.url.base);
             let isrc = Src { blocks: &inst_blocks, fresh: s.fresh.clone() };
-            let st = kunai_core::fetch::latest(&isrc, &s.url.pin, kunai_cli::now()).map_err(|e| anyhow!("{e}"))?.0;
+            let st = kunai_core::fetch::latest(&isrc, &s.url.pin, crate::now()).map_err(|e| anyhow!("{e}"))?.0;
             if st.version != p.version_cid {
                 bail!("the pin changed while pushing; run `git pull --rebase` and push again");
             }
@@ -640,7 +640,7 @@ impl Secrets {
     fn scan(&mut self) {
         let files = std::mem::take(&mut self.waiting);
         self.bytes = 0;
-        let found = kunai_cli::par::map(&files, |(_, _, data)| kunai_cli::dir::scan_file(data));
+        let found = crate::par::map(&files, |(_, _, data)| crate::dir::scan_file(data));
         for ((commit, path, _), hits) in files.into_iter().zip(found) {
             self.hits.extend(hits.into_iter().map(|h| (commit, path.clone(), h)));
         }
@@ -828,7 +828,7 @@ impl Poster {
     fn new(base: &str) -> Self {
         Poster {
             base: base.trim_end_matches('/').into(),
-            http: crate::remote::client(),
+            http: crate::remote_helper::remote::client(),
             patience: Patience {
                 max_wait: pace::seconds("KUNAI_PUSH_WAIT", 900),
                 retries: 4,
@@ -841,7 +841,7 @@ impl Poster {
     /// POST a body made by `build` for every attempt: a signed command is
     /// valid for five minutes, and a wait can be longer.
     fn ask(&self, path: &str, build: &mut dyn FnMut() -> Result<Vec<u8>>) -> Result<Value> {
-        use kunai_cli::repo::Signed;
+        use crate::repo::Signed;
         self.post(path, &mut || Ok(build()?.into()))
     }
 
@@ -864,7 +864,7 @@ impl Poster {
     }
 }
 
-impl kunai_cli::repo::Signed for Poster {
+impl crate::repo::Signed for Poster {
     fn base(&self) -> &str {
         &self.base
     }

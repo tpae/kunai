@@ -1,5 +1,9 @@
 use clap::Args;
 
+/// The documented install command: README.md says the same, and
+/// scripts/install-test.sh runs it.
+pub const INSTALL_COMMAND: &str = "cargo install --git https://github.com/tpae/kunai kunai-cli --locked";
+
 /// Server configuration. Every option can also be set by environment variable.
 #[derive(Args, Clone, Debug)]
 pub struct Config {
@@ -147,6 +151,13 @@ pub struct Config {
     /// read them, so leave this off on a public one.
     #[arg(long, env = "KUNAI_STATS", default_value_t = false)]
     pub stats: bool,
+    /// Who to write to about this instance, shown on its About page. Unset:
+    /// the page says that the operator has set none.
+    #[arg(long, env = "KUNAI_CONTACT_EMAIL")]
+    pub contact_email: Option<String>,
+    /// The command the app shows for installing the CLI and the git helper.
+    #[arg(long, env = "KUNAI_INSTALL_COMMAND", default_value = INSTALL_COMMAND)]
+    pub install_command: String,
 }
 
 impl Config {
@@ -195,6 +206,8 @@ impl Config {
             rate_ip_upload_burst: 1e12,
             rate_ip_upload_per_hour: 1e12,
             stats: false,
+            contact_email: None,
+            install_command: INSTALL_COMMAND.into(),
         }
     }
 }

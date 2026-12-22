@@ -3,6 +3,6 @@
 # clone, push and fetch times, written to target/git-scale-report.json.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cargo test -q --release -p git-remote-kunai --test git -- --ignored session_1_scale_repository --nocapture 2>&1 | grep -v ' WARN '
+cargo test -q --release -p kunai-cli --test git -- --ignored session_1_scale_repository --nocapture 2>&1 | grep -v ' WARN '
 echo "report: target/git-scale-report.json"
 cat target/git-scale-report.json

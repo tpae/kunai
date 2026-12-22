@@ -3,7 +3,7 @@
 # kunai-server. Usage: scripts/browser-test.sh [test file ...]
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cargo build --quiet -p kunai-server -p kunai-cli -p git-remote-kunai
+cargo build --quiet -p kunai-server -p kunai-cli
 WORK=$(mktemp -d)
 PORT=${KUNAI_BROWSER_PORT:-8091}
 KUNAI_DATA=$WORK/data KUNAI_BIND=127.0.0.1:$PORT KUNAI_PUBLIC_URL=http://localhost:$PORT RUST_LOG=warn \

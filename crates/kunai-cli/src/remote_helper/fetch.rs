@@ -8,12 +8,12 @@
 //! directory whose tree object git already has is skipped whole. The
 //! objects go into one pack, indexed by one `git index-pack`.
 
-use crate::gitdb::GitDb;
-use crate::pack::{self, Kind as ObjKind, PackWriter};
-use crate::remote::{Blocks, Keys, Src, Streamed, Url};
+use crate::remote_helper::gitdb::GitDb;
+use crate::remote_helper::pack::{self, Kind as ObjKind, PackWriter};
+use crate::remote_helper::remote::{Blocks, Keys, Src, Streamed, Url};
 use anyhow::{Context, Result, anyhow, bail};
-use kunai_cli::Fresh;
-use kunai_cli::car::{self, Spool, Transfer};
+use crate::Fresh;
+use crate::car::{self, Spool, Transfer};
 use kunai_core::cids::Cid;
 use kunai_core::fetch as kfetch;
 use kunai_core::git::{self, GitEntry, Oid};
@@ -127,7 +127,7 @@ impl Session {
                 return Ok(None);
             }
             let src = self.src();
-            let (_, head, latest) = kfetch::latest(&src, &self.url.pin, kunai_cli::now()).map_err(|e| anyhow!("{e}"))?;
+            let (_, head, latest) = kfetch::latest(&src, &self.url.pin, crate::now()).map_err(|e| anyhow!("{e}"))?;
             let state_cid = head.head;
             let keys = self.keys_for(&head, latest.is_private())?;
             let latest = self.version(&keys, state_cid, latest)?;
@@ -152,7 +152,7 @@ impl Session {
     pub fn newest_on_instance(&self) -> Result<Option<Version>> {
         let mut s = Session {
             url: self.url.clone(),
-            blocks: Box::new(crate::remote::InstanceBlocks::new(&self.url.base)),
+            blocks: Box::new(crate::remote_helper::remote::InstanceBlocks::new(&self.url.base)),
             fresh: self.fresh.clone(),
             owner: self.owner.clone(),
             link: self.link,
@@ -482,7 +482,7 @@ impl Writer<'_> {
             self.count(&got);
             // Verified, opened and compressed in parallel; written in order.
             let access = self.access;
-            let objects = kunai_cli::par::map(&small[i..j], |c| -> Result<Vec<u8>> {
+            let objects = crate::par::map(&small[i..j], |c| -> Result<Vec<u8>> {
                 let mut src = |cid: &Cid| got.get(cid).cloned().ok_or_else(|| kunai_core::Error::Invalid(format!("block {cid} not fetched")));
                 pack::packed(ObjKind::Blob, &tree::read_file(&access, &mut src, c)?)
             });

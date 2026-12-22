@@ -4,9 +4,9 @@
 //! or content key is ever sent anywhere.
 
 use anyhow::{Context, Result, anyhow, bail};
-use kunai_cli::car::{CarSource, Spool};
-use kunai_cli::pace::Patience;
-use kunai_cli::{Fresh, SeenSeqs};
+use crate::car::{CarSource, Spool};
+use crate::pace::Patience;
+use crate::{Fresh, SeenSeqs};
 use kunai_core::cids::{self, Cid};
 use kunai_core::fetch::Source;
 use kunai_core::keys::Seed;
@@ -235,7 +235,7 @@ impl Source for Src<'_> {
             .map_err(|e| kunai_core::Error::Invalid(format!("{e:#}")))?
             .ok_or_else(|| kunai_core::Error::Invalid(format!("{} has no pin {pin}", self.blocks.describe())))?;
         if let Some(f) = &self.fresh {
-            if let Ok(info) = kunai_core::verify::verify_ipns(pin, &rec, kunai_cli::now()) {
+            if let Ok(info) = kunai_core::verify::verify_ipns(pin, &rec, crate::now()) {
                 f.seen.check_or_accept(pin, info.sequence, f.accept).map_err(kunai_core::Error::Record)?;
             }
         }
@@ -284,8 +284,8 @@ impl Keys {
 /// The seed, if one is set up (`KUNAI_SEED` or the key file), and the
 /// index of `pin` under it when this seed owns the pin.
 pub fn owner(pin: &PinId) -> Option<(Seed, u64)> {
-    let seed = kunai_cli::load_seed(false).ok()?;
-    let index = kunai_cli::index_of(&seed, pin).ok()?;
+    let seed = crate::load_seed(false).ok()?;
+    let index = crate::index_of(&seed, pin).ok()?;
     Some((seed, index))
 }
 

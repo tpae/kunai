@@ -15,7 +15,7 @@ fn main() {
     let mut input = stdin.lock();
     let stdout = std::io::stdout();
     let mut output = stdout.lock();
-    if let Err(e) = git_remote_kunai::run(&url, &mut input, &mut output) {
+    if let Err(e) = kunai_cli::remote_helper::run(&url, &mut input, &mut output) {
         eprintln!("fatal: kunai: {e:#}");
         std::process::exit(128);
     }

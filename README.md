@@ -16,8 +16,7 @@ verified, and how, is in [REPORT.md](REPORT.md).
 | --- | --- |
 | `crates/kunai-core` | Records, encoding, keys, encryption, verification, secret scanning. Builds for wasm32 |
 | `crates/kunai-server` | HTTP API, pages, block store, Kubo client, IPNS republisher, operator commands |
-| `crates/kunai-cli` | The `kunai` command |
-| `crates/git-remote-kunai` | The git remote helper: `git clone kunai://<instance>/<pin>` |
+| `crates/kunai-cli` | The `kunai` command, and `git-remote-kunai`, the git remote helper: `git clone kunai://<instance>/<pin>` |
 | `crates/kunai-render` | Markdown and code rendering, sanitized |
 | `crates/kunai-wasm`, `crates/kunai-render-wasm` | The browser builds of core and render |
 | `crates/kunai-server/static` | Browser glue (plain ES modules) and the committed WASM and editor builds |
@@ -46,11 +45,18 @@ scripts/kubo-offline.sh start
 KUNAI_KUBO_API=http://127.0.0.1:5001 KUNAI_KUBO_OFFLINE=true cargo run -p kunai-server -- serve
 ```
 
-The CLI:
+## Install the CLI
+
+One command puts `kunai` and `git-remote-kunai` (which git needs for
+`kunai://` links) on your path:
 
 ```bash
-cargo install --path crates/kunai-cli
+cargo install --git https://github.com/tpae/kunai kunai-cli --locked
 ```
+
+From a checkout, `--path crates/kunai-cli` in place of `--git …` does the same.
+The app shows this command too; an instance that offers another way sets
+`KUNAI_INSTALL_COMMAND`.
 
 ```bash
 echo '# Notes' | kunai --instance http://localhost:8080 publish -
@@ -66,10 +72,9 @@ update or remove your pins.
 
 ## With git
 
-Build and install the remote helper, and git can clone, fetch and push pins:
+With the CLI installed, git (2.36 or newer) can clone, fetch and push pins:
 
 ```bash
-cargo install --path crates/git-remote-kunai     # puts git-remote-kunai on PATH; needs git 2.36+
 git clone kunai://<instance>/<pin id>
 git pull                                         # new versions, every object verified
 git push                                         # your pins only: each commit becomes a version

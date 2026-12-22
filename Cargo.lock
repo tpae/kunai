@@ -922,24 +922,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "git-remote-kunai"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "flate2",
- "kunai-cli",
- "kunai-core",
- "kunai-server",
- "reqwest",
- "serde_json",
- "sha1",
- "tempfile",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "globset"
 version = "0.4.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1417,11 +1399,18 @@ dependencies = [
  "anyhow",
  "bytes",
  "clap",
+ "flate2",
  "ignore",
  "kunai-core",
+ "kunai-server",
  "reqwest",
  "serde",
  "serde_json",
+ "sha1",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
  "zstd",
 ]
 

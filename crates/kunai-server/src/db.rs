@@ -482,6 +482,17 @@ impl Db {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Whether the index takes writes now: a write that is rolled back.
+    /// Waits at most a second for another process's lock.
+    pub fn writable(&self) -> bool {
+        let c = self.conn();
+        let _ = c.busy_timeout(std::time::Duration::from_secs(1));
+        let r = c.execute_batch("BEGIN IMMEDIATE; INSERT OR REPLACE INTO meta (key, value) VALUES ('health', '');");
+        let _ = c.execute_batch("ROLLBACK");
+        let _ = c.busy_timeout(std::time::Duration::from_secs(5));
+        r.is_ok()
+    }
+
     pub fn pin(&self, id: &str) -> Result<Option<PinRow>> {
         Ok(self.conn().query_row(&format!("SELECT {PIN_COLS} FROM pins WHERE id = ?1"), [id], pin_row).optional()?)
     }

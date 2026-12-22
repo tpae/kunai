@@ -956,8 +956,8 @@ fn clients_honour_retry_after() {
     });
     let pin = Seed::generate().pin_key(0).pin_id();
     assert!(!Instance::new(&base).pin_exists(&pin).unwrap());
-    let blocks = git_remote_kunai::remote::InstanceBlocks::new(&base);
-    assert!(git_remote_kunai::remote::Blocks::ipns(&blocks, &pin).unwrap().is_none());
+    let blocks = kunai_cli::remote_helper::remote::InstanceBlocks::new(&base);
+    assert!(kunai_cli::remote_helper::remote::Blocks::ipns(&blocks, &pin).unwrap().is_none());
     let t = times.lock().unwrap();
     assert_eq!(t.len(), 4);
     assert!(t[1] - t[0] >= std::time::Duration::from_secs(2) && t[3] - t[2] >= std::time::Duration::from_secs(2), "{t:?}");

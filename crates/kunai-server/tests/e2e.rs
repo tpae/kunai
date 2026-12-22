@@ -1991,3 +1991,35 @@ fn stats_are_off_by_default_and_name_routes_only() {
     assert_eq!(v["requests"], 3, "the probe, the publish and the page: {t}");
     assert!(!t.contains(&p.pin) && !t.contains("127.0.0.1"));
 }
+
+/// /healthz answers 200 while kunai can serve and accept writes: with only
+/// Kubo down it is degraded, not dead (a restart would not help), and with
+/// an index that takes no writes it is 503 (D129).
+#[test]
+fn healthz_is_200_with_only_kubo_down() {
+    // A port nothing listens on.
+    let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let srv = start(|c| c.kubo_api = Some(format!("http://{dead}")));
+    let get = || {
+        let r = http().get(format!("{}/healthz", srv.base)).send().unwrap();
+        (r.status().as_u16(), r.json::<serde_json::Value>().unwrap())
+    };
+    let (status, v) = get();
+    assert_eq!(status, 200, "{v}");
+    assert_eq!((&v["ok"], &v["status"], &v["kubo"]), (&true.into(), &"degraded".into(), &"down".into()), "{v}");
+    assert_eq!(v["degraded"], serde_json::json!(["kubo"]));
+    // It does accept writes.
+    let inst = Instance::new(&srv.base);
+    kunai_cli::publish_new(&inst, &Seed::generate(), b"while Kubo is down", meta_for("text", None), false).unwrap();
+    // Another process holds the index's write lock: kunai cannot write.
+    let other = rusqlite::Connection::open(format!("{}/kunai.db", srv.cfg.data)).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let (status, v) = get();
+    assert_eq!((status, &v["ok"], &v["status"], &v["index"]), (503, &false.into(), &"down".into(), &"down".into()), "{v}");
+    other.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(get().0, 200);
+
+    let whole = start(|c| c.kubo_api = None);
+    let v: serde_json::Value = http().get(format!("{}/healthz", whole.base)).send().unwrap().json().unwrap();
+    assert_eq!((&v["status"], &v["degraded"]), (&"ok".into(), &serde_json::json!([])), "{v}");
+}

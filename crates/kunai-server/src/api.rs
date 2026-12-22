@@ -838,7 +838,14 @@ pub async fn healthz(State(s): State<AppState>) -> Response {
         Some(_) => "down",
     };
     let store = if s.store.healthy().await { "ok" } else { "down" };
-    let ok = kubo != "down" && store == "ok";
+    let index = if s.db.writable() { "ok" } else { "down" };
+    // Kubo works behind kunai: without it everything is still served and
+    // every write is accepted, so the answer stays 200 (D129).
+    let ok = store == "ok" && index == "ok";
+    let mut degraded = vec![];
+    if kubo == "down" {
+        degraded.push("kubo");
+    }
     let status = if ok { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
     // Republishing: the last full cycle, and the stalest record (seconds
     // since its last successful put, or since it was received if never).
@@ -855,7 +862,11 @@ pub async fn healthz(State(s): State<AppState>) -> Response {
     });
     let (used, accepting) = disk_status(&s);
     let disk = json!({ "used_pct": used, "high_water_pct": s.cfg.disk_high_water_pct, "accepting_new_pins": accepting });
+    if !accepting {
+        degraded.push("disk");
+    }
+    let word = if !ok { "down" } else if degraded.is_empty() { "ok" } else { "degraded" };
     let (queue, gc) = crate::kubo_queue::status(&s).unwrap_or_default();
-    (status, Json(json!({ "ok": ok, "kubo": kubo, "kubo_queue": queue, "kubo_gc": gc, "blockstore": store, "ipns": ipns, "disk": disk })))
+    (status, Json(json!({ "ok": ok, "status": word, "degraded": degraded, "index": index, "kubo": kubo, "kubo_queue": queue, "kubo_gc": gc, "blockstore": store, "ipns": ipns, "disk": disk })))
         .into_response()
 }

@@ -51,7 +51,7 @@ snapshot() {
   touch "$DIR/snap/$name/.complete-$commit"
 }
 
-cargo build --release --locked -q -p kunai-server -p kunai-cli -p git-remote-kunai -p kunai-tools
+cargo build --release --locked -q -p kunai-server -p kunai-cli -p kunai-tools
 for name in "$@"; do
   read -r url commit runs <<<"$(repo "$name")"
   snapshot "$name" "$url" "$commit"

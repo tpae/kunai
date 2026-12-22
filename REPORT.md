@@ -24,7 +24,14 @@ scripts/verify.sh all
 `scripts/verify.sh s5` runs only this session's gate, `scripts/browser-test.sh`
 only the browser tests.
 
-The full gate was still running when this was committed.
+**Result:** `scripts/verify.sh all` passed on commit `0f4c20f`, in 28 minutes on a
+4-CPU cloud machine. Only this report changed after it. Tests marked
+`#[ignore]` (the scale tests and one in the git suite) are not part of it, as before.
+
+The first full run stopped in milestone 7: `pending_deletes_survive_a_restart`,
+a test from session 3, looked for a list entry in the moment between the
+server deleting a file and removing the entry. The server's order is right. The
+test now waits for both; it passed ten times under load and in the second full run.
 
 ## What was built, and the command that shows it
 
@@ -38,7 +45,7 @@ Browser tests are run as `scripts/browser-test.sh tests/browser/<name>.cjs`.
 | B | Text, code, data, HTML source, repository pages, versions, link panel, verification, the three error states | `m5-web`, `m6-private`, `m7-repo`, `fixes`, `m0-rollback` |
 | C | New pin, just pinned, secret warning, over the limit, new version with diff, passkey, key file | `m4-passkey`, `m5-web`, `m6-private` |
 | D | A folder from the browser: same root tree as the CLI, private one opened with `kunai get` and `git clone`, limits and secrets before upload, cancel, 96 MiB in 1,500 files | `s5-folder` |
-| D | Memory does not follow the folder: the page grew by 62 MB for 24 MiB and 78 MB for 96 MiB (one run, Chromium) | `s5-memory` |
+| D | Memory does not follow the folder: the page grew by 62 MB for 24 MiB and 78 MB for 96 MiB (the full gate measured 61 and 81; Chromium) | `s5-memory` |
 | E | Official pins: published by script, listed for visitors, badge only from the configuration | `scripts/official-test.sh` |
 | F | The seven phone layouts | `s5-screens`, `s5-shell` |
 | All | Every artboard's screen in both themes, with checks of text contrast, names of controls and visible focus. New pin, sign in and folder upload by keyboard alone | `s5-screens`, `s5-shell` |

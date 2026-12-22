@@ -1,0 +1,6944 @@
+{
+ "commit": "145fa86cec15",
+ "cpus": 4,
+ "disk": {
+  "private/per-block": {
+   "after_all": {
+    "index_bytes": 56007928,
+    "kubo_allocated": 446406656,
+    "store": {
+     "allocated": 442056704,
+     "apparent": 336346730,
+     "files": 37284
+    },
+    "total_allocated": 944471288
+   },
+   "after_publish": {
+    "index_bytes": 41011032,
+    "kubo_allocated": 219414528,
+    "store": {
+     "allocated": 215117824,
+     "apparent": 163167942,
+     "files": 18305
+    },
+    "total_allocated": 475543384
+   }
+  },
+  "private/stream": {
+   "after_all": {
+    "index_bytes": 58751560,
+    "kubo_allocated": 446357504,
+    "store": {
+     "allocated": 441999360,
+     "apparent": 336342922,
+     "files": 37270
+    },
+    "total_allocated": 947108424
+   },
+   "after_publish": {
+    "index_bytes": 41463896,
+    "kubo_allocated": 219418624,
+    "store": {
+     "allocated": 215117824,
+     "apparent": 163167942,
+     "files": 18305
+    },
+    "total_allocated": 476000344
+   }
+  },
+  "public/per-block": {
+   "after_all": {
+    "index_bytes": 58452784,
+    "kubo_allocated": 231043072,
+    "store": {
+     "allocated": 226689024,
+     "apparent": 172411071,
+     "files": 18975
+    },
+    "total_allocated": 516184880
+   },
+   "after_publish": {
+    "index_bytes": 38987560,
+    "kubo_allocated": 219185152,
+    "store": {
+     "allocated": 214888448,
+     "apparent": 162431838,
+     "files": 18305
+    },
+    "total_allocated": 473061160
+   }
+  },
+  "public/stream": {
+   "after_all": {
+    "index_bytes": 57773248,
+    "kubo_allocated": 231030784,
+    "store": {
+     "allocated": 226676736,
+     "apparent": 172410513,
+     "files": 18972
+    },
+    "total_allocated": 515480768
+   },
+   "after_publish": {
+    "index_bytes": 41876088,
+    "kubo_allocated": 219185152,
+    "store": {
+     "allocated": 214888448,
+     "apparent": 162431838,
+     "files": 18305
+    },
+    "total_allocated": 475949688
+   }
+  }
+ },
+ "finished": "2026-12-22T00:37:33Z",
+ "git": {
+  "dot_git": {
+   "allocated": 42950656,
+   "apparent": 42857754,
+   "files": 29
+  },
+  "server_repo_after_all": {
+   "allocated": 44732416,
+   "apparent": 42971979,
+   "files": 554
+  },
+  "server_repo_after_publish": {
+   "allocated": 41086976,
+   "apparent": 41021200,
+   "files": 22
+  },
+  "working_tree": {
+   "apparent": 161843910,
+   "files": 16818
+  }
+ },
+ "git_version": "git version 2.43.0",
+ "instance": "local",
+ "kubo": true,
+ "label": "after-d",
+ "name": "medium",
+ "ops": {
+  "git": {
+   "clone": [
+    {
+     "client_cpu_secs": 2.696,
+     "client_peak_kib": 65436,
+     "secs": 2.7142,
+     "server": {
+      "bytes_in": 419,
+      "bytes_out": 40429827,
+      "cpu_secs": 0.5114,
+      "requests": 3
+     }
+    },
+    {
+     "client_cpu_secs": 2.819,
+     "client_peak_kib": 65600,
+     "secs": 2.8363,
+     "server": {
+      "bytes_in": 419,
+      "bytes_out": 40431067,
+      "cpu_secs": 0.5121,
+      "requests": 3
+     }
+    },
+    {
+     "client_cpu_secs": 3.143,
+     "client_peak_kib": 65564,
+     "secs": 3.1788,
+     "server": {
+      "bytes_in": 419,
+      "bytes_out": 40430687,
+      "cpu_secs": 0.5252,
+      "requests": 3
+     }
+    },
+    {
+     "client_cpu_secs": 2.982,
+     "client_peak_kib": 65524,
+     "secs": 3.0013,
+     "server": {
+      "bytes_in": 419,
+      "bytes_out": 40430652,
+      "cpu_secs": 0.54,
+      "requests": 3
+     }
+    },
+    {
+     "client_cpu_secs": 2.678,
+     "client_peak_kib": 65464,
+     "secs": 2.7286,
+     "server": {
+      "bytes_in": 419,
+      "bytes_out": 40430137,
+      "cpu_secs": 0.5271,
+      "requests": 3
+     }
+    }
+   ],
+   "fetch10": [
+    {
+     "client_cpu_secs": 0.044,
+     "client_peak_kib": 43948,
+     "secs": 0.0829,
+     "server": {
+      "bytes_in": 677,
+      "bytes_out": 3526,
+      "cpu_secs": 0.0376,
+      "requests": 3
+     }
+    },
+    {
+     "client_cpu_secs": 0.047,
+     "client_peak_kib": 46892,
+     "secs": 0.0887,
+     "server": {
+      "bytes_in": 727,
+      "bytes_out": 4841,
+      "cpu_secs": 0.0403,
+      "requests": 3
+     }
+    },
+    {
+     "client_cpu_secs": 0.05,
+     "client_peak_kib": 48300,
+     "secs": 0.0983,
+     "server": {
+      "bytes_in": 777,
+      "bytes_out": 3365,
+      "cpu_secs": 0.044,
+      "requests": 3
+     }
+    },
+    {
+     "client_cpu_secs": 0.059,
+     "client_peak_kib": 48300,
+     "secs": 0.1045,
+     "server": {
+      "bytes_in": 827,
+      "bytes_out": 4007,
+      "cpu_secs": 0.0462,
+      "requests": 3
+     }
+    },
+    {
+     "client_cpu_secs": 0.048,
+     "client_peak_kib": 48300,
+     "secs": 0.0857,
+     "server": {
+      "bytes_in": 877,
+      "bytes_out": 3322,
+      "cpu_secs": 0.0376,
+      "requests": 3
+     }
+    }
+   ],
+   "publish": [
+    {
+     "client_cpu_secs": 0.373,
+     "client_peak_kib": 48804,
+     "secs": 1.4847,
+     "server": {
+      "bytes_in": 40409458,
+      "bytes_out": 266,
+      "cpu_secs": 1.4758,
+      "requests": 3
+     }
+    },
+    {
+     "client_cpu_secs": 0.387,
+     "client_peak_kib": 48740,
+     "secs": 1.6521,
+     "server": {
+      "bytes_in": 40409458,
+      "bytes_out": 266,
+      "cpu_secs": 1.6338,
+      "requests": 3
+     }
+    },
+    {
+     "client_cpu_secs": 0.399,
+     "client_peak_kib": 48848,
+     "secs": 1.6769,
+     "server": {
+      "bytes_in": 40409458,
+      "bytes_out": 266,
+      "cpu_secs": 1.654,
+      "requests": 3
+     }
+    },
+    {
+     "client_cpu_secs": 0.375,
+     "client_peak_kib": 48860,
+     "secs": 1.4524,
+     "server": {
+      "bytes_in": 40409458,
+      "bytes_out": 266,
+      "cpu_secs": 1.4377,
+      "requests": 3
+     }
+    },
+    {
+     "client_cpu_secs": 0.352,
+     "client_peak_kib": 48676,
+     "secs": 1.4994,
+     "server": {
+      "bytes_in": 40409458,
+      "bytes_out": 266,
+      "cpu_secs": 1.5002,
+      "requests": 3
+     }
+    }
+   ],
+   "push10": [
+    {
+     "client_cpu_secs": 0.035,
+     "client_peak_kib": 42412,
+     "secs": 0.082,
+     "server": {
+      "bytes_in": 3362,
+      "bytes_out": 266,
+      "cpu_secs": 0.0451,
+      "requests": 2
+     }
+    },
+    {
+     "client_cpu_secs": 0.038,
+     "client_peak_kib": 45484,
+     "secs": 0.0905,
+     "server": {
+      "bytes_in": 4628,
+      "bytes_out": 266,
+      "cpu_secs": 0.0487,
+      "requests": 2
+     }
+    },
+    {
+     "client_cpu_secs": 0.039,
+     "client_peak_kib": 48300,
+     "secs": 0.0942,
+     "server": {
+      "bytes_in": 3103,
+      "bytes_out": 266,
+      "cpu_secs": 0.0513,
+      "requests": 2
+     }
+    },
+    {
+     "client_cpu_secs": 0.038,
+     "client_peak_kib": 48300,
+     "secs": 0.0999,
+     "server": {
+      "bytes_in": 3696,
+      "bytes_out": 266,
+      "cpu_secs": 0.0581,
+      "requests": 2
+     }
+    },
+    {
+     "client_cpu_secs": 0.033,
+     "client_peak_kib": 48300,
+     "secs": 0.0884,
+     "server": {
+      "bytes_in": 2962,
+      "bytes_out": 266,
+      "cpu_secs": 0.0517,
+      "requests": 2
+     }
+    }
+   ],
+   "pushmany": [
+    {
+     "client_cpu_secs": 0.036,
+     "client_peak_kib": 48300,
+     "secs": 0.0931,
+     "server": {
+      "bytes_in": 5605,
+      "bytes_out": 266,
+      "cpu_secs": 0.0526,
+      "requests": 2
+     }
+    },
+    {
+     "client_cpu_secs": 0.04,
+     "client_peak_kib": 48300,
+     "secs": 0.1046,
+     "server": {
+      "bytes_in": 5292,
+      "bytes_out": 266,
+      "cpu_secs": 0.06,
+      "requests": 2
+     }
+    },
+    {
+     "client_cpu_secs": 0.048,
+     "client_peak_kib": 48300,
+     "secs": 0.1247,
+     "server": {
+      "bytes_in": 5290,
+      "bytes_out": 266,
+      "cpu_secs": 0.0725,
+      "requests": 2
+     }
+    },
+    {
+     "client_cpu_secs": 0.041,
+     "client_peak_kib": 48300,
+     "secs": 0.1151,
+     "server": {
+      "bytes_in": 5045,
+      "bytes_out": 266,
+      "cpu_secs": 0.0698,
+      "requests": 2
+     }
+    },
+    {
+     "client_cpu_secs": 0.045,
+     "client_peak_kib": 48300,
+     "secs": 0.1096,
+     "server": {
+      "bytes_in": 5784,
+      "bytes_out": 266,
+      "cpu_secs": 0.0606,
+      "requests": 2
+     }
+    }
+   ]
+  },
+  "private/per-block": {
+   "clone": [
+    {
+     "client_cpu_secs": 5.49,
+     "client_peak_kib": 112424,
+     "secs": 4.8366,
+     "server": {
+      "cpu_secs": 3.13,
+      "handler_secs": 8.6592,
+      "peak_kib": 162976,
+      "requests": 18307,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 18305,
+        "secs": 8.6589
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 18305
+     }
+    },
+    {
+     "client_cpu_secs": 5.376,
+     "client_peak_kib": 117640,
+     "secs": 4.7837,
+     "server": {
+      "cpu_secs": 3.03,
+      "handler_secs": 8.293,
+      "peak_kib": 162976,
+      "requests": 18307,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 18305,
+        "secs": 8.2927
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 18305
+     }
+    },
+    {
+     "client_cpu_secs": 5.283,
+     "client_peak_kib": 114396,
+     "secs": 4.666,
+     "server": {
+      "cpu_secs": 2.85,
+      "handler_secs": 7.9731,
+      "peak_kib": 162976,
+      "requests": 18307,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 18305,
+        "secs": 7.9728
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 18305
+     }
+    },
+    {
+     "client_cpu_secs": 5.288,
+     "client_peak_kib": 108284,
+     "secs": 4.6496,
+     "server": {
+      "cpu_secs": 2.83,
+      "handler_secs": 7.7716,
+      "peak_kib": 163704,
+      "requests": 18307,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 18305,
+        "secs": 7.7713
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 18305
+     }
+    },
+    {
+     "client_cpu_secs": 5.234,
+     "client_peak_kib": 118872,
+     "secs": 4.5957,
+     "server": {
+      "cpu_secs": 2.84,
+      "handler_secs": 7.8216,
+      "kubo_cpu_secs": 0.01,
+      "peak_kib": 163704,
+      "requests": 18307,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 18305,
+        "secs": 7.8212
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0004
+       }
+      },
+      "store_reads": 18305
+     }
+    }
+   ],
+   "fetch10": [
+    {
+     "client_cpu_secs": 0.077,
+     "client_peak_kib": 61264,
+     "secs": 0.0782,
+     "server": {
+      "cpu_secs": 0.01,
+      "handler_secs": 0.0265,
+      "peak_kib": 163704,
+      "requests": 46,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 44,
+        "secs": 0.0262
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 44
+     }
+    },
+    {
+     "client_cpu_secs": 0.069,
+     "client_peak_kib": 61264,
+     "secs": 0.0682,
+     "server": {
+      "cpu_secs": 0.01,
+      "handler_secs": 0.0136,
+      "peak_kib": 163704,
+      "requests": 38,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 36,
+        "secs": 0.0133
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 36
+     }
+    },
+    {
+     "client_cpu_secs": 0.07,
+     "client_peak_kib": 61264,
+     "secs": 0.0719,
+     "server": {
+      "cpu_secs": 0.02,
+      "handler_secs": 0.0132,
+      "peak_kib": 163704,
+      "requests": 38,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 36,
+        "secs": 0.0129
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 36
+     }
+    },
+    {
+     "client_cpu_secs": 0.064,
+     "client_peak_kib": 61264,
+     "secs": 0.0668,
+     "server": {
+      "cpu_secs": 0.01,
+      "handler_secs": 0.0092,
+      "peak_kib": 163704,
+      "requests": 26,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 24,
+        "secs": 0.0089
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 24
+     }
+    },
+    {
+     "client_cpu_secs": 0.06,
+     "client_peak_kib": 61264,
+     "secs": 0.0639,
+     "server": {
+      "cpu_secs": 0.01,
+      "handler_secs": 0.0178,
+      "peak_kib": 163704,
+      "requests": 46,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 44,
+        "secs": 0.0175
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 44
+     }
+    }
+   ],
+   "get": [
+    {
+     "client_cpu_secs": 4.062,
+     "client_peak_kib": 61264,
+     "secs": 10.8001,
+     "server": {
+      "cpu_secs": 5.48,
+      "handler_secs": 4.6656,
+      "peak_kib": 150252,
+      "requests": 18728,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 18727,
+        "secs": 4.6653
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 18727
+     }
+    },
+    {
+     "client_cpu_secs": 4.137,
+     "client_peak_kib": 61264,
+     "secs": 10.9827,
+     "server": {
+      "cpu_secs": 5.63,
+      "handler_secs": 4.7624,
+      "peak_kib": 150252,
+      "requests": 18728,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 18727,
+        "secs": 4.7621
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       }
+      },
+      "store_reads": 18727
+     }
+    },
+    {
+     "client_cpu_secs": 4.182,
+     "client_peak_kib": 61264,
+     "secs": 11.0833,
+     "server": {
+      "cpu_secs": 5.68,
+      "handler_secs": 4.8423,
+      "kubo_cpu_secs": 0.01,
+      "peak_kib": 150252,
+      "requests": 18728,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 18727,
+        "secs": 4.8422
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0001
+       }
+      },
+      "store_reads": 18727
+     }
+    },
+    {
+     "client_cpu_secs": 4.414,
+     "client_peak_kib": 61264,
+     "secs": 11.467,
+     "server": {
+      "cpu_secs": 5.84,
+      "handler_secs": 4.9247,
+      "kubo_cpu_secs": 0.01,
+      "peak_kib": 150796,
+      "requests": 18728,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 18727,
+        "secs": 4.9245
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       }
+      },
+      "store_reads": 18727
+     }
+    },
+    {
+     "client_cpu_secs": 4.407,
+     "client_peak_kib": 61264,
+     "secs": 11.5935,
+     "server": {
+      "cpu_secs": 5.91,
+      "handler_secs": 5.0448,
+      "kubo": {
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0012
+       }
+      },
+      "kubo_calls": 1,
+      "kubo_secs": 0.0012,
+      "peak_kib": 150796,
+      "requests": 18728,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 18727,
+        "secs": 5.0447
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       }
+      },
+      "store_reads": 18727
+     }
+    }
+   ],
+   "listing": [
+    {
+     "max_ms": 16.977297999999998,
+     "min_ms": 5.803093,
+     "p50_ms": 9.414896,
+     "p95_ms": 14.243229,
+     "requests_each": 17.0,
+     "samples": 200
+    }
+   ],
+   "page": [
+    {
+     "max_ms": 4.839566,
+     "min_ms": 1.758305,
+     "p50_ms": 2.7757870000000002,
+     "p95_ms": 3.967119,
+     "requests_each": 5.0,
+     "samples": 200
+    }
+   ],
+   "publish": [
+    {
+     "client_cpu_secs": 1.427,
+     "client_peak_kib": 429460,
+     "secs": 7.1122,
+     "server": {
+      "cpu_secs": 8.88,
+      "handler_secs": 15.8547,
+      "kubo": {
+       "block/put": {
+        "calls": 75,
+        "secs": 5.2892
+       },
+       "pin/add": {
+        "calls": 3,
+        "secs": 0.2285
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0027
+       }
+      },
+      "kubo_calls": 79,
+      "kubo_cpu_secs": 3.71,
+      "kubo_secs": 5.5204,
+      "peak_kib": 137200,
+      "requests": 304,
+      "routes": {
+       "GET /api/v1/pins/{pin}": {
+        "calls": 1,
+        "secs": 0.0001
+       },
+       "POST /api/v1/have": {
+        "calls": 15,
+        "secs": 0.0589
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 3.2102
+       },
+       "POST /api/v1/stage": {
+        "calls": 286,
+        "secs": 12.5851
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 36604,
+      "store_writes": 18304
+     }
+    },
+    {
+     "client_cpu_secs": 1.504,
+     "client_peak_kib": 429852,
+     "secs": 7.6087,
+     "server": {
+      "cpu_secs": 9.49,
+      "handler_secs": 16.7144,
+      "kubo": {
+       "block/put": {
+        "calls": 75,
+        "secs": 5.8028
+       },
+       "pin/add": {
+        "calls": 3,
+        "secs": 0.2437
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0047
+       }
+      },
+      "kubo_calls": 79,
+      "kubo_cpu_secs": 4.12,
+      "kubo_secs": 6.0511,
+      "peak_kib": 136692,
+      "requests": 304,
+      "routes": {
+       "GET /api/v1/pins/{pin}": {
+        "calls": 1,
+        "secs": 0.0001
+       },
+       "POST /api/v1/have": {
+        "calls": 15,
+        "secs": 0.0601
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 3.5192
+       },
+       "POST /api/v1/stage": {
+        "calls": 286,
+        "secs": 13.1345
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0004
+       }
+      },
+      "store_reads": 36604,
+      "store_writes": 18304
+     }
+    },
+    {
+     "client_cpu_secs": 1.413,
+     "client_peak_kib": 432868,
+     "secs": 7.0099,
+     "server": {
+      "cpu_secs": 8.75,
+      "handler_secs": 15.5165,
+      "kubo": {
+       "block/put": {
+        "calls": 75,
+        "secs": 5.0764
+       },
+       "pin/add": {
+        "calls": 3,
+        "secs": 0.2305
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0024
+       }
+      },
+      "kubo_calls": 79,
+      "kubo_cpu_secs": 3.5,
+      "kubo_secs": 5.3093,
+      "peak_kib": 132520,
+      "requests": 304,
+      "routes": {
+       "GET /api/v1/pins/{pin}": {
+        "calls": 1,
+        "secs": 0.0001
+       },
+       "POST /api/v1/have": {
+        "calls": 15,
+        "secs": 0.0593
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 3.2021
+       },
+       "POST /api/v1/stage": {
+        "calls": 286,
+        "secs": 12.2546
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 36604,
+      "store_writes": 18304
+     }
+    },
+    {
+     "client_cpu_secs": 1.426,
+     "client_peak_kib": 447476,
+     "secs": 6.9327,
+     "server": {
+      "cpu_secs": 8.76,
+      "handler_secs": 15.541,
+      "kubo": {
+       "block/put": {
+        "calls": 75,
+        "secs": 4.8471
+       },
+       "pin/add": {
+        "calls": 3,
+        "secs": 0.2112
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0031
+       }
+      },
+      "kubo_calls": 79,
+      "kubo_cpu_secs": 3.42,
+      "kubo_secs": 5.0614,
+      "peak_kib": 140192,
+      "requests": 304,
+      "routes": {
+       "GET /api/v1/pins/{pin}": {
+        "calls": 1,
+        "secs": 0.0001
+       },
+       "POST /api/v1/have": {
+        "calls": 15,
+        "secs": 0.0624
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 3.0729
+       },
+       "POST /api/v1/stage": {
+        "calls": 286,
+        "secs": 12.4052
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 36604,
+      "store_writes": 18304
+     }
+    },
+    {
+     "client_cpu_secs": 1.482,
+     "client_peak_kib": 437624,
+     "secs": 7.0247,
+     "server": {
+      "cpu_secs": 8.9,
+      "handler_secs": 15.5964,
+      "kubo": {
+       "block/put": {
+        "calls": 75,
+        "secs": 4.897
+       },
+       "pin/add": {
+        "calls": 3,
+        "secs": 0.2432
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0021
+       }
+      },
+      "kubo_calls": 79,
+      "kubo_cpu_secs": 3.53,
+      "kubo_secs": 5.1423,
+      "peak_kib": 149648,
+      "requests": 304,
+      "routes": {
+       "GET /api/v1/pins/{pin}": {
+        "calls": 1,
+        "secs": 0.0001
+       },
+       "POST /api/v1/have": {
+        "calls": 15,
+        "secs": 0.0706
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 3.1404
+       },
+       "POST /api/v1/stage": {
+        "calls": 286,
+        "secs": 12.385
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 36604,
+      "store_writes": 18304
+     }
+    }
+   ],
+   "push10": [
+    {
+     "client_cpu_secs": 0.162,
+     "client_peak_kib": 61264,
+     "secs": 0.3028,
+     "server": {
+      "cpu_secs": 0.15,
+      "handler_secs": 0.1481,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.01
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0025
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.001
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0085
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0013
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.02,
+      "kubo_secs": 0.0233,
+      "peak_kib": 163704,
+      "requests": 45,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 37,
+        "secs": 0.0112
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0005
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0006
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.13
+       },
+       "POST /api/v1/stage": {
+        "calls": 1,
+        "secs": 0.0054
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0004
+       }
+      },
+      "store_reads": 117,
+      "store_writes": 42
+     }
+    },
+    {
+     "client_cpu_secs": 0.16,
+     "client_peak_kib": 61264,
+     "secs": 0.2914,
+     "server": {
+      "cpu_secs": 0.13,
+      "handler_secs": 0.1383,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.0085
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0028
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.0009
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0075
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0018
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.01,
+      "kubo_secs": 0.0215,
+      "peak_kib": 163704,
+      "requests": 37,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 29,
+        "secs": 0.0097
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0005
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0005
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.1226
+       },
+       "POST /api/v1/stage": {
+        "calls": 1,
+        "secs": 0.0046
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0005
+       }
+      },
+      "store_reads": 93,
+      "store_writes": 34
+     }
+    },
+    {
+     "client_cpu_secs": 0.166,
+     "client_peak_kib": 61264,
+     "secs": 0.2855,
+     "server": {
+      "cpu_secs": 0.12,
+      "handler_secs": 0.1271,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.0094
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.003
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.001
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0089
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0015
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.05,
+      "kubo_secs": 0.0238,
+      "peak_kib": 163704,
+      "requests": 37,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 29,
+        "secs": 0.0098
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0006
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0005
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.1115
+       },
+       "POST /api/v1/stage": {
+        "calls": 1,
+        "secs": 0.0044
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0004
+       }
+      },
+      "store_reads": 93,
+      "store_writes": 34
+     }
+    },
+    {
+     "client_cpu_secs": 0.158,
+     "client_peak_kib": 61264,
+     "secs": 0.264,
+     "server": {
+      "cpu_secs": 0.1,
+      "handler_secs": 0.1158,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.0082
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0027
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.001
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0073
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0013
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.02,
+      "kubo_secs": 0.0205,
+      "peak_kib": 163704,
+      "requests": 25,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 17,
+        "secs": 0.0067
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0005
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0004
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.1042
+       },
+       "POST /api/v1/stage": {
+        "calls": 1,
+        "secs": 0.0037
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0004
+       }
+      },
+      "store_reads": 57,
+      "store_writes": 22
+     }
+    },
+    {
+     "client_cpu_secs": 0.156,
+     "client_peak_kib": 61264,
+     "secs": 0.2521,
+     "server": {
+      "cpu_secs": 0.09,
+      "handler_secs": 0.1005,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.0082
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0024
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.0008
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0057
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0014
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.01,
+      "kubo_secs": 0.0184,
+      "peak_kib": 163704,
+      "requests": 45,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 37,
+        "secs": 0.0128
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0004
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0005
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.0819
+       },
+       "POST /api/v1/stage": {
+        "calls": 1,
+        "secs": 0.0044
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0004
+       }
+      },
+      "store_reads": 117,
+      "store_writes": 42
+     }
+    }
+   ],
+   "pushmany": [
+    {
+     "client_cpu_secs": 0.178,
+     "client_peak_kib": 61264,
+     "secs": 0.3411,
+     "server": {
+      "cpu_secs": 0.13,
+      "handler_secs": 0.1644,
+      "kubo": {
+       "block/put": {
+        "calls": 13,
+        "secs": 0.0174
+       },
+       "pin/add": {
+        "calls": 11,
+        "secs": 0.0138
+       },
+       "pin/ls": {
+        "calls": 10,
+        "secs": 0.0072
+       },
+       "pin/update": {
+        "calls": 10,
+        "secs": 0.0243
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0014
+       }
+      },
+      "kubo_calls": 45,
+      "kubo_cpu_secs": 0.08,
+      "kubo_secs": 0.0639,
+      "peak_kib": 163704,
+      "requests": 38,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 30,
+        "secs": 0.0119
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0005
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0005
+       },
+       "POST /api/v1/publish/batch": {
+        "calls": 1,
+        "secs": 0.1457
+       },
+       "POST /api/v1/stage": {
+        "calls": 1,
+        "secs": 0.0055
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 130,
+      "store_writes": 61
+     }
+    },
+    {
+     "client_cpu_secs": 0.202,
+     "client_peak_kib": 61264,
+     "secs": 0.4382,
+     "server": {
+      "cpu_secs": 0.19,
+      "handler_secs": 0.2393,
+      "kubo": {
+       "block/put": {
+        "calls": 13,
+        "secs": 0.0188
+       },
+       "pin/add": {
+        "calls": 11,
+        "secs": 0.0151
+       },
+       "pin/ls": {
+        "calls": 10,
+        "secs": 0.0067
+       },
+       "pin/update": {
+        "calls": 10,
+        "secs": 0.0272
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0017
+       }
+      },
+      "kubo_calls": 45,
+      "kubo_cpu_secs": 0.07,
+      "kubo_secs": 0.0695,
+      "peak_kib": 163704,
+      "requests": 36,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 28,
+        "secs": 0.011
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0006
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0005
+       },
+       "POST /api/v1/publish/batch": {
+        "calls": 1,
+        "secs": 0.2197
+       },
+       "POST /api/v1/stage": {
+        "calls": 1,
+        "secs": 0.0072
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 134,
+      "store_writes": 64
+     }
+    },
+    {
+     "client_cpu_secs": 0.199,
+     "client_peak_kib": 61264,
+     "secs": 0.4185,
+     "server": {
+      "cpu_secs": 0.18,
+      "handler_secs": 0.2257,
+      "kubo": {
+       "block/put": {
+        "calls": 13,
+        "secs": 0.0201
+       },
+       "pin/add": {
+        "calls": 11,
+        "secs": 0.0146
+       },
+       "pin/ls": {
+        "calls": 10,
+        "secs": 0.0058
+       },
+       "pin/update": {
+        "calls": 10,
+        "secs": 0.0282
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0011
+       }
+      },
+      "kubo_calls": 45,
+      "kubo_cpu_secs": 0.08,
+      "kubo_secs": 0.0699,
+      "peak_kib": 163704,
+      "requests": 36,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 28,
+        "secs": 0.0105
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0005
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0005
+       },
+       "POST /api/v1/publish/batch": {
+        "calls": 1,
+        "secs": 0.2074
+       },
+       "POST /api/v1/stage": {
+        "calls": 1,
+        "secs": 0.0065
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 128,
+      "store_writes": 61
+     }
+    },
+    {
+     "client_cpu_secs": 0.199,
+     "client_peak_kib": 61264,
+     "secs": 0.4253,
+     "server": {
+      "cpu_secs": 0.18,
+      "handler_secs": 0.2316,
+      "kubo": {
+       "block/put": {
+        "calls": 13,
+        "secs": 0.021
+       },
+       "pin/add": {
+        "calls": 11,
+        "secs": 0.0137
+       },
+       "pin/ls": {
+        "calls": 10,
+        "secs": 0.0065
+       },
+       "pin/update": {
+        "calls": 10,
+        "secs": 0.0294
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0017
+       }
+      },
+      "kubo_calls": 45,
+      "kubo_cpu_secs": 0.09,
+      "kubo_secs": 0.0723,
+      "peak_kib": 163704,
+      "requests": 38,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 30,
+        "secs": 0.0115
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0005
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0005
+       },
+       "POST /api/v1/publish/batch": {
+        "calls": 1,
+        "secs": 0.2121
+       },
+       "POST /api/v1/stage": {
+        "calls": 1,
+        "secs": 0.0067
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0004
+       }
+      },
+      "store_reads": 134,
+      "store_writes": 63
+     }
+    },
+    {
+     "client_cpu_secs": 0.198,
+     "client_peak_kib": 61264,
+     "secs": 0.4269,
+     "server": {
+      "cpu_secs": 0.18,
+      "handler_secs": 0.2302,
+      "kubo": {
+       "block/put": {
+        "calls": 13,
+        "secs": 0.0181
+       },
+       "pin/add": {
+        "calls": 11,
+        "secs": 0.0147
+       },
+       "pin/ls": {
+        "calls": 10,
+        "secs": 0.0068
+       },
+       "pin/update": {
+        "calls": 10,
+        "secs": 0.0266
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0018
+       }
+      },
+      "kubo_calls": 45,
+      "kubo_cpu_secs": 0.08,
+      "kubo_secs": 0.068,
+      "peak_kib": 163704,
+      "requests": 41,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 33,
+        "secs": 0.0134
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0005
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0005
+       },
+       "POST /api/v1/publish/batch": {
+        "calls": 1,
+        "secs": 0.2091
+       },
+       "POST /api/v1/stage": {
+        "calls": 1,
+        "secs": 0.0064
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 145,
+      "store_writes": 67
+     }
+    }
+   ],
+   "update10": [
+    {
+     "client_cpu_secs": 0.461,
+     "client_peak_kib": 183196,
+     "secs": 0.5081,
+     "server": {
+      "cpu_secs": 0.14,
+      "handler_secs": 0.1546,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.01
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0031
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.0013
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0087
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0016
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.02,
+      "kubo_secs": 0.0247,
+      "peak_kib": 154252,
+      "requests": 35,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 23,
+        "secs": 0.01
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       },
+       "POST /api/v1/have": {
+        "calls": 8,
+        "secs": 0.0211
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.1179
+       },
+       "POST /api/v1/stage": {
+        "calls": 1,
+        "secs": 0.005
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 85,
+      "store_writes": 33
+     }
+    },
+    {
+     "client_cpu_secs": 0.451,
+     "client_peak_kib": 182396,
+     "secs": 0.4957,
+     "server": {
+      "cpu_secs": 0.14,
+      "handler_secs": 0.1443,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.0138
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0033
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.0013
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0071
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0016
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.04,
+      "kubo_secs": 0.0271,
+      "peak_kib": 154252,
+      "requests": 40,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 27,
+        "secs": 0.0083
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       },
+       "POST /api/v1/have": {
+        "calls": 9,
+        "secs": 0.0177
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.1125
+       },
+       "POST /api/v1/stage": {
+        "calls": 1,
+        "secs": 0.0053
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 97,
+      "store_writes": 37
+     }
+    },
+    {
+     "client_cpu_secs": 0.436,
+     "client_peak_kib": 183716,
+     "secs": 0.4975,
+     "server": {
+      "cpu_secs": 0.15,
+      "handler_secs": 0.1692,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.0126
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0029
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.0009
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0111
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0015
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.03,
+      "kubo_secs": 0.029,
+      "peak_kib": 154252,
+      "requests": 46,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 33,
+        "secs": 0.0109
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.001
+       },
+       "POST /api/v1/have": {
+        "calls": 9,
+        "secs": 0.0188
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.1335
+       },
+       "POST /api/v1/stage": {
+        "calls": 1,
+        "secs": 0.0049
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 115,
+      "store_writes": 43
+     }
+    },
+    {
+     "client_cpu_secs": 0.446,
+     "client_peak_kib": 184424,
+     "secs": 0.529,
+     "server": {
+      "cpu_secs": 0.17,
+      "handler_secs": 0.1854,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.0103
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.003
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.001
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0118
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0015
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.03,
+      "kubo_secs": 0.0277,
+      "peak_kib": 154252,
+      "requests": 39,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 26,
+        "secs": 0.0118
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       },
+       "POST /api/v1/have": {
+        "calls": 9,
+        "secs": 0.0237
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.1442
+       },
+       "POST /api/v1/stage": {
+        "calls": 1,
+        "secs": 0.005
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0004
+       }
+      },
+      "store_reads": 94,
+      "store_writes": 36
+     }
+    },
+    {
+     "client_cpu_secs": 0.443,
+     "client_peak_kib": 182332,
+     "secs": 0.4786,
+     "server": {
+      "cpu_secs": 0.13,
+      "handler_secs": 0.1385,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.0135
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0032
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.0012
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0088
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0013
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.03,
+      "kubo_secs": 0.0279,
+      "peak_kib": 154252,
+      "requests": 37,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 25,
+        "secs": 0.0102
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       },
+       "POST /api/v1/have": {
+        "calls": 8,
+        "secs": 0.0175
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.1056
+       },
+       "POST /api/v1/stage": {
+        "calls": 1,
+        "secs": 0.0047
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 91,
+      "store_writes": 35
+     }
+    }
+   ]
+  },
+  "private/stream": {
+   "clone": [
+    {
+     "client_cpu_secs": 4.504,
+     "client_peak_kib": 114844,
+     "secs": 3.5512,
+     "server": {
+      "cpu_secs": 1.32,
+      "handler_secs": 0.0021,
+      "peak_kib": 184920,
+      "requests": 6,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 3,
+        "secs": 0.0012
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0004
+       },
+       "GET /v/{cid}/car": {
+        "calls": 1,
+        "secs": 0.0004
+       }
+      },
+      "store_reads": 18306
+     }
+    },
+    {
+     "client_cpu_secs": 4.632,
+     "client_peak_kib": 122584,
+     "secs": 3.7337,
+     "server": {
+      "cpu_secs": 1.49,
+      "handler_secs": 0.0022,
+      "peak_kib": 186540,
+      "requests": 6,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 3,
+        "secs": 0.0013
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0004
+       },
+       "GET /v/{cid}/car": {
+        "calls": 1,
+        "secs": 0.0005
+       }
+      },
+      "store_reads": 18306
+     }
+    },
+    {
+     "client_cpu_secs": 4.47,
+     "client_peak_kib": 122552,
+     "secs": 3.6103,
+     "server": {
+      "cpu_secs": 1.31,
+      "handler_secs": 0.0023,
+      "peak_kib": 190368,
+      "requests": 6,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 3,
+        "secs": 0.0014
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0004
+       },
+       "GET /v/{cid}/car": {
+        "calls": 1,
+        "secs": 0.0006
+       }
+      },
+      "store_reads": 18306
+     }
+    },
+    {
+     "client_cpu_secs": 4.498,
+     "client_peak_kib": 120188,
+     "secs": 3.5139,
+     "server": {
+      "cpu_secs": 1.29,
+      "handler_secs": 0.0019,
+      "peak_kib": 193120,
+      "requests": 6,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 3,
+        "secs": 0.0012
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0003
+       },
+       "GET /v/{cid}/car": {
+        "calls": 1,
+        "secs": 0.0004
+       }
+      },
+      "store_reads": 18306
+     }
+    },
+    {
+     "client_cpu_secs": 4.585,
+     "client_peak_kib": 123528,
+     "secs": 3.5953,
+     "server": {
+      "cpu_secs": 1.28,
+      "handler_secs": 0.0019,
+      "peak_kib": 196508,
+      "requests": 6,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 3,
+        "secs": 0.0011
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0003
+       },
+       "GET /v/{cid}/car": {
+        "calls": 1,
+        "secs": 0.0005
+       }
+      },
+      "store_reads": 18306
+     }
+    }
+   ],
+   "fetch10": [
+    {
+     "client_cpu_secs": 0.074,
+     "client_peak_kib": 57692,
+     "secs": 0.0734,
+     "server": {
+      "cpu_secs": 0.01,
+      "handler_secs": 0.0023,
+      "peak_kib": 196508,
+      "requests": 7,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 4,
+        "secs": 0.0015
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0003
+       },
+       "GET /v/{cid}/car": {
+        "calls": 1,
+        "secs": 0.0005
+       }
+      },
+      "store_reads": 75
+     }
+    },
+    {
+     "client_cpu_secs": 0.067,
+     "client_peak_kib": 57692,
+     "secs": 0.0685,
+     "server": {
+      "cpu_secs": 0.01,
+      "handler_secs": 0.0024,
+      "peak_kib": 196508,
+      "requests": 7,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 4,
+        "secs": 0.0017
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0003
+       },
+       "GET /v/{cid}/car": {
+        "calls": 1,
+        "secs": 0.0005
+       }
+      },
+      "store_reads": 59
+     }
+    },
+    {
+     "client_cpu_secs": 0.072,
+     "client_peak_kib": 57692,
+     "secs": 0.0729,
+     "server": {
+      "cpu_secs": 0.02,
+      "handler_secs": 0.0027,
+      "peak_kib": 196508,
+      "requests": 7,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 4,
+        "secs": 0.002
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0003
+       },
+       "GET /v/{cid}/car": {
+        "calls": 1,
+        "secs": 0.0004
+       }
+      },
+      "store_reads": 59
+     }
+    },
+    {
+     "client_cpu_secs": 0.068,
+     "client_peak_kib": 57692,
+     "secs": 0.0708,
+     "server": {
+      "cpu_secs": 0.02,
+      "handler_secs": 0.0025,
+      "peak_kib": 196508,
+      "requests": 7,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 4,
+        "secs": 0.0015
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0003
+       },
+       "GET /v/{cid}/car": {
+        "calls": 1,
+        "secs": 0.0007
+       }
+      },
+      "store_reads": 35
+     }
+    },
+    {
+     "client_cpu_secs": 0.06,
+     "client_peak_kib": 57692,
+     "secs": 0.0667,
+     "server": {
+      "cpu_secs": 0.01,
+      "handler_secs": 0.0029,
+      "peak_kib": 196508,
+      "requests": 7,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 4,
+        "secs": 0.0021
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0003
+       },
+       "GET /v/{cid}/car": {
+        "calls": 1,
+        "secs": 0.0005
+       }
+      },
+      "store_reads": 75
+     }
+    }
+   ],
+   "get": [
+    {
+     "client_cpu_secs": 1.284,
+     "client_peak_kib": 57692,
+     "secs": 1.5702,
+     "server": {
+      "cpu_secs": 1.46,
+      "handler_secs": 0.0024,
+      "peak_kib": 133700,
+      "requests": 6,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 4,
+        "secs": 0.0018
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       },
+       "GET /v/{cid}/car": {
+        "calls": 1,
+        "secs": 0.0005
+       }
+      },
+      "store_reads": 18307
+     }
+    },
+    {
+     "client_cpu_secs": 1.244,
+     "client_peak_kib": 57692,
+     "secs": 1.5029,
+     "server": {
+      "cpu_secs": 1.4,
+      "handler_secs": 0.0029,
+      "peak_kib": 139540,
+      "requests": 6,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 4,
+        "secs": 0.0021
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       },
+       "GET /v/{cid}/car": {
+        "calls": 1,
+        "secs": 0.0006
+       }
+      },
+      "store_reads": 18307
+     }
+    },
+    {
+     "client_cpu_secs": 1.241,
+     "client_peak_kib": 57692,
+     "secs": 1.4973,
+     "server": {
+      "cpu_secs": 1.4,
+      "handler_secs": 0.0033,
+      "kubo_cpu_secs": 0.01,
+      "peak_kib": 148224,
+      "requests": 6,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 4,
+        "secs": 0.0026
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       },
+       "GET /v/{cid}/car": {
+        "calls": 1,
+        "secs": 0.0005
+       }
+      },
+      "store_reads": 18307
+     }
+    },
+    {
+     "client_cpu_secs": 1.246,
+     "client_peak_kib": 57692,
+     "secs": 1.4715,
+     "server": {
+      "cpu_secs": 1.36,
+      "handler_secs": 0.0019,
+      "peak_kib": 155300,
+      "requests": 6,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 4,
+        "secs": 0.0013
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0001
+       },
+       "GET /v/{cid}/car": {
+        "calls": 1,
+        "secs": 0.0005
+       }
+      },
+      "store_reads": 18307
+     }
+    },
+    {
+     "client_cpu_secs": 1.262,
+     "client_peak_kib": 57692,
+     "secs": 1.4955,
+     "server": {
+      "cpu_secs": 1.41,
+      "handler_secs": 0.0025,
+      "peak_kib": 159972,
+      "requests": 6,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 4,
+        "secs": 0.0019
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       },
+       "GET /v/{cid}/car": {
+        "calls": 1,
+        "secs": 0.0004
+       }
+      },
+      "store_reads": 18307
+     }
+    }
+   ],
+   "listing": [
+    {
+     "max_ms": 14.032472,
+     "min_ms": 5.660503,
+     "p50_ms": 7.767862,
+     "p95_ms": 11.368595000000001,
+     "requests_each": 17.0,
+     "samples": 200
+    }
+   ],
+   "page": [
+    {
+     "max_ms": 9.966199,
+     "min_ms": 1.620298,
+     "p50_ms": 2.703699,
+     "p95_ms": 3.766791,
+     "requests_each": 5.0,
+     "samples": 200
+    }
+   ],
+   "publish": [
+    {
+     "client_cpu_secs": 1.173,
+     "client_peak_kib": 521956,
+     "secs": 5.1623,
+     "server": {
+      "cpu_secs": 6.82,
+      "handler_secs": 5.8676,
+      "kubo": {
+       "block/put": {
+        "calls": 75,
+        "secs": 4.8753
+       },
+       "pin/add": {
+        "calls": 3,
+        "secs": 0.221
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0023
+       }
+      },
+      "kubo_calls": 79,
+      "kubo_cpu_secs": 3.5,
+      "kubo_secs": 5.0986,
+      "peak_kib": 124580,
+      "requests": 21,
+      "routes": {
+       "GET /api/v1/pins/{pin}": {
+        "calls": 1,
+        "secs": 0.0001
+       },
+       "POST /api/v1/have": {
+        "calls": 15,
+        "secs": 0.0602
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 3.1371
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 3,
+        "secs": 2.6698
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 36604,
+      "store_writes": 18304
+     }
+    },
+    {
+     "client_cpu_secs": 1.177,
+     "client_peak_kib": 523072,
+     "secs": 5.1306,
+     "server": {
+      "cpu_secs": 6.68,
+      "handler_secs": 5.8973,
+      "kubo": {
+       "block/put": {
+        "calls": 75,
+        "secs": 4.8514
+       },
+       "pin/add": {
+        "calls": 3,
+        "secs": 0.2364
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0024
+       }
+      },
+      "kubo_calls": 79,
+      "kubo_cpu_secs": 3.58,
+      "kubo_secs": 5.0902,
+      "peak_kib": 122204,
+      "requests": 21,
+      "routes": {
+       "GET /api/v1/pins/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       },
+       "POST /api/v1/have": {
+        "calls": 15,
+        "secs": 0.0661
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 3.1202
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 3,
+        "secs": 2.7105
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 36604,
+      "store_writes": 18304
+     }
+    },
+    {
+     "client_cpu_secs": 1.147,
+     "client_peak_kib": 523760,
+     "secs": 4.8509,
+     "server": {
+      "cpu_secs": 6.27,
+      "handler_secs": 5.5591,
+      "kubo": {
+       "block/put": {
+        "calls": 75,
+        "secs": 4.5351
+       },
+       "pin/add": {
+        "calls": 3,
+        "secs": 0.1997
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0023
+       }
+      },
+      "kubo_calls": 79,
+      "kubo_cpu_secs": 3.33,
+      "kubo_secs": 4.7371,
+      "peak_kib": 124928,
+      "requests": 21,
+      "routes": {
+       "GET /api/v1/pins/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       },
+       "POST /api/v1/have": {
+        "calls": 15,
+        "secs": 0.0581
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 2.9601
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 3,
+        "secs": 2.5404
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 36604,
+      "store_writes": 18304
+     }
+    },
+    {
+     "client_cpu_secs": 1.18,
+     "client_peak_kib": 522652,
+     "secs": 5.0327,
+     "server": {
+      "cpu_secs": 6.41,
+      "handler_secs": 5.7212,
+      "kubo": {
+       "block/put": {
+        "calls": 75,
+        "secs": 4.698
+       },
+       "pin/add": {
+        "calls": 3,
+        "secs": 0.2312
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0026
+       }
+      },
+      "kubo_calls": 79,
+      "kubo_cpu_secs": 3.47,
+      "kubo_secs": 4.9318,
+      "peak_kib": 123440,
+      "requests": 21,
+      "routes": {
+       "GET /api/v1/pins/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       },
+       "POST /api/v1/have": {
+        "calls": 15,
+        "secs": 0.0578
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 3.0972
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 3,
+        "secs": 2.5657
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 36604,
+      "store_writes": 18304
+     }
+    },
+    {
+     "client_cpu_secs": 1.175,
+     "client_peak_kib": 523496,
+     "secs": 5.151,
+     "server": {
+      "cpu_secs": 6.68,
+      "handler_secs": 5.9602,
+      "kubo": {
+       "block/put": {
+        "calls": 75,
+        "secs": 4.7967
+       },
+       "pin/add": {
+        "calls": 3,
+        "secs": 0.2362
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0029
+       }
+      },
+      "kubo_calls": 79,
+      "kubo_cpu_secs": 3.54,
+      "kubo_secs": 5.0358,
+      "peak_kib": 125188,
+      "requests": 21,
+      "routes": {
+       "GET /api/v1/pins/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       },
+       "POST /api/v1/have": {
+        "calls": 15,
+        "secs": 0.0593
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 3.1256
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 3,
+        "secs": 2.7748
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 36604,
+      "store_writes": 18304
+     }
+    }
+   ],
+   "push10": [
+    {
+     "client_cpu_secs": 0.167,
+     "client_peak_kib": 57692,
+     "secs": 0.3207,
+     "server": {
+      "cpu_secs": 0.16,
+      "handler_secs": 0.1596,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.0128
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0032
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.0009
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0087
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0014
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.03,
+      "kubo_secs": 0.0269,
+      "peak_kib": 196508,
+      "requests": 45,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 37,
+        "secs": 0.0124
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0006
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0006
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.1406
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 1,
+        "secs": 0.005
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 117,
+      "store_writes": 42
+     }
+    },
+    {
+     "client_cpu_secs": 0.164,
+     "client_peak_kib": 57692,
+     "secs": 0.2972,
+     "server": {
+      "cpu_secs": 0.13,
+      "handler_secs": 0.1414,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.0101
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0021
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.001
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.008
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0013
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.02,
+      "kubo_secs": 0.0225,
+      "peak_kib": 196508,
+      "requests": 37,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 29,
+        "secs": 0.009
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0005
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0005
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.1271
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 1,
+        "secs": 0.004
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0004
+       }
+      },
+      "store_reads": 93,
+      "store_writes": 34
+     }
+    },
+    {
+     "client_cpu_secs": 0.165,
+     "client_peak_kib": 57692,
+     "secs": 0.2846,
+     "server": {
+      "cpu_secs": 0.12,
+      "handler_secs": 0.1276,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.0134
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0031
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.0013
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0081
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0014
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.04,
+      "kubo_secs": 0.0273,
+      "peak_kib": 196508,
+      "requests": 37,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 29,
+        "secs": 0.0079
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0007
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0005
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.1141
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 1,
+        "secs": 0.0042
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 93,
+      "store_writes": 34
+     }
+    },
+    {
+     "client_cpu_secs": 0.163,
+     "client_peak_kib": 57692,
+     "secs": 0.2724,
+     "server": {
+      "cpu_secs": 0.11,
+      "handler_secs": 0.1197,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.009
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0049
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.001
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0075
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0021
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.05,
+      "kubo_secs": 0.0245,
+      "peak_kib": 196508,
+      "requests": 25,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 17,
+        "secs": 0.0055
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0005
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0003
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.1098
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 1,
+        "secs": 0.0033
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0004
+       }
+      },
+      "store_reads": 57,
+      "store_writes": 22
+     }
+    },
+    {
+     "client_cpu_secs": 0.177,
+     "client_peak_kib": 57692,
+     "secs": 0.2845,
+     "server": {
+      "cpu_secs": 0.09,
+      "handler_secs": 0.111,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.0094
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0044
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.001
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0057
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0014
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.02,
+      "kubo_secs": 0.0218,
+      "peak_kib": 196508,
+      "requests": 45,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 37,
+        "secs": 0.0143
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0005
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0005
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.0916
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 1,
+        "secs": 0.0037
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0004
+       }
+      },
+      "store_reads": 117,
+      "store_writes": 42
+     }
+    }
+   ],
+   "pushmany": [
+    {
+     "client_cpu_secs": 0.182,
+     "client_peak_kib": 57692,
+     "secs": 0.3427,
+     "server": {
+      "cpu_secs": 0.14,
+      "handler_secs": 0.1651,
+      "kubo": {
+       "block/put": {
+        "calls": 13,
+        "secs": 0.0161
+       },
+       "pin/add": {
+        "calls": 11,
+        "secs": 0.0144
+       },
+       "pin/ls": {
+        "calls": 10,
+        "secs": 0.0062
+       },
+       "pin/update": {
+        "calls": 10,
+        "secs": 0.0239
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0012
+       }
+      },
+      "kubo_calls": 45,
+      "kubo_cpu_secs": 0.07,
+      "kubo_secs": 0.0618,
+      "peak_kib": 196508,
+      "requests": 38,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 30,
+        "secs": 0.011
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0005
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0005
+       },
+       "POST /api/v1/publish/batch": {
+        "calls": 1,
+        "secs": 0.1478
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 1,
+        "secs": 0.0048
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 130,
+      "store_writes": 61
+     }
+    },
+    {
+     "client_cpu_secs": 0.198,
+     "client_peak_kib": 57692,
+     "secs": 0.4251,
+     "server": {
+      "cpu_secs": 0.18,
+      "handler_secs": 0.2346,
+      "kubo": {
+       "block/put": {
+        "calls": 13,
+        "secs": 0.0193
+       },
+       "pin/add": {
+        "calls": 11,
+        "secs": 0.0131
+       },
+       "pin/ls": {
+        "calls": 10,
+        "secs": 0.0063
+       },
+       "pin/update": {
+        "calls": 10,
+        "secs": 0.0278
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0019
+       }
+      },
+      "kubo_calls": 45,
+      "kubo_cpu_secs": 0.07,
+      "kubo_secs": 0.0683,
+      "peak_kib": 196508,
+      "requests": 36,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 28,
+        "secs": 0.0118
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0006
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0005
+       },
+       "POST /api/v1/publish/batch": {
+        "calls": 1,
+        "secs": 0.216
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 1,
+        "secs": 0.0053
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 134,
+      "store_writes": 64
+     }
+    },
+    {
+     "client_cpu_secs": 0.208,
+     "client_peak_kib": 57692,
+     "secs": 0.4296,
+     "server": {
+      "cpu_secs": 0.18,
+      "handler_secs": 0.2266,
+      "kubo": {
+       "block/put": {
+        "calls": 13,
+        "secs": 0.0172
+       },
+       "pin/add": {
+        "calls": 11,
+        "secs": 0.0137
+       },
+       "pin/ls": {
+        "calls": 10,
+        "secs": 0.0062
+       },
+       "pin/update": {
+        "calls": 10,
+        "secs": 0.0282
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0015
+       }
+      },
+      "kubo_calls": 45,
+      "kubo_cpu_secs": 0.08,
+      "kubo_secs": 0.0668,
+      "peak_kib": 196508,
+      "requests": 36,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 28,
+        "secs": 0.0107
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0006
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0005
+       },
+       "POST /api/v1/publish/batch": {
+        "calls": 1,
+        "secs": 0.2091
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 1,
+        "secs": 0.0054
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 128,
+      "store_writes": 61
+     }
+    },
+    {
+     "client_cpu_secs": 0.197,
+     "client_peak_kib": 57692,
+     "secs": 0.6145,
+     "server": {
+      "cpu_secs": 0.18,
+      "handler_secs": 0.423,
+      "kubo": {
+       "block/put": {
+        "calls": 13,
+        "secs": 0.0207
+       },
+       "pin/add": {
+        "calls": 11,
+        "secs": 0.0579
+       },
+       "pin/ls": {
+        "calls": 10,
+        "secs": 0.0074
+       },
+       "pin/update": {
+        "calls": 10,
+        "secs": 0.1822
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0022
+       }
+      },
+      "kubo_calls": 45,
+      "kubo_cpu_secs": 0.09,
+      "kubo_secs": 0.2704,
+      "peak_kib": 196508,
+      "requests": 38,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 30,
+        "secs": 0.0091
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0005
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0008
+       },
+       "POST /api/v1/publish/batch": {
+        "calls": 1,
+        "secs": 0.4066
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 1,
+        "secs": 0.0058
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 134,
+      "store_writes": 63
+     }
+    },
+    {
+     "client_cpu_secs": 0.133,
+     "client_peak_kib": 57692,
+     "secs": 6.6051,
+     "server": {
+      "cpu_secs": 0.18,
+      "handler_secs": 6.4535,
+      "kubo": {
+       "block/put": {
+        "calls": 13,
+        "secs": 0.0191
+       },
+       "block/rm": {
+        "calls": 1,
+        "secs": 6.9587
+       },
+       "pin/add": {
+        "calls": 11,
+        "secs": 1.5788
+       },
+       "pin/ls": {
+        "calls": 10,
+        "secs": 0.0108
+       },
+       "pin/update": {
+        "calls": 10,
+        "secs": 4.677
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0021
+       }
+      },
+      "kubo_calls": 46,
+      "kubo_cpu_secs": 15.05,
+      "kubo_secs": 13.2465,
+      "peak_kib": 196508,
+      "requests": 41,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 33,
+        "secs": 0.0138
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0004
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0008
+       },
+       "POST /api/v1/publish/batch": {
+        "calls": 1,
+        "secs": 6.4323
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 1,
+        "secs": 0.0058
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0004
+       }
+      },
+      "store_reads": 145,
+      "store_writes": 67
+     }
+    }
+   ],
+   "update10": [
+    {
+     "client_cpu_secs": 0.44,
+     "client_peak_kib": 180160,
+     "secs": 0.4896,
+     "server": {
+      "cpu_secs": 0.13,
+      "handler_secs": 0.1465,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.0115
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0029
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.001
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0083
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0013
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.02,
+      "kubo_secs": 0.0251,
+      "peak_kib": 163636,
+      "requests": 35,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 23,
+        "secs": 0.0086
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       },
+       "POST /api/v1/have": {
+        "calls": 8,
+        "secs": 0.0198
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.1141
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 1,
+        "secs": 0.0036
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 85,
+      "store_writes": 33
+     }
+    },
+    {
+     "client_cpu_secs": 0.444,
+     "client_peak_kib": 180388,
+     "secs": 0.471,
+     "server": {
+      "cpu_secs": 0.13,
+      "handler_secs": 0.1356,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.0099
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0024
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.0009
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0087
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0014
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.03,
+      "kubo_secs": 0.0234,
+      "peak_kib": 163636,
+      "requests": 40,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 27,
+        "secs": 0.01
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       },
+       "POST /api/v1/have": {
+        "calls": 9,
+        "secs": 0.0172
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.1042
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 1,
+        "secs": 0.0037
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 97,
+      "store_writes": 37
+     }
+    },
+    {
+     "client_cpu_secs": 0.442,
+     "client_peak_kib": 181432,
+     "secs": 0.4967,
+     "server": {
+      "cpu_secs": 0.15,
+      "handler_secs": 0.1578,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.0122
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0027
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.0008
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0074
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0013
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.02,
+      "kubo_secs": 0.0244,
+      "peak_kib": 163636,
+      "requests": 46,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 33,
+        "secs": 0.0106
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0001
+       },
+       "POST /api/v1/have": {
+        "calls": 9,
+        "secs": 0.0206
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.1213
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 1,
+        "secs": 0.0047
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 115,
+      "store_writes": 43
+     }
+    },
+    {
+     "client_cpu_secs": 0.458,
+     "client_peak_kib": 181140,
+     "secs": 0.557,
+     "server": {
+      "cpu_secs": 0.19,
+      "handler_secs": 0.2028,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.0103
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0031
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.002
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0108
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0012
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.04,
+      "kubo_secs": 0.0275,
+      "peak_kib": 163636,
+      "requests": 39,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 26,
+        "secs": 0.0097
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       },
+       "POST /api/v1/have": {
+        "calls": 9,
+        "secs": 0.024
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.1645
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 1,
+        "secs": 0.0041
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 94,
+      "store_writes": 36
+     }
+    },
+    {
+     "client_cpu_secs": 0.432,
+     "client_peak_kib": 180624,
+     "secs": 0.4762,
+     "server": {
+      "cpu_secs": 0.13,
+      "handler_secs": 0.1376,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.009
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0027
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.0009
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0084
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0014
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.04,
+      "kubo_secs": 0.0223,
+      "peak_kib": 163636,
+      "requests": 37,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 25,
+        "secs": 0.0092
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       },
+       "POST /api/v1/have": {
+        "calls": 8,
+        "secs": 0.017
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.1067
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 1,
+        "secs": 0.0042
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 91,
+      "store_writes": 35
+     }
+    }
+   ]
+  },
+  "public/per-block": {
+   "clone": [
+    {
+     "client_cpu_secs": 5.657,
+     "client_peak_kib": 107904,
+     "secs": 5.145,
+     "server": {
+      "cpu_secs": 3.52,
+      "handler_secs": 9.6535,
+      "peak_kib": 165696,
+      "requests": 18307,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 18305,
+        "secs": 9.6532
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 18305
+     }
+    },
+    {
+     "client_cpu_secs": 5.676,
+     "client_peak_kib": 111440,
+     "secs": 5.1358,
+     "server": {
+      "cpu_secs": 3.54,
+      "handler_secs": 9.6722,
+      "peak_kib": 165696,
+      "requests": 18307,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 18305,
+        "secs": 9.6718
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0004
+       }
+      },
+      "store_reads": 18305
+     }
+    },
+    {
+     "client_cpu_secs": 5.677,
+     "client_peak_kib": 106612,
+     "secs": 5.0645,
+     "server": {
+      "cpu_secs": 3.57,
+      "handler_secs": 10.0949,
+      "peak_kib": 165816,
+      "requests": 18307,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 18305,
+        "secs": 10.0946
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 18305
+     }
+    },
+    {
+     "client_cpu_secs": 5.114,
+     "client_peak_kib": 104188,
+     "secs": 4.5938,
+     "server": {
+      "cpu_secs": 2.87,
+      "handler_secs": 7.9924,
+      "peak_kib": 165816,
+      "requests": 18307,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 18305,
+        "secs": 7.992
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0004
+       }
+      },
+      "store_reads": 18305
+     }
+    },
+    {
+     "client_cpu_secs": 5.188,
+     "client_peak_kib": 110136,
+     "secs": 4.6718,
+     "server": {
+      "cpu_secs": 2.93,
+      "handler_secs": 8.1086,
+      "peak_kib": 166968,
+      "requests": 18307,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 18305,
+        "secs": 8.1082
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 18305
+     }
+    }
+   ],
+   "fetch10": [
+    {
+     "client_cpu_secs": 0.08,
+     "client_peak_kib": 56860,
+     "secs": 0.0892,
+     "server": {
+      "cpu_secs": 0.01,
+      "handler_secs": 0.0198,
+      "peak_kib": 166968,
+      "requests": 46,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 44,
+        "secs": 0.0195
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 44
+     }
+    },
+    {
+     "client_cpu_secs": 0.072,
+     "client_peak_kib": 56860,
+     "secs": 0.0717,
+     "server": {
+      "cpu_secs": 0.01,
+      "handler_secs": 0.0179,
+      "peak_kib": 166968,
+      "requests": 38,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 36,
+        "secs": 0.0176
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 36
+     }
+    },
+    {
+     "client_cpu_secs": 0.065,
+     "client_peak_kib": 56860,
+     "secs": 0.0881,
+     "server": {
+      "cpu_secs": 0.02,
+      "handler_secs": 0.0224,
+      "kubo_cpu_secs": 0.57,
+      "peak_kib": 167052,
+      "requests": 38,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 36,
+        "secs": 0.0221
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 36
+     }
+    },
+    {
+     "client_cpu_secs": 0.065,
+     "client_peak_kib": 56860,
+     "secs": 0.0662,
+     "server": {
+      "cpu_secs": 0.01,
+      "handler_secs": 0.0087,
+      "peak_kib": 167052,
+      "requests": 26,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 24,
+        "secs": 0.0084
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 24
+     }
+    },
+    {
+     "client_cpu_secs": 0.067,
+     "client_peak_kib": 56860,
+     "secs": 0.0684,
+     "server": {
+      "cpu_secs": 0.01,
+      "handler_secs": 0.0198,
+      "peak_kib": 167052,
+      "requests": 46,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 44,
+        "secs": 0.0195
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 44
+     }
+    }
+   ],
+   "get": [
+    {
+     "client_cpu_secs": 4.526,
+     "client_peak_kib": 56860,
+     "secs": 12.1571,
+     "server": {
+      "cpu_secs": 6.14,
+      "handler_secs": 5.259,
+      "peak_kib": 150112,
+      "requests": 18728,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 18727,
+        "secs": 5.2588
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       }
+      },
+      "store_reads": 18727
+     }
+    },
+    {
+     "client_cpu_secs": 5.022,
+     "client_peak_kib": 56860,
+     "secs": 14.0412,
+     "server": {
+      "cpu_secs": 6.81,
+      "handler_secs": 6.1814,
+      "peak_kib": 150756,
+      "requests": 18728,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 18727,
+        "secs": 6.1811
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 18727
+     }
+    },
+    {
+     "client_cpu_secs": 3.687,
+     "client_peak_kib": 56860,
+     "secs": 10.0461,
+     "server": {
+      "cpu_secs": 5.28,
+      "handler_secs": 4.5096,
+      "kubo_cpu_secs": 0.01,
+      "peak_kib": 150800,
+      "requests": 18728,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 18727,
+        "secs": 4.5094
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       }
+      },
+      "store_reads": 18727
+     }
+    },
+    {
+     "client_cpu_secs": 4.382,
+     "client_peak_kib": 56860,
+     "secs": 11.9316,
+     "server": {
+      "cpu_secs": 6.1,
+      "handler_secs": 5.2405,
+      "peak_kib": 150868,
+      "requests": 18728,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 18727,
+        "secs": 5.2403
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       }
+      },
+      "store_reads": 18727
+     }
+    },
+    {
+     "client_cpu_secs": 5.097,
+     "client_peak_kib": 56860,
+     "secs": 13.544,
+     "server": {
+      "cpu_secs": 6.88,
+      "handler_secs": 5.9311,
+      "kubo": {
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0015
+       }
+      },
+      "kubo_calls": 1,
+      "kubo_cpu_secs": 0.01,
+      "kubo_secs": 0.0015,
+      "peak_kib": 150868,
+      "requests": 18728,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 18727,
+        "secs": 5.9309
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       }
+      },
+      "store_reads": 18727
+     }
+    }
+   ],
+   "listing": [
+    {
+     "max_ms": 7.689488000000001,
+     "min_ms": 2.797271,
+     "p50_ms": 4.052639999999999,
+     "p95_ms": 5.179702,
+     "requests_each": 1.0,
+     "samples": 200
+    }
+   ],
+   "page": [
+    {
+     "max_ms": 2.1696850000000003,
+     "min_ms": 0.943764,
+     "p50_ms": 1.239886,
+     "p95_ms": 1.557646,
+     "requests_each": 1.0,
+     "samples": 200
+    }
+   ],
+   "publish": [
+    {
+     "client_cpu_secs": 1.572,
+     "client_peak_kib": 429136,
+     "secs": 7.3241,
+     "server": {
+      "cpu_secs": 8.93,
+      "handler_secs": 15.7837,
+      "kubo": {
+       "block/put": {
+        "calls": 75,
+        "secs": 5.3177
+       },
+       "pin/add": {
+        "calls": 3,
+        "secs": 0.2291
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0024
+       }
+      },
+      "kubo_calls": 79,
+      "kubo_cpu_secs": 3.6,
+      "kubo_secs": 5.5492,
+      "peak_kib": 141176,
+      "requests": 304,
+      "routes": {
+       "GET /api/v1/pins/{pin}": {
+        "calls": 1,
+        "secs": 0.0001
+       },
+       "POST /api/v1/have": {
+        "calls": 15,
+        "secs": 0.0558
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 3.4668
+       },
+       "POST /api/v1/stage": {
+        "calls": 286,
+        "secs": 12.2607
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 36604,
+      "store_writes": 18304
+     }
+    },
+    {
+     "client_cpu_secs": 1.574,
+     "client_peak_kib": 438176,
+     "secs": 7.3331,
+     "server": {
+      "cpu_secs": 9.07,
+      "handler_secs": 15.771,
+      "kubo": {
+       "block/put": {
+        "calls": 75,
+        "secs": 5.2225
+       },
+       "pin/add": {
+        "calls": 3,
+        "secs": 0.2454
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.003
+       }
+      },
+      "kubo_calls": 79,
+      "kubo_cpu_secs": 3.64,
+      "kubo_secs": 5.4708,
+      "peak_kib": 134488,
+      "requests": 304,
+      "routes": {
+       "GET /api/v1/pins/{pin}": {
+        "calls": 1,
+        "secs": 0.0001
+       },
+       "POST /api/v1/have": {
+        "calls": 15,
+        "secs": 0.0579
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 3.4683
+       },
+       "POST /api/v1/stage": {
+        "calls": 286,
+        "secs": 12.2442
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 36604,
+      "store_writes": 18304
+     }
+    },
+    {
+     "client_cpu_secs": 1.606,
+     "client_peak_kib": 440672,
+     "secs": 7.2315,
+     "server": {
+      "cpu_secs": 9.01,
+      "handler_secs": 15.9383,
+      "kubo": {
+       "block/put": {
+        "calls": 75,
+        "secs": 4.7272
+       },
+       "pin/add": {
+        "calls": 3,
+        "secs": 0.2246
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0025
+       }
+      },
+      "kubo_calls": 79,
+      "kubo_cpu_secs": 3.35,
+      "kubo_secs": 4.9542,
+      "peak_kib": 150016,
+      "requests": 304,
+      "routes": {
+       "GET /api/v1/pins/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       },
+       "POST /api/v1/have": {
+        "calls": 15,
+        "secs": 0.0634
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 3.273
+       },
+       "POST /api/v1/stage": {
+        "calls": 286,
+        "secs": 12.6014
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 36604,
+      "store_writes": 18304
+     }
+    },
+    {
+     "client_cpu_secs": 1.559,
+     "client_peak_kib": 437852,
+     "secs": 7.1497,
+     "server": {
+      "cpu_secs": 8.71,
+      "handler_secs": 15.6139,
+      "kubo": {
+       "block/put": {
+        "calls": 75,
+        "secs": 4.8825
+       },
+       "pin/add": {
+        "calls": 3,
+        "secs": 0.2283
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0027
+       }
+      },
+      "kubo_calls": 79,
+      "kubo_cpu_secs": 3.47,
+      "kubo_secs": 5.1135,
+      "peak_kib": 139092,
+      "requests": 304,
+      "routes": {
+       "GET /api/v1/pins/{pin}": {
+        "calls": 1,
+        "secs": 0.0001
+       },
+       "POST /api/v1/have": {
+        "calls": 15,
+        "secs": 0.057
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 3.3203
+       },
+       "POST /api/v1/stage": {
+        "calls": 286,
+        "secs": 12.236
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 36604,
+      "store_writes": 18304
+     }
+    },
+    {
+     "client_cpu_secs": 1.563,
+     "client_peak_kib": 428900,
+     "secs": 7.3892,
+     "server": {
+      "cpu_secs": 8.85,
+      "handler_secs": 15.8305,
+      "kubo": {
+       "block/put": {
+        "calls": 75,
+        "secs": 5.2535
+       },
+       "pin/add": {
+        "calls": 3,
+        "secs": 0.2783
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0022
+       }
+      },
+      "kubo_calls": 79,
+      "kubo_cpu_secs": 3.8,
+      "kubo_secs": 5.5341,
+      "peak_kib": 149360,
+      "requests": 304,
+      "routes": {
+       "GET /api/v1/pins/{pin}": {
+        "calls": 1,
+        "secs": 0.0001
+       },
+       "POST /api/v1/have": {
+        "calls": 15,
+        "secs": 0.0579
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 3.5046
+       },
+       "POST /api/v1/stage": {
+        "calls": 286,
+        "secs": 12.2675
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 36604,
+      "store_writes": 18304
+     }
+    }
+   ],
+   "push10": [
+    {
+     "client_cpu_secs": 0.174,
+     "client_peak_kib": 56860,
+     "secs": 0.366,
+     "server": {
+      "cpu_secs": 0.17,
+      "handler_secs": 0.1981,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.0136
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0031
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.0008
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0344
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0017
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.08,
+      "kubo_secs": 0.0536,
+      "peak_kib": 166968,
+      "requests": 45,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 37,
+        "secs": 0.0114
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0004
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0005
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.1794
+       },
+       "POST /api/v1/stage": {
+        "calls": 1,
+        "secs": 0.006
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0004
+       }
+      },
+      "store_reads": 118,
+      "store_writes": 42
+     }
+    },
+    {
+     "client_cpu_secs": 0.164,
+     "client_peak_kib": 56860,
+     "secs": 0.3308,
+     "server": {
+      "cpu_secs": 0.15,
+      "handler_secs": 0.1719,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.0109
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0044
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.0014
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0241
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0016
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.05,
+      "kubo_secs": 0.0423,
+      "peak_kib": 166968,
+      "requests": 37,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 29,
+        "secs": 0.0117
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0004
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0004
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.1542
+       },
+       "POST /api/v1/stage": {
+        "calls": 1,
+        "secs": 0.0048
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 94,
+      "store_writes": 34
+     }
+    },
+    {
+     "client_cpu_secs": 0.177,
+     "client_peak_kib": 56860,
+     "secs": 1.0195,
+     "server": {
+      "cpu_secs": 0.14,
+      "handler_secs": 0.8273,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.01
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.5671
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.0024
+       },
+       "pin/rm": {
+        "calls": 7,
+        "secs": 0.0132
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.127
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0025
+       }
+      },
+      "kubo_calls": 16,
+      "kubo_cpu_secs": 2.56,
+      "kubo_secs": 0.7223,
+      "peak_kib": 167052,
+      "requests": 37,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 29,
+        "secs": 0.0103
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0006
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0005
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.8112
+       },
+       "POST /api/v1/stage": {
+        "calls": 1,
+        "secs": 0.0043
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0004
+       }
+      },
+      "store_deletes": 7,
+      "store_reads": 94,
+      "store_writes": 34
+     }
+    },
+    {
+     "client_cpu_secs": 0.104,
+     "client_peak_kib": 56860,
+     "secs": 0.3055,
+     "server": {
+      "cpu_secs": 0.1,
+      "handler_secs": 0.1849,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.0134
+       },
+       "block/rm": {
+        "calls": 1,
+        "secs": 1.8984
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0031
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.0009
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0494
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0014
+       }
+      },
+      "kubo_calls": 10,
+      "kubo_cpu_secs": 0.51,
+      "kubo_secs": 1.9665,
+      "peak_kib": 167052,
+      "requests": 25,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 17,
+        "secs": 0.0159
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0004
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0004
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.1645
+       },
+       "POST /api/v1/stage": {
+        "calls": 1,
+        "secs": 0.0035
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 58,
+      "store_writes": 22
+     }
+    },
+    {
+     "client_cpu_secs": 0.142,
+     "client_peak_kib": 56860,
+     "secs": 0.2671,
+     "server": {
+      "cpu_secs": 0.11,
+      "handler_secs": 0.1241,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.0124
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0037
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.001
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.015
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0014
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.03,
+      "kubo_secs": 0.0334,
+      "peak_kib": 167052,
+      "requests": 45,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 37,
+        "secs": 0.0133
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0006
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0004
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.1048
+       },
+       "POST /api/v1/stage": {
+        "calls": 1,
+        "secs": 0.0046
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0005
+       }
+      },
+      "store_reads": 118,
+      "store_writes": 42
+     }
+    }
+   ],
+   "pushmany": [
+    {
+     "client_cpu_secs": 0.188,
+     "client_peak_kib": 56860,
+     "secs": 0.3721,
+     "server": {
+      "cpu_secs": 0.13,
+      "handler_secs": 0.19,
+      "kubo": {
+       "block/put": {
+        "calls": 13,
+        "secs": 0.0178
+       },
+       "pin/add": {
+        "calls": 11,
+        "secs": 0.0143
+       },
+       "pin/ls": {
+        "calls": 10,
+        "secs": 0.0067
+       },
+       "pin/update": {
+        "calls": 10,
+        "secs": 0.0362
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0012
+       }
+      },
+      "kubo_calls": 45,
+      "kubo_cpu_secs": 0.1,
+      "kubo_secs": 0.0761,
+      "peak_kib": 167052,
+      "requests": 38,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 30,
+        "secs": 0.0121
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0005
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0004
+       },
+       "POST /api/v1/publish/batch": {
+        "calls": 1,
+        "secs": 0.1717
+       },
+       "POST /api/v1/stage": {
+        "calls": 1,
+        "secs": 0.005
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 131,
+      "store_writes": 61
+     }
+    },
+    {
+     "client_cpu_secs": 0.199,
+     "client_peak_kib": 56860,
+     "secs": 0.4656,
+     "server": {
+      "cpu_secs": 0.2,
+      "handler_secs": 0.2683,
+      "kubo": {
+       "block/put": {
+        "calls": 13,
+        "secs": 0.0199
+       },
+       "pin/add": {
+        "calls": 11,
+        "secs": 0.0141
+       },
+       "pin/ls": {
+        "calls": 10,
+        "secs": 0.0063
+       },
+       "pin/update": {
+        "calls": 10,
+        "secs": 0.05
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0018
+       }
+      },
+      "kubo_calls": 45,
+      "kubo_cpu_secs": 0.1,
+      "kubo_secs": 0.092,
+      "peak_kib": 167052,
+      "requests": 36,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 28,
+        "secs": 0.0106
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0006
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0006
+       },
+       "POST /api/v1/publish/batch": {
+        "calls": 1,
+        "secs": 0.2502
+       },
+       "POST /api/v1/stage": {
+        "calls": 1,
+        "secs": 0.0059
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 135,
+      "store_writes": 64
+     }
+    },
+    {
+     "client_cpu_secs": 0.207,
+     "client_peak_kib": 56860,
+     "secs": 0.48,
+     "server": {
+      "cpu_secs": 0.2,
+      "handler_secs": 0.278,
+      "kubo": {
+       "block/put": {
+        "calls": 13,
+        "secs": 0.0189
+       },
+       "pin/add": {
+        "calls": 11,
+        "secs": 0.0131
+       },
+       "pin/ls": {
+        "calls": 10,
+        "secs": 0.0065
+       },
+       "pin/update": {
+        "calls": 10,
+        "secs": 0.0566
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0015
+       }
+      },
+      "kubo_calls": 45,
+      "kubo_cpu_secs": 0.13,
+      "kubo_secs": 0.0966,
+      "peak_kib": 167052,
+      "requests": 36,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 28,
+        "secs": 0.0105
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0006
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0006
+       },
+       "POST /api/v1/publish/batch": {
+        "calls": 1,
+        "secs": 0.2594
+       },
+       "POST /api/v1/stage": {
+        "calls": 1,
+        "secs": 0.0065
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 129,
+      "store_writes": 61
+     }
+    },
+    {
+     "client_cpu_secs": 0.206,
+     "client_peak_kib": 56860,
+     "secs": 0.4845,
+     "server": {
+      "cpu_secs": 0.2,
+      "handler_secs": 0.2834,
+      "kubo": {
+       "block/put": {
+        "calls": 13,
+        "secs": 0.0209
+       },
+       "pin/add": {
+        "calls": 11,
+        "secs": 0.0159
+       },
+       "pin/ls": {
+        "calls": 10,
+        "secs": 0.0081
+       },
+       "pin/update": {
+        "calls": 10,
+        "secs": 0.0602
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0028
+       }
+      },
+      "kubo_calls": 45,
+      "kubo_cpu_secs": 0.15,
+      "kubo_secs": 0.1078,
+      "peak_kib": 167052,
+      "requests": 38,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 30,
+        "secs": 0.0101
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0008
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0005
+       },
+       "POST /api/v1/publish/batch": {
+        "calls": 1,
+        "secs": 0.2645
+       },
+       "POST /api/v1/stage": {
+        "calls": 1,
+        "secs": 0.0072
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 135,
+      "store_writes": 63
+     }
+    },
+    {
+     "client_cpu_secs": 0.203,
+     "client_peak_kib": 56860,
+     "secs": 0.4702,
+     "server": {
+      "cpu_secs": 0.2,
+      "handler_secs": 0.2738,
+      "kubo": {
+       "block/put": {
+        "calls": 13,
+        "secs": 0.0194
+       },
+       "pin/add": {
+        "calls": 11,
+        "secs": 0.0159
+       },
+       "pin/ls": {
+        "calls": 10,
+        "secs": 0.0069
+       },
+       "pin/update": {
+        "calls": 10,
+        "secs": 0.0543
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0017
+       }
+      },
+      "kubo_calls": 45,
+      "kubo_cpu_secs": 0.11,
+      "kubo_secs": 0.0982,
+      "peak_kib": 167052,
+      "requests": 41,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 33,
+        "secs": 0.0118
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0007
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0005
+       },
+       "POST /api/v1/publish/batch": {
+        "calls": 1,
+        "secs": 0.2542
+       },
+       "POST /api/v1/stage": {
+        "calls": 1,
+        "secs": 0.0064
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 146,
+      "store_writes": 67
+     }
+    }
+   ],
+   "update10": [
+    {
+     "client_cpu_secs": 1.092,
+     "client_peak_kib": 183644,
+     "secs": 0.8485,
+     "server": {
+      "cpu_secs": 0.23,
+      "handler_secs": 0.2851,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.0149
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0039
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.0012
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0448
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0026
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.08,
+      "kubo_secs": 0.0674,
+      "peak_kib": 155236,
+      "requests": 35,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 23,
+        "secs": 0.0106
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       },
+       "POST /api/v1/have": {
+        "calls": 8,
+        "secs": 0.0185
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.2507
+       },
+       "POST /api/v1/stage": {
+        "calls": 1,
+        "secs": 0.0048
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 86,
+      "store_writes": 33
+     }
+    },
+    {
+     "client_cpu_secs": 0.992,
+     "client_peak_kib": 182396,
+     "secs": 0.8027,
+     "server": {
+      "cpu_secs": 0.23,
+      "handler_secs": 0.2712,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.0111
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0034
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.0009
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0397
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0018
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.08,
+      "kubo_secs": 0.0569,
+      "peak_kib": 155236,
+      "requests": 40,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 27,
+        "secs": 0.0151
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       },
+       "POST /api/v1/have": {
+        "calls": 9,
+        "secs": 0.0214
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.2289
+       },
+       "POST /api/v1/stage": {
+        "calls": 1,
+        "secs": 0.0053
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 98,
+      "store_writes": 37
+     }
+    },
+    {
+     "client_cpu_secs": 1.061,
+     "client_peak_kib": 184364,
+     "secs": 0.7871,
+     "server": {
+      "cpu_secs": 0.21,
+      "handler_secs": 0.2544,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.0141
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0094
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.0013
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0391
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0022
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.07,
+      "kubo_secs": 0.0662,
+      "peak_kib": 155236,
+      "requests": 46,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 33,
+        "secs": 0.0114
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       },
+       "POST /api/v1/have": {
+        "calls": 9,
+        "secs": 0.0249
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.2122
+       },
+       "POST /api/v1/stage": {
+        "calls": 1,
+        "secs": 0.0052
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0004
+       }
+      },
+      "store_reads": 116,
+      "store_writes": 43
+     }
+    },
+    {
+     "client_cpu_secs": 1.16,
+     "client_peak_kib": 185068,
+     "secs": 0.857,
+     "server": {
+      "cpu_secs": 0.23,
+      "handler_secs": 0.2808,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.012
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0032
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.0008
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0473
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0018
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.09,
+      "kubo_secs": 0.0651,
+      "peak_kib": 155236,
+      "requests": 39,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 26,
+        "secs": 0.0114
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       },
+       "POST /api/v1/have": {
+        "calls": 9,
+        "secs": 0.0334
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.2307
+       },
+       "POST /api/v1/stage": {
+        "calls": 1,
+        "secs": 0.0048
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 95,
+      "store_writes": 36
+     }
+    },
+    {
+     "client_cpu_secs": 0.997,
+     "client_peak_kib": 182632,
+     "secs": 0.6902,
+     "server": {
+      "cpu_secs": 0.17,
+      "handler_secs": 0.195,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.0102
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0036
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.001
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0255
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0014
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.05,
+      "kubo_secs": 0.0418,
+      "peak_kib": 155236,
+      "requests": 37,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 25,
+        "secs": 0.0122
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       },
+       "POST /api/v1/have": {
+        "calls": 8,
+        "secs": 0.0226
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.1551
+       },
+       "POST /api/v1/stage": {
+        "calls": 1,
+        "secs": 0.0045
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0004
+       }
+      },
+      "store_reads": 92,
+      "store_writes": 35
+     }
+    }
+   ]
+  },
+  "public/stream": {
+   "clone": [
+    {
+     "client_cpu_secs": 4.97,
+     "client_peak_kib": 114840,
+     "secs": 4.0745,
+     "server": {
+      "cpu_secs": 1.71,
+      "handler_secs": 0.0028,
+      "peak_kib": 167276,
+      "requests": 6,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 3,
+        "secs": 0.0017
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0003
+       },
+       "GET /v/{cid}/car": {
+        "calls": 1,
+        "secs": 0.0008
+       }
+      },
+      "store_reads": 18306
+     }
+    },
+    {
+     "client_cpu_secs": 4.548,
+     "client_peak_kib": 111276,
+     "secs": 3.5954,
+     "server": {
+      "cpu_secs": 1.76,
+      "handler_secs": 0.0025,
+      "peak_kib": 171792,
+      "requests": 6,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 3,
+        "secs": 0.0014
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0003
+       },
+       "GET /v/{cid}/car": {
+        "calls": 1,
+        "secs": 0.0008
+       }
+      },
+      "store_reads": 18306
+     }
+    },
+    {
+     "client_cpu_secs": 4.906,
+     "client_peak_kib": 109396,
+     "secs": 3.9722,
+     "server": {
+      "cpu_secs": 1.62,
+      "handler_secs": 0.0021,
+      "peak_kib": 175068,
+      "requests": 6,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 3,
+        "secs": 0.0014
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0003
+       },
+       "GET /v/{cid}/car": {
+        "calls": 1,
+        "secs": 0.0005
+       }
+      },
+      "store_reads": 18306
+     }
+    },
+    {
+     "client_cpu_secs": 4.462,
+     "client_peak_kib": 116080,
+     "secs": 3.577,
+     "server": {
+      "cpu_secs": 1.68,
+      "handler_secs": 0.002,
+      "peak_kib": 176348,
+      "requests": 6,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 3,
+        "secs": 0.0011
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0003
+       },
+       "GET /v/{cid}/car": {
+        "calls": 1,
+        "secs": 0.0006
+       }
+      },
+      "store_reads": 18306
+     }
+    },
+    {
+     "client_cpu_secs": 4.651,
+     "client_peak_kib": 116008,
+     "secs": 3.7342,
+     "server": {
+      "cpu_secs": 1.79,
+      "handler_secs": 0.0025,
+      "peak_kib": 178416,
+      "requests": 6,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 3,
+        "secs": 0.0016
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0003
+       },
+       "GET /v/{cid}/car": {
+        "calls": 1,
+        "secs": 0.0006
+       }
+      },
+      "store_reads": 18306
+     }
+    }
+   ],
+   "fetch10": [
+    {
+     "client_cpu_secs": 0.092,
+     "client_peak_kib": 55388,
+     "secs": 0.0976,
+     "server": {
+      "cpu_secs": 0.03,
+      "handler_secs": 0.0029,
+      "peak_kib": 178416,
+      "requests": 7,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 4,
+        "secs": 0.002
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0004
+       },
+       "GET /v/{cid}/car": {
+        "calls": 1,
+        "secs": 0.0006
+       }
+      },
+      "store_reads": 75
+     }
+    },
+    {
+     "client_cpu_secs": 0.078,
+     "client_peak_kib": 55388,
+     "secs": 0.0816,
+     "server": {
+      "cpu_secs": 0.02,
+      "handler_secs": 0.0025,
+      "peak_kib": 178416,
+      "requests": 7,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 4,
+        "secs": 0.0016
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0005
+       },
+       "GET /v/{cid}/car": {
+        "calls": 1,
+        "secs": 0.0005
+       }
+      },
+      "store_reads": 59
+     }
+    },
+    {
+     "client_cpu_secs": 0.078,
+     "client_peak_kib": 55388,
+     "secs": 0.081,
+     "server": {
+      "cpu_secs": 0.02,
+      "handler_secs": 0.0029,
+      "peak_kib": 178416,
+      "requests": 7,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 4,
+        "secs": 0.002
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0003
+       },
+       "GET /v/{cid}/car": {
+        "calls": 1,
+        "secs": 0.0006
+       }
+      },
+      "store_reads": 59
+     }
+    },
+    {
+     "client_cpu_secs": 0.073,
+     "client_peak_kib": 55388,
+     "secs": 0.0784,
+     "server": {
+      "cpu_secs": 0.02,
+      "handler_secs": 0.0032,
+      "peak_kib": 178416,
+      "requests": 7,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 4,
+        "secs": 0.0021
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0004
+       },
+       "GET /v/{cid}/car": {
+        "calls": 1,
+        "secs": 0.0007
+       }
+      },
+      "store_reads": 35
+     }
+    },
+    {
+     "client_cpu_secs": 0.07,
+     "client_peak_kib": 55388,
+     "secs": 0.0763,
+     "server": {
+      "cpu_secs": 0.02,
+      "handler_secs": 0.0031,
+      "peak_kib": 178416,
+      "requests": 7,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 4,
+        "secs": 0.0022
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 2,
+        "secs": 0.0004
+       },
+       "GET /v/{cid}/car": {
+        "calls": 1,
+        "secs": 0.0005
+       }
+      },
+      "store_reads": 75
+     }
+    }
+   ],
+   "get": [
+    {
+     "client_cpu_secs": 1.22,
+     "client_peak_kib": 50876,
+     "secs": 1.516,
+     "server": {
+      "cpu_secs": 2.01,
+      "handler_secs": 0.0029,
+      "peak_kib": 130804,
+      "requests": 6,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 4,
+        "secs": 0.0021
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       },
+       "GET /v/{cid}/car": {
+        "calls": 1,
+        "secs": 0.0006
+       }
+      },
+      "store_reads": 18307
+     }
+    },
+    {
+     "client_cpu_secs": 1.16,
+     "client_peak_kib": 50876,
+     "secs": 1.3942,
+     "server": {
+      "cpu_secs": 1.86,
+      "handler_secs": 0.0025,
+      "peak_kib": 135092,
+      "requests": 6,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 4,
+        "secs": 0.0018
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       },
+       "GET /v/{cid}/car": {
+        "calls": 1,
+        "secs": 0.0005
+       }
+      },
+      "store_reads": 18307
+     }
+    },
+    {
+     "client_cpu_secs": 1.177,
+     "client_peak_kib": 50876,
+     "secs": 1.4538,
+     "server": {
+      "cpu_secs": 1.88,
+      "handler_secs": 0.0024,
+      "peak_kib": 139620,
+      "requests": 6,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 4,
+        "secs": 0.0018
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       },
+       "GET /v/{cid}/car": {
+        "calls": 1,
+        "secs": 0.0004
+       }
+      },
+      "store_reads": 18307
+     }
+    },
+    {
+     "client_cpu_secs": 1.204,
+     "client_peak_kib": 50876,
+     "secs": 1.4745,
+     "server": {
+      "cpu_secs": 1.94,
+      "handler_secs": 0.0022,
+      "peak_kib": 142728,
+      "requests": 6,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 4,
+        "secs": 0.0016
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       },
+       "GET /v/{cid}/car": {
+        "calls": 1,
+        "secs": 0.0005
+       }
+      },
+      "store_reads": 18307
+     }
+    },
+    {
+     "client_cpu_secs": 1.285,
+     "client_peak_kib": 50876,
+     "secs": 1.6204,
+     "server": {
+      "cpu_secs": 2.07,
+      "handler_secs": 0.0021,
+      "peak_kib": 144404,
+      "requests": 6,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 4,
+        "secs": 0.0015
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       },
+       "GET /v/{cid}/car": {
+        "calls": 1,
+        "secs": 0.0004
+       }
+      },
+      "store_reads": 18307
+     }
+    }
+   ],
+   "listing": [
+    {
+     "max_ms": 7.687384000000001,
+     "min_ms": 2.726237,
+     "p50_ms": 4.4607600000000005,
+     "p95_ms": 5.498784,
+     "requests_each": 1.0,
+     "samples": 200
+    }
+   ],
+   "page": [
+    {
+     "max_ms": 2.010711,
+     "min_ms": 0.902602,
+     "p50_ms": 1.347588,
+     "p95_ms": 1.675678,
+     "requests_each": 1.0,
+     "samples": 200
+    }
+   ],
+   "publish": [
+    {
+     "client_cpu_secs": 1.684,
+     "client_peak_kib": 401136,
+     "secs": 5.8735,
+     "server": {
+      "cpu_secs": 7.46,
+      "handler_secs": 6.165,
+      "kubo": {
+       "block/put": {
+        "calls": 75,
+        "secs": 5.378
+       },
+       "pin/add": {
+        "calls": 3,
+        "secs": 0.2551
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0028
+       }
+      },
+      "kubo_calls": 79,
+      "kubo_cpu_secs": 3.94,
+      "kubo_secs": 5.6359,
+      "peak_kib": 133228,
+      "requests": 21,
+      "routes": {
+       "GET /api/v1/pins/{pin}": {
+        "calls": 1,
+        "secs": 0.0001
+       },
+       "POST /api/v1/have": {
+        "calls": 15,
+        "secs": 0.0711
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 3.6522
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 3,
+        "secs": 2.4412
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 36604,
+      "store_writes": 18304
+     }
+    },
+    {
+     "client_cpu_secs": 1.761,
+     "client_peak_kib": 400232,
+     "secs": 6.0577,
+     "server": {
+      "cpu_secs": 7.66,
+      "handler_secs": 6.5718,
+      "kubo": {
+       "block/put": {
+        "calls": 75,
+        "secs": 5.7998
+       },
+       "pin/add": {
+        "calls": 3,
+        "secs": 0.2759
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.003
+       }
+      },
+      "kubo_calls": 79,
+      "kubo_cpu_secs": 4.19,
+      "kubo_secs": 6.0787,
+      "peak_kib": 123240,
+      "requests": 21,
+      "routes": {
+       "GET /api/v1/pins/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       },
+       "POST /api/v1/have": {
+        "calls": 15,
+        "secs": 0.0685
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 3.7887
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 3,
+        "secs": 2.7142
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 36604,
+      "store_writes": 18304
+     }
+    },
+    {
+     "client_cpu_secs": 1.865,
+     "client_peak_kib": 399132,
+     "secs": 6.2592,
+     "server": {
+      "cpu_secs": 7.62,
+      "handler_secs": 6.611,
+      "kubo": {
+       "block/put": {
+        "calls": 75,
+        "secs": 6.1736
+       },
+       "pin/add": {
+        "calls": 3,
+        "secs": 0.2869
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0032
+       }
+      },
+      "kubo_calls": 79,
+      "kubo_cpu_secs": 4.34,
+      "kubo_secs": 6.4637,
+      "peak_kib": 129456,
+      "requests": 21,
+      "routes": {
+       "GET /api/v1/pins/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       },
+       "POST /api/v1/have": {
+        "calls": 15,
+        "secs": 0.0742
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 3.8175
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 3,
+        "secs": 2.7187
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 36604,
+      "store_writes": 18304
+     }
+    },
+    {
+     "client_cpu_secs": 1.94,
+     "client_peak_kib": 397636,
+     "secs": 6.4473,
+     "server": {
+      "cpu_secs": 7.78,
+      "handler_secs": 6.7725,
+      "kubo": {
+       "block/put": {
+        "calls": 75,
+        "secs": 5.7862
+       },
+       "pin/add": {
+        "calls": 3,
+        "secs": 0.2971
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0031
+       }
+      },
+      "kubo_calls": 79,
+      "kubo_cpu_secs": 4.25,
+      "kubo_secs": 6.0865,
+      "peak_kib": 125120,
+      "requests": 21,
+      "routes": {
+       "GET /api/v1/pins/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       },
+       "POST /api/v1/have": {
+        "calls": 15,
+        "secs": 0.0671
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 3.9476
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 3,
+        "secs": 2.7571
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0005
+       }
+      },
+      "store_reads": 36604,
+      "store_writes": 18304
+     }
+    },
+    {
+     "client_cpu_secs": 1.986,
+     "client_peak_kib": 399460,
+     "secs": 6.2694,
+     "server": {
+      "cpu_secs": 7.6,
+      "handler_secs": 6.668,
+      "kubo": {
+       "block/put": {
+        "calls": 75,
+        "secs": 5.9036
+       },
+       "pin/add": {
+        "calls": 3,
+        "secs": 0.2873
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0036
+       }
+      },
+      "kubo_calls": 79,
+      "kubo_cpu_secs": 4.22,
+      "kubo_secs": 6.1945,
+      "peak_kib": 131552,
+      "requests": 21,
+      "routes": {
+       "GET /api/v1/pins/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       },
+       "POST /api/v1/have": {
+        "calls": 15,
+        "secs": 0.0702
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 3.8569
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 3,
+        "secs": 2.7402
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0005
+       }
+      },
+      "store_reads": 36604,
+      "store_writes": 18304
+     }
+    }
+   ],
+   "push10": [
+    {
+     "client_cpu_secs": 0.205,
+     "client_peak_kib": 55388,
+     "secs": 0.4066,
+     "server": {
+      "cpu_secs": 0.17,
+      "handler_secs": 0.2088,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.0136
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.005
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.0009
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.03
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0028
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.06,
+      "kubo_secs": 0.0525,
+      "peak_kib": 178416,
+      "requests": 45,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 37,
+        "secs": 0.0142
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0005
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0005
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.1875
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 1,
+        "secs": 0.0058
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 118,
+      "store_writes": 42
+     }
+    },
+    {
+     "client_cpu_secs": 0.191,
+     "client_peak_kib": 55388,
+     "secs": 0.3953,
+     "server": {
+      "cpu_secs": 0.17,
+      "handler_secs": 0.2099,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.0113
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0037
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.0013
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0344
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.002
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.09,
+      "kubo_secs": 0.0528,
+      "peak_kib": 178416,
+      "requests": 37,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 29,
+        "secs": 0.0127
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0005
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0006
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.1902
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 1,
+        "secs": 0.0054
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0005
+       }
+      },
+      "store_reads": 94,
+      "store_writes": 34
+     }
+    },
+    {
+     "client_cpu_secs": 0.193,
+     "client_peak_kib": 55388,
+     "secs": 0.3517,
+     "server": {
+      "cpu_secs": 0.14,
+      "handler_secs": 0.1664,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.0106
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0038
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.0009
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0263
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0019
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.05,
+      "kubo_secs": 0.0434,
+      "peak_kib": 178416,
+      "requests": 37,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 29,
+        "secs": 0.0119
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0005
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0005
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.1482
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 1,
+        "secs": 0.0048
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0004
+       }
+      },
+      "store_reads": 94,
+      "store_writes": 34
+     }
+    },
+    {
+     "client_cpu_secs": 0.182,
+     "client_peak_kib": 55388,
+     "secs": 0.3282,
+     "server": {
+      "cpu_secs": 0.12,
+      "handler_secs": 0.1523,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.0114
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0045
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.0011
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0249
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0016
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.05,
+      "kubo_secs": 0.0436,
+      "peak_kib": 178416,
+      "requests": 25,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 17,
+        "secs": 0.0077
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0005
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0004
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.1388
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 1,
+        "secs": 0.0044
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0004
+       }
+      },
+      "store_reads": 58,
+      "store_writes": 22
+     }
+    },
+    {
+     "client_cpu_secs": 0.179,
+     "client_peak_kib": 55388,
+     "secs": 0.3085,
+     "server": {
+      "cpu_secs": 0.11,
+      "handler_secs": 0.1312,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.0099
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0032
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.001
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0175
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0015
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.04,
+      "kubo_secs": 0.0332,
+      "peak_kib": 178416,
+      "requests": 45,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 37,
+        "secs": 0.0146
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0006
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0005
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.1103
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 1,
+        "secs": 0.0048
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0004
+       }
+      },
+      "store_reads": 118,
+      "store_writes": 42
+     }
+    }
+   ],
+   "pushmany": [
+    {
+     "client_cpu_secs": 0.202,
+     "client_peak_kib": 55388,
+     "secs": 3.5055,
+     "server": {
+      "cpu_secs": 0.16,
+      "handler_secs": 3.2987,
+      "kubo": {
+       "block/put": {
+        "calls": 13,
+        "secs": 0.0241
+       },
+       "block/rm": {
+        "calls": 1,
+        "secs": 3.2744
+       },
+       "pin/add": {
+        "calls": 11,
+        "secs": 0.0254
+       },
+       "pin/ls": {
+        "calls": 10,
+        "secs": 0.0159
+       },
+       "pin/rm": {
+        "calls": 10,
+        "secs": 0.0179
+       },
+       "pin/update": {
+        "calls": 10,
+        "secs": 3.0963
+       },
+       "routing/put": {
+        "calls": 3,
+        "secs": 0.0064
+       }
+      },
+      "kubo_calls": 58,
+      "kubo_cpu_secs": 8.4,
+      "kubo_secs": 6.4604,
+      "peak_kib": 178472,
+      "requests": 38,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 30,
+        "secs": 0.0141
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0005
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0006
+       },
+       "POST /api/v1/publish/batch": {
+        "calls": 1,
+        "secs": 3.2776
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 1,
+        "secs": 0.0055
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0004
+       }
+      },
+      "store_deletes": 10,
+      "store_reads": 131,
+      "store_writes": 61
+     }
+    },
+    {
+     "client_cpu_secs": 0.226,
+     "client_peak_kib": 55388,
+     "secs": 0.5637,
+     "server": {
+      "cpu_secs": 0.24,
+      "handler_secs": 0.3386,
+      "kubo": {
+       "block/put": {
+        "calls": 13,
+        "secs": 0.0223
+       },
+       "pin/add": {
+        "calls": 11,
+        "secs": 0.022
+       },
+       "pin/ls": {
+        "calls": 10,
+        "secs": 0.0095
+       },
+       "pin/update": {
+        "calls": 10,
+        "secs": 0.0669
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0017
+       }
+      },
+      "kubo_calls": 45,
+      "kubo_cpu_secs": 0.13,
+      "kubo_secs": 0.1224,
+      "peak_kib": 178472,
+      "requests": 36,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 28,
+        "secs": 0.0131
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0016
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0005
+       },
+       "POST /api/v1/publish/batch": {
+        "calls": 1,
+        "secs": 0.3169
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 1,
+        "secs": 0.0062
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 135,
+      "store_writes": 64
+     }
+    },
+    {
+     "client_cpu_secs": 0.238,
+     "client_peak_kib": 55388,
+     "secs": 0.5815,
+     "server": {
+      "cpu_secs": 0.23,
+      "handler_secs": 0.3475,
+      "kubo": {
+       "block/put": {
+        "calls": 13,
+        "secs": 0.0285
+       },
+       "pin/add": {
+        "calls": 11,
+        "secs": 0.0213
+       },
+       "pin/ls": {
+        "calls": 10,
+        "secs": 0.0086
+       },
+       "pin/update": {
+        "calls": 10,
+        "secs": 0.0722
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0017
+       }
+      },
+      "kubo_calls": 45,
+      "kubo_cpu_secs": 0.15,
+      "kubo_secs": 0.1323,
+      "peak_kib": 178472,
+      "requests": 36,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 28,
+        "secs": 0.0137
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0006
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0006
+       },
+       "POST /api/v1/publish/batch": {
+        "calls": 1,
+        "secs": 0.3259
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 1,
+        "secs": 0.0065
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 129,
+      "store_writes": 61
+     }
+    },
+    {
+     "client_cpu_secs": 0.257,
+     "client_peak_kib": 55388,
+     "secs": 0.5576,
+     "server": {
+      "cpu_secs": 0.2,
+      "handler_secs": 0.3034,
+      "kubo": {
+       "block/put": {
+        "calls": 13,
+        "secs": 0.0216
+       },
+       "pin/add": {
+        "calls": 11,
+        "secs": 0.021
+       },
+       "pin/ls": {
+        "calls": 10,
+        "secs": 0.0096
+       },
+       "pin/update": {
+        "calls": 10,
+        "secs": 0.0609
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0016
+       }
+      },
+      "kubo_calls": 45,
+      "kubo_cpu_secs": 0.15,
+      "kubo_secs": 0.1148,
+      "peak_kib": 178472,
+      "requests": 38,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 30,
+        "secs": 0.0146
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0005
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0006
+       },
+       "POST /api/v1/publish/batch": {
+        "calls": 1,
+        "secs": 0.2813
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 1,
+        "secs": 0.0062
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 135,
+      "store_writes": 63
+     }
+    },
+    {
+     "client_cpu_secs": 0.231,
+     "client_peak_kib": 55388,
+     "secs": 0.5471,
+     "server": {
+      "cpu_secs": 0.23,
+      "handler_secs": 0.317,
+      "kubo": {
+       "block/put": {
+        "calls": 13,
+        "secs": 0.022
+       },
+       "pin/add": {
+        "calls": 11,
+        "secs": 0.0212
+       },
+       "pin/ls": {
+        "calls": 10,
+        "secs": 0.0071
+       },
+       "pin/update": {
+        "calls": 10,
+        "secs": 0.0628
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0018
+       }
+      },
+      "kubo_calls": 45,
+      "kubo_cpu_secs": 0.12,
+      "kubo_secs": 0.115,
+      "peak_kib": 178472,
+      "requests": 41,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 33,
+        "secs": 0.0157
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 4,
+        "secs": 0.0005
+       },
+       "POST /api/v1/have": {
+        "calls": 1,
+        "secs": 0.0006
+       },
+       "POST /api/v1/publish/batch": {
+        "calls": 1,
+        "secs": 0.2925
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 1,
+        "secs": 0.0073
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0004
+       }
+      },
+      "store_reads": 146,
+      "store_writes": 67
+     }
+    }
+   ],
+   "update10": [
+    {
+     "client_cpu_secs": 1.066,
+     "client_peak_kib": 181848,
+     "secs": 0.7673,
+     "server": {
+      "cpu_secs": 0.18,
+      "handler_secs": 0.2157,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.0122
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0038
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.0014
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0345
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.002
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.06,
+      "kubo_secs": 0.0539,
+      "peak_kib": 148832,
+      "requests": 35,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 23,
+        "secs": 0.0098
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       },
+       "POST /api/v1/have": {
+        "calls": 8,
+        "secs": 0.0194
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.1802
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 1,
+        "secs": 0.0057
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0004
+       }
+      },
+      "store_reads": 86,
+      "store_writes": 33
+     }
+    },
+    {
+     "client_cpu_secs": 1.129,
+     "client_peak_kib": 181740,
+     "secs": 0.7812,
+     "server": {
+      "cpu_secs": 0.19,
+      "handler_secs": 0.2136,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.0128
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0036
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.0013
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0279
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0019
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.07,
+      "kubo_secs": 0.0475,
+      "peak_kib": 148832,
+      "requests": 40,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 27,
+        "secs": 0.0116
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       },
+       "POST /api/v1/have": {
+        "calls": 9,
+        "secs": 0.021
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.1755
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 1,
+        "secs": 0.005
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 98,
+      "store_writes": 37
+     }
+    },
+    {
+     "client_cpu_secs": 1.076,
+     "client_peak_kib": 182932,
+     "secs": 0.7691,
+     "server": {
+      "cpu_secs": 0.18,
+      "handler_secs": 0.2181,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.0184
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.003
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.0012
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0285
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0016
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.07,
+      "kubo_secs": 0.0527,
+      "peak_kib": 148832,
+      "requests": 46,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 33,
+        "secs": 0.013
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0003
+       },
+       "POST /api/v1/have": {
+        "calls": 9,
+        "secs": 0.0205
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.1787
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 1,
+        "secs": 0.0054
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0003
+       }
+      },
+      "store_reads": 116,
+      "store_writes": 43
+     }
+    },
+    {
+     "client_cpu_secs": 0.975,
+     "client_peak_kib": 182760,
+     "secs": 0.7607,
+     "server": {
+      "cpu_secs": 0.22,
+      "handler_secs": 0.26,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.0118
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0038
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.001
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.0377
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.0018
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.08,
+      "kubo_secs": 0.0561,
+      "peak_kib": 148832,
+      "requests": 39,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 26,
+        "secs": 0.0122
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0003
+       },
+       "POST /api/v1/have": {
+        "calls": 9,
+        "secs": 0.0297
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.2124
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 1,
+        "secs": 0.005
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0004
+       }
+      },
+      "store_reads": 95,
+      "store_writes": 36
+     }
+    },
+    {
+     "client_cpu_secs": 0.976,
+     "client_peak_kib": 182464,
+     "secs": 0.6681,
+     "server": {
+      "cpu_secs": 0.17,
+      "handler_secs": 0.1849,
+      "kubo": {
+       "block/put": {
+        "calls": 4,
+        "secs": 0.0124
+       },
+       "pin/add": {
+        "calls": 2,
+        "secs": 0.0042
+       },
+       "pin/ls": {
+        "calls": 1,
+        "secs": 0.0012
+       },
+       "pin/update": {
+        "calls": 1,
+        "secs": 0.028
+       },
+       "routing/put": {
+        "calls": 1,
+        "secs": 0.002
+       }
+      },
+      "kubo_calls": 9,
+      "kubo_cpu_secs": 0.08,
+      "kubo_secs": 0.0477,
+      "peak_kib": 148832,
+      "requests": 37,
+      "routes": {
+       "GET /api/v1/blocks/{cid}": {
+        "calls": 25,
+        "secs": 0.0093
+       },
+       "GET /api/v1/ipns/{pin}": {
+        "calls": 1,
+        "secs": 0.0002
+       },
+       "POST /api/v1/have": {
+        "calls": 8,
+        "secs": 0.0182
+       },
+       "POST /api/v1/publish": {
+        "calls": 1,
+        "secs": 0.1515
+       },
+       "POST /api/v1/stage/car": {
+        "calls": 1,
+        "secs": 0.0052
+       },
+       "POST /api/v1/usage": {
+        "calls": 1,
+        "secs": 0.0004
+       }
+      },
+      "store_reads": 92,
+      "store_writes": 35
+     }
+    }
+   ]
+  }
+ },
+ "runs": 5,
+ "server_config": {
+  "KUNAI_RATE_IP_BURST": "1000000",
+  "KUNAI_RATE_IP_BYTES_BURST": "10000000000",
+  "KUNAI_RATE_IP_BYTES_PER_MIN": "10000000000",
+  "KUNAI_RATE_IP_PER_MIN": "1000000",
+  "KUNAI_RATE_IP_UPLOAD_BURST": "100000000000",
+  "KUNAI_RATE_IP_UPLOAD_PER_HOUR": "100000000000",
+  "KUNAI_RATE_PIN_BURST": "1000000",
+  "KUNAI_RATE_PIN_BYTES_BURST": "10000000000",
+  "KUNAI_RATE_PIN_BYTES_PER_MIN": "10000000000",
+  "KUNAI_RATE_PIN_PER_MIN": "1000000",
+  "KUNAI_REQUEST_TIMEOUT_SECS": "60"
+ },
+ "snapshot": {
+  "bytes": 161843910,
+  "deep_directory": {
+   "depth": 13,
+   "entries": 4,
+   "path": "src/cmd/compile/internal/ssa/_gen/vendor/golang.org/x/tools/go/ast/astutil"
+  },
+  "files": 16818
+ },
+ "source": "https://github.com/golang/go@215c4c3e561774392ce743a01070ba26e19f3103",
+ "started": "2026-12-22T00:27:03Z"
+}

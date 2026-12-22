@@ -173,15 +173,22 @@ pub async fn delete_freed(s: &AppState, budget: usize) -> Result<bool> {
     Ok(batch.len() >= budget)
 }
 
-/// Remove deleted blocks from Kubo, in batches: Kubo walks every pinned
-/// tree for each delete request, however many blocks it names. Blocks
-/// pinned directly (records and single-file content) are unpinned first. A
-/// block Kubo refuses to delete (still pinned) is unpinned and deleted on
-/// its own. The blocks are in `kubo_unpins` already and leave it one by
-/// one as Kubo has let go of them; whatever fails stays there for retry.
+/// Blocks per delete request to Kubo, and how long one step may spend on
+/// them. Kubo walks every pinned tree for each block it deletes, and makes
+/// pins wait meanwhile, so requests are short and an unpin answers in time.
+const KUBO_RM: usize = 16;
+const KUBO_STEP: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Remove deleted blocks from Kubo. Blocks pinned directly (records and
+/// single-file content) are unpinned first. A block Kubo refuses to delete
+/// (still pinned) is unpinned and deleted on its own. The blocks are in
+/// `kubo_unpins` already and leave it as Kubo lets go of them; what fails or
+/// does not fit the step is left there for the background loop.
 async fn kubo_delete(s: &AppState, blocks: Vec<(String, bool, bool)>) {
     let Some(k) = &s.kubo else { return };
     let limit = std::time::Duration::from_secs(s.cfg.kubo_write_timeout_secs);
+    let until = std::time::Instant::now() + KUBO_STEP;
+    let mut left = false;
     let mut batch = vec![];
     for (cid, direct, remove) in blocks {
         if !remove {
@@ -190,19 +197,26 @@ async fn kubo_delete(s: &AppState, blocks: Vec<(String, bool, bool)>) {
         }
         if direct && !matches!(tokio::time::timeout(limit, k.unpin(&cid, false)).await, Ok(Ok(()))) {
             tracing::warn!("unpin {cid} from kubo failed; queued for retry");
+            left = true;
             continue;
         }
         batch.push(cid);
     }
-    for chunk in batch.chunks(500) {
+    for chunk in batch.chunks(KUBO_RM) {
+        if left || std::time::Instant::now() >= until {
+            left = true;
+            break;
+        }
         let refused: std::collections::HashSet<String> = match tokio::time::timeout(limit, k.block_rm_many(chunk)).await {
             Ok(Ok(refused)) => refused.into_iter().map(|(cid, _)| cid).collect(),
             Ok(Err(e)) => {
                 tracing::warn!("kubo block/rm: {e}; {} blocks queued for retry", chunk.len());
+                left = true;
                 continue;
             }
             Err(_) => {
                 tracing::warn!("kubo block/rm timed out; {} blocks queued for retry", chunk.len());
+                left = true;
                 continue;
             }
         };
@@ -213,6 +227,10 @@ async fn kubo_delete(s: &AppState, blocks: Vec<(String, bool, bool)>) {
                 tracing::warn!("kubo_unpins: {e}");
             }
         }
+    }
+    if left {
+        s.kubo_left.store(true, std::sync::atomic::Ordering::Relaxed);
+        s.gc_wake.notify_one();
     }
 }
 
@@ -284,6 +302,11 @@ pub fn spawn(s: &AppState) {
                         break;
                     }
                 }
+            }
+            // One block at a time, and once: what fails again waits for the
+            // next republish cycle or start.
+            if s.kubo_left.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                crate::api::retry_kubo_unpins(&s).await;
             }
             let _ = tokio::time::timeout(std::time::Duration::from_secs(60), s.gc_wake.notified()).await;
         }

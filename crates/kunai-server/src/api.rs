@@ -626,7 +626,7 @@ async fn commit(s: &AppState, head: Head, versions: Vec<BatchVersion>, size: usi
     announce(s, &pin, &head.ipns);
     // The previous head record is no longer served (its row is gone). Its
     // bytes are deleted by the background loop, within a minute: Kubo walks
-    // every pinned tree to delete even one block, so publishes share a walk.
+    // every pinned tree to delete even one block.
     purge_head_change(s, &pin_s, row.as_ref().map(|r| r.head_cid.as_str()));
     Ok(published(s, &pin_s, last.record.n, &last_vs, &last_cs, &hs, if row.is_some() { StatusCode::OK } else { StatusCode::CREATED }))
 }

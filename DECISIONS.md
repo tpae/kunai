@@ -2114,3 +2114,94 @@ was done instead. Each entry: what the spec said, what was done, and why.
 - `scripts/browser-test.sh` gives each test its own server and runs three at a
   time. The per-address write limit is raised there, since every person in the
   tests has the same address; the 429 behaviour has its own tests.
+
+## Session 6: one kind of pin, one kind of link
+
+Protocol 2 is described in SPEC.md, which was written before the code. These
+are the choices behind it.
+
+### D143. A new protocol, not a new version of the old one
+- Every string that derives, signs or binds starts with `kunai/v2/`, the pin
+  key's included. One seed therefore has different pin IDs in the two
+  protocols, and nothing of protocol 1 can be extended or misread by accident.
+- `schema` is 2 and is looked at before a record is parsed, so an old record
+  gets "made by an older kunai" and not a CBOR error. An old index and an old
+  block store are refused by name; there is no migration.
+- The seed's text form and the passkey keychain did not change, so neither did
+  their format strings.
+
+### D144. A key per path, derived downwards
+- A child's key is HKDF(directory's key, epoch and name). A directory's key
+  needs nothing stored to open what is below it, and one-way derivation means
+  it says nothing about what is above or beside.
+- The alternative, a random key per node kept in the parent's entry, would let
+  a rename keep its blocks. It would also need the old tree to rebuild the
+  same block, and the browser and the CLI would no longer make the same tree
+  for the same folder. That parity is a requirement, so names it is.
+- Cost: equal files at two paths of one pin no longer share a block. Measured
+  in docs/performance.md.
+- Title and commit are sealed under a third key that only the root key gives,
+  so a link to one path does not read the commit message.
+
+### D145. Tags prove a subtree belongs
+- A holder of one path's key must check it from the pin ID down with no other
+  key. Hashes give the chain, but the holder has to know which link to follow
+  at each level, and the names are sealed. So each link has an 8-byte tag from
+  the child's key, in the clear, and a share link carries the tags of its path.
+- A position would not do: it moves when a sibling is added, and a link follows
+  the latest version.
+- What tags give away: that the entry at one place in version 3 is the same
+  path as one in version 2 although its contents changed. Most of that was
+  visible from unchanged links. Written in SPEC.md under "What ciphertext
+  shows".
+- A reader with the directory's key checks every tag, so a wrong tag is a
+  broken tree and not a hidden trap for a link's holder.
+
+### D146. A single-file pin is sealed as a file
+- Same key, same associated data and the deterministic nonce of a repository's
+  file, so there is one way to seal content. The version number left the
+  associated data; the signed record already says which block belongs to it.
+
+### D147. The path of a grant is sealed
+- The instructions list the path among the grant's fields, and also say that
+  file names never appear outside sealed data. The second rule wins: the path
+  is sealed for the owner, and the reader's part holds only the last name.
+  The server needs neither to serve the link: it follows the route.
+- Sealed parts are padded to 512 bytes, so their length is no hint.
+
+### D148. What a revoke needs to survive
+- "As if it never existed" and "a signed creating request" are in tension: a
+  copy of the request, sent again within its five minutes, would bring the
+  grant back. A revoked lookup ID is kept until the request is too old. It is
+  a hash that opens nothing.
+- `secure_delete` is on, so a deleted wrapped key is overwritten in the
+  database file.
+
+### D149. The owner's client does not keep tokens
+- A lost link cannot be shown again; the owner makes another. Keeping it,
+  sealed, on the server would make "copy again" possible but would put every
+  token on the server's disk under one key.
+
+### D150. Findings travel sealed in the version
+- The warning at link time needs to know about the scan at pin time, perhaps
+  on another device. The version record carries a sealed, padded note for the
+  owner. Findings stay in later versions, since a link to the pin also shows
+  older ones.
+
+### D151. The owner reads without a link
+- The app opens the owner's pins from ciphertext with the seed. The page the
+  server sends for `/p/<pin>` is the same bytes for every ID, existing or not,
+  and a folder inside a pin sits behind the `#`, so names stay in the browser.
+- `/api/v1/pins`, `blocks`, `ipns` and `car` still answer to anyone with the
+  ID. They hold what IPFS holds. Hiding them would hide nothing.
+
+### D152. Things that went with public pins
+- Short aliases, `KUNAI_PUBLIC`, `KUNAI_PRIVATE`, `KUNAI_LINK_KEY`, compressed
+  streams, the server's checks of names and git IDs, wrapped keys in the head,
+  and the revoke operation. A share link already is a short address.
+- `git push` no longer refuses a commit with a secret in it: nobody else can
+  open the pin. It warns, and making a link asks.
+
+### D153. Re-keying is described, not built
+- See SPEC.md. Epochs are in every entry and all builders carry them over, so
+  a client that raises one can come later without a new format.

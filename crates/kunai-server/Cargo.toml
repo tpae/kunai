@@ -22,17 +22,21 @@ futures.workspace = true
 bytes.workspace = true
 clap.workspace = true
 maud = "0.28"
-kunai-render = { workspace = true, features = ["highlight"] }
+kunai-render.workspace = true
 sha2.workspace = true
 hyper = "1"
+http-body-util = "0.1"
 hyper-util = { version = "0.1", features = ["server-auto", "tokio", "http1", "http2", "service"] }
 tower = { version = "0.5", features = ["util"] }
-tower-http = { version = "0.6", features = ["timeout"] }
 
 libc = "0.2"
+zstd = { version = "0.13", default-features = false }
+flate2 = "1"
+toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
 
 [dev-dependencies]
 axum.workspace = true
 tokio.workspace = true
 tempfile.workspace = true
 kunai-cli.workspace = true
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "blocking", "json", "query"] }

@@ -100,6 +100,9 @@ struct PinEntry {
     version: String,
     head_record: String,
     ipns_hex: String,
+    /// The latest version record, hex (the next version's commit parent).
+    #[serde(default)]
+    version_hex: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -128,6 +131,7 @@ fn publish_version(k: &Kubo, seed: &Seed, e: &mut PinEntry, offline: bool) -> Re
         latest_n: e.latest_n,
         private: false,
         generation: None,
+        record: kunai_core::records::from_cbor_strict(&unhex(&e.version_hex)).expect("state file has the version record"),
     });
     let text = format!("ipns measurement pin {}, version {}, {}\n", e.index, e.latest_n + 1, now());
     let d = Draft { text: text.as_bytes(), meta: meta_for("text", None), private: false };
@@ -138,6 +142,7 @@ fn publish_version(k: &Kubo, seed: &Seed, e: &mut PinEntry, offline: bool) -> Re
     e.version = p.version_cid.to_string();
     e.head_record = p.head_cid.to_string();
     e.ipns_hex = hex(&p.body.ipns);
+    e.version_hex = hex(p.body.version.as_ref().unwrap());
     Ok(())
 }
 
@@ -532,7 +537,7 @@ fn main() -> Result<()> {
             let mut st = State { seed: seed.to_text(), pins: vec![] };
             for index in 0..pins {
                 let pin = seed.pin_key(index).pin_id().to_string();
-                let mut e = PinEntry { index, pin, seq: 0, latest_n: 0, version: String::new(), head_record: String::new(), ipns_hex: String::new() };
+                let mut e = PinEntry { index, pin, seq: 0, latest_n: 0, version: String::new(), head_record: String::new(), ipns_hex: String::new(), version_hex: String::new() };
                 publish_version(&k, &seed, &mut e, offline)?;
                 println!("published {}", e.pin);
                 st.pins.push(e);

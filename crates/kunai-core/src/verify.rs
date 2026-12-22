@@ -22,6 +22,8 @@ pub struct PinState {
     pub latest_n: u64,
     pub private: bool,
     pub generation: Option<u64>,
+    /// The latest version record.
+    pub record: VersionRecord,
 }
 
 pub fn verify_ipns(pin: &PinId, bytes: &[u8], now: u64) -> Result<IpnsInfo> {
@@ -61,7 +63,7 @@ pub fn verify_content(version: &VersionRecord, bytes: &[u8]) -> Result<()> {
     if bytes.len() > MAX_BLOCK {
         return Err(Error::TooLarge("content block".into()));
     }
-    check(&version.content, bytes)
+    check(&version.content_cid()?, bytes)
 }
 
 /// `parent` must be the record `child.prev` names, one step back.
@@ -105,6 +107,7 @@ pub fn verify_state(
         latest_n: version.n,
         private: head.is_private(),
         generation: head.generation,
+        record: version.clone(),
     };
     Ok((state, head, version))
 }
@@ -135,9 +138,42 @@ pub fn open_with_content_key(version: &VersionRecord, content_key: &[u8; 32], co
     let enc = version.enc.as_ref().ok_or(Error::Decrypt("version is public"))?;
     let pin: [u8; 32] = version.pin.as_slice().try_into().map_err(|_| Error::Decrypt("pin"))?;
     let text = open(content_key, &ad_content(&pin, version.n), content, "content")?;
+    let _ = enc;
+    let meta = open_meta(version, content_key)?;
+    Ok(Opened { text, meta })
+}
+
+/// Open a private version's metadata with its epoch's content key and check
+/// its shape.
+pub fn open_meta(version: &VersionRecord, content_key: &[u8; 32]) -> Result<Meta> {
+    let enc = version.enc.as_ref().ok_or(Error::Decrypt("version is public"))?;
+    let pin: [u8; 32] = version.pin.as_slice().try_into().map_err(|_| Error::Decrypt("pin"))?;
     let meta_bytes = open(content_key, &ad_meta(&pin, version.n), &enc.meta, "metadata")?;
     let meta: Meta = from_cbor_strict(&meta_bytes)?;
-    Ok(Opened { text, meta })
+    meta.check_shape(version.is_tree())?;
+    Ok(meta)
+}
+
+/// A version's metadata: in the clear, or opened with the key of its epoch.
+pub fn version_meta(version: &VersionRecord, key_for: &dyn Fn(u64) -> Result<[u8; 32]>) -> Result<Meta> {
+    match (&version.meta, &version.enc) {
+        (Some(m), _) => Ok(m.clone()),
+        (None, Some(e)) => open_meta(version, &key_for(e.epoch)?),
+        _ => Err(Error::Record("version has neither meta nor enc".into())),
+    }
+}
+
+/// Check a single-file version's `git.id`: the commit of a tree holding one
+/// file, `pin.<ext>`, with the text, whose parent is the previous version's
+/// commit (`parent`, null for version 1).
+pub fn check_single_file_git(version: &VersionRecord, meta: &Meta, text: &[u8], parent: Option<&crate::git::Oid>) -> Result<()> {
+    let tree = crate::git::single_file_tree(meta, text);
+    crate::git::check_commit(meta, &version.pin_id()?.to_string(), version.created, &tree, parent)
+}
+
+/// Check a repository version's `git.id` against its root tree's git ID.
+pub fn check_tree_git(version: &VersionRecord, meta: &Meta, root: &crate::git::Oid, parent: Option<&crate::git::Oid>) -> Result<()> {
+    crate::git::check_commit(meta, &version.pin_id()?.to_string(), version.created, root, parent)
 }
 
 /// Decrypt a private version: unwrap its epoch's key, then open content and metadata.

@@ -15,6 +15,10 @@ pub const NONCE_LEN: usize = 24;
 pub const AD_CONTENT: &[u8] = b"kunai/v1/content";
 pub const AD_META: &[u8] = b"kunai/v1/meta";
 pub const AD_WRAP: &[u8] = b"kunai/v1/wrap";
+pub const AD_FILE: &[u8] = b"kunai/v1/file";
+pub const AD_TREE: &[u8] = b"kunai/v1/tree";
+/// HMAC message that turns a content key into its nonce key.
+pub const NONCE_KEY_INFO: &[u8] = b"kunai/v1/nonce-key";
 
 fn ad(tag: &[u8], pin: &[u8; 32], nums: &[u64]) -> Vec<u8> {
     let mut v = Vec::with_capacity(tag.len() + 32 + 8 * nums.len());
@@ -37,6 +41,42 @@ pub fn ad_meta(pin: &[u8; 32], n: u64) -> Vec<u8> {
 /// Wrapped content key: tag ‖ pin public key ‖ epoch (u64 BE) ‖ generation (u64 BE).
 pub fn ad_wrap(pin: &[u8; 32], epoch: u64, generation: u64) -> Vec<u8> {
     ad(AD_WRAP, pin, &[epoch, generation])
+}
+
+/// Blocks of a repository (file, chunk and symlink blocks):
+/// tag ‖ pin public key ‖ epoch (u64 BE). No version number and no position,
+/// so an unchanged file keeps its ciphertext and CID across versions; hash
+/// links fix where a block sits.
+pub fn ad_file(pin: &[u8; 32], epoch: u64) -> Vec<u8> {
+    ad(AD_FILE, pin, &[epoch])
+}
+/// Sealed entries of a tree block: tag ‖ pin public key ‖ epoch (u64 BE).
+pub fn ad_tree(pin: &[u8; 32], epoch: u64) -> Vec<u8> {
+    ad(AD_TREE, pin, &[epoch])
+}
+
+fn hmac256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
+    use hmac::{KeyInit as _, Mac};
+    let mut m = hmac::Hmac::<sha2::Sha256>::new_from_slice(key).expect("HMAC takes any key length");
+    for p in parts {
+        m.update(p);
+    }
+    m.finalize().into_bytes().into()
+}
+
+/// The nonce of a deterministically sealed block: the first 24 bytes of
+/// HMAC-SHA256(nonce key, ad ‖ plaintext), where the nonce key is
+/// HMAC-SHA256(content key, `kunai/v1/nonce-key`). Equal plaintexts under
+/// the same key and associated data seal to equal bytes, which is what
+/// lets an unchanged file keep its CID; nothing else repeats a nonce.
+pub fn det_nonce(key: &[u8; 32], ad: &[u8], pt: &[u8]) -> [u8; NONCE_LEN] {
+    let nk = hmac256(key, &[NONCE_KEY_INFO]);
+    hmac256(&nk, &[ad, pt])[..NONCE_LEN].try_into().unwrap()
+}
+
+/// Seal with the deterministic nonce of [`det_nonce`].
+pub fn seal_det(key: &[u8; 32], ad: &[u8], pt: &[u8]) -> Vec<u8> {
+    seal_with_nonce(key, &det_nonce(key, ad, pt), ad, pt)
 }
 
 pub fn seal_with_nonce(key: &[u8; 32], nonce: &[u8; NONCE_LEN], ad: &[u8], pt: &[u8]) -> Vec<u8> {

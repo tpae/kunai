@@ -7,13 +7,15 @@
 | `exit-test.sh` | **A server with a public IP** | The real exit test against public IPFS gateways |
 | `ipns-measure.sh` | **A server with a public IP**, for a week | Milestone 2: how fast and how reliably IPNS resolves from outside |
 | `m2-check.sh` | Anywhere with Docker | Milestone 2 offline: checks the measurement tool against a fake gateway with known faults, and runs `ipns-measure.sh` end to end |
-| `verify.sh 1\|2\|3\|4\|5\|6\|7\|all` | Anywhere with Docker, Node and Playwright | The milestone gates: every automated check for a milestone. A milestone is done only when its gate passes |
+| `verify.sh 1\|2\|3\|4\|5\|6\|7\|fixes\|i2m0\|i2b\|i2c\|s2\|all` | Anywhere with Docker, Node and Playwright | The milestone gates: every automated check for a milestone. A milestone is done only when its gate passes |
 | `browser-test.sh` | Anywhere with Node and Playwright | Headless Chromium tests against a fresh kunai-server |
+| `scale-test.sh` | Anywhere | Iteration 2's repository scale test (10,000 files, ~200 MiB), release build; writes `target/scale-report.json` |
+| `git-scale-test.sh` | Anywhere with git 2.36+ | The same repository through plain git: clone, push and fetch times, written to `target/git-scale-report.json` |
 | `m6-e2e.sh` | Anywhere with Docker | Milestone 6 with the real binaries: secret refusal in `publish --public` and `update`, key file formats, share-link rotation on every link form |
 | `docker-build.sh` | Anywhere with Docker | Builds the `kunai:local` image that `deploy/compose.yaml` runs. Behind a TLS-intercepting proxy, set `KUNAI_BUILD_CA` to its CA bundle |
 | `m7-compose.sh` | Anywhere with Docker | Milestone 7: runs the Compose stack (Kubo offline) and checks exposure, the non-root user, restart, backup and restore after losing the data volume, and logs |
-| `make-index-fixture.sh <rev> <dir>` | Anywhere with git and Rust | Builds an older revision in a git worktree and writes an index it made, for migration tests. `tests/fixtures/index-v0` (schema 0) came from `e943c11`, `index-v1` (schema 1) from `5d13e9f` |
-| `scan-corpus.sh [max%]` | Anywhere (after a build fills the cargo registry) | Secret-scanner false positives: scans every crate source in the cargo registry plus `web/node_modules`; fails if more than 0.5% of files are flagged |
+| `make-index-fixture.sh <rev> <dir>` | Anywhere with git and Rust | Builds an older revision in a git worktree and writes an index it made, for migration tests. The index-v0 and index-v1 fixtures were retired with the record format change (DECISIONS D73) |
+| `scan-corpus.sh [max%]` | Anywhere (after a build fills the cargo registry) | Secret-scanner false positives: scans every crate source in the cargo registry; fails if more than 0.5% of files are flagged |
 
 ## The real exit test (milestone 1)
 

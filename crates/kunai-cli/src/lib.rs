@@ -12,10 +12,18 @@ use kunai_core::pinid::PinId;
 use kunai_core::records::Meta;
 use kunai_core::verify::{self, PinState};
 use reqwest::blocking::Client as Http;
+use pace::Patience;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+pub mod car;
+pub mod dir;
+pub mod pace;
+pub mod par;
+pub mod remote_helper;
+pub mod repo;
 
 pub const DEFAULT_INSTANCE: &str = "https://kunai.io";
 
@@ -86,18 +94,18 @@ pub fn write_secret(path: &std::path::Path, text: &str) -> Result<()> {
 }
 
 #[derive(Serialize, Deserialize, Default)]
-struct LocalState {
+pub(crate) struct LocalState {
     next_index: u64,
 }
 
-fn local_state() -> LocalState {
+pub(crate) fn local_state() -> LocalState {
     std::fs::read_to_string(config_dir().join("state.json"))
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()
 }
 
-fn save_local_state(s: &LocalState) -> Result<()> {
+pub(crate) fn save_local_state(s: &LocalState) -> Result<()> {
     let p = config_dir().join("state.json");
     std::fs::create_dir_all(config_dir())?;
     std::fs::write(p, serde_json::to_string(s)?)?;
@@ -137,26 +145,86 @@ impl SeenSeqs {
 
     /// Refuse `seq` if a higher one was seen; otherwise remember it.
     pub fn check(&self, pin: &PinId, seq: u64) -> std::result::Result<(), String> {
+        self.check_or_accept(pin, seq, false)
+    }
+
+    /// Like `check`; with `accept`, a lower sequence is accepted instead of
+    /// refused: the remembered sequence for this pin is reset to it, and a
+    /// notice naming both sequences is printed. Never silent.
+    pub fn check_or_accept(&self, pin: &PinId, seq: u64, accept: bool) -> std::result::Result<(), String> {
         let mut m = self.load();
         let key = pin.to_string();
         match m.get(&key) {
-            Some(&seen) if seq < seen => {
-                return Err(format!(
-                    "rollback: the source served head sequence {seq} for {pin}, but this machine has already verified sequence {seen}. \
-                     It is serving an older state of the pin (a rolled-back instance or a stale cache); refusing it"
-                ));
+            Some(&seen) if seq < seen && accept => {
+                eprintln!("{}", rollback_accepted(pin, seq, seen));
+                m.insert(key, seq);
+                self.save(&m);
+                return Ok(());
             }
+            Some(&seen) if seq < seen => return Err(rollback_refused(pin, seq, seen)),
             Some(&seen) if seq == seen => return Ok(()),
             _ => {}
         }
         m.insert(key, seq);
+        self.save(&m);
+        Ok(())
+    }
+
+    /// Remember a sequence this machine just wrote (publish, update,
+    /// revoke): the server accepted it, so it is the newest this machine knows.
+    pub fn record(&self, pin: &PinId, seq: u64) {
+        let mut m = self.load();
+        let e = m.entry(pin.to_string()).or_insert(0);
+        if seq > *e {
+            *e = seq;
+            self.save(&m);
+        }
+    }
+
+    fn save(&self, m: &std::collections::BTreeMap<String, u64>) {
         if let Some(d) = self.path.parent() {
             let _ = std::fs::create_dir_all(d);
         }
         // Best effort: failing to remember is not a reason to refuse a read.
-        let tmp = self.path.with_extension("tmp");
-        if std::fs::write(&tmp, serde_json::to_string(&m).unwrap_or_default()).is_ok() {
+        let tmp = self.path.with_extension(format!("tmp{}", std::process::id()));
+        if std::fs::write(&tmp, serde_json::to_string(m).unwrap_or_default()).is_ok() {
             let _ = std::fs::rename(&tmp, &self.path);
+        }
+    }
+}
+
+pub fn rollback_refused(pin: &PinId, seq: u64, seen: u64) -> String {
+    format!(
+        "rollback: the source served head sequence {seq} for {pin}, but this machine has already verified sequence {seen}. \
+         It is serving an older state of the pin (a rolled-back instance or a stale cache); refusing it. If the instance \
+         was restored from a backup and you accept that versions after sequence {seq} are lost on it, run the command \
+         again with --accept-rollback"
+    )
+}
+
+pub fn rollback_accepted(pin: &PinId, seq: u64, seen: u64) -> String {
+    format!(
+        "warning: accepting a rollback of {pin}: accepting head sequence {seq} and abandoning sequence {seen}, which this \
+         machine verified before. Versions published after sequence {seq} are lost on this instance. This machine now \
+         remembers sequence {seq} for this pin"
+    )
+}
+
+/// Rollback memory and whether to accept a rollback, for one command.
+#[derive(Clone)]
+pub struct Fresh {
+    pub seen: SeenSeqs,
+    pub accept: bool,
+}
+
+impl Fresh {
+    pub fn new(seen: SeenSeqs, accept: bool) -> Self {
+        Fresh { seen, accept }
+    }
+    fn check(&self, pin: &PinId, rec: &[u8]) -> kunai_core::Result<()> {
+        // Only a record that verifies counts; a bad one fails later anyway.
+        if let Ok(info) = verify::verify_ipns(pin, rec, now()) {
+            self.seen.check_or_accept(pin, info.sequence, self.accept).map_err(kunai_core::Error::Record)?;
         }
         Ok(())
     }
@@ -166,22 +234,23 @@ impl SeenSeqs {
 /// anything else is fetched.
 pub struct Checked<'a, S: Source + ?Sized> {
     inner: &'a S,
-    seen: SeenSeqs,
+    fresh: Fresh,
 }
 
 impl<'a, S: Source + ?Sized> Checked<'a, S> {
     pub fn new(inner: &'a S, seen: SeenSeqs) -> Self {
-        Checked { inner, seen }
+        Checked { inner, fresh: Fresh::new(seen, false) }
+    }
+    /// With `accept`, a rolled-back head is accepted with a notice (`--accept-rollback`).
+    pub fn accepting(inner: &'a S, seen: SeenSeqs, accept: bool) -> Self {
+        Checked { inner, fresh: Fresh::new(seen, accept) }
     }
 }
 
 impl<S: Source + ?Sized> Source for Checked<'_, S> {
     fn ipns(&self, pin: &PinId) -> kunai_core::Result<Vec<u8>> {
         let rec = self.inner.ipns(pin)?;
-        // Only a record that verifies counts; a bad one fails later anyway.
-        if let Ok(info) = verify::verify_ipns(pin, &rec, now()) {
-            self.seen.check(pin, info.sequence).map_err(kunai_core::Error::Record)?;
-        }
+        self.fresh.check(pin, &rec)?;
         Ok(rec)
     }
     fn block(&self, cid: &Cid) -> kunai_core::Result<Vec<u8>> {
@@ -202,6 +271,10 @@ pub fn index_of(seed: &Seed, pin: &PinId) -> Result<u64> {
 pub struct Instance {
     pub base: String,
     http: Http,
+    /// When set, every IPNS record read through this instance is checked
+    /// against the remembered sequences, and every head this machine
+    /// publishes through it is remembered.
+    fresh: Option<Fresh>,
 }
 
 #[derive(Debug)]
@@ -212,26 +285,51 @@ pub enum PublishError {
 
 impl Instance {
     pub fn new(base: &str) -> Self {
-        Instance { base: base.trim_end_matches('/').to_string(), http: http() }
+        Instance { base: base.trim_end_matches('/').to_string(), http: http(), fresh: None }
     }
 
-    fn post_cbor(&self, path: &str, body: Vec<u8>) -> std::result::Result<Value, PublishError> {
-        let r = self
-            .http
-            .post(format!("{}{path}", self.base))
-            .header("Content-Type", "application/cbor")
-            .body(body)
-            .send()
-            .map_err(|e| PublishError::Other(e.into()))?;
+    /// Check reads against, and record writes in, `fresh`.
+    pub fn with_fresh(mut self, fresh: Fresh) -> Self {
+        self.fresh = Some(fresh);
+        self
+    }
+
+    /// Remember a head sequence this machine just published.
+    pub fn record_seq(&self, pin: &PinId, seq: u64) {
+        if let Some(f) = &self.fresh {
+            f.seen.record(pin, seq);
+        }
+    }
+
+    pub(crate) fn post_cbor(&self, path: &str, body: Vec<u8>) -> std::result::Result<Value, PublishError> {
+        self.post_signed(path, &mut || Ok(body.clone()))
+    }
+
+    /// POST a body made by `build`, which is called again for every
+    /// attempt when the instance asks to slow down.
+    pub(crate) fn post_signed(&self, path: &str, build: &mut dyn FnMut() -> Result<Vec<u8>>) -> std::result::Result<Value, PublishError> {
+        self.post_body(path, &mut || Ok(build()?.into()))
+    }
+
+    fn post_body(&self, path: &str, build: &mut dyn FnMut() -> Result<pace::Body>) -> std::result::Result<Value, PublishError> {
+        let url = format!("{}{path}", self.base);
+        let r = Patience::cli()
+            .send(&mut || Ok(build()?.on(self.http.post(&url))))
+            .map_err(PublishError::Other)?;
         let status = r.status();
         let v: Value = r.json().unwrap_or(Value::Null);
         if status.as_u16() == 409 {
             return Err(PublishError::Conflict(v));
         }
         if !status.is_success() {
-            return Err(PublishError::Other(anyhow!("{status}: {}", v["message"].as_str().unwrap_or("request failed"))));
+            return Err(PublishError::Other(pace::refusal(status, &v)));
         }
         Ok(v)
+    }
+
+    /// This instance as a source of whole-version streams.
+    pub fn car(&self) -> car::CarSource {
+        car::CarSource::instance(&self.base, self.http.clone())
     }
 
     pub fn publish(&self, p: &Prepared) -> std::result::Result<Value, PublishError> {
@@ -253,7 +351,7 @@ impl Instance {
     }
 
     pub fn pin_exists(&self, pin: &PinId) -> Result<bool> {
-        let r = self.http.get(format!("{}/api/v1/pins/{pin}", self.base)).send()?;
+        let r = self.get_paced(&format!("/api/v1/pins/{pin}"))?;
         match r.status().as_u16() {
             200 | 410 | 451 => Ok(true),
             404 => Ok(false),
@@ -262,7 +360,7 @@ impl Instance {
     }
 
     pub fn pin_info(&self, pin: &PinId) -> Result<Value> {
-        let r = self.http.get(format!("{}/api/v1/pins/{pin}", self.base)).send()?;
+        let r = self.get_paced(&format!("/api/v1/pins/{pin}"))?;
         if !r.status().is_success() {
             bail!("{}", r.status());
         }
@@ -270,7 +368,8 @@ impl Instance {
     }
 
     pub fn alias(&self, pin: &PinId) -> Result<String> {
-        let r = self.http.post(format!("{}/api/v1/alias", self.base)).json(&serde_json::json!({ "pin": pin.to_string() })).send()?;
+        let url = format!("{}/api/v1/alias", self.base);
+        let r = Patience::cli().send(&mut || Ok(self.http.post(&url).json(&serde_json::json!({ "pin": pin.to_string() }))))?;
         let status = r.status();
         let v: Value = r.json()?;
         if !status.is_success() {
@@ -281,14 +380,19 @@ impl Instance {
 
     /// Follow a short alias to its pin without following the redirect.
     pub fn resolve_alias(&self, alias: &str) -> Result<PinId> {
-        let r = self.http.get(format!("{}/s/{alias}", self.base)).send()?;
+        let r = self.get_paced(&format!("/s/{alias}"))?;
         let loc = r.headers().get("location").and_then(|v| v.to_str().ok()).ok_or_else(|| anyhow!("alias {alias} not found"))?;
         let id = loc.trim_start_matches("/p/").split(['?', '/']).next().unwrap_or_default();
         Ok(PinId::parse(id)?)
     }
 
+    fn get_paced(&self, path: &str) -> Result<reqwest::blocking::Response> {
+        let url = format!("{}{path}", self.base);
+        Patience::cli().send(&mut || Ok(self.http.get(&url)))
+    }
+
     fn get(&self, path: &str) -> kunai_core::Result<Vec<u8>> {
-        let r = self.http.get(format!("{}{path}", self.base)).send().map_err(|e| kunai_core::Error::Invalid(e.to_string()))?;
+        let r = self.get_paced(path).map_err(|e| kunai_core::Error::Invalid(e.to_string()))?;
         let status = r.status();
         if !status.is_success() {
             return Err(kunai_core::Error::Invalid(format!("GET {path}: {status}")));
@@ -297,9 +401,22 @@ impl Instance {
     }
 }
 
+impl repo::Signed for Instance {
+    fn base(&self) -> &str {
+        &self.base
+    }
+    fn post(&self, path: &str, build: &mut dyn FnMut() -> Result<pace::Body>) -> Result<Value> {
+        self.post_body(path, build).map_err(repo::err)
+    }
+}
+
 impl Source for Instance {
     fn ipns(&self, pin: &PinId) -> kunai_core::Result<Vec<u8>> {
-        self.get(&format!("/api/v1/ipns/{pin}"))
+        let rec = self.get(&format!("/api/v1/ipns/{pin}"))?;
+        if let Some(f) = &self.fresh {
+            f.check(pin, &rec)?;
+        }
+        Ok(rec)
     }
     fn block(&self, cid: &Cid) -> kunai_core::Result<Vec<u8>> {
         let b = self.get(&format!("/api/v1/blocks/{cid}"))?;
@@ -319,11 +436,9 @@ impl Gateway {
         Gateway { base: base.trim_end_matches('/').to_string(), http: http() }
     }
     fn get(&self, path: &str, accept: &str) -> kunai_core::Result<Vec<u8>> {
-        let r = self
-            .http
-            .get(format!("{}{path}", self.base))
-            .header("Accept", accept)
-            .send()
+        let url = format!("{}{path}", self.base);
+        let r = Patience::cli()
+            .send(&mut || Ok(self.http.get(&url).header("Accept", accept)))
             .map_err(|e| kunai_core::Error::Invalid(e.to_string()))?;
         if !r.status().is_success() {
             return Err(kunai_core::Error::Invalid(format!("GET {path}: {}", r.status())));
@@ -379,7 +494,7 @@ pub struct Published {
     pub permanent: String,
 }
 
-fn published(inst: &Instance, p: &Prepared, private: bool) -> Published {
+pub(crate) fn published(inst: &Instance, p: &Prepared, private: bool) -> Published {
     let key = p.link_key.as_ref();
     let base = &inst.base;
     Published {
@@ -409,6 +524,7 @@ pub fn publish_new(inst: &Instance, seed: &Seed, text: &[u8], meta: Meta, privat
         match inst.publish(&p) {
             Ok(_) => {
                 save_local_state(&st)?;
+                inst.record_seq(&p.pin, p.seq);
                 return Ok(published(inst, &p, private));
             }
             // Another device took this index between the probe and the publish.
@@ -436,7 +552,10 @@ pub fn update(inst: &Instance, seed: &Seed, pin: &PinId, text: &[u8], meta: Opti
         };
         let p = prepare_publish(seed, index, Some(&state), &Draft { text, meta, private: state.private }, now())?;
         match inst.publish(&p) {
-            Ok(_) => return Ok(published(inst, &p, state.private)),
+            Ok(_) => {
+                inst.record_seq(pin, p.seq);
+                return Ok(published(inst, &p, state.private));
+            }
             // Someone published in between: fetch the new head and rebase.
             Err(PublishError::Conflict(_)) => continue,
             Err(PublishError::Other(e)) => return Err(e),
@@ -449,11 +568,35 @@ fn previous_meta(src: &dyn Source, seed: &Seed, index: u64, v: &kunai_core::reco
     match &v.enc {
         None => Ok(v.meta.clone().unwrap_or_default()),
         Some(e) => {
-            let content = src.block(&v.content)?;
-            let ck = seed.content_key(index, e.epoch);
-            Ok(verify::open_with_content_key(v, &ck, &content)?.meta)
+            let _ = src;
+            Ok(verify::open_meta(v, &seed.content_key(index, e.epoch))?)
         }
     }
+}
+
+/// The link that opens a pin, as its owner hands it out.
+#[derive(Debug, Clone, Serialize)]
+pub struct ShareLink {
+    pub pin: String,
+    pub private: bool,
+    /// With `?k=` for a private pin.
+    pub link: String,
+    /// With `#k=`, which browsers never send; private pins only.
+    pub browser_link: Option<String>,
+}
+
+/// The current share link of a pin this seed owns: for a private pin, with
+/// the link key of its current generation.
+pub fn share_link(inst: &Instance, seed: &Seed, pin: &PinId) -> Result<ShareLink> {
+    let (index, state, _, _) = owned_state(inst, seed, pin)?;
+    let key = state.generation.map(|g| seed.link_key(index, g));
+    let target = Target::Latest(*pin);
+    Ok(ShareLink {
+        pin: pin.to_string(),
+        private: state.private,
+        link: links::format(&inst.base, &target, key.as_ref(), false),
+        browser_link: key.map(|k| links::format(&inst.base, &target, Some(&k), true)),
+    })
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -468,6 +611,7 @@ pub fn revoke(inst: &Instance, seed: &Seed, pin: &PinId) -> Result<Revoked> {
     let (index, state, _, _) = owned_state(inst, seed, pin)?;
     let p = prepare_revoke(seed, index, &state, now())?;
     inst.revoke(&p)?;
+    inst.record_seq(pin, p.seq);
     let k = p.link_key.unwrap();
     Ok(Revoked {
         pin: pin.to_string(),
@@ -490,7 +634,10 @@ pub fn unpin(inst: &Instance, seed: &Seed, pin: &PinId, version: Option<u64>) ->
             Some(fetch::walk(inst, pin, (state.version, latest), Some(n))?.pop().unwrap().0)
         }
     };
-    inst.unpin(prepare_unpin(seed, index, &inst.base, target, now())?.encode())
+    inst.post_signed("/api/v1/unpin", &mut || Ok(prepare_unpin(seed, index, &inst.base, target, now())?.encode())).map_err(|e| match e {
+        PublishError::Conflict(v) => anyhow!("conflict: {v}"),
+        PublishError::Other(e) => e,
+    })
 }
 
 /// One verified version, decrypted on this machine.
@@ -517,7 +664,7 @@ pub fn get(src: &dyn Source, base: &str, link: &Link) -> Result<Got> {
         n: r.n,
         latest: r.latest_n,
         version: r.version_cid.to_string(),
-        content: r.version.content.to_string(),
+        content: r.version.body_cid().to_string(),
         signer: r.pin.to_string(),
         title: r.meta.title.clone(),
         mime: r.meta.mime.clone(),
@@ -545,13 +692,13 @@ pub fn history(src: &dyn Source, pin: &PinId, key: Option<&[u8; 32]>) -> Result<
     let chain = fetch::walk(src, pin, (state.version, latest), None)?;
     let mut out = vec![];
     for (cid, v) in chain {
-        let content = src.block(&v.content).ok();
-        let title = match (&v.meta, &v.enc, key, &content) {
-            (Some(m), _, _, _) => m.title.clone(),
-            (None, Some(_), Some(k), Some(c)) => verify::open_version(&head, k, &v, c).ok().and_then(|o| o.meta.title),
+        let available = src.block(&v.body_cid()).is_ok();
+        let title = match (&v.meta, key) {
+            (Some(m), _) => m.title.clone(),
+            (None, Some(k)) => verify::version_meta(&v, &|e| verify::unwrap_content_key(&head, k, e)).ok().and_then(|m| m.title),
             _ => None,
         };
-        out.push(HistoryEntry { n: v.n, version: cid.to_string(), content: v.content.to_string(), created: v.created, title, available: content.is_some() });
+        out.push(HistoryEntry { n: v.n, version: cid.to_string(), content: v.body_cid().to_string(), created: v.created, title, available });
     }
     Ok(out)
 }

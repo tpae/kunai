@@ -1,4 +1,877 @@
-# Kunai v1: build report
+# Kunai iteration 2, session 5: the web app
+
+The app from the canvas "Kunai app UI" is built: every artboard has a page or
+state, in dark and light and at phone width. All of milestones 0 and A to F
+are in. No record format, encoding rule or link format changed. Choices are
+D128 to D142 in [DECISIONS.md](DECISIONS.md). The artboards are in
+[docs/design](docs/design), and a picture of each built screen, under the same
+name, in [docs/screens](docs/screens).
+
+## How to check it
+
+```bash
+scripts/setup.sh
+```
+
+```bash
+eval "$(scripts/setup.sh --env)"
+```
+
+```bash
+scripts/verify.sh all
+```
+
+`scripts/verify.sh s5` runs only this session's gate, `scripts/browser-test.sh`
+only the browser tests.
+
+**Result:** `scripts/verify.sh all` passed on commit `0f4c20f`, in 28 minutes on a
+4-CPU cloud machine. Only this report changed after it. Tests marked
+`#[ignore]` (the scale tests and one in the git suite) are not part of it, as before.
+
+The first full run stopped in milestone 7: `pending_deletes_survive_a_restart`,
+a test from session 3, looked for a list entry in the moment between the
+server deleting a file and removing the entry. The server's order is right. The
+test now waits for both; it passed ten times under load and in the second full run.
+
+## What was built, and the command that shows it
+
+Browser tests are run as `scripts/browser-test.sh tests/browser/<name>.cjs`.
+
+| | What | Shown by |
+| --- | --- | --- |
+| 0 | One install command gives `kunai` and `git-remote-kunai`. README and app show the same command | `scripts/install-test.sh` |
+| 0 | `/healthz` is 200 while kunai serves and takes writes; `degraded: ["kubo"]` when only Kubo is down | `cargo test -p kunai-server --test e2e -- healthz_is` |
+| A | Side panel, rail, search in the browser, shortcuts, theme switch, plan usage | `s5-shell` |
+| B | Text, code, data, HTML source, repository pages, versions, link panel, verification, the three error states | `m5-web`, `m6-private`, `m7-repo`, `fixes`, `m0-rollback` |
+| C | New pin, just pinned, secret warning, over the limit, new version with diff, passkey, key file | `m4-passkey`, `m5-web`, `m6-private` |
+| D | A folder from the browser: same root tree as the CLI, private one opened with `kunai get` and `git clone`, limits and secrets before upload, cancel, 96 MiB in 1,500 files | `s5-folder` |
+| D | Memory does not follow the folder: the page grew by 62 MB for 24 MiB and 78 MB for 96 MiB (the full gate measured 61 and 81; Chromium) | `s5-memory` |
+| E | Official pins: published by script, listed for visitors, badge only from the configuration | `scripts/official-test.sh` |
+| F | The seven phone layouts | `s5-screens`, `s5-shell` |
+| All | Every artboard's screen in both themes, with checks of text contrast, names of controls and visible focus. New pin, sign in and folder upload by keyboard alone | `s5-screens`, `s5-shell` |
+
+Every browser test also fails on a request to another host, a link key in a
+request or a referrer, a broken content policy, or an error in the console.
+
+## Where the build differs from the canvas, and why
+
+| Canvas | Build | Why |
+| --- | --- | --- |
+| `cargo install kunai-cli` | `cargo install --git … kunai-cli --locked` | The crates are not on crates.io |
+| ⌘N for a new pin | Alt+N | Browsers do not give a page ⌘N or Ctrl+N |
+| Views and their chart | Left out | As instructed; nothing counts views |
+| "Page" beside "Source" on an HTML pin | Source only | As instructed |
+| Words that a change is never lost or content cannot be removed | "Every version kept until you unpin it" | As instructed |
+| "[WHO MAKES KUNAI, AND WHERE]" in About | Left out | Nobody has said what goes there |
+| "[CONTACT EMAIL]" | `KUNAI_CONTACT_EMAIL`; without it About says that no address is set | As instructed |
+| A tick box for `.git` | Listed, cannot be ticked | Git history is not pinned by the CLI either |
+| Two greys | Slightly stronger | Under 4.5 to 1 |
+| Editing a folder pin | Not offered; CLI or git | There is no multi-file editor |
+| "Add files" | A small menu, Files or A folder | A browser has a separate picker for each |
+| Not drawn | Text over 1 MiB offers "Pin it as a file"; an upload says when the server asked for a pause | States that come up in use |
+| Link copied at once | Text: before the upload ends. Folder: when it has ended | A folder's link is not worth sending while the upload can still fail |
+
+## What did not work as the instructions assumed
+
+- **"The same folder gives the same root tree" holds when the same files are
+  chosen.** The chooser leaves out `.env`, `.DS_Store`, dependencies and build output,
+  as in the canvas. `kunai publish` leaves out only what `.gitignore` names. With
+  such files in the folder the defaults differ. Tested both ways (D136).
+- **Folders with symlinks or executable files** give another tree, because a
+  browser does not tell the page about either. Chromium leaves symlinks out, and
+  in one case seen, a link to a folder beside it, the files of the real folder
+  too, without any sign to the page. Use the CLI for those.
+- **The install command works for the public only after two steps of yours.**
+  The repository is private, and `--git` installs the default branch,
+  `claude/kunai-v1`, which does not have this work yet. The test installs from a clone of this branch.
+- **Old session tests** looked for the old pages' markup. They were moved to
+  the new pages; what they check is the same.
+
+## Stubbed or incomplete
+
+- A cancelled or broken folder upload starts over; it does not resume.
+- "Turn off" is a new key that this browser does not show. There is no
+  record that says a link is off (D138).
+- "+a −b" is shown for single-file pins only. The version beside a file looks
+  back at most 20 versions.
+- `kunai update <folder>` without `--title` drops the title, as before, so the
+  app then shows "Untitled folder".
+- Whether the app is comfortable with a screen reader was not tried, only that names, roles, focus and contrast are right.
+
+## Verified only offline
+
+- Everything ran against `localhost` in headless Chromium: no TLS, no
+  Cloudflare, no public IPFS gateway.
+- **Only Chromium.** Not Safari, not Firefox, no real phone. Phone screens are
+  Chromium at phone width.
+- **Passkeys** were a virtual authenticator, not a device.
+- Sign-in, clipboard and WebAuthn need HTTPS or `localhost`; a plain `http://` host name was not tried.
+- That content can be fetched from other gateways is not claimed in the app.
+- `scripts/official-pins.sh` ran against a local instance, not a deployed one.
+
+## What you need to do by hand
+
+- Merge this branch into the default branch, and make the repository public, before
+  you show the install command to anyone.
+- Try the app in Safari and Firefox and on a phone, with a real passkey.
+- Set `KUNAI_CONTACT_EMAIL`, and publish the official pins with your key
+  (docs/self-hosting.md, "Official pins").
+- Say what About should say about who makes kunai.
+- Decide whether `kunai publish` should also leave out `.env` and the like by default.
+
+# Kunai iteration 2, session 4: Kubo off the request path
+
+Publish, update, revoke, unpin and deny now answer from kunai's own store and
+index and never wait for Kubo. Kubo follows through a durable queue, and
+deletes removed blocks by garbage collection instead of one by one. Unpinning a
+200-file repository on a node with 100 of them went from 5.2 s, and 37 s until Kubo
+was done, to 0.13 s and 0.27 s. The multi-second push stalls are gone. `git push` to
+a public pin is scanned for secrets, and staging no longer slows
+down as a pin's upload grows.
+
+**All numbers are loopback numbers** on one 4-CPU cloud machine with Kubo
+offline. No record format, encoding rule or link format changed. Choices are D122
+to D127 in [DECISIONS.md](DECISIONS.md), full numbers in
+[docs/performance.md](docs/performance.md), samples in [docs/bench](docs/bench).
+
+## What removal promises now
+
+- **The instance:** removed content is refused as soon as the request has answered, as before.
+- **The instance's IPFS node:** within the ceiling, one hour by default, as long as
+  Kubo is up and answering. `kunai-server collect` does it at once, for takedowns.
+- **Everyone else:** copies others have already fetched, and the provider records
+  on the IPFS network, are outside kunai's control.
+
+The same words are in SPEC.md ("Kubo follows") and docs/self-hosting.md
+("Removing content").
+
+## How to check it
+
+```bash
+scripts/setup.sh
+```
+
+```bash
+eval "$(scripts/setup.sh --env)"
+```
+
+```bash
+scripts/verify.sh all
+```
+
+`scripts/verify.sh s4` runs only this session's gate.
+
+**Final checks, on the final code:**
+
+- `scripts/verify.sh all` passes: every gate, no failed test, 27 minutes.
+- `scripts/scale-test.sh` passes: 10,000 files and 21 versions through real Kubo, first publish
+  2.4 s, `kunai get` 1.1 s (session 3: 4.5 s and 1.5 s).
+- `scripts/git-scale-test.sh` passes: clone 7.0 s, push of one commit 0.19 s, push of
+  ten 0.52 s (session 3: 7.9 s, 0.25 s and 0.70 s).
+
+It took four runs of `verify.sh all` to get there. None of the failures was in the product:
+
+- Two test servers got the same port: a test let go of the port it had picked before its server took it.
+- An edit of mine broke the clean-up function of `scripts/m7-compose.sh`.
+- Docker Hub refused the base images (429, too many requests). They arrived on a later try.
+
+The scale test failed once too: it counted store reads while the import before was still running. It now
+waits, and counts the import with the version it belongs to. Existing tests that expected Kubo to be done when a
+request answers now wait for the queue, or force a collection. One limit was raised: a small publish may
+now read 14 blocks from the store instead of 12, because the import reads the two new records back. The check that
+Kubo deletions survive a kill moved from `repos.rs` to `kubo_queue.rs`.
+
+## What changed, and the command that shows it
+
+| Part | What | Command |
+| --- | --- | --- |
+| 1 | With Kubo down, paused or slow every write succeeds and answers quickly, and Kubo ends up right once it is back. Tried through a proxy that drops, holds or delays calls, and with a real container stopped and paused | `scripts/kubo-away.sh`, `cargo test -p kunai-server --test kubo_queue` |
+| 1 | The real server is killed with SIGKILL before and after every Kubo call of a queued operation (56 points) and started again; nothing is lost | same test, `a_kill_at_any_step` |
+| 1 | `/healthz` shows the queue's depth and the age of its oldest entry | `scripts/kubo-away.sh` |
+| 2 | A removal only unpins. Collections run with a minimum gap (10 min) and a ceiling (1 h), both configurable, and never while an import is half done. Publishes racing collections lose no block | `kubo_queue` tests `racing`, `ceiling`, `force` |
+| 2 | `/healthz` shows the last collection and the oldest removal not collected | same |
+| 3 | Measurements, below | `scripts/bench/unpin_cost.py`, `scripts/bench.sh` |
+| Fix | A push to a public pin scans every new or changed file of every commit before anything is sent, and names file, line and rule. `KUNAI_ALLOW_SECRETS=1` overrides | `cargo test -p git-remote-kunai --test git -- a_secret` |
+| Fix | What a staging request costs hardly depends on how much is staged (5 ms with nothing, 9 ms with 80,000 blocks) | `cargo test --release -p kunai-server --test staging` |
+
+Each had a failing test first, except the index upgrade, whose test came after the code. An existing index is upgraded in place (schema 4), and what the old
+server still owed Kubo moves into the queue.
+
+## Numbers
+
+**Unpin of a 200-file repository**, old and new code back to back, medians of three:
+
+| Pinned repositories on the node | Before: answer | Kubo done | Now: answer | Now: gone from Kubo |
+| ---: | ---: | ---: | ---: | ---: |
+| 20 | 5.38 s | 7.50 s | 0.11 s | 0.12 s |
+| 100 | 5.23 s | 37.5 s | 0.13 s | 0.27 s |
+
+"Gone from Kubo" is with the minimum gap set to 0. By default the collection
+comes up to ten minutes after the one before.
+
+**A collection**, beside the old way:
+
+| Node | Collection | `block/rm`, 1 block | 100 blocks |
+| --- | ---: | ---: | ---: |
+| 20 repositories, 4,261 blocks | 0.05–0.12 s | 0.04 s | 3.1–3.2 s |
+| 100 repositories, 21,343 blocks | 0.20–0.25 s | 0.17 s | 16.1 s |
+
+It blocks Kubo's `pin/add` and `pin/rm` for its whole length (0.16 to 0.24 s
+on the larger node, 0.01 to 0.02 s when idle). `block/put`, `block/get` and `pin/ls`
+go on.
+
+**Push stalls: gone.** Forty pushes of ten commits to the medium repository,
+back to back:
+
+| Code | Median | Slowest |
+| --- | ---: | ---: |
+| Before | 0.55 s | 38.4 s (another took 35.5 s) |
+| Now | 0.49 s | 0.63 s |
+| Now, collecting as often as possible (14 collections, up to 2.0 s each) | 0.49 s | 0.70 s |
+
+**Medium benchmark**, public pin by stream: first publish 6.79 → 4.66 s, `kunai update`
+0.88 → 0.64 s, `git push` of ten files 0.37 → 0.31 s, clone 4.22 → 3.97 s. git
+itself pushed 16% faster in this series, so part of that is the machine. Kubo has a first
+publish of this repository 2.1 to 2.7 s after the answer.
+
+**Staging.** The inference was right. With 80,000 blocks staged a request took 122 ms, of which 116 ms
+went into adding them up; now 9 ms, against 5 ms with nothing staged. First publish of the large
+repository one batch at a time: 67.3 → 20.5 s (public), 70.3 → 19.3 s (private).
+About 36 s of that is this fix, and about 10 s is no longer waiting for Kubo.
+
+## The target missed in part
+
+| Target | Result | |
+| --- | --- | --- |
+| Server work per publish proportional to the change | Ten changed files in the medium repository: 0.13 s of server CPU and 0.05 s in Kubo calls. The deletion a publish leaves behind is now one `pin/rm` | **Met in full, per publish** |
+
+One cost still grows with the node: a collection walks everything pinned. It
+is not per publish. However many publishes there are, it runs at most once per ten minutes
+by default, and no request waits for it.
+
+## What turned out differently from the instructions
+
+- **Session 3 understated the stalls.** It reported a slowest push of 7.8 s out of five. Over forty,
+  the same code reached 38 s, because the deletions pile up.
+- **A collection does not stop `block/put`.** So a block that is imported but not yet pinned really
+  can be collected. The lock between imports and collections is needed, not a precaution.
+- **A denied block inside a repository never left Kubo**, before this session too: the
+  repository's own pin kept it. Now the versions that hold it are unpinned in Kubo (D125).
+  kunai still serves their other files; the IPFS node no longer has those versions as a whole.
+- **An online Kubo does not fail on a missing block, it searches for it.** A pin of an incomplete
+  tree therefore times out. kunai then imports the whole tree again (D123).
+- **The secret scan can refuse a push over an old finding.** It scans every changed file, as asked. The
+  benchmark appended a line to a Go test file that has long held a test password in a URL, and the push was
+  refused. The CLI has the same rule and is stricter: it scans every file, changed or not.
+
+## Stubbed or incomplete
+
+- `/healthz` answers 503 while Kubo is down, as before, although kunai now works without it. Do not
+  let a load balancer take the instance out on that alone.
+- The ceiling does not hold while Kubo is down, or while it is still busy with one very slow operation.
+- Everything unpinned on the Kubo node goes in a collection. The node must be kunai's alone, with Kubo's
+  own `--enable-gc` off.
+- Commit messages, author lines, file names and symlink targets are not scanned for secrets, in the helper or the CLI.
+- `kunai update` still reads the whole directory. `kunai get` one block at a time was not looked at.
+- How long a very long queue (Kubo down for a day on a busy instance) takes to work off was not measured.
+- Collections were timed up to the size of the medium repository. For larger nodes the growth is known, the time is not.
+
+## Verified only offline
+
+- Every number and test here: no real network, no TLS, no public gateway, no cloud object store.
+- **IPNS puts** went to an offline Kubo, where they take milliseconds. That they take long on the
+  public network and hold nothing up was tested only with artificial delays.
+- **The behaviour of an online Kubo** on missing blocks was seen on one online node with no peers.
+- That a collected block can no longer be fetched was checked on the node itself, not from another peer.
+- That provider records live on for a while after removal is how IPFS works; it was not observed.
+- Cloudflare purging was not exercised against Cloudflare.
+
+## What this says about the things not started
+
+- **Serving IPFS from kunai's own store:** no write needs Kubo any more. What remains of it is the second copy
+  (231 of 516 MB for the public medium pin after all operations), 4 to 5 s of CPU for a medium first publish, and the collections. kunai's index already
+  knows exactly which blocks may be served. A server reading the store directly would make removal from the IPFS
+  node immediate, so no ceiling, and could refuse one denied block instead of a whole version.
+- **Replacing Kubo** would still need the DHT, provider records and IPNS puts. Those are now separate from
+  the rest: one kind of queue entry, plus the republish cycle.
+- **Delta compression and formats:** nothing here needed a format change, and nothing learned argues for one.
+
+## What you need to do by hand
+
+- After upgrading, watch `kubo_queue.oldest_secs` and `kubo_gc.oldest_removal_secs` in `/healthz` on a real
+  server for a day. Neither should keep growing.
+- Decide whether an hour is the right ceiling for your instance (`KUNAI_KUBO_GC_CEILING_SECS`).
+- Fetch an unpinned block from another IPFS node before and after a collection.
+- Decide whether `/healthz` should stay at 503 when only Kubo is down.
+- What sessions 1 to 3 left for a real network still applies.
+
+# Kunai iteration 2, session 3: bulk transfer and benchmarks
+
+Cloning, publishing and updating a real repository through kunai is now
+measured beside git, before and after, on three GitHub repositories. On the
+medium one (golang/go: 16,818 files, 162 MB) a clone takes 1.4 times what
+`git clone --depth 1` takes, and publishing a ten-file change takes under a
+second. The first publish still takes 3.7 times as long as a `git push`, and
+12.4 times as long on the large repository. Removing content gets slower with
+everything the node has pinned; that is the finding to act on first.
+
+**All of these are loopback numbers**, on one 4-CPU cloud machine. Nothing was
+switched off to get them: signatures, block and git ID checks and encryption
+ran every time, and so did the secret scan for public pins (with
+`--allow-secrets`, since the repositories hold test keys: it scans everything,
+and its findings do not stop the publish). Rate and plan limits were raised by
+configuration, and their cost was measured separately.
+
+No record format, encoding rule or link format changed. Choices are D106 to
+D121 in [DECISIONS.md](DECISIONS.md), full tables in
+[docs/performance.md](docs/performance.md), every sample in
+[docs/bench](docs/bench).
+
+## How to check it
+
+```bash
+scripts/setup.sh
+```
+
+```bash
+eval "$(scripts/setup.sh --env)"
+```
+
+```bash
+scripts/verify.sh all
+```
+
+```bash
+scripts/bench.sh my-run small medium
+```
+
+`scripts/verify.sh s3` runs only this session's gate; the scale tests are
+`scripts/scale-test.sh` and `scripts/git-scale-test.sh`.
+
+**Final checks, on the final code (after the `TCP_NODELAY` and Kubo deletion
+changes):**
+
+- `scripts/verify.sh all` passes: every gate, no failed test, 18 minutes.
+- `scripts/scale-test.sh` passes: 10,000 files and 21 versions through real Kubo,
+  first publish 4.5 s, `kunai get` 1.5 s (session 1: 7.4 s and 5.2 s).
+- `scripts/git-scale-test.sh` passes: clone 7.9 s, push of one commit 0.25 s, push of
+  ten 0.70 s (session 2: 8.65 s, 0.52 s and 0.96 s).
+
+It took four runs of `verify.sh all` to get there, and the scale test also failed
+once. Each failure was traced to a test, not the product: an assumed-free pin index;
+two tests that expected Kubo to be cleaned up at once, which D119 changed; and a
+search for the three letters "sub" in 2 MB of ciphertext, which chance alone finds
+in one run of eight. No check was removed. Details are in D106.
+
+## Headline numbers
+
+Medians in seconds; five runs, three for the large repository. "Before" is the
+code at the start of the optimization work, one request per block. "Now" is
+the final code with streams, the default.
+
+| Repository | Operation | git | Public: before | now | Private: before | now |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Small | First publish | 0.08 | 1.05 | 0.22 | 0.21 | 0.19 |
+| Small | `kunai update`, 10 files changed | 0.06 | 0.85 | 0.09 | 0.08 | 0.08 |
+| Small | `git push`, 10 files changed | 0.06 | 0.11 | 0.09 | 0.11 | 0.10 |
+| Small | `git clone` | 0.09 | 0.14 | 0.11 | 0.14 | 0.12 |
+| Small | `git fetch`, 10 files changed | 0.05 | 0.04 | 0.04 | 0.05 | 0.05 |
+| Small | `kunai get` |  | 0.19 | 0.04 | 0.16 | 0.04 |
+| Medium | First publish | 1.83 | 87.6 | 6.79 | 12.7 | 5.78 |
+| Medium | `kunai update`, 10 files changed | 0.11 | 74.9 | 0.88 | 0.97 | 0.56 |
+| Medium | `git push`, 10 files changed | 0.11 | 1.13 | 0.37 | 1.14 | 0.42 |
+| Medium | `git clone` | 3.04 | 6.47 | 4.22 | 6.89 | 3.91 |
+| Medium | `git fetch`, 10 files changed | 0.10 | 0.19 | 0.09 | 0.19 | 0.09 |
+| Medium | `kunai get` |  | 13.6 | 1.85 | 13.8 | 1.69 |
+| Large | First publish | 2.25 | 213 | 26.9 | 85.2 | 28.0 |
+| Large | `kunai update`, 10 files changed | 0.11 | 126 | 1.54 | 1.84 | 1.18 |
+| Large | `git push`, 10 files changed | 0.11 | 3.11 | 0.73 | 3.64 | 0.71 |
+| Large | `git clone` | 4.89 | 16.3 | 7.35 | 16.4 | 7.98 |
+| Large | `git fetch`, 10 files changed | 0.12 | 0.30 | 0.13 | 0.29 | 0.14 |
+| Large | `kunai get` |  | 38.8 | 4.22 | 40.6 | 5.13 |
+
+## Targets
+
+| Target (medium repository) | Result | |
+| --- | --- | --- |
+| Clone by stream within 3 times `git clone --depth 1` | 4.22 s public, 3.91 s private, against 3.04 s: 1.4 and 1.3 times | Met |
+| Publish after a 10-file change under 2 s | `kunai update` 0.88 s public, 0.56 s private; `git push` 0.37 and 0.42 s | Met |
+| Directory listing under 50 ms at the 95th percentile | 7.3 ms public, 20.1 ms private | Met |
+| Server work per publish proportional to the change | The publish itself: yes, 0.22 s of server CPU for ten files on the medium repository, 0.26 s on the large one. The deletion it leaves behind: **no** | **Missed in part** |
+
+The missed part: each publish replaces the pin's head record, and deleting the
+old one makes Kubo walk every pinned tree on the node. This session moved
+that walk out of the publish and into the background, which hides it from the
+publisher but does not remove it.
+
+Not targets, but far from git: the first publish, disk use (11 times git's
+repository on the medium one), and `git push` of ten changed files (4.0 times on the medium repository).
+
+## What works, and the command that shows it
+
+| Milestone | What | Command |
+| --- | --- | --- |
+| 0 | A new pin from `git push` is private unless `KUNAI_PUBLIC=1`; the push prints the visibility and, for a private pin, how to get its share link (`kunai link`). A push works after the latest version was removed, built on the real latest version. Every 429 carries `Retry-After`, honoured by the CLI and the git helper. Each fix had a failing test first | `scripts/verify.sh s3` (first step) |
+| A | The harness: nine operations, public and private, against git over HTTP, with server CPU, memory, requests and time in Kubo | `scripts/bench.sh my-run small` |
+| B | `GET <version link>/car`: one version as a CAR stream, optionally only what differs from a version the client has; zstd for public pins; private pins stream ciphertext. The CLI and git helper verify each block as it arrives and fall back to single requests. Also tested from Kubo's own gateway, offline | `scripts/verify.sh s3` (second step) |
+| C | `POST /api/v1/stage/car` takes many blocks in one signed request; a batch publish commits up to 100 versions with one head record and one IPNS record, all or nothing, each chaining from the current head. `git push` of several commits uses both | `scripts/verify.sh s3` (second step) |
+| D | The fixes listed in docs/performance.md, and deletions that survive a killed server | `scripts/verify.sh s3` (third step), `cargo test -p kunai-core scan` |
+| E | docs/performance.md | `python3 -I scripts/bench/tables.py times --labels baseline,after-bc,after-d` |
+
+## Questions from the review
+
+**Does the new secret scanner find everything the old one found?** The rules
+did not change. The scanner now runs a rule's pattern only on lines that hold
+one of that rule's fixed strings, so the one thing that could go wrong is a
+match without such a string. Three checks:
+
+- `literals_miss_nothing_generated_from_every_rule` parses every rule's own
+  pattern and generates 50 to 100 matches from it. It requires that each holds a
+  fixed string of its rule, and that old and new scans agree on the text and
+  on altered copies of it. A pattern using syntax the generator does not know fails
+  the test, so a new rule cannot slip past. Breaking one rule's string on purpose
+  made it fail.
+- The real old scanner, built from `b36c7b6`, and the new one gave the same 26
+  findings on all 82,628 files of the three repositories. CPU time went from 193
+  s to 1.8 s.
+- The earlier fixture test still runs.
+
+This is strong evidence over generated input, not a proof.
+
+**Does `kunai update` scan only changed files?** No. It reads and hashes the
+whole directory and, for a public pin, scans all of it. With ten changed files:
+0.88 s for the medium repository's public pin and 0.56 s for a private one (1.54 s and 1.18 s for the large). Only changed blocks are uploaded. Scanning only changed files needs a
+local cache, listed in docs/performance.md. `git push` does read only what
+changed, but **it never scans for secrets**, also for a public pin. That was
+so before this session and was not changed; see the decisions below.
+
+**Does a pending head-record delete survive a restart?** Yes, after a fix.
+Checking it showed a gap: a server killed between taking a block off its queue
+and Kubo's answer left the block pinned in Kubo with nothing recording it. The
+hand-over between the two queues is now one transaction, and both are worked off
+at start. `pending_deletes_survive_a_restart` kills the real binary with
+SIGKILL while deletes are pending in each queue, starts it again, and checks that the
+blocks leave Kubo. Without the retry at start the test fails.
+
+**How does the cost of an unpin grow?** In proportion to the pins on the node
+times the blocks removed. Kubo walks all pins once per block:
+
+| Pinned repositories on the node | Before: answer | Now: answer | Now: Kubo done |
+| ---: | ---: | ---: | ---: |
+| 20 | 5.9 s | 5.2 s | 7.0 s |
+| 100 | 55.0 s | 7.1 s | 32.7 s |
+
+An unpin on a full node could outlast the client's 60 second limit; the old
+code did so with 200 pins. Now it deletes for about five seconds, answers, and
+finishes in the background. kunai stops serving the version at once either
+way. By extrapolation, not measured: deleting the medium repository from a
+node with 1,000 pins of 200 files each would take Kubo about seven hours.
+
+## Stubbed or incomplete
+
+- The cost of deletion in Kubo, above. A publish that needs to pin while Kubo
+  walks waits for it: one push of ten commits to the medium repository took
+  7.8 s against a median of 0.62 s, while one `block/rm` ran for 8.1 s. On a node with many pins this could reach the 15 second limit and refuse a publish
+  with 503. That was not tested.
+- `kunai get` one block at a time, now only the fallback, may be slower than before. In the tables the large repository went from 38.8 s to 52.7 s. Run back to back, the old code took 43.4 s and the new 48.0 s for a public pin, 46.8 s and 54.0 s for a private one: 11% and 15% slower. That route makes a request per block and varied a lot between runs (a private medium pin took 11.1 s in one series and 20.1 s in the next), so this could be the machine or the code. The cause was not looked for.
+- Blocks Kubo refuses to delete are retried one at a time, inside the unpin, so
+  an unpin can take longer than the five seconds it aims for.
+- A first publish of the large repository by single batches, now only the
+  fallback, takes 69 s against 27 s by stream. A likely cause, read from the code
+  and not measured, is that each request counts everything the pin has staged.
+- The large repository has 65,577 files and does not fit the pro plan
+  (50,000); the medium one does not fit the free plan.
+
+## Verified only offline
+
+- Every number and test here. No real network, no TLS, no public IPFS gateway,
+  no cloud object store. Kubo ran offline in Docker, and its gateway held the
+  blocks because the local instance had put them there.
+- The latency of opening a repository page was measured with HTTP requests, not
+  in a browser.
+
+## Departures and choices (see DECISIONS.md)
+
+- Rate and plan limits were raised for the benchmark (D110) and measured at
+  their defaults separately.
+- `after-bc` for the large repository was measured with streams only: with
+  the old scanner its per-block run would repeat the baseline's.
+- The baseline's "push of ten commits" was added to the harness later and
+  run on the baseline code then.
+- The small and medium repositories were measured again after the last code
+  change, after a reboot, on what was then a slower machine (the first series had a
+  medium clone at 3.7 s and a publish at 6.3 s; the reported ones are 4.2 s and
+  6.8 s). The slower numbers are reported, because they are of the final code.
+- A replaced head record is now deleted up to a minute after the publish
+  instead of before it answers, a change to D21 (D119).
+- Every push of commits made on top of a version older than a removed latest
+  one gets new commit IDs, because a commit ID includes its parent (D108).
+- Five tests were corrected, one at the preflight and four at the end (D106).
+
+## What you need to do by hand
+
+- **Repeat the benchmark on a real server and network.** Install kunai there with
+  the benchmark's limits (D110, `scripts/bench/bench.py` holds them), then from
+  another machine:
+
+```bash
+KUNAI_BENCH_ARGS="--instance https://your-server" scripts/bench.sh real small medium
+```
+
+- Clone a public pin through a public IPFS gateway, with no kunai server
+  involved (`KUNAI_GATEWAY`).
+- Open a large repository in a phone browser.
+- **Decide how to delete from Kubo** (decided and done in session 4). I suggest relying on Kubo's own garbage
+  collection instead of `block/rm`: publishes and unpins then never wait for a walk.
+  The price is that removed bytes stay fetchable from Kubo by CID until the
+  next collection, which matters for content removed on purpose.
+- Decide whether `git push` to a public pin should scan for secrets (it does since session 4).
+- Everything under "What you need to do by hand" for the sessions below still
+  applies.
+
+# Kunai iteration 2, session 2: the git bridge
+
+Plain git can now clone a pin, fetch new versions and push new commits,
+with every object verified. `git-remote-kunai` (a new crate and binary) is
+a git remote helper for `kunai://<instance>/<pin id>`. History is built on
+kunai and never imported. Work followed the session's order: milestone 0
+(the plan bypass), A (clone and fetch) and B (push), one commit each. No
+record format, encoding rule or link format changed. Choices and
+departures are D97 to D105 in [DECISIONS.md](DECISIONS.md); the exact
+mapping between kunai records and git objects is in [SPEC.md](SPEC.md),
+"The git bridge".
+
+Same environment as before: a cloud sandbox, Kubo offline in Docker, the
+local-disk block store, no cloud accounts. git 2.43.
+
+## How to check it
+
+```bash
+scripts/setup.sh
+eval "$(scripts/setup.sh --env)"
+scripts/verify.sh all          # every gate so far, then s2 (this session)
+scripts/verify.sh s2           # this session only
+scripts/git-scale-test.sh      # session 1's 10,000-file repository through git; writes target/git-scale-report.json
+```
+
+**Preflight.** Before any code was written: `verify.sh all` passed (the
+first run failed once in a load-sensitive M3 test and passed on a rerun;
+see D98), `scripts/scale-test.sh` passed, and the inspection checks held:
+version records carry `tree` and `meta.git`, tree entries carry a git ID,
+and `kunai-core` has tested blob, tree and commit ID functions
+(`git_ids_match_real_git`). The last `verify.sh all` of this session
+passed after the last change.
+
+## What works, and the command that shows it
+
+| Milestone | What | Command |
+| --- | --- | --- |
+| 0 | An unclaim is refused when the pin would be over the default plan; a claim (including one that moves a pin between accounts) is refused when it would put the receiving account over its plan. The error names the plan and the limit and says what to do. The review's reproduction (publish 5 MB under an 8 MiB account, unlink, repeat) now stops at the first unlink. A claim for an unpublished pin is not counted among the account's pins. Every path that changes a pin's plan without a publish is listed in D97 | `scripts/verify.sh s2` (first step), or `cargo test -p kunai-server --test repos -- unclaim_cannot_park claims_check_the_receiving unpublished_claims plans_limits_and_downgrade` |
+| A | `git clone` and `git pull` of repository pins and single-file pins (`pin.<ext>`); every block, signature, tree ID, commit ID and blob ID checked before one pack is indexed; objects byte-identical to git's own (a tree rebuilt by git from the checkout has the same ID; `git fsck --full --strict` passes); parallel block fetches, unchanged directories skipped; private pins as owner (seed) and reader (`KUNAI_LINK_KEY` or `#k=`); a fetch after a revocation fails with the old key and works with the new one; a removed version becomes a shallow boundary with equal IDs before and after; a corrupted block fails the fetch and writes nothing; clones from the instance and from Kubo's gateway have identical commit IDs | `scripts/verify.sh s2`, or `cargo test -p git-remote-kunai` (with `KUNAI_TEST_KUBO` and `KUNAI_TEST_GATEWAY` for the gateway test) |
+| B | `git push` to `main`, one version per commit, author, committer, extra headers and message stored as raw bytes: a round trip keeps every commit ID, with a `gpgsig` header, non-UTC time zones, a multi-line message, an executable, a symlink, a binary file, a 3 MiB file, nested directories, a directory turned into a file and a file into a directory, a mode change and deletions. Only changed blobs and the trees above them are built and staged. Refused with the rule named and nothing published: merge commits, other branches, tags, deleting `main`, force pushes, submodules, non-NFC names, names equal ignoring case, a message over the record cap, a file over the plan. A new pin takes one parentless commit; a longer history is refused with the `kunai publish <dir>` advice. A push of twelve commits against a tight rate limit is paced; cut short, it resumes. A pin made in the browser is cloned, pushed to with the browser's own key, and shows the pushed version verified in the page; a browser version then arrives with `git pull`. A CLI update arrives with `git pull`; a CLI single-file pin takes pushes. The helper never sends a link key, a content key or the seed: every byte of its requests is recorded through a relay and searched for them | `scripts/verify.sh s2` |
+
+## Baseline times (session 1's synthetic repository)
+
+`scripts/git-scale-test.sh`, release build, loopback HTTP to an in-process
+server on the local disk, no Kubo, 4 CPUs. The repository is session 1's
+generator unchanged: 10,000 entries, about 200 MiB, a 50 MiB binary, 40
+files over one chunk, 4 symlinks.
+
+| Operation | Seconds |
+| --- | --- |
+| `git clone` (one version, 200 MiB) | 8.65 |
+| `git push` of one commit changing 10 files | 0.52 |
+| `git pull` of that version | 0.41 |
+| `git push` of 10 commits of 10 files each | 0.96 |
+| `git pull` of those 10 versions | 0.42 |
+| `git clone` of all 12 versions | 8.32 |
+
+For comparison, session 1's `kunai get -o` of the same repository took
+5.2 s and its first publish 7.4 s (`target/scale-report.json`). The
+clone writes every object whole (no deltas) into one pack and computes
+every git ID; performance work is session 3.
+
+## Stubbed or incomplete
+
+- Out of scope, as instructed: CAR streams, batch publishing, performance
+  work beyond parallel fetches, branches, merges, tags, forks, pull
+  requests, SHA-256 repositories.
+- A push to a pin whose latest version was removed is refused as not a
+  fast-forward: `main` names the newest version that remains, and git
+  does not have the removed version's commit (D105).
+- A single-file pin cannot become a repository by a push, and a push to it
+  cannot change its title, media type or language (D105).
+- A new pin created by `git push` is not linked to an account; run
+  `kunai claim` (D105). There is no git-side way to choose a fresh pin ID:
+  the URL must name one the seed makes.
+- The pack the helper writes has no deltas; `git gc` repacks.
+- The instance sends no `Retry-After` on a 429; the helper backs off on
+  its own (D104).
+- Concurrent publishes of two pins of one account can both pass the
+  account total (pre-existing, D97).
+- `cargo fmt --check` fails across the whole workspace, as before this
+  session: the project has never been formatted with rustfmt, and the new
+  crate follows the existing style.
+
+## Verified only offline
+
+- The gateway clone was tested against Kubo offline in Docker, which holds
+  every block and the IPNS record because the local instance put them
+  there. A public gateway, whose IPNS answer can lag or be missing, was
+  not tried.
+- All times are loopback on one machine; a real instance adds latency per
+  request (16 parallel block requests on fetch; sequential staging on
+  push).
+- The browser check ran in headless Chromium only.
+- HTTPS for `kunai://` URLs is implemented but every test used loopback
+  HTTP.
+
+## Departures and choices (see DECISIONS.md)
+
+- Capabilities `fetch`, `push` and `option`, not `import`/`export`, because
+  fast-import and fast-export cannot reproduce raw commit bytes (D99).
+- `kunai://` means HTTPS, except for loopback hosts; `KUNAI_GATEWAY` selects
+  a gateway by environment, not URL (D100).
+- `main` follows the newest stored version; history stops at the most
+  recent removal (D101). A fetch writes nothing unless everything verified
+  (D102).
+- A version's title is the commit subject; `created` is the publish time
+  (D103). `kunai-core` gained `git::parse_commit` and
+  `build::prepare_publish_commit`, and a clear error for a version record
+  over the cap; no format changed.
+- All checks before any publish (D104).
+- The committed browser WASM (`kunai_wasm_bg.wasm`) was rebuilt: the
+  `kunai-core` additions are compiled into it, and the gate requires the
+  committed asset to equal a rebuild. 1,825,843 to 1,826,275 bytes; the
+  JavaScript glue is unchanged. The first final `verify.sh all` caught
+  this; it passed after the rebuild.
+- "Pushing to a pin created in the browser": the browser makes only
+  single-file pins, so push accepts commits that keep the pin's one file
+  (D105).
+- Milestone 0's test fixture first made five identical files, which hid
+  the bypass by deduplication; fixed and noted (D97). The first preflight
+  run failed in a load-sensitive test (D98).
+
+## What you need to do by hand
+
+- Review this session; the next one starts after the review.
+- Install the helper where you use git: `cargo install --path
+  crates/git-remote-kunai` (git 2.36 or later).
+- Try a clone through a public IPFS gateway once kunai.io publishes IPNS
+  records to the network.
+- Decide whether the instance should send `Retry-After` on 429s, and
+  whether git-created pins should be linked to the pusher's account.
+- Everything under "What you need to do by hand" for session 1 below still
+  applies.
+
+# Kunai iteration 2, session 1: repositories
+
+A pin can now hold a whole repository: any number of files of any size,
+text or binary, each version a snapshot of the tree. Built in the order the
+session asked for: milestone 0 (rollback detection), A (the protocol, in
+kunai-core), B (uploads and storage), C (serving, CLI, web) and D (the
+scale test). Each milestone ended with passing tests and a commit. Choices
+the instructions left open, and the places where they were departed from,
+are D71 to D96 in [DECISIONS.md](DECISIONS.md). [SPEC.md](SPEC.md) describes
+everything built: Repositories, Uploading and Storing a repository, Plans and
+accounts, Serving a repository, the web client and the CLI.
+
+Same environment as iteration 1: a cloud sandbox, Kubo offline in Docker,
+the local-disk block store, no cloud accounts.
+
+## How to check it
+
+```bash
+scripts/setup.sh                      # tools for a fresh sandbox (README.md, "Sandbox notes")
+eval "$(scripts/setup.sh --env)"
+scripts/verify.sh all                 # iteration 1 gates, then i2m0, i2b, i2c
+scripts/scale-test.sh                 # milestone D, release build, ~1 minute; writes target/scale-report.json
+```
+
+The preflight checks passed before any code was written: `verify.sh all`,
+the shared-block tests and the canonical-URL test. The last full
+`verify.sh all` run passed after the last change of this session.
+
+## What works, and the command that shows it
+
+| Milestone | What | Command |
+| --- | --- | --- |
+| 0 | The CLI and the browser record the head sequences they publish, refuse a rolled-back head, and accept one only when asked (`--accept-rollback`, a confirm in the browser) | `scripts/verify.sh i2m0` |
+| A | Tree blocks, chunked files, large directories in parts, private sealing with a deterministic nonce, git blob, tree and commit IDs, names (NFC, case-insensitive uniqueness), path verification, updates that rebuild only changed paths. Test vectors for every rule, reproduced by the independent Python generator, git object IDs included; the same vectors pass under wasm32 | `scripts/verify.sh 1`, `cargo test -p kunai-core --test repo` |
+| B | Staged upload (`have`, `stage`, publish naming the root) signed by the pin key and bound to the origin; checks at publish that walk only new blocks; held counts that follow links (schema 3, migrated from a real schema 2 index); unpin through a GC queue that survives restarts; Kubo batches and recursive root pins; plans from a config file; accounts and claims; usage; enforcement and downgrade; operator `plan set/list/usage`; deny, reindex, backup, restore and resync with trees | `scripts/verify.sh i2b` |
+| C | Paths under any version link, listings, JSON, tar bundles, content types, ranges, caching; the CLI on directories (`.git`, `.gitignore`, parallel upload of only what is missing, progress, resume, `get -o`, `history --path`, `diff`, secret scanning of every text file); the repository browser with a verified panel and private repositories opened only in the browser | `scripts/verify.sh i2c` |
+| D | 10,000 files, 200 MiB, 20 more versions, unpin of a middle version, reindex, backup, restore, a private copy across a revocation; the same repository refused on the free plan | `scripts/scale-test.sh` |
+
+The rule "every operation on a version costs in proportion to what changed"
+is tested, not only argued: `versions_cost_what_changed` (repos.rs) and the
+scale test count block-store reads, writes and deletes and index rows per
+version and per unpin.
+
+## Scale test (milestone D)
+
+`scripts/scale-test.sh`, release build, against offline Kubo, on the
+sandbox (4 cores, 15 GiB of memory, local disk, client and server on one
+machine over loopback). The repository: 10,000 entries in four
+levels of directories, 198.6 MiB: 9,994 generated files (40 of them
+1.5 to 2.5 MiB, the rest 2 to 12 KiB of text), a README, one 50 MiB binary
+and four symlinks. Published on the pro plan through a claimed account.
+
+| Step | Time | Result |
+| --- | --- | --- |
+| Version 1 | 7.1 s | 11,263 blocks, 199.9 MiB uploaded |
+| Versions 2 to 21, 10 changed files each | 0.46 s average | 35 to 40 blocks, 84 to 120 KB each (version 5: 1.1 MB, one 1 MiB chunk of the 50 MiB binary) |
+| Unpin version 11 | 0.52 s | 5 blocks deleted: exactly the blocks no other version uses; every other version's blocks kept, in the store and in Kubo |
+| Reindex from the block store | 1.0 s | the same held counts, row for row |
+| Backup | 1.4 s | 210.5 MiB |
+| Restore into a new data directory | 1.1 s | then `get -o` of version 21 from the restored server: 4.1 s, every block verified |
+| Private copy | 7.4 s | round-trips byte for byte; after a revocation the next version uploads 38 blocks and opens only with the new key |
+| Same repository, free plan | seconds | refused before upload (50 MiB file over 25 MiB; without it, 150 MiB over 100 MiB per version), and the server refuses to stage more than 100 MiB |
+
+Per version (block-store counters inside the server; "asked" is CIDs
+queried with `have`):
+
+| Version | Blocks uploaded | Bytes | Asked | Store writes | Store reads | Seconds |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2 | 35 | 86,334 | 256 | 37 | 98 | 0.39 |
+| 3 | 39 | 108,670 | 296 | 41 | 110 | 0.36 |
+| 4 | 36 | 118,797 | 266 | 38 | 101 | 0.39 |
+| 5 | 36 | 1,142,338 | 298 | 38 | 149 | 0.63 |
+| 6 | 40 | 113,183 | 307 | 42 | 113 | 0.43 |
+| 7 | 37 | 96,748 | 277 | 39 | 104 | 0.43 |
+| 8 | 39 | 86,966 | 297 | 41 | 110 | 0.46 |
+| 9 | 36 | 119,012 | 266 | 38 | 101 | 0.46 |
+| 10 | 39 | 98,657 | 297 | 41 | 110 | 0.51 |
+| 11 | 35 | 91,486 | 256 | 37 | 98 | 0.41 |
+| 12 | 37 | 95,772 | 269 | 39 | 103 | 0.71 |
+| 13 | 37 | 95,154 | 278 | 39 | 104 | 0.43 |
+| 14 | 35 | 86,415 | 258 | 37 | 98 | 0.41 |
+| 15 | 37 | 114,227 | 277 | 39 | 104 | 0.47 |
+| 16 | 37 | 93,091 | 278 | 39 | 104 | 0.47 |
+| 17 | 37 | 108,565 | 278 | 39 | 104 | 0.40 |
+| 18 | 35 | 104,168 | 257 | 37 | 98 | 0.45 |
+| 19 | 38 | 118,524 | 288 | 40 | 107 | 0.45 |
+| 20 | 35 | 104,022 | 258 | 37 | 98 | 0.45 |
+| 21 | 37 | 84,258 | 277 | 39 | 104 | 0.41 |
+
+Writes are always the uploaded blocks plus the version and head records.
+Reads (the client reading the changed directories, the server checking the
+new blocks, the Kubo batch rereading them) stay between 98 and 149 for a
+repository of 10,000 files. Reading the working directory and hashing it
+locally adds about 0.1 s per version.
+
+Disk use:
+
+| When | Block store | Index | Kubo repo |
+| --- | --- | --- | --- |
+| After version 1 | 199.9 MiB | 11.6 MiB | 203.9 MiB |
+| After version 21 | 202.8 MiB | 11.6 MiB | 206.9 MiB |
+| End (with the private copy) | 403.3 MiB | | 407.3 MiB |
+
+Twenty versions add 2.9 MiB to the block store. The index is about 1 KiB
+per block (held rows and check stats). Nothing was optimized beyond
+removing work that grows with the repository.
+
+## Browser bundle sizes
+
+Bytes as served, then gzip -9. Before is the commit this session started
+from; after is now.
+
+| Asset | Before | After |
+| --- | --- | --- |
+| `kunai_wasm_bg.wasm` (every page) | 1,502,243 (278,367) | 1,825,843 (388,762) |
+| `kunai_wasm.js` | 37,023 (5,386) | 44,496 (6,549) |
+| `kunai.js` | 19,208 (5,825) | 22,983 (6,944) |
+| `app.js` | 20,917 (6,672) | 27,869 (8,884) |
+| `kunai_render_wasm_bg.wasm` (decrypting pages only) | 1,326,966 (403,484) | unchanged |
+| `editor.js` (editor only) | 290,462 (94,041) | unchanged |
+
+The core module grew by 110 KB gzipped: tree reading and checking, git IDs,
+and the Unicode normalization tables that name checks need (D96). It was
+not trimmed this session.
+
+## Stubbed or incomplete
+
+- Out of scope, as asked: git import and export, CAR streams, batch
+  publishing of versions, branches, merges, forks, pull requests, a
+  multi-file editor, visual design, profiles. `origin`, `parents` and
+  `gitlink` are reserved in the records and refused by instances.
+- Repositories are published from the CLI only. The web shows them, with
+  no upload or edit; the owner's actions on a repository page are remove
+  and (private) replace share link.
+- The CLI's directory code uses Unix file APIs (modes, symlinks). The CLI
+  no longer builds for Windows; nobody has tried it there.
+- A private repository's title is sealed and not shown on its page
+  ("Untitled repository"); names and files are.
+- Public repository pages do not read files over 1 MiB in the browser: the
+  panel checks their entry, and the download comes from the server's raw
+  route unverified. `kunai get` verifies them.
+- Ranges: one range per request; at most 16 MiB per answer (D90).
+- A bundle or a large raw file that fails a check mid-stream can only end
+  the stream with an error: the 200 status is already sent (D92).
+- `reindex` leaves `files` and `bytes` of repository versions empty and
+  does not rebuild check stats (D87); usage and limits are rebuilt.
+- Claims and unclaims are in the CLI only; /me shows the plan and usage.
+- No payment code; plans are assigned by the operator (`kunai-server plan set`).
+- `scripts/browser-test.sh` with no argument runs every browser test against
+  one server and trips the per-address write limit (429); verify.sh runs
+  each against its own server.
+
+## Verified only offline
+
+- Kubo: batched `block/put`, recursive root pins, `pin/update`, removal of
+  blocks freed by an unpin, `resync-kubo` with trees. Against an offline
+  node only; providing to the DHT with the `pinned` strategy (D81) at
+  10,000+ blocks per version has not been seen on the network.
+- The block store is the local disk; R2 and S3 were not used. Timings are
+  for loopback HTTP on one machine: real uploads add network latency per
+  staging request (four in parallel).
+- Caching of the new routes is checked by their headers; Cloudflare was
+  not involved.
+- The browser checks ran in headless Chromium only.
+- IPNS records of repository pins were stored and served locally, never
+  published to the network.
+
+## Departures and choices (see DECISIONS.md)
+
+- Schema 1 amended in place, test vectors regenerated (as instructed); the
+  schema 0 and 1 index fixtures are retired, and migration is tested from a
+  real schema 2 index (D73, D78).
+- Version records gain `tree`, `origin`, `parents`; metadata gains `git`;
+  each version is a git commit with a synthesized author (D72).
+- Names: NFC only, case-insensitive uniqueness, `.git` refused (D74).
+- Private repositories seal entries, files and chunks with a deterministic
+  nonce per epoch; links stay in the clear so the instance can count
+  blocks (D75).
+- Per-version reference rows replaced by per-pin held counts (D78); the
+  staged upload (D79); a GC queue in bounded steps (D80); Kubo pins and the
+  provide strategy kept at `pinned` (D81); what the publish check reads
+  (D82); plans, enforcement, accounts and claims (D83 to D85); deny and
+  reindex with trees (D86, D87).
+- Path URLs (D88). The server never reads a private repository, even with
+  `?k=`; single-file pins keep server-side decryption (D89). Text is a
+  one-block UTF-8 file: a UTF-8 file over 1 MiB is served as a binary
+  attachment (D90). The `/raw` of a fixed single-file version stays
+  immutable, although it is not a block-by-CID route (D91). Bundles,
+  directory reading, updates by git ID, `get -o`, browser verification
+  (D92 to D96).
+- A gate filter in verify.sh (`migrates_an_index`) matched no test after
+  D73 retired its fixtures, so it passed while running nothing. It now
+  names `migrates_a_schema_2_index`.
+
+## What you need to do by hand
+
+- Review this session; the next one starts after the review.
+- Decide the plans for kunai.io and write the plans file (docs/plans.md);
+  assign plans with `kunai-server plan set <account> <plan>`.
+- On a networked Kubo, watch providing with the `pinned` strategy at
+  repository scale, and switch to `roots` if it falls behind (D81).
+- Run `scripts/scale-test.sh` on the production hardware with R2 to get
+  real timings and disk use.
+- Decide whether the CLI must build for Windows.
+- Everything under "What you need to do by hand" for iteration 1 below
+  still applies.
+
+# Iteration 1 (v1): build report
 
 Built from [SPEC.md](SPEC.md), milestones 1 to 7 in the spec's order. Each
 milestone was finished with a passing gate and a commit before the next

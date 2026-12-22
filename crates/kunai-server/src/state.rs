@@ -34,9 +34,22 @@ pub struct Inner {
     pub store: Store,
     pub kubo: Option<Kubo>,
     pub limits: Limits,
+    pub plans: crate::plans::Plans,
+    pub official: crate::official::Officials,
+    /// Wakes the background garbage collector (see `gc`).
+    pub gc_wake: tokio::sync::Notify,
+    /// Wakes the worker on the Kubo queue (see `kubo_queue`).
+    pub kubo_wake: tokio::sync::Notify,
+    /// Held for reading by operations on Kubo's blocks and pins, for
+    /// writing by a collection.
+    pub kubo_ops: tokio::sync::RwLock<()>,
     /// Write locks per pin and per block (D65).
     pub locks: crate::locks::KeyedLocks,
     pub http: reqwest::Client,
+    /// Requests by route, for `stats`.
+    pub requests: crate::stats::Timings,
+    /// CAR streams being served or received.
+    pub streams: crate::car::Streams,
 }
 
 #[derive(Clone)]
@@ -53,6 +66,13 @@ impl AppState {
     pub async fn open(cfg: Config) -> anyhow::Result<Self> {
         // Unpin commands are signed for this origin (D70).
         kunai_core::util::origin(&cfg.public_url).map_err(|e| anyhow::anyhow!("KUNAI_PUBLIC_URL: {e}"))?;
+        if cfg.kubo_gc_min_gap_secs * 2 > cfg.kubo_gc_ceiling_secs {
+            anyhow::bail!(
+                "KUNAI_KUBO_GC_CEILING_SECS ({}) must be at least twice KUNAI_KUBO_GC_MIN_GAP_SECS ({})",
+                cfg.kubo_gc_ceiling_secs,
+                cfg.kubo_gc_min_gap_secs
+            );
+        }
         std::fs::create_dir_all(&cfg.data)?;
         let db = Db::open(&format!("{}/kunai.db", cfg.data))?;
         let store = Store::open(&cfg)?;
@@ -60,21 +80,35 @@ impl AppState {
         if kubo.is_none() {
             tracing::warn!("KUNAI_KUBO_API is not set: blocks are stored but not pinned on IPFS");
         }
+        let plans = crate::plans::Plans::load(cfg.plans.as_deref())?;
+        let official = crate::official::Officials::load(cfg.official.as_deref())?;
         let limits = Limits {
+            pin_upload: Default::default(),
+            ip_upload: Bucket::new(cfg.rate_ip_upload_burst, cfg.rate_ip_upload_per_hour / 60.0),
             ip: Bucket::new(cfg.rate_ip_burst, cfg.rate_ip_per_min),
             pin: Bucket::new(cfg.rate_pin_burst, cfg.rate_pin_per_min),
             ip_bytes: Bucket::new(cfg.rate_ip_bytes_burst, cfg.rate_ip_bytes_per_min),
             pin_bytes: Bucket::new(cfg.rate_pin_bytes_burst, cfg.rate_pin_bytes_per_min),
         };
-        Ok(AppState(Arc::new(Inner {
+        let streams = crate::car::Streams::new(cfg.max_streams);
+        let s = AppState(Arc::new(Inner {
             cfg,
             db,
             store,
             kubo,
             limits,
+            plans,
+            official,
+            gc_wake: Default::default(),
+            kubo_wake: Default::default(),
+            kubo_ops: Default::default(),
             locks: Default::default(),
             http: reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?,
-        })))
+            requests: Default::default(),
+            streams,
+        }));
+        crate::gc::backfill_sizes(&s).await?;
+        Ok(s)
     }
 
     pub fn url(&self, path: &str) -> String {
@@ -88,8 +122,9 @@ impl AppState {
     /// put is recorded per pin and the cycle's numbers in `meta`.
     pub async fn republish_all(&self) -> RepublishReport {
         use futures::StreamExt;
-        let Some(kubo) = &self.kubo else { return RepublishReport::default() };
-        api::retry_kubo_unpins(self).await;
+        let Some(kubo) = &self.kubo else {
+            return RepublishReport::default();
+        };
         let started = std::time::Instant::now();
         let pins = match self.db.pins_to_republish() {
             Ok(p) => p,
@@ -164,7 +199,9 @@ impl AppState {
     /// which would otherwise exit before the purge is sent). Returns the
     /// number of failed requests; 0 when no zone is configured.
     pub async fn purge_now(&self, mut urls: Vec<String>) -> usize {
-        let (Some(zone), Some(token)) = (self.cfg.cf_zone.clone(), self.cfg.cf_token.clone()) else { return 0 };
+        let (Some(zone), Some(token)) = (self.cfg.cf_zone.clone(), self.cfg.cf_token.clone()) else {
+            return 0;
+        };
         urls.sort();
         urls.dedup();
         let mut failed = 0;
@@ -188,7 +225,13 @@ impl AppState {
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(pages::editor))
+        .route("/pins", get(pages::pins))
         .route("/me", get(pages::me))
+        .route("/signin", get(pages::signin))
+        .route("/plans", get(pages::plans))
+        .route("/welcome", get(pages::guide))
+        .route("/cli", get(pages::guide))
+        .route("/about", get(pages::guide))
         .route("/static/{build}/{file}", get(pages::asset))
         .route("/static/{file}", get(pages::asset_unversioned))
         .route("/p/{pin}", get(serve::latest))
@@ -198,16 +241,47 @@ pub fn router(state: AppState) -> Router {
         .route("/v/{cid}", get(serve::permanent))
         .route("/v/{cid}/raw", get(serve::permanent_raw))
         .route("/s/{alias}", get(serve::alias))
+        .route("/p/{pin}/files", get(serve::pin_paths::files))
+        .route("/p/{pin}/files/{*path}", get(serve::pin_paths::files))
+        .route("/p/{pin}/raw/{*path}", get(serve::pin_paths::raw))
+        .route("/p/{pin}/ls", get(serve::pin_paths::ls))
+        .route("/p/{pin}/ls/{*path}", get(serve::pin_paths::ls))
+        .route("/p/{pin}/bundle", get(serve::pin_paths::bundle))
+        .route("/p/{pin}/car", get(serve::pin_paths::car))
+        .route("/p/{pin}/v/{n}/car", get(serve::pin_paths::car))
+        .route("/v/{cid}/car", get(serve::pin_paths::car))
+        .route("/p/{pin}/v/{n}/files", get(serve::pin_paths::files))
+        .route("/p/{pin}/v/{n}/files/{*path}", get(serve::pin_paths::files))
+        .route("/p/{pin}/v/{n}/raw/{*path}", get(serve::pin_paths::raw))
+        .route("/p/{pin}/v/{n}/ls", get(serve::pin_paths::ls))
+        .route("/p/{pin}/v/{n}/ls/{*path}", get(serve::pin_paths::ls))
+        .route("/p/{pin}/v/{n}/bundle", get(serve::pin_paths::bundle))
+        .route("/v/{cid}/files", get(serve::pin_paths::files))
+        .route("/v/{cid}/files/{*path}", get(serve::pin_paths::files))
+        .route("/v/{cid}/raw/{*path}", get(serve::pin_paths::raw))
+        .route("/v/{cid}/ls", get(serve::pin_paths::ls))
+        .route("/v/{cid}/ls/{*path}", get(serve::pin_paths::ls))
+        .route("/v/{cid}/bundle", get(serve::pin_paths::bundle))
         .route("/api/v1/publish", post(api::publish))
         .route("/api/v1/revoke", post(api::revoke))
         .route("/api/v1/unpin", post(api::unpin))
         .route("/api/v1/alias", post(api::create_alias))
+        .route("/api/v1/have", post(crate::repo::have))
+        .route("/api/v1/claim", post(crate::repo::claim))
+        .route("/api/v1/usage", post(crate::repo::usage))
         .route("/api/v1/pins/{pin}", get(api::pin_info))
         .route("/api/v1/blocks/{cid}", get(api::block))
         .route("/api/v1/ipns/{pin}", get(api::ipns))
         .route("/api/v1/keychain", get(keychain::get).put(keychain::put))
         .route("/healthz", get(api::healthz))
+        .route("/api/v1/stats", get(crate::stats::get))
         .layer(DefaultBodyLimit::max(kunai_core::wire::MAX_BODY))
+        // Staging batches are larger than any other request (D79).
+        .route("/api/v1/stage", post(crate::repo::stage).layer(DefaultBodyLimit::max(kunai_core::wire::MAX_STAGE_BODY)))
+        .route("/api/v1/publish/batch", post(api::publish_batch).layer(DefaultBodyLimit::max(kunai_core::wire::MAX_BATCH_BODY)))
+        // Reads its body itself, with its own limits.
+        .route(crate::repo::STAGE_CAR, post(crate::repo::stage_car))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), crate::stats::count))
         .layer(axum::middleware::from_fn(headers::security))
         .with_state(state)
 }

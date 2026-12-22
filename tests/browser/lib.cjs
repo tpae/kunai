@@ -1,0 +1,211 @@
+// What the browser tests of the app share: people with their own browser
+// profile, a watch on everything the pages do that they must not, and the
+// checks every screen has to pass. Not a test itself.
+const { chromium } = require('playwright');
+const { execFileSync } = require('child_process');
+const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const base = process.argv[2];
+
+// Lookups of unused pin indices answer 404; the tests cause the rest.
+const EXPECTED = /status of (404|403|410|429|503)/;
+
+const people = [];
+
+/// A person: a browser profile of their own. `watch` collects what no page
+/// may do: console errors, broken content policy, requests to other hosts,
+/// and a link key in a request.
+async function person(browser, { signedIn = false, theme = null, viewport = { width: 1440, height: 900 }, scale = 1, phone = false, expected = null } = {}) {
+  const ctx = await browser.newContext({ viewport, deviceScaleFactor: scale, hasTouch: phone, acceptDownloads: true, colorScheme: 'dark' });
+  await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
+  const bad = [];
+  const me = { ctx, bad, requests: [], keysAllowed: false };
+  ctx.on('request', (r) => {
+    const u = r.url();
+    me.requests.push(Buffer.concat([Buffer.from(`${u} `), r.postDataBuffer() || Buffer.alloc(0)]));
+    if (/^(data|blob):/.test(u)) return;
+    if (new URL(u).origin !== base) bad.push(`request to another host: ${u}`);
+    if (/[?&]k=/.test(u) && !me.keysAllowed) bad.push(`a link key in a request: ${u}`);
+    const ref = r.headers().referer;
+    if (ref && /k=/.test(ref)) bad.push(`a link key in a referrer: ${ref}`);
+  });
+  ctx.on('page', (p) => {
+    p.on('console', (m) => { if (m.type() === 'error' && !EXPECTED.test(m.text()) && !(expected && expected.test(m.text()))) bad.push(m.text()); });
+    p.on('pageerror', (e) => bad.push(String(e.stack || e)));
+  });
+  await ctx.addInitScript((t) => {
+    document.addEventListener('securitypolicyviolation', (e) => console.error(`CSP violation: ${e.violatedDirective} ${e.blockedURI} ${e.sourceFile}:${e.lineNumber}`));
+    try { if (t && !localStorage.getItem('kunai-theme')) localStorage.setItem('kunai-theme', t); } catch { /* about:blank */ }
+  }, theme);
+  const page = await ctx.newPage();
+  people.push({ page, bad });
+  page.setDefaultTimeout(15000);
+  const auth = await passkeys(ctx, page);
+  Object.assign(me, { page, auth, clean: (what) => assert.deepStrictEqual(bad, [], what || 'no console errors, broken policy, foreign requests or keys in requests') });
+  if (signedIn) {
+    await go(page, '/signin');
+    await page.click('#passkey-new');
+    await page.waitForFunction(() => /kept with your passkey/.test(document.querySelector('#key-status').textContent));
+  }
+  return me;
+}
+
+/// A virtual authenticator that can hold a kunai key.
+async function passkeys(ctx, page) {
+  const cdp = await ctx.newCDPSession(page);
+  await cdp.send('WebAuthn.enable');
+  const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', {
+    options: { protocol: 'ctap2', ctap2Version: 'ctap2_1', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true },
+  });
+  return { cdp, authenticatorId };
+}
+
+const ready = (page) => page.waitForSelector('html[data-ready]', { timeout: 30000 });
+
+/// Open a page and wait until its scripts are done. A link that differs
+/// only after the # is loaded anew, as from outside.
+async function go(page, to) {
+  const url = to.startsWith('http') ? to : base + to;
+  if (page.url().split('#')[0] === url.split('#')[0]) await page.goto('about:blank');
+  await page.goto(url);
+  await ready(page);
+}
+
+/// Pin a text from the page, as a person would. Returns the link.
+async function pin(page, name, text, { pub = false } = {}) {
+  await go(page, '/');
+  await page.fill('#fname', name);
+  await page.fill('#text', text);
+  if (pub) await page.click('#public');
+  await page.click('#publish');
+  await page.waitForSelector('#share-link[data-status="live"]');
+  return page.getAttribute('#share-link', 'href');
+}
+
+async function newVersion(page, link, text) {
+  await go(page, `/#new-version=${idOf(link)}`);
+  await page.waitForSelector('#compose-versions:not([hidden])');
+  await page.fill('#text', text);
+  await page.click('#publish');
+  await page.waitForSelector('#share-link[data-status="live"]');
+}
+
+const idOf = (link) => new URL(link).pathname.split('/')[2];
+
+/// The page's verdict on the pin it shows.
+async function verdict(page) {
+  await page.waitForFunction(() => ['verified', 'failed'].includes(document.querySelector('#verified').dataset.state), null, { timeout: 30000 });
+  return page.$eval('#verified', (v) => ({ state: v.dataset.state, words: document.querySelector('#verified-status').textContent, problem: document.querySelector('#verify-problem').textContent }));
+}
+
+/// Open the panel with versions and link, if it is not open already.
+async function details(page) {
+  if (!(await page.isVisible('#unpin'))) await page.click('#details-toggle');
+}
+
+/// The CLI holding the key of a browser profile.
+async function cliFor(page) {
+  const seed = await page.evaluate(async () => {
+    const k = await import(document.querySelector('script[type=module]').src.replace(/app\.js$/, 'kunai.js'));
+    await k.ready;
+    return k.K.seed_to_text(await k.getSeed());
+  });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kunai-cli-'));
+  fs.writeFileSync(path.join(dir, 'seed'), `${seed}\n`, { mode: 0o600 });
+  return cliIn(dir);
+}
+
+function cliIn(dir) {
+  const env = { ...process.env, KUNAI_CONFIG_DIR: dir };
+  const run = (...args) => execFileSync(process.env.KUNAI_CLI, ['--instance', base, ...args], { encoding: 'utf8', env, maxBuffer: 1 << 28 });
+  run.env = env;
+  return run;
+}
+
+/// The CLI with the key scripts/browser-test.sh gave it.
+const cli = (args, input) => execFileSync(process.env.KUNAI_CLI, ['--json', '--instance', base, ...args], { input, encoding: 'utf8', maxBuffer: 1 << 28 });
+
+/// A module of the page, to call what the page calls.
+const kunai = (page) => page.evaluateHandle(() => import(document.querySelector('script[type=module]').src.replace(/app\.js$/, 'kunai.js')));
+const text = async (url) => (await fetch(url, { headers: { accept: 'text/plain' } })).text();
+const seen = (page, pin) => page.evaluate((p) => localStorage.getItem(`kunai-seen-seq:${p}`), pin);
+
+/// Write files into a new folder: `{ 'a/b.txt': 'text' }`.
+function folder(name, files) {
+  const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'kunai-folder-')), name);
+  for (const [p, data] of Object.entries(files)) {
+    const f = path.join(dir, p);
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, data);
+  }
+  return dir;
+}
+
+/// What every screen owes its reader: names on everything that can be
+/// pressed, text that stands out 4.5 to 1 (3 to 1 when large), and nothing
+/// hanging over the side.
+async function accessible(page, name) {
+  const found = await page.evaluate(() => {
+    const out = [];
+    const shown = (e) => {
+      if (!e.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return false;
+      const r = e.getBoundingClientRect();
+      return r.width > 1 && r.height > 1;
+    };
+    const rgba = (s) => { const m = s.match(/[\d.]+/g).map(Number); return m.length < 4 ? [...m, 1] : m; };
+    const lum = ([r, g, b]) => { const f = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
+    const behind = (e) => {
+      for (let x = e; x; x = x.parentElement) { const c = rgba(getComputedStyle(x).backgroundColor); if (c[3] === 1) return c; }
+      return [255, 255, 255, 1];
+    };
+    for (const e of document.querySelectorAll('a[href],button,input,textarea,[role=button],[role=checkbox]')) {
+      if (!shown(e)) continue;
+      const label = e.getAttribute('aria-label') || (e.labels && [...e.labels].map((l) => l.textContent).join('')) || e.textContent.trim() || e.title || [...e.querySelectorAll('[aria-label]')].map((x) => x.getAttribute('aria-label')).join('');
+      if (!label) out.push(`no name: ${e.outerHTML.slice(0, 120)}`);
+    }
+    const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    const seen = new Set();
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      const e = n.parentElement;
+      if (!n.textContent.trim() || seen.has(e) || e.closest('svg,noscript,[aria-hidden=true]') || e.closest(':disabled') || !shown(e)) continue;
+      seen.add(e);
+      const s = getComputedStyle(e);
+      const a = lum(rgba(s.color));
+      const b = lum(behind(e));
+      const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+      const px = parseFloat(s.fontSize);
+      const need = px >= 24 || (px >= 18.66 && Number(s.fontWeight) >= 700) ? 3 : 4.5;
+      if (ratio < need) out.push(`contrast ${ratio.toFixed(2)}: ${s.color} "${n.textContent.trim().slice(0, 40)}" .${e.className}`);
+    }
+    if (document.documentElement.scrollWidth > innerWidth + 1) out.push(`the page is ${document.documentElement.scrollWidth} wide in a window of ${innerWidth}`);
+    return out;
+  });
+  assert.deepStrictEqual(found, [], name);
+}
+
+/// Run a test file's body with a browser, count its checks, and fail loudly.
+function run(name, body) {
+  let checks = 0;
+  const ok = (msg) => { checks++; console.log('ok  ', msg); };
+  (async () => {
+    const browser = await chromium.launch({ env: { ...process.env, LC_ALL: 'C.UTF-8' } });
+    await body(browser, ok);
+    await browser.close();
+    console.log(`${name}: ${checks} checks passed`);
+  })().catch(async (e) => {
+    console.error(String(e.stack || e).slice(0, 4000));
+    // What each person had in front of them, to see why.
+    for (const { page, bad } of people) {
+      if (page.isClosed()) continue;
+      console.error(`--- at ${page.url().split('#')[0]}`, bad);
+      console.error((await page.evaluate(() => document.body.innerText).catch(() => '')).replace(/\s+/g, ' ').slice(0, 1200));
+      if (process.env.KUNAI_FAILED) await page.screenshot({ path: process.env.KUNAI_FAILED }).catch(() => {});
+    }
+    process.exit(1);
+  });
+}
+
+module.exports = { base, person, passkeys, ready, go, pin, newVersion, idOf, verdict, details, cli, kunai, text, seen, cliFor, cliIn, folder, accessible, run, assert, fs, os, path, execFileSync };

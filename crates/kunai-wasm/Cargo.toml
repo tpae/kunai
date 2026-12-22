@@ -13,3 +13,8 @@ kunai-core.workspace = true
 wasm-bindgen = "=0.2.130"
 serde.workspace = true
 serde-wasm-bindgen = "0.6"
+kunai-render.workspace = true
+
+[dev-dependencies]
+kunai-cli.workspace = true
+tempfile.workspace = true

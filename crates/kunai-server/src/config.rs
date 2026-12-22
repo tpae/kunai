@@ -1,5 +1,9 @@
 use clap::Args;
 
+/// The documented install command: README.md says the same, and
+/// scripts/install-test.sh runs it.
+pub const INSTALL_COMMAND: &str = "cargo install --git https://github.com/tpae/kunai kunai-cli --locked";
+
 /// Server configuration. Every option can also be set by environment variable.
 #[derive(Args, Clone, Debug)]
 pub struct Config {
@@ -28,10 +32,19 @@ pub struct Config {
     /// Pass allow-offline when publishing IPNS records (Kubo run with --offline).
     #[arg(long, env = "KUNAI_KUBO_OFFLINE", default_value_t = false)]
     pub kubo_offline: bool,
-    /// Seconds a Kubo call may take on the write path (pinning a block,
-    /// unpinning one). A publish answers 503 when it runs out.
+    /// Seconds one call to Kubo may take before it is given up and tried
+    /// again, with more time. Nothing a client asks for waits on Kubo.
     #[arg(long, env = "KUNAI_KUBO_WRITE_TIMEOUT_SECS", default_value_t = 15)]
     pub kubo_write_timeout_secs: u64,
+    /// Least seconds between two garbage collections in Kubo. A collection
+    /// walks every pin and every block of the node.
+    #[arg(long, env = "KUNAI_KUBO_GC_MIN_GAP_SECS", default_value_t = 600)]
+    pub kubo_gc_min_gap_secs: u64,
+    /// Most seconds from a removal (an unpin, a denial, a replaced record)
+    /// until the blocks are gone from Kubo, while Kubo is up. At least
+    /// twice the least gap.
+    #[arg(long, env = "KUNAI_KUBO_GC_CEILING_SECS", default_value_t = 3600)]
+    pub kubo_gc_ceiling_secs: u64,
     /// `deny` also deletes denied blocks from the block store (not only
     /// unpins them from Kubo). Blocks another pin still uses are kept.
     #[arg(long, env = "KUNAI_DENY_PURGE", default_value_t = false)]
@@ -68,6 +81,21 @@ pub struct Config {
     /// Open connections accepted at once; more are closed on accept.
     #[arg(long, env = "KUNAI_MAX_CONNECTIONS", default_value_t = 1024)]
     pub max_connections: usize,
+    /// CAR streams served or received at once; one client address gets a
+    /// quarter of them. Clients that find none free fetch and send blocks
+    /// in smaller requests.
+    #[arg(long, env = "KUNAI_MAX_STREAMS", default_value_t = 64)]
+    pub max_streams: usize,
+    /// Seconds a CAR stream may stand still, in either direction, before it
+    /// is ended. (KUNAI_REQUEST_TIMEOUT_SECS does not apply to streams.)
+    #[arg(long, env = "KUNAI_STREAM_IDLE_SECS", default_value_t = 30)]
+    pub stream_idle_secs: u64,
+    /// Seconds an uploaded CAR stream may take in all.
+    #[arg(long, env = "KUNAI_STREAM_TIMEOUT_SECS", default_value_t = 1800)]
+    pub stream_timeout_secs: u64,
+    /// Versions one batch publish may commit.
+    #[arg(long, env = "KUNAI_MAX_BATCH_VERSIONS", default_value_t = 100)]
+    pub max_batch_versions: usize,
     /// Cloudflare zone and API token, to purge cached URLs on publish, unpin and denylist.
     #[arg(long, env = "KUNAI_CF_ZONE")]
     pub cf_zone: Option<String>,
@@ -104,6 +132,36 @@ pub struct Config {
     /// Highest version number a pin may reach.
     #[arg(long, env = "KUNAI_MAX_VERSIONS", default_value_t = 10_000)]
     pub max_versions: u64,
+    /// Plans file (TOML, see docs/plans.md). Without it the built-in free
+    /// and pro plans apply, and every pin is on free.
+    #[arg(long, env = "KUNAI_PLANS")]
+    pub plans: Option<String>,
+    /// Seconds a staged block waits for the publish that uses it before it
+    /// is deleted.
+    #[arg(long, env = "KUNAI_STAGED_TTL_SECS", default_value_t = 86_400)]
+    pub staged_ttl_secs: u64,
+    /// Upload budget per client address for staged blocks: burst bytes and
+    /// bytes regained per hour (next to each pin's plan budget).
+    #[arg(long, env = "KUNAI_RATE_IP_UPLOAD_BURST", default_value_t = 2_147_483_648.0)]
+    pub rate_ip_upload_burst: f64,
+    #[arg(long, env = "KUNAI_RATE_IP_UPLOAD_PER_HOUR", default_value_t = 1_073_741_824.0)]
+    pub rate_ip_upload_per_hour: f64,
+    /// Serve counters (requests per route, Kubo calls and their time) at
+    /// /api/v1/stats, for benchmarks. Anyone who can reach the instance can
+    /// read them, so leave this off on a public one.
+    #[arg(long, env = "KUNAI_STATS", default_value_t = false)]
+    pub stats: bool,
+    /// Who to write to about this instance, shown on its About page. Unset:
+    /// the page says that the operator has set none.
+    #[arg(long, env = "KUNAI_CONTACT_EMAIL")]
+    pub contact_email: Option<String>,
+    /// The command the app shows for installing the CLI and the git helper.
+    #[arg(long, env = "KUNAI_INSTALL_COMMAND", default_value = INSTALL_COMMAND)]
+    pub install_command: String,
+    /// The pins this instance names as its own (TOML, see
+    /// docs/self-hosting.md). They carry a badge and are listed for visitors.
+    #[arg(long, env = "KUNAI_OFFICIAL")]
+    pub official: Option<String>,
 }
 
 impl Config {
@@ -118,6 +176,8 @@ impl Config {
             kubo_offline: true,
             deny_purge: false,
             kubo_write_timeout_secs: 15,
+            kubo_gc_min_gap_secs: 600,
+            kubo_gc_ceiling_secs: 3600,
             kubo_api: kubo,
             republish_secs: 43_200,
             republish_concurrency: 32,
@@ -128,6 +188,10 @@ impl Config {
             header_timeout_secs: 15,
             request_timeout_secs: 60,
             max_connections: 1024,
+            max_streams: 64,
+            stream_idle_secs: 30,
+            stream_timeout_secs: 1800,
+            max_batch_versions: 100,
             cf_zone: None,
             cf_token: None,
             cf_api: "https://api.cloudflare.com".into(),
@@ -141,6 +205,14 @@ impl Config {
             rate_pin_burst: 1000.0,
             rate_pin_per_min: 1000.0,
             max_versions: 10_000,
+            plans: None,
+            staged_ttl_secs: 86_400,
+            rate_ip_upload_burst: 1e12,
+            rate_ip_upload_per_hour: 1e12,
+            stats: false,
+            contact_email: None,
+            install_command: INSTALL_COMMAND.into(),
+            official: None,
         }
     }
 }

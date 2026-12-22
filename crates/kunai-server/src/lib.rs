@@ -8,17 +8,25 @@
 
 pub mod admin;
 pub mod api;
+pub mod browse;
+pub mod car;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod gc;
 pub mod headers;
 pub mod keychain;
 pub mod kubo;
+pub mod kubo_queue;
 pub mod limits;
 pub mod locks;
+pub mod official;
 pub mod pages;
+pub mod plans;
+pub mod repo;
 pub mod serve;
 pub mod state;
+pub mod stats;
 pub mod store;
 
 pub use config::Config;
@@ -44,10 +52,19 @@ pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> anyhow
     use tower::ServiceExt;
 
     let cfg = state.cfg.clone();
-    let app = router(state).layer(tower_http::timeout::TimeoutLayer::with_status_code(
-        axum::http::StatusCode::REQUEST_TIMEOUT,
-        Duration::from_secs(cfg.request_timeout_secs),
-    ));
+    gc::spawn(&state);
+    kubo_queue::spawn(&state);
+    let total = Duration::from_secs(cfg.request_timeout_secs);
+    let app = router(state).layer(axum::middleware::from_fn(move |req: axum::extract::Request, next: axum::middleware::Next| async move {
+        // An uploaded stream may take longer; it has limits of its own.
+        if req.uri().path() == repo::STAGE_CAR {
+            return next.run(req).await;
+        }
+        match tokio::time::timeout(total, next.run(req)).await {
+            Ok(r) => r,
+            Err(_) => axum::response::IntoResponse::into_response(axum::http::StatusCode::REQUEST_TIMEOUT),
+        }
+    }));
     let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(cfg.max_connections));
     let header_timeout = Duration::from_secs(cfg.header_timeout_secs);
     loop {
@@ -60,6 +77,9 @@ pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> anyhow
                 continue;
             }
         };
+        // Send the last, short piece of an answer at once: held back, it waits
+        // for the client's delayed acknowledgement, 40 ms on Linux.
+        let _ = sock.set_nodelay(true);
         let Ok(slot) = slots.clone().try_acquire_owned() else {
             drop(sock);
             continue;

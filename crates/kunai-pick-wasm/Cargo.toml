@@ -1,0 +1,22 @@
+[package]
+name = "kunai-pick-wasm"
+version.workspace = true
+edition.workspace = true
+
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Its .gitignore matcher only, so that the browser leaves out what the CLI
+# does. A module of its own because the matcher is large and only the folder
+# chooser needs it.
+ignore = "0.4"
+serde.workspace = true
+serde-wasm-bindgen = "0.6"
+wasm-bindgen = "=0.2.130"
+
+[dev-dependencies]
+kunai-cli.workspace = true
+tempfile.workspace = true

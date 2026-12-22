@@ -1,0 +1,245 @@
+//! Releasing blocks (D80). An unpin only queues work: `dec` takes one
+//! count off a pin's row for a block, `drop` removes all of a pin's rows.
+//! When a data block's count reaches zero its links are released in turn,
+//! so a version's blocks go one changed path at a time and nothing walks a
+//! whole repository. Rows that reach zero name their block in
+//! `gc_blocks`; a block is deleted from the store once no pin holds or
+//! stages it. Kubo lets go of it on its own (see `kubo_queue`). The queue is in the index, so the work survives
+//! a restart; it runs in bounded steps, inline after an unpin and in the
+//! background.
+
+use crate::state::AppState;
+use anyhow::Result;
+use kunai_core::cids::{self, Cid};
+use kunai_core::tree::{ChunkList, TreeBlock, decode_block};
+use rusqlite::{OptionalExtension, params};
+
+/// The CIDs a repository block links to, with repeats (a directory can
+/// hold two files with the same bytes). Raw blocks link to nothing.
+pub fn links(cid: &Cid, bytes: &[u8]) -> Vec<Cid> {
+    if cid.codec() != cids::DAG_CBOR {
+        return vec![];
+    }
+    if let Ok(t) = decode_block::<TreeBlock>(bytes) {
+        return t.links;
+    }
+    if let Ok(c) = decode_block::<ChunkList>(bytes) {
+        return c.chunks;
+    }
+    vec![]
+}
+
+/// Steps of queue work done inline after an unpin before the rest is left
+/// to the background loop.
+pub const INLINE_STEPS: usize = 2000;
+
+/// Run up to `budget` steps of queued work: releases first, then deletion
+/// of the blocks they freed. Returns whether work remains.
+pub async fn run(s: &AppState, budget: usize) -> Result<bool> {
+    let _g = s.locks.lock("gc").await;
+    let mut steps = 0;
+    while steps < budget {
+        let batch: Vec<(i64, String, String, String)> = {
+            let c = s.db.conn();
+            let mut st = c.prepare_cached("SELECT id, pin, cid, op FROM gc_queue ORDER BY id LIMIT 256")?;
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?
+        };
+        if batch.is_empty() {
+            break;
+        }
+        // One pin at a time, under its write lock, in queue order.
+        let pin = batch[0].1.clone();
+        let _p = s.locks.lock(format!("pin:{pin}")).await;
+        for (id, p, cid, op) in batch.into_iter().filter(|b| b.1 == pin) {
+            steps += release(s, id, &p, &cid, &op).await?;
+            if steps >= budget {
+                break;
+            }
+        }
+    }
+    let more_queue = s.db.conn().prepare_cached("SELECT 1 FROM gc_queue LIMIT 1")?.exists([])?;
+    let more_blocks = delete_freed(s, budget.saturating_sub(steps).max(64)).await?;
+    Ok(more_queue || more_blocks)
+}
+
+/// One queue item. Returns the steps it cost.
+async fn release(s: &AppState, id: i64, pin: &str, cid: &str, op: &str) -> Result<usize> {
+    if op == "drop" {
+        // Up to 1000 of the pin's rows per step; the item stays queued
+        // until none is left.
+        let mut c = s.db.conn();
+        let tx = c.transaction()?;
+        let rows: Vec<(String, Option<u64>)> = {
+            let mut st = tx.prepare_cached("SELECT cid, size FROM held WHERE pin = ?1 LIMIT 1000")?;
+            st.query_map([pin], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
+        };
+        for (cid, size) in &rows {
+            tx.prepare_cached("DELETE FROM held WHERE pin = ?1 AND cid = ?2")?.execute(params![pin, cid])?;
+            tx.prepare_cached("INSERT OR IGNORE INTO gc_blocks (cid) VALUES (?1)")?.execute([cid])?;
+            crate::db::add_usage(&tx, pin, -1, -(size.unwrap_or(0) as i64))?;
+        }
+        if rows.len() < 1000 {
+            tx.execute("DELETE FROM gc_queue WHERE id = ?1", [id])?;
+            tx.execute("DELETE FROM usage WHERE pin = ?1", [pin])?;
+        }
+        tx.commit()?;
+        return Ok(rows.len().max(1));
+    }
+    // dec: read the block's links before taking the count to zero.
+    let row: Option<(i64, bool, Option<u64>)> = s
+        .db
+        .conn()
+        .prepare_cached("SELECT count, data, size FROM held WHERE pin = ?1 AND cid = ?2")?
+        .query_row(params![pin, cid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .optional()?;
+    let last = matches!(row, Some((1, _, _)) | Some((i64::MIN..=0, _, _)));
+    let children = match (&row, last) {
+        (Some((_, true, _)), true) => match cids::parse(cid) {
+            Ok(c) if c.codec() == cids::DAG_CBOR => match s.store.get_block(cid).await? {
+                Some(b) => links(&c, &b),
+                None => {
+                    tracing::warn!("gc: block {cid} is missing from the store; its links cannot be released");
+                    vec![]
+                }
+            },
+            _ => vec![],
+        },
+        _ => vec![],
+    };
+    let mut c = s.db.conn();
+    let tx = c.transaction()?;
+    if tx.execute("DELETE FROM gc_queue WHERE id = ?1", [id])? == 0 {
+        return Ok(1);
+    }
+    match row {
+        None => {}
+        Some((_, _, size)) if last => {
+            tx.prepare_cached("DELETE FROM held WHERE pin = ?1 AND cid = ?2")?.execute(params![pin, cid])?;
+            tx.prepare_cached("INSERT OR IGNORE INTO gc_blocks (cid) VALUES (?1)")?.execute([cid])?;
+            crate::db::add_usage(&tx, pin, -1, -(size.unwrap_or(0) as i64))?;
+            for l in &children {
+                crate::db::enqueue(&tx, pin, &l.to_string(), "dec")?;
+            }
+        }
+        Some(_) => {
+            tx.prepare_cached("UPDATE held SET count = count - 1 WHERE pin = ?1 AND cid = ?2")?.execute(params![pin, cid])?;
+        }
+    }
+    tx.commit()?;
+    Ok(1)
+}
+
+/// Delete up to `budget` freed blocks from the store that nothing holds or
+/// stages any more. Returns whether more are waiting.
+pub async fn delete_freed(s: &AppState, budget: usize) -> Result<bool> {
+    let batch: Vec<String> = {
+        let c = s.db.conn();
+        let mut st = c.prepare_cached("SELECT cid FROM gc_blocks LIMIT ?1")?;
+        st.query_map([budget as i64], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+    };
+    let mut gone = vec![];
+    for cid in &batch {
+        // Under the block's lock: a stage or publish adding the block back
+        // takes the same lock (D65).
+        let _g = s.locks.lock(format!("cid:{cid}")).await;
+        if s.db.unused(cid)? {
+            if let Err(e) = s.store.delete_block(cid).await {
+                tracing::warn!("delete {cid}: {e}");
+            }
+            gone.push(s.url(&format!("/api/v1/blocks/{cid}")));
+        }
+        s.db.conn().prepare_cached("DELETE FROM gc_blocks WHERE cid = ?1")?.execute([cid])?;
+    }
+    // Cached copies of deleted blocks go too.
+    if !gone.is_empty() {
+        s.purge(gone);
+    }
+    Ok(batch.len() >= budget)
+}
+
+/// Every block reachable from a repository root, read from the store.
+pub async fn tree_blocks(s: &AppState, root: &str, out: &mut std::collections::HashSet<String>) -> Result<()> {
+    let mut stack = vec![root.to_string()];
+    while let Some(c) = stack.pop() {
+        if !out.insert(c.clone()) {
+            continue;
+        }
+        let cid = cids::parse(&c)?;
+        if cid.codec() != cids::DAG_CBOR {
+            continue;
+        }
+        if let Some(b) = s.store.get_block(&c).await? {
+            stack.extend(links(&cid, &b).into_iter().map(|l| l.to_string()));
+        }
+    }
+    Ok(())
+}
+
+/// Delete staged blocks whose publish never came. Each pin's rows go under
+/// its write lock, so a publish using them is never cut short.
+pub async fn expire_staged(s: &AppState) -> Result<usize> {
+    let pins: Vec<String> = {
+        let c = s.db.conn();
+        let mut st = c.prepare_cached("SELECT DISTINCT pin FROM staged WHERE expires < ?1 LIMIT 100")?;
+        st.query_map([crate::api::now() as i64], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+    };
+    let mut n = 0;
+    for pin in pins {
+        let _p = s.locks.lock(format!("pin:{pin}")).await;
+        let mut c = s.db.conn();
+        let tx = c.transaction()?;
+        let t = crate::api::now() as i64;
+        tx.execute("INSERT OR IGNORE INTO gc_blocks (cid) SELECT cid FROM staged WHERE pin = ?1 AND expires < ?2", params![pin, t])?;
+        n += tx.execute("DELETE FROM staged WHERE pin = ?1 AND expires < ?2", params![pin, t])?;
+        tx.commit()?;
+    }
+    Ok(n)
+}
+
+/// Fill in sizes unknown since the schema-3 migration, from the block
+/// store, and recompute those pins' usage. Runs once at startup; rows are
+/// few (one per version and head of each single-file pin).
+pub async fn backfill_sizes(s: &AppState) -> Result<usize> {
+    let rows: Vec<(String, String)> = {
+        let c = s.db.conn();
+        let mut st = c.prepare("SELECT pin, cid FROM held WHERE size IS NULL")?;
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
+    };
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    for (pin, cid) in &rows {
+        let size = s.store.get_block(cid).await?.map(|b| b.len() as i64).unwrap_or(0);
+        s.db.conn().execute("UPDATE held SET size = ?3 WHERE pin = ?1 AND cid = ?2", params![pin, cid, size])?;
+    }
+    s.db.conn().execute_batch(
+        "DELETE FROM usage;
+         INSERT INTO usage (pin, blocks, bytes) SELECT pin, count(*), coalesce(sum(size), 0) FROM held GROUP BY pin;",
+    )?;
+    tracing::info!("filled in the sizes of {} migrated blocks", rows.len());
+    Ok(rows.len())
+}
+
+/// Run queued releases, deletions and staged-block expiry in the
+/// background: woken after every unpin, and every minute.
+pub fn spawn(s: &AppState) {
+    let s = s.clone();
+    tokio::spawn(async move {
+        loop {
+            if let Err(e) = expire_staged(&s).await {
+                tracing::warn!("expiring staged blocks: {e}");
+            }
+            loop {
+                match run(&s, 5000).await {
+                    Ok(true) => tokio::task::yield_now().await,
+                    Ok(false) => break,
+                    Err(e) => {
+                        tracing::warn!("gc: {e}");
+                        break;
+                    }
+                }
+            }
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(60), s.gc_wake.notified()).await;
+        }
+    });
+}

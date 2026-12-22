@@ -1,0 +1,456 @@
+{
+ "files_per_repository": 200,
+ "kubo_block_rm": {
+  "100": {
+   "1": [
+    0.1805,
+    0.1879,
+    0.1937
+   ],
+   "10": [
+    1.8138,
+    1.8743,
+    1.661
+   ],
+   "100": [
+    17.5623
+   ]
+  },
+  "20": {
+   "1": [
+    0.0359,
+    0.0372,
+    0.036
+   ],
+   "10": [
+    0.2942,
+    0.273,
+    0.2714
+   ],
+   "100": [
+    2.7108
+   ]
+  }
+ },
+ "runs": 3,
+ "sizes": {
+  "100": {
+   "publish": [
+    {
+     "kubo": {
+      "block/put": {
+       "calls": 4,
+       "secs": 0.0359
+      },
+      "pin/add": {
+       "calls": 3,
+       "secs": 0.0118
+      },
+      "routing/put": {
+       "calls": 1,
+       "secs": 0.0022
+      }
+     },
+     "secs": 0.2364,
+     "until_kubo_done": 0.2441
+    },
+    {
+     "kubo": {
+      "block/put": {
+       "calls": 4,
+       "secs": 0.0303
+      },
+      "pin/add": {
+       "calls": 3,
+       "secs": 0.0112
+      },
+      "routing/put": {
+       "calls": 1,
+       "secs": 0.0022
+      }
+     },
+     "secs": 0.2047,
+     "until_kubo_done": 0.2112
+    },
+    {
+     "kubo": {
+      "block/put": {
+       "calls": 4,
+       "secs": 0.0263
+      },
+      "pin/add": {
+       "calls": 3,
+       "secs": 0.008
+      },
+      "routing/put": {
+       "calls": 1,
+       "secs": 0.0019
+      }
+     },
+     "secs": 0.2204,
+     "until_kubo_done": 0.2273
+    }
+   ],
+   "unpin_pin": [
+    {
+     "kubo": {
+      "block/rm": {
+       "calls": 218,
+       "secs": 55.5092
+      },
+      "pin/rm": {
+       "calls": 219,
+       "secs": 0.2502
+      }
+     },
+     "secs": 55.8863,
+     "until_kubo_done": 55.8973
+    },
+    {
+     "kubo": {
+      "block/rm": {
+       "calls": 218,
+       "secs": 54.6684
+      },
+      "pin/rm": {
+       "calls": 219,
+       "secs": 0.2424
+      }
+     },
+     "secs": 55.0351,
+     "until_kubo_done": 55.0432
+    },
+    {
+     "kubo": {
+      "block/rm": {
+       "calls": 218,
+       "secs": 54.1953
+      },
+      "pin/rm": {
+       "calls": 219,
+       "secs": 0.2408
+      }
+     },
+     "secs": 54.566,
+     "until_kubo_done": 54.5742
+    }
+   ],
+   "update": [
+    {
+     "kubo": {
+      "block/put": {
+       "calls": 4,
+       "secs": 0.0041
+      },
+      "block/rm": {
+       "calls": 1,
+       "secs": 0.1803
+      },
+      "pin/add": {
+       "calls": 2,
+       "secs": 0.0028
+      },
+      "pin/ls": {
+       "calls": 1,
+       "secs": 0.0009
+      },
+      "pin/rm": {
+       "calls": 1,
+       "secs": 0.0023
+      },
+      "pin/update": {
+       "calls": 1,
+       "secs": 0.0022
+      },
+      "routing/put": {
+       "calls": 1,
+       "secs": 0.0021
+      }
+     },
+     "secs": 0.2775,
+     "until_kubo_done": 0.2875
+    },
+    {
+     "kubo": {
+      "block/put": {
+       "calls": 4,
+       "secs": 0.0045
+      },
+      "block/rm": {
+       "calls": 1,
+       "secs": 0.1769
+      },
+      "pin/add": {
+       "calls": 2,
+       "secs": 0.0032
+      },
+      "pin/ls": {
+       "calls": 1,
+       "secs": 0.0006
+      },
+      "pin/rm": {
+       "calls": 1,
+       "secs": 0.0018
+      },
+      "pin/update": {
+       "calls": 1,
+       "secs": 0.0032
+      },
+      "routing/put": {
+       "calls": 1,
+       "secs": 0.0014
+      }
+     },
+     "secs": 0.2921,
+     "until_kubo_done": 0.2999
+    },
+    {
+     "kubo": {
+      "block/put": {
+       "calls": 4,
+       "secs": 0.0052
+      },
+      "block/rm": {
+       "calls": 1,
+       "secs": 0.1785
+      },
+      "pin/add": {
+       "calls": 2,
+       "secs": 0.0033
+      },
+      "pin/ls": {
+       "calls": 1,
+       "secs": 0.0009
+      },
+      "pin/rm": {
+       "calls": 1,
+       "secs": 0.0018
+      },
+      "pin/update": {
+       "calls": 1,
+       "secs": 0.0027
+      },
+      "routing/put": {
+       "calls": 1,
+       "secs": 0.0014
+      }
+     },
+     "secs": 0.3192,
+     "until_kubo_done": 0.3257
+    }
+   ]
+  },
+  "20": {
+   "publish": [
+    {
+     "kubo": {
+      "block/put": {
+       "calls": 4,
+       "secs": 0.0242
+      },
+      "pin/add": {
+       "calls": 3,
+       "secs": 0.0116
+      },
+      "routing/put": {
+       "calls": 1,
+       "secs": 0.0011
+      }
+     },
+     "secs": 0.1712,
+     "until_kubo_done": 0.1773
+    },
+    {
+     "kubo": {
+      "block/put": {
+       "calls": 4,
+       "secs": 0.0215
+      },
+      "pin/add": {
+       "calls": 3,
+       "secs": 0.0075
+      },
+      "routing/put": {
+       "calls": 1,
+       "secs": 0.0015
+      }
+     },
+     "secs": 0.1526,
+     "until_kubo_done": 0.159
+    },
+    {
+     "kubo": {
+      "block/put": {
+       "calls": 4,
+       "secs": 0.0213
+      },
+      "pin/add": {
+       "calls": 3,
+       "secs": 0.0079
+      },
+      "routing/put": {
+       "calls": 1,
+       "secs": 0.001
+      }
+     },
+     "secs": 0.1496,
+     "until_kubo_done": 0.1551
+    }
+   ],
+   "unpin_pin": [
+    {
+     "kubo": {
+      "block/rm": {
+       "calls": 4,
+       "secs": 6.01
+      },
+      "pin/rm": {
+       "calls": 5,
+       "secs": 0.011
+      }
+     },
+     "secs": 6.1474,
+     "until_kubo_done": 6.1546
+    },
+    {
+     "kubo": {
+      "block/rm": {
+       "calls": 4,
+       "secs": 5.8161
+      },
+      "pin/rm": {
+       "calls": 5,
+       "secs": 0.0088
+      }
+     },
+     "secs": 5.8983,
+     "until_kubo_done": 5.9042
+    },
+    {
+     "kubo": {
+      "block/rm": {
+       "calls": 4,
+       "secs": 5.7584
+      },
+      "pin/rm": {
+       "calls": 5,
+       "secs": 0.0088
+      },
+      "routing/put": {
+       "calls": 20,
+       "secs": 0.2426
+      }
+     },
+     "secs": 5.841,
+     "until_kubo_done": 5.8465
+    }
+   ],
+   "update": [
+    {
+     "kubo": {
+      "block/put": {
+       "calls": 4,
+       "secs": 0.0041
+      },
+      "block/rm": {
+       "calls": 1,
+       "secs": 0.0317
+      },
+      "pin/add": {
+       "calls": 2,
+       "secs": 0.0039
+      },
+      "pin/ls": {
+       "calls": 1,
+       "secs": 0.0008
+      },
+      "pin/rm": {
+       "calls": 1,
+       "secs": 0.0019
+      },
+      "pin/update": {
+       "calls": 1,
+       "secs": 0.0036
+      },
+      "routing/put": {
+       "calls": 1,
+       "secs": 0.0015
+      }
+     },
+     "secs": 0.1133,
+     "until_kubo_done": 0.119
+    },
+    {
+     "kubo": {
+      "block/put": {
+       "calls": 4,
+       "secs": 0.0039
+      },
+      "block/rm": {
+       "calls": 1,
+       "secs": 0.0296
+      },
+      "pin/add": {
+       "calls": 2,
+       "secs": 0.0032
+      },
+      "pin/ls": {
+       "calls": 1,
+       "secs": 0.0006
+      },
+      "pin/rm": {
+       "calls": 1,
+       "secs": 0.0017
+      },
+      "pin/update": {
+       "calls": 1,
+       "secs": 0.0019
+      },
+      "routing/put": {
+       "calls": 1,
+       "secs": 0.0014
+      }
+     },
+     "secs": 0.1025,
+     "until_kubo_done": 0.1081
+    },
+    {
+     "kubo": {
+      "block/put": {
+       "calls": 4,
+       "secs": 0.0041
+      },
+      "block/rm": {
+       "calls": 1,
+       "secs": 0.0289
+      },
+      "pin/add": {
+       "calls": 2,
+       "secs": 0.0033
+      },
+      "pin/ls": {
+       "calls": 1,
+       "secs": 0.0006
+      },
+      "pin/rm": {
+       "calls": 1,
+       "secs": 0.0019
+      },
+      "pin/update": {
+       "calls": 1,
+       "secs": 0.0019
+      },
+      "routing/put": {
+       "calls": 1,
+       "secs": 0.0015
+      }
+     },
+     "secs": 0.1065,
+     "until_kubo_done": 0.1122
+    }
+   ]
+  }
+ },
+ "started": "2026-12-22T01:00:51Z",
+ "started_100": "2026-12-22T02:52:00Z"
+}

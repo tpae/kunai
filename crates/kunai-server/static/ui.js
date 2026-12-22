@@ -1,0 +1,218 @@
+// Small helpers for building and wiring the page.
+
+export const $ = (s, from = document) => from.querySelector(s);
+export const $$ = (s, from = document) => [...from.querySelectorAll(s)];
+
+export function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === 'class') e.className = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v === true ? '' : v);
+  }
+  e.append(...kids.flat().filter((k) => k !== null && k !== undefined && k !== false));
+  return e;
+}
+
+const SVG = 'http://www.w3.org/2000/svg';
+
+/// An icon of the page's sprite; with a label when it says something alone.
+export function icon(name, size, label) {
+  const s = document.createElementNS(SVG, 'svg');
+  s.setAttribute('width', size);
+  s.setAttribute('height', size);
+  if (label) {
+    s.setAttribute('role', 'img');
+    s.setAttribute('aria-label', label);
+    s.classList.add('dim');
+  } else {
+    s.setAttribute('aria-hidden', 'true');
+  }
+  const u = document.createElementNS(SVG, 'use');
+  u.setAttribute('href', `#i-${name}`);
+  s.append(u);
+  return s;
+}
+
+export async function copy(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+/// Say `text` in a node for a moment.
+export function flash(node, text, ms = 1400) {
+  if (node.dataset.was === undefined) node.dataset.was = node.textContent;
+  node.textContent = text;
+  clearTimeout(node.flashing);
+  node.flashing = setTimeout(() => {
+    node.textContent = node.dataset.was;
+    delete node.dataset.was;
+  }, ms);
+}
+
+/// `612 B`, `4.2 kB`, `84 MB`: as the server writes them.
+export function size(n) {
+  if (n < 1000) return `${n} B`;
+  const [div, unit] = n < 1e6 ? [1e3, 'kB'] : n < 1e9 ? [1e6, 'MB'] : [1e9, 'GB'];
+  const v = n / div;
+  return `${(v < 100 ? v.toFixed(1) : v.toFixed(0)).replace(/\.0$/, '')} ${unit}`;
+}
+
+/// Limits, in the units they are set in: `100 MiB`.
+export function human(n) {
+  if (n === null || n === undefined) return 'no limit';
+  for (const [u, name] of [[2 ** 30, 'GiB'], [2 ** 20, 'MiB'], [2 ** 10, 'KiB']]) {
+    if (n >= u) return `${Math.round((n / u) * 10) / 10} ${name}`;
+  }
+  return `${n} bytes`;
+}
+
+export const day = (ts) => new Date(ts * 1000).toISOString().slice(0, 10);
+export const short = (k) => (k.length <= 9 ? k : `${k.slice(0, 4)}…${k.slice(-4)}`);
+export const count = (n, one, many = `${one}s`) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
+
+export const KIND_ICON = { text: 'doc', code: 'code', html: 'win', data: 'tbl', folder: 'folder' };
+
+export function fileIcon(name) {
+  const e = name.includes('.') ? name.split('.').pop().toLowerCase() : '';
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'avif', 'ico'].includes(e)) return 'img';
+  if (['md', 'markdown', 'txt', ''].includes(e)) return 'doc';
+  if (['csv', 'tsv'].includes(e)) return 'tbl';
+  if (['html', 'htm'].includes(e)) return 'win';
+  return 'code';
+}
+
+export const mac = /Mac|iPhone|iPad/.test(navigator.platform || '');
+export const phone = () => matchMedia('(max-width:760px)').matches;
+
+/// Hand the person bytes to keep as a file.
+export function save(bytes, name, type = 'application/octet-stream') {
+  const url = URL.createObjectURL(new Blob([bytes], { type }));
+  el('a', { href: url, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+/// What the instance's default plan allows: the plan of a new pin.
+export const limits = () => JSON.parse(document.body.dataset.limits || '{}');
+export const planName = (p = document.body.dataset.plan || 'free') => p[0].toUpperCase() + p.slice(1);
+
+/// Give the view buttons and the sortable headers of `root` their work.
+export function wireView(root) {
+  for (const seg of $$('.view-as', root)) {
+    seg.addEventListener('click', (ev) => {
+      const b = ev.target.closest('[data-show]');
+      if (!b) return;
+      for (const x of $$('[data-show]', seg)) {
+        const on = x === b;
+        x.setAttribute('aria-pressed', String(on));
+        const shown = $(`.as-${x.dataset.show}`, seg.parentElement);
+        if (shown) shown.hidden = !on;
+      }
+    });
+  }
+  for (const t of $$('table.rows', root)) sortable(t);
+}
+
+/// Each press on a header: up, down, then the order of the file again.
+function sortable(table) {
+  const body = $('tbody', table);
+  const heads = $$('thead th', table);
+  const rows = [...body.rows];
+  let by = -1;
+  let dir = 0;
+  const number = (s) => Number(s.replace(/,/g, ''));
+  heads.forEach((th, i) => {
+    $('button', th).addEventListener('click', () => {
+      if (by !== i) {
+        by = i;
+        dir = 1;
+      } else if (dir === 1) {
+        dir = -1;
+      } else {
+        by = -1;
+        dir = 0;
+      }
+      heads.forEach((h, j) => {
+        h.setAttribute('aria-sort', j !== by ? 'none' : dir > 0 ? 'ascending' : 'descending');
+        $('.dir', h).textContent = j !== by ? '' : dir > 0 ? '↑' : '↓';
+      });
+      if (by < 0) {
+        body.append(...rows);
+        return;
+      }
+      const num = th.classList.contains('num');
+      // Empty cells stay at the end, whichever way the rest goes.
+      const keyed = rows.map((r) => [r.cells[i].textContent.trim(), r]);
+      keyed.sort(([a], [b]) => {
+        if (!a || !b) return (a ? 0 : 1) - (b ? 0 : 1);
+        return dir * (num ? number(a) - number(b) : a.localeCompare(b, undefined, { numeric: true }));
+      });
+      body.append(...keyed.map((k) => k[1]));
+    });
+  });
+}
+
+/// Line numbers that select: press one, then another with shift. They are
+/// one stop for the keyboard; the arrows move between them. Returns what is
+/// selected (everything, when nothing is), or null when there are no lines.
+export function wireLines(root, changed) {
+  const lines = $$('.ln', root);
+  if (!lines.length) return null;
+  let a = 0;
+  let b = 0;
+  const no = lines.map((l) => $('.no', l));
+  no.forEach((n, i) => {
+    n.setAttribute('role', 'button');
+    n.setAttribute('aria-label', `Line ${i + 1}`);
+    n.tabIndex = i ? -1 : 0;
+  });
+  const pick = (i, extend) => {
+    if (extend && a) {
+      b = i + 1;
+    } else if (a === i + 1 && b === i + 1) {
+      a = 0;
+      b = 0;
+    } else {
+      a = i + 1;
+      b = i + 1;
+    }
+    const lo = Math.min(a, b);
+    const hi = Math.max(a, b);
+    lines.forEach((l, j) => l.classList.toggle('sel', lo > 0 && j + 1 >= lo && j + 1 <= hi));
+    if (changed) changed();
+  };
+  root.addEventListener('click', (ev) => {
+    const i = no.indexOf(ev.target.closest('.no'));
+    if (i >= 0) pick(i, ev.shiftKey);
+  });
+  root.addEventListener('keydown', (ev) => {
+    const i = no.indexOf(ev.target);
+    if (i < 0) return;
+    if (ev.key === 'Enter' || ev.key === ' ') {
+      ev.preventDefault();
+      pick(i, ev.shiftKey);
+      return;
+    }
+    const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: no.length - 1 }[ev.key];
+    if (to === undefined || !no[to]) return;
+    ev.preventDefault();
+    no[i].tabIndex = -1;
+    no[to].tabIndex = 0;
+    no[to].focus();
+  });
+  return {
+    label() {
+      if (!a) return lines.length === 1 ? '1' : `1–${lines.length}`;
+      return a === b ? `L${a}` : `L${Math.min(a, b)}–L${Math.max(a, b)}`;
+    },
+    text() {
+      const some = lines.slice(a ? Math.min(a, b) - 1 : 0, a ? Math.max(a, b) : undefined);
+      return `${some.map((l) => $('code', l).textContent.replace(/\n$/, '')).join('\n')}\n`;
+    },
+  };
+}

@@ -20,6 +20,7 @@ start_server() { $BIN/kunai-server serve & SERVER=$!; for _ in $(seq 50); do cur
 start_server
 pass() { echo "ok   $*"; }
 fail() { echo "FAIL $*"; exit 1; }
+kubo_done() { for _ in $(seq 300); do curl -s "$KUNAI_INSTANCE/healthz" | grep -q '"depth":0' && return; sleep 0.2; done; echo "FAIL Kubo's queue did not empty"; exit 1; }
 
 # Publish a private pin from stdin, read it with one curl and with the CLI.
 LINK=$(printf '# Agent context\n\nUse the staging database.\n' | $BIN/kunai publish -)
@@ -39,6 +40,7 @@ echo 'v2' | $BIN/kunai update "$PUB" - >/dev/null
 [ "$(curl -s "$V1")" = v1 ] && pass "permanent link stays on version 1" || fail permanent
 curl -sD - -o /dev/null "$PUB" | grep -qi '^kunai-number: 2; latest' && pass "provenance headers" || fail headers
 [ "$($BIN/kunai history "$PUB" | wc -l)" = 2 ] && pass "history: 2 versions" || fail history
+kubo_done
 $BIN/kunai verify "$PUB" --gateway http://127.0.0.1:8088 | grep -q 'v2 of 2' && pass "verified through Kubo's gateway, no kunai server" || fail gateway
 
 # Revoke.
@@ -47,6 +49,7 @@ NEW=$($BIN/kunai revoke "$LINK" 2>/dev/null)
 curl -s "$NEW" | grep -q staging && pass "new share link works" || fail revoke-new
 
 # Recovery 1: Kubo loses its datastore.
+kubo_done
 scripts/kubo-offline.sh start >/dev/null
 $BIN/kunai verify "$PUB" --gateway http://127.0.0.1:8088 >/dev/null 2>&1 && fail "fresh Kubo should be empty"
 $BIN/kunai-server resync-kubo >/dev/null

@@ -175,6 +175,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   a fake Cloudflare API (D57); the real API is untested (no account).
 
 ### D21. Superseded head records are always unpinned
+- Since D119 a publish leaves the deletion to the background loop.
 - **Spec:** on revoke, "the server pins [the new head] and unpins the old head record".
 - **Done:** every new head (publish or revoke) unpins and deletes the
   previous one. Only the current head record is hosted, so the wrapped keys of
@@ -1035,3 +1036,1081 @@ was done instead. Each entry: what the spec said, what was done, and why.
   clear error; a command signed for B works at B).
   `instance_origins_are_canonical` (kunai-core, native and wasm32). The
   existing unpin paths (CLI, browser in the M5/M6 tests) now sign origins.
+
+## Iteration 2: repositories
+
+### D71. Rollback detection: recording writes, and accepting a rollback
+- **Defects (review):** the CLI and the browser remembered only the head
+  sequences they *read*. After `kunai update` published version 2,
+  `seen.json` still held 1. And after an instance was restored from a
+  backup, a client that had seen a newer sequence could no longer read or
+  publish that pin at all.
+- **Done:**
+  - **Recording:** `kunai publish`, `update` and `revoke` remember the
+    sequence of the head they just published, as soon as the server accepts
+    it (`Instance::record_seq`). In the browser, `retryNew` (new pins),
+    `publishVersion` and `revoke` call `recordSeq`.
+  - **CLI override:** `--accept-rollback` on `get`, `update`, `revoke`,
+    `history` and `verify`. Without it the refusal now ends with the flag's
+    name. With it, a lower sequence is accepted, the remembered sequence for
+    that one pin is reset to it, and a warning goes to stderr naming the
+    sequence accepted, the one abandoned, and that later versions are lost on
+    this instance. Without a rollback the flag does nothing and prints
+    nothing.
+  - **Browser:** a rolled-back head asks `confirm()` with the same three
+    facts. Accepting resets the remembered sequence for that pin; declining
+    refuses as before, and is not asked again on that page load. A browser
+    with no handler (none in the page modules today) always refuses.
+  - The memory moved from the `Checked` wrapper onto `Instance`
+    (`with_fresh`), so every read through the instance is checked, including
+    the state `update` and `revoke` read before writing. `Checked` remains
+    for gateways (`verify --gateway`).
+  - `unpin` does not check freshness: it acts on whatever the instance holds,
+    and must work on a restored instance.
+- **Tested:** `scripts/m0-rollback.sh` (real binaries: publish v1, back up,
+  publish v2, read it, restore, every command refuses, a refusal never lowers
+  the memory, accept, publish again, a second clean client verifies) and
+  `tests/browser/m0-rollback.cjs`. Both failed on the code before the fix.
+  The browser test fakes the restored instance with request routing (the old
+  IPNS record and head block), as the earlier rollback test did.
+
+### D72. Version records of repositories, and versions as git commits
+- **Done:** schema 1 is amended in place (no instance is live). A version
+  record gains `tree`, `origin` and `parents`, always present, null when
+  unused. Exactly one of `content` (raw) and `tree` (dag-cbor) is set.
+  `origin` may be set only on version 1; `parents` must be non-empty,
+  distinct and not repeat `prev`. Verifiers accept well-formed values and
+  ignore them; instances refuse records that set either
+  (`VersionRecord::uses_reserved`).
+- **`meta.mime` of a repository** is `inode/directory` and `meta.lang` is
+  null; a single-file version may not use that type. The instructions do
+  not say what `mime` a repository has; this is the shared-mime-info name
+  for a directory, and it keeps `meta` one shape for both kinds.
+- **`meta.git`** is always present: `id` (20 bytes) is always written;
+  `author`, `committer`, `headers` and `message` are all set or all null.
+  When null they are synthesized: author and committer
+  `kunai <PIN@kunai> CREATED +0000` (PIN the `k51…` pin ID, CREATED the
+  record's `created`), headers empty, message the title plus a newline, or
+  `kunai\n` when the title is null or empty. The instructions name pin ID,
+  created time and title as the inputs; the name `kunai` and the
+  `@kunai` mail domain are the smallest ident git accepts.
+- **The commit's parent** is the previous version's `git.id`; version 1 has
+  none. The instructions list "parent" without saying which; the previous
+  version is the only one a pin has. So verifying `git.id` of version n
+  needs version n−1's metadata. Readers check it whenever that record is
+  available (`fetch::parent_commit`), and skip only that one check when it
+  is not (for example after the author unpinned it).
+- **Single-file pins** map to a tree with one file `pin.<ext>`, mode
+  100644. The frozen table is `git::EXTENSIONS`, keyed by the language
+  `lang::lang_of` gives (markdown → md, text → txt, rust → rs, …, ruby → rb;
+  anything else txt). `git.id` is computed over the plaintext, also for
+  private pins, and sealed with the rest of `meta`.
+- **Tested:** vectors (`rule_git_ids`, `rule_public_tree`,
+  `rule_private_tree`), and `git_ids_match_real_git`, which builds the same
+  files with real git (`write-tree`, `commit-tree` with the synthesized
+  ident) and compares tree, subtree, chunked blob and commit IDs, for
+  version 1, version 2 with a parent, and a single-file pin.
+
+### D73. Retired index fixtures of schemas 0 and 1
+- The fixtures `tests/fixtures/index-v0` and `index-v1` hold blocks in the
+  old record format, which the amended schema 1 rejects by design, so their
+  migration tests could no longer read anything back. With no instance
+  live there is nothing to migrate from them. They and their two tests are
+  removed; milestone B adds a fixture of the current (schema 2) index made
+  from this milestone's commit, and tests the next migration from it.
+
+### D74. Tree blocks, kinds, names and order
+- **Block:** `{links, entries, sealed}`. `links` are the children's CIDs,
+  always in the clear. Public: `entries` is the list, `sealed` null.
+  Private: `entries` null, `sealed` the DAG-CBOR list sealed under the
+  content key. One entry per link, same order.
+- **Entry:** `{name, kind, size, exec, git, epoch}`. `size` of a directory
+  is the sum of the sizes beneath it (so a listing can show it, and an
+  instance knows a public version's total without walking it); a gitlink's
+  is 0. `exec` only on files. `git` is the child's object ID. `epoch` is
+  set exactly when the pin is private.
+- **Kinds:** `file`, `chunked`, `dir`, `symlink`, `gitlink` as instructed,
+  plus `part` (D76). Link codecs are fixed by kind: raw for file and
+  symlink, dag-cbor for chunked, dir and part; a gitlink's link is not
+  followed (builders write an identity-multihash raw CID of the commit ID).
+  A symlink target is 1 byte to one chunk, with no NUL.
+- **Names:** one segment, 1–255 bytes, no `/` or NUL, in NFC, not `.` or
+  `..`, unique within a directory ignoring case. Added: `.git` in any case
+  is refused, because git itself refuses such a tree (fsck) and a clone
+  would write into its own metadata. "Ignoring case" is Unicode lowercase
+  (`str::to_lowercase`), the closest portable rule to what case-insensitive
+  file systems do.
+- **Entry order (frozen):** strictly increasing by the bytes of the UTF-8
+  name. Git's order (a directory compared as if it ended in `/`) is applied
+  only when hashing a git tree.
+- **Git modes:** 100644, 100755, `40000` for a directory, 120000, 160000.
+  The instructions say 040000; that is how `git ls-tree` prints it, but the
+  tree object holds `40000`, and the ID would not match git's otherwise.
+- **Empty directories** are allowed in the format (the empty tree is a valid
+  git tree), but `tree::apply` removes a directory its changes leave empty,
+  as git does.
+
+### D75. Private repositories: sealing and epochs
+- File, chunk and symlink blocks are sealed with associated data
+  `kunai/v1/file ‖ pin ‖ epoch`; sealed entries with `kunai/v1/tree ‖ pin
+  ‖ epoch`. No version number or position, as instructed.
+- **Deterministic nonces.** With a random nonce an unchanged file would get
+  a new ciphertext and CID in every version, so every version would upload
+  and store the whole repository again. The nonce is the first 24 bytes of
+  HMAC-SHA256(nonce key, AD ‖ plaintext), with nonce key =
+  HMAC-SHA256(content key, `kunai/v1/nonce-key`). The cost: two equal files
+  of one pin, sealed under one epoch, have equal blocks, which an instance
+  can see. Nothing else repeats a nonce. Single-file content blocks,
+  metadata and wrapped keys keep random nonces.
+- **Chunk size** is 1 MiB for public pins and 1 MiB − 40 bytes for private
+  ones, so a sealed chunk is still one block of at most 1 MiB. The
+  instructions' "≤1 MiB block" is kept exactly; the plaintext chunk is what
+  gives.
+- **Chunk lists stay in the clear** (`{chunks}`, links only). The size of a
+  file is in its entry, sealed for private pins; the number of chunks still
+  shows a private file's size to within a chunk.
+- **Epochs:** each entry records its child's epoch. After a revocation new
+  and changed blocks use the new epoch, unchanged ones keep theirs. The
+  root tree is always sealed under the version's `enc.epoch`, so a reader
+  knows the root's epoch from the record; `tree::apply` reseals the root
+  (one block) when the epoch moved even if nothing else changed.
+
+### D76. Chunk lists and large directories
+- **Chunk lists:** a file is `file` if its size is at most one chunk and
+  `chunked` otherwise. A chunk list holds at most 16384 links (about 670 KB).
+  Frozen shape: a list over n ≤ 16384 leaves links them directly; over more,
+  its children are full subtrees of 16384^(h−1) leaves, the last partial,
+  where h is the least height with 16384^h ≥ n. The shape follows from the
+  size, so a reader checks it and finds the chunks of a byte range by
+  arithmetic (`tree::chunk_leaves`). No file-size cap. The vectors check the
+  rule with a 4-byte chunk and a fanout of 3; the Python generator
+  implements the same parametric rule.
+- **Large directories:** the instructions ask for one block per directory
+  and no file-count cap; a directory of a few thousand long names does not
+  fit in 1 MiB. Such a directory is split into `part` entries under an index
+  block (recursively if the index is too large). A part entry is named by
+  the first name in its block, sums its sizes, and has a zero git ID. The
+  split points are a builder convention (a name whose SHA-256 starts with
+  `00` and a byte below 64, about one in 1024, or before 768 KiB of
+  entries), content-defined so that adding one name changes one or two
+  parts. Verifiers accept any split whose parts are in order and named by
+  their first entry. Looking up one name opens only the parts on its way;
+  computing that directory's git ID (or checking case-insensitive
+  uniqueness across it) reads all of its parts, so those costs are
+  proportional to that directory, not to the repository.
+
+### D77. Verifying one path
+- `tree::resolve` checks, from a root, only the blocks on one path: each
+  block's hash and encoding, its entries' rules, and that each directory's
+  git ID and size match the entry naming it (the root's git ID is returned
+  for the caller to check against `git.id`). `tree::read_file` checks each
+  chunk's hash and size and the file's blob ID, streamed. `read_range`
+  checks the hashes of the chunks it reads; a byte range cannot check the
+  blob ID, which covers the whole file.
+- `tree::apply` builds a new root from an old one and a list of changes,
+  reading and rewriting only the directories on changed paths; a test
+  (`updates_touch_only_changed_paths`) pins this at four reads and four new
+  tree blocks for a deep change in a 1,000-file repository, public and
+  private.
+
+### D78. Held blocks with counts replace per-version reference rows (schema 3)
+- Schema 2 kept one `refs` row per block per version. A repository version
+  would add a row per file, so a version with one changed file would write
+  10,000 rows. Schema 3 keeps one `held` row per block per pin with a
+  `count` of what keeps it inside that pin: one per live version naming it
+  as its content or root tree, one per link from another held data block,
+  and one for a record (version record or head) that is it. Holding a new
+  block adds one to each of its links, so a publish touches only new
+  blocks and their direct links; references follow links instead of
+  being listed per version.
+- Version records stay held until the whole pin is unpinned (the history
+  stays walkable, as before); the head is held while it is current.
+- The 2→3 migration turns every `refs` row into a held root (count = rows,
+  `data` = it was content), with sizes NULL; the server fills sizes from
+  the block store at startup and recomputes per-pin usage
+  (`gc::backfill_sizes`). Test: `migrates_a_schema_2_index`, from a real
+  index written by the previous release (`tests/fixtures/index-v2`).
+
+### D79. Staged upload, then publish naming the root
+- A repository version is uploaded in batches (`POST /api/v1/stage`, at
+  most 64 blocks and 16 MiB + 64 KiB a request, signed by the pin key over
+  the list of CIDs and bound to the instance origin), then published with
+  a version record whose `tree` names the root and no `content`. The
+  publish body is unchanged; only the stage route takes a larger body.
+- `POST /api/v1/have` answers which of up to 10,000 CIDs the pin holds and
+  which it has staged, separately: a held block's subtree is complete, a
+  staged one's may not be (an upload cut short), so a client walks down
+  from the root and stops only at held blocks. The answer covers this pin
+  only; a block another pin holds must still be uploaded by this one, so
+  the instance never reveals what other pins store.
+- A publish may use only blocks the pin holds or staged; anything else is
+  `missing_block`, worded the same whether or not the block exists.
+- Staged blocks expire after `KUNAI_STAGED_TTL_SECS` (default one day) and
+  are deleted unless something holds them. A pin may have at most its
+  plan's `bytes_per_version` staged at once.
+
+### D80. Releasing blocks: a queue, run in bounded steps
+- An unpin only queues work: `dec` for one version's body, or `drop` for a
+  whole pin. A `dec` that takes a data block's count to zero reads that
+  block, queues `dec` for its links and frees it; a `drop` removes up to
+  1,000 of the pin's rows a step. A freed block is deleted from the store
+  and Kubo once no pin holds or stages it, under the block's lock (D65).
+  The queue is in the index, so the work survives a restart.
+- The unpin request runs up to 2,000 steps before answering (enough for
+  every version of a single-file pin and for typical repository versions),
+  and a background loop does the rest, woken after each unpin and every
+  minute. Unpinning a version costs the blocks only it used plus the
+  entries of the directories on its changed paths.
+- Kubo: blocks kunai pins directly (records, single-file content) are
+  unpinned and removed one by one; repository blocks are removed with one
+  `block/rm` per 500. Cached block URLs are purged as blocks are deleted.
+
+### D81. Kubo for repositories
+- New blocks of a version go to Kubo in batches with one `block/put` per
+  codec and up to 256 blocks or 16 MiB, unpinned; then the root tree is
+  pinned recursively, with `pin/update` from the previous version's root
+  when there is one (Kubo walks only what differs). Records stay pinned
+  directly. A version's root is unpinned when the version is unpinned and
+  no other live version (of any pin) has the same root.
+- Provide strategy: unchanged, `Provide.Strategy pinned` with the sweep
+  provider (Kubo 0.39+). It announces every block under a pinned root,
+  which for a large repository is many CIDs, but the sweep provider
+  batches them by keyspace region, and announcing only roots
+  (`roots`) would make individual files unfindable by CID on the network.
+  An operator with very large repositories can switch to `roots` in
+  `deploy/kubo-init/001-kunai.sh`.
+
+### D82. Checking a tree at publish
+- The walk starts at the root and opens only blocks the pin does not
+  already hold with known stats. For each checked block the server stores
+  its stats (`tree_stats`, per CID and privacy): kind, files and bytes
+  below it as a snapshot counts them, the largest file, and for public
+  pins the git ID it was checked against. A new directory block's entries
+  are then checked against its children's stats without reading the
+  children. Public: names, order, case-insensitive uniqueness, kinds,
+  codecs, sizes, git blob and tree IDs, and the version's commit
+  (`check_tree_git`, parent = the previous version's `git.id`). The server
+  now also checks a public single-file version's commit.
+- A directory split into parts is read whole when it changes (its git ID
+  covers every entry), so that cost follows the directory, as in D76.
+- Private: only structure and sizes are visible. Tree blocks must have
+  sealed entries; chunk lists' leaves must be full 1 MiB sealed blocks but
+  the last. Files are counted as raw blocks and chunk lists directly under
+  tree blocks (symlinks count as files, as in the plans); bytes are sealed
+  sizes (40 bytes a block more than the plaintext).
+- Chunk lists: the server takes one level, at most 16,384 chunks (files up
+  to 16 GiB). The protocol allows deeper lists; a server that needs them
+  can extend the walk. No shipped plan allows files near that size.
+- `gitlink` entries and `origin`/`parents` stay refused until git support.
+
+### D83. Plans
+- Limits are instance policy in a TOML file (`KUNAI_PLANS`), documented in
+  docs/plans.md; without one the built-in `free` and `pro` apply and
+  `free` is the default. A plan that leaves a limit out has no such limit,
+  so a self-hoster can define unlimited plans.
+- The instructions give no `live_bytes_per_account` for free; free gets
+  1 GiB (four pins at the per-pin limit), which matters only for pins a
+  free account chose to link. Upload budgets: free 250 MiB burst and
+  100 MiB an hour; pro 5 GiB burst and 2 GiB an hour (bursts sized to a
+  full live pin, slow refill). A per-address upload bucket (2 GiB burst,
+  1 GiB an hour by default) sits beside them; the disk high-water mark
+  still refuses new pins, and now new pins' staging too.
+- Usage counts each held block once per pin (records included); account
+  usage is the sum over linked pins, computed per request from the
+  per-pin totals (cost proportional to the account's pins).
+
+### D84. Enforcement never deletes
+- A publish is refused if it would take the pin over a limit; the error
+  is `403 plan_limit` and names the limit, the plan, the allowed value and
+  the current value. Because the check is "after this version", a pin
+  already over a live-bytes limit (a downgrade, or a plan file edited
+  down) refuses every new version: it is read-only. Nothing is deleted,
+  and reads, unpins and revocations never check plans. Test:
+  `plans_limits_and_downgrade`.
+
+### D85. Accounts and claims
+- An account is the seed's profile key, written like a pin ID. A pin is
+  linked to an account by a claim (`POST /api/v1/claim`) signed by both
+  the pin key and the account key over the same bytes, bound to the
+  instance origin and timestamped; `unclaim` unlinks the same way. No pin
+  is linked unless its author asks (`kunai claim`, `publish --account`):
+  "opt-in, off by default" is read as per pin. A claim may come before
+  the pin's first version, so an account's plan applies from the first
+  upload. Unpinning a whole pin removes its claim.
+- Operators assign plans to accounts (`kunai-server plan set`); an account
+  with no assignment, and every unlinked pin, gets the default plan. A
+  plan name removed from the file falls back to the default.
+
+### D86. Denying repository versions
+- Denying a version (`kunai-server deny <version cid>`) denies its record,
+  its root, and every block of its tree that no other live version of any
+  pin uses (found by walking the pin's live versions: an operator command
+  may read a pin's trees). A file shared with another version stays
+  served for that version; to take a shared file down everywhere, deny
+  its CID. Denying a pin denies the pin as before.
+
+### D87. Reindex of repositories
+- `reindex` walks each live version's tree from the block store to rebuild
+  the pin's held rows with the same counts as the live index (test:
+  `reindex_backup_and_deny_handle_trees`). It does not recompute the
+  `files` and `bytes` columns of repository versions (left NULL) or the
+  check stats; the next publish rereads what it needs. Claims and account
+  plans are not in the block store and come from backups.
+
+### D88. URLs for paths in a repository
+- The instructions name a path "under a pin or version" without a form.
+  A path follows the version part of any link: `/files/<path>` (page or
+  bytes by `Accept`, like the bare link), `/raw/<path>` (bytes), plus
+  `/ls[/<path>]` for the JSON listing and `/bundle` for the tar. A fixed
+  word before the path keeps every path apart from the existing `/raw`
+  and `/v/<n>` forms, whatever the file names.
+- Names are percent-encoded with everything but `A-Z a-z 0-9 - . _ ~`
+  escaped; `links::parse` decodes and checks every name. Tested in
+  `link_forms` (native and wasm32). Link syntax is not a block encoding,
+  so it has unit tests, not test vectors.
+
+### D89. The server never reads a private repository
+- Iteration 1 let the server decrypt a private single file for a `?k=`
+  link. Doing the same for repositories would put file names and git IDs
+  of private content in the server's memory, its responses and possibly
+  its logs, against the new rule that they never appear outside sealed
+  data. So for a private repository `/raw`, `/ls` and `/bundle` answer 403
+  `private_repository` even with `?k=`, and the page is a shell with no
+  names: the browser opens it from `#k=` (or the owner's key on the
+  device), the CLI from either key form. Single-file pins keep `?k=`.
+
+### D90. Which repository files are text
+- "Text files are text/plain" needs a rule a server can apply to a byte
+  range without reading the whole file. A file is text when it is one
+  block (kind `file`, at most 1 MiB) or a symlink target, and its bytes
+  are UTF-8 without NUL (`tree::is_text`). A UTF-8 file over 1 MiB is
+  served as a binary attachment; the CLI and secret scanning still treat
+  it as text.
+- Pages render text by the file's name (`lang::by_name`), else by content;
+  everything goes through kunai-render's escaping and sanitizing. A text
+  file of type HTML or SVG is shown as highlighted source, never rendered.
+- One range answers at most 16 MiB (`MAX_RANGE`); a longer one gets its
+  first 16 MiB as a shorter 206, which HTTP allows.
+
+### D91. Caching of repository routes
+- "Only block-by-CID routes are immutable; path routes are not publicly
+  cacheable". Every repository route (path, listing, bundle, and the bare
+  link of a repository version) is `private, no-cache` (`no-store` with a
+  key). The `/raw` of a fixed single-file version (`/v/<cid>/raw`,
+  `/p/<pin>/v/<n>/raw`) stays immutable, as iteration 1 and its
+  canonical-URL tests have it: it names one content block, is purged with
+  the version, and is not a path route. Departure: these two single-file
+  routes are immutable although they are not `/api/v1/blocks/<cid>`.
+
+### D92. Bundles
+- `/bundle` streams a GNU tar (ustar headers, `././@LongLink` for paths
+  and link targets over 100 bytes) written by hand, so files of any size
+  stream chunk by chunk without a dependency. Entries sit under
+  `<last 8 characters of the pin id>-v<n>/` so extracting never scatters
+  files. Owner and group are 0, mtime is the version's `created`.
+  Gitlinks are left out. A bundle reads the whole version, which is the
+  point of a bundle; it is a read, not a publish, update or unpin path.
+- A failure while streaming (a denied or missing block, a hash mismatch)
+  ends the stream with an error, after the 200 status was sent.
+
+### D93. Reading a working directory
+- `.gitignore` files are honoured with git's rules through the `ignore`
+  crate (ripgrep's), in every directory, without a `.git` directory.
+  Global excludes, `.git/info/exclude` and `.ignore` files are not read:
+  what is published should not depend on the machine. `.git` is skipped
+  at every depth, matching `check_name`, which refuses the name.
+- Names are normalized to NFC (macOS file systems may hand back NFD);
+  non-UTF-8 names are refused with the path. Two names that differ only
+  in case are refused by `build_dir`. Sockets, FIFOs and devices are
+  skipped with a note. Empty directories are left out, as git does.
+
+### D94. Updates from a directory reuse unchanged subtrees by git ID
+- An update builds the local tree's git IDs first (local hashing only),
+  then walks the current version from the root, opening a directory only
+  when its git ID or size differs from the local one; a matching file or
+  directory keeps its entry and CID unread. So an update reads and
+  uploads in proportion to the change, and a private pin's unchanged
+  blocks keep the epoch they were sealed under, even right after a
+  revocation (a fresh build would reseal everything under the new epoch
+  and upload the whole repository).
+
+### D95. `get -o` and other CLI reads
+- `get -o <dir>` refuses an existing path, writes to
+  `<dir>.kunai-partial-<pid>`, and renames once everything is checked, so
+  a failed or interrupted get never leaves a tree that looks complete.
+- `get <link>` on a repository prints the listing of the directory a link
+  names, or the bytes of a file; `-o` on a file path writes that file.
+- `history --path` treats a path missing in a version as `absent` (before
+  it first appears) or `deleted`; a version whose root is no longer stored
+  is `removed`. `diff` defaults to the linked version and the one before;
+  hunks are shown only for text files of one block on both sides.
+
+### D96. Browser verification of repository paths
+- The wasm module exposes a `Repo` object holding the verified records
+  and the blocks fetched so far. `resolve(path)` and `read(path)` run the
+  same `kunai-core` code as the CLI and answer `{need: [cids]}` until they
+  have every block on the path; JavaScript fetches those (eight at a time)
+  and hands them back, and each is hash-checked on entry. `read` names all
+  chunks of a large file at once once its chunk lists are in, so the
+  chunks are fetched in parallel.
+- The panel checks that the server-rendered listing names exactly the
+  verified entries (rows carry `data-name`). Files over 1 MiB of public
+  repositories are not read in the browser; their entry is verified and
+  the download comes from the server's raw route.
+- Blocks are fetched with the browser's default cache (they are
+  immutable), unlike records, which are fetched with `no-store`.
+- Bundle size: the wasm module grew from 1,577,403 to 1,825,843 bytes, most
+  of it Unicode normalization tables for name checks and the tree reading
+  code. Not optimized this session.
+
+## Iteration 2, session 2: the git bridge
+
+### D97. Plan checks on every path that changes a pin's plan without a publish
+- **Defect (review):** an account capped at 8 MiB could publish a 5 MB
+  repository, unlink it, and repeat: unclaim deleted the claim without a
+  check, and a claim that moved a pin to another account did not check the
+  receiving account.
+- **Rule:** a pin may change plans only if everything it holds fits the new
+  plan: `file_size` (its largest live file), `files_per_version` and
+  `bytes_per_version` (its largest live version), `live_bytes_per_pin` (what
+  it stores) and, for a claim, `live_bytes_per_account` (the receiving
+  account's other pins plus this one). The refusal is a 403 `plan_limit`
+  naming the plan and the limit, with what to do: "Unpin versions until it
+  fits, or keep it linked" (unclaim), or "... or ask the operator for a
+  larger plan for that account" (claim).
+- **Every path found where a pin's plan can change without a publish:**
+  | Path | Covered by |
+  | --- | --- |
+  | `unclaim` of a linked pin | checked against the default plan |
+  | `claim` of an unlinked pin | checked against the account's plan and total |
+  | `claim` moving a pin between accounts (signed by the pin key and the new account's key) | checked against the receiving account's plan and total; the account it leaves only shrinks |
+  | `claim` into the account a pin is already linked to | a no-op for plans: not checked, so a pin that is over after a downgrade can still be relinked |
+  | Operator `plan set` on an account (downgrade) | unchanged, as instructed: the pin becomes read-only, nothing is deleted (D85) |
+  | Operator edits the plans file, or removes a plan (its pins fall back to the default) | operator action, same as a downgrade: read-only, nothing deleted |
+  | Restore from a backup | restores the claims table with the blocks: no plan change |
+  | `reindex` | rebuilds blocks and versions, leaves `claims` untouched: no plan change |
+  | Unpinning a whole pin | removes its claim, as before; the pin holds nothing |
+  The pin and the account are both locked for the check and the write, so
+  two claims into one account cannot both fit against the same total.
+- **Unpublished claims:** a claim for a pin with no published version links
+  it, but `account_usage` counts only pins that exist and are not removed,
+  so it is not one of the account's pins until its first version.
+- **Not closed (pre-existing):** a publish takes only its pin's lock, so two
+  publishes of two pins of one account at the same moment can both pass the
+  account total. The overshoot is at most one version and is not a parking
+  bypass. Staged (unpublished) blocks are not counted in a move; they expire
+  within a day.
+- **Fixture note:** the review's reproduction needs five *distinct* 1 MB
+  files. The first version of the test fixture made identical files (its
+  XOR only changed bits a multiply discards), which deduplicated to 1 MB and
+  hid the bypass; the fixture now offsets each file.
+
+### D98. Preflight: one load-sensitive test
+- The first `verify.sh all` of this session failed once, in
+  `republishing_is_bounded_concurrent_and_stalest_first` (M3): it saw 4
+  IPNS puts in flight where the bound is 3. kunai bounds the puts with
+  `buffer_unordered(3)` and drops a put that times out; the fake Kubo in
+  the test counts a put as finished only when hyper notices the dropped
+  connection, which lagged while another build loaded all four CPUs. The
+  test passed five times alone and the whole gate passed when rerun
+  without a parallel build. No code changed; recorded here so a later
+  failure under load is recognized.
+
+### D99. The remote helper's capabilities: `fetch`, `push`, `option`
+- Read `gitremote-helpers(7)` and git's `transport-helper.c` first. The
+  choices:
+  - **`fetch`**, not `import`: `import` goes through `git fast-import`,
+    which writes commits from its own fields and cannot reproduce every raw
+    commit byte (a `gpgsig` or `mergetag` header, an unusual author line).
+    With `fetch` the helper writes the objects itself, so their bytes, and
+    therefore their IDs, are exactly the ones kunai's records commit to.
+  - **`push`**, not `export`: `export` gets a `fast-export` stream, which
+    also loses raw commit bytes (it re-encodes signatures and drops
+    unknown headers). With `push` the helper reads the commits from the
+    repository through `git cat-file` and stores their fields as raw bytes.
+  - **`option`** for `verbosity`, `progress` and `dry-run` (a dry run
+    checks and builds everything and sends only read requests). Other
+    options answer `unsupported`, as the protocol allows.
+  - Not **`connect`/`stateless-connect`**: kunai is not a git server and
+    does not speak the pack protocol; the helper is the only place git
+    objects exist.
+  - Not **`check-connectivity`**: git then checks connectivity itself after
+    the fetch, a second check on top of the helper's own.
+- `list` reports `refs/heads/main` and `@refs/heads/main HEAD`; `list
+  for-push` reports the pin's latest version's commit (empty for a pin
+  that does not exist yet). A fetch answers `lock <.keep file>` so git
+  holds the new pack until its refs are updated.
+
+### D100. URL forms
+- `kunai://<host>/<pin>` uses HTTPS, except loopback hosts, which use HTTP
+  so tests and a local instance work without a certificate. Any other
+  scheme is given explicitly: `kunai::http://host:port/<pin>` (git passes
+  the part after `kunai::` to the helper). A `/p/` before the pin ID is
+  accepted so a browser link works.
+- A link key may be in `KUNAI_LINK_KEY` or in the URL as `#k=<key>`. The
+  fragment form is convenient but ends up in `.git/config`; the README
+  recommends the variable. Either way the key is used only locally.
+- `KUNAI_GATEWAY=<url>` switches reads to an IPFS trustless gateway. An
+  environment variable, not a URL form, so that the same remote URL works
+  with and without a gateway, and so the determinism test can compare two
+  clones of one URL.
+
+### D101. `main`, removed versions, and shallow history
+- `main` names the newest version whose content is still stored, the same
+  rule as the web client (fix "should 6"). A push still builds on the
+  pin's real latest version: `list for-push` reports it.
+- A removed version cannot be fetched, so its child commit is written to
+  `$GIT_DIR/shallow` by the helper (git reads the file after a fetch). An
+  experiment with a minimal helper confirmed clone, `fsck` and later
+  fetches all work with a helper-written shallow file. Versions older
+  than a removed one are not fetched even when their content still exists:
+  git history must be connected below a shallow commit only if it is
+  fetched at all, and the simple rule is "history starts after the most
+  recent removal".
+- If every version was removed, the clone fails with that message.
+
+### D102. Verification and writing
+- Nothing reaches the repository before it is checked: objects go to a
+  temporary pack that is deleted on any error, and `git index-pack` runs
+  once at the end. A large file is streamed into the pack while its chunks
+  are hash-checked one by one; its blob ID is checked at the end, before
+  the pack is indexed. (Tested by corrupting a block in the server's
+  store: the fetch fails and the repository has no object, pack or ref.)
+- Objects are written whole, zlib level "fast", no deltas: the pack is a
+  transfer file, and `git gc` repacks it. Performance work is session 3.
+- The tree check compares the computed tree ID *and* size with the
+  parent's entry, so a part split cannot hide or duplicate an entry.
+- Parallelism: 16 concurrent block requests (threads, blocking HTTP), a
+  tree level at a time across every version being fetched. Retries: three
+  attempts for 5xx and connection errors; a 429 waits for `Retry-After`
+  (capped at 60 s) or 2 s.
+- Requires git 2.36 or later (`cat-file --batch-command`).
+
+### D103. Push: what a version gets from a commit
+- Author, committer, extra headers and message are stored as raw bytes
+  (they are already fields of `meta.git`; no record format changed). The
+  title is the commit's subject line, cut at 200 characters, so version
+  lists read naturally; it is not part of the commit ID. `created` is the
+  time of the publish, not the commit date: it orders versions and is
+  covered by the pin's signature, while the commit date is in the
+  committer line and survives the round trip.
+- `kunai-core` gained `git::parse_commit` (the inverse of `commit_body`,
+  refusing anything that does not re-encode to the same bytes) and
+  `build::prepare_publish_commit` (`prepare_publish_tree` with the fields
+  given). `finish` now refuses a version record over the record cap with a
+  message, which a long commit message or a large signature can reach.
+
+### D104. Push: all-or-nothing checks, then publishes in order
+- Every commit is parsed, checked and built, the plan is checked for each
+  version and for the total the pin lacks, and each version record is
+  prepared once as a dry run, before the first staging request. So a
+  refusal of the last of ten commits publishes none of them.
+- What remains possible after the checks: the instance refusing for a
+  reason the client cannot see beforehand (a concurrent publish, a rate
+  limit that outlasts `KUNAI_PUSH_WAIT`, a plan changed by the operator in
+  between). Then the versions already published stay, and a second push
+  continues from them (tested by cutting a push short with a zero wait).
+- A force push is refused even when git would allow it (`+`): kunai
+  history is never rewritten. A push of what the pin already has is a
+  no-op.
+- One version per commit, published in order, so pacing is per request:
+  the helper does not sleep between commits unless the instance answers
+  429. The instance sends no `Retry-After` today; the helper honours one
+  if sent, else backs off from 0.5 s to 30 s.
+
+### D105. Push: new pins and pins made elsewhere
+- A new pin: the URL must name a pin the seed makes (any index the CLI's
+  `index_of` finds, so a user can pick a fresh index with the CLI or the
+  library). Only one parentless commit is accepted, as instructed; the
+  message names `kunai publish <dir>`. It was public unless
+  `KUNAI_PRIVATE=1` (changed by D107); a new pin pushed by git is not linked to an account (link it with
+  `kunai claim`).
+- Pins made in the browser are single-file pins: the browser has no
+  repository publishing. A push to one is accepted when every commit keeps
+  exactly the pin's one file (`pin.<ext>`, 100644) and its text is valid,
+  and the version keeps the pin's title, media type and language. Turning a
+  single-file pin into a repository is refused: a pin keeps its kind. Tested
+  end to end in headless Chromium (`tests/browser/s2-git.cjs`) with the
+  browser's own key exported as text.
+- A push to a pin whose latest version was removed was refused as not a
+  fast-forward (git does not have the removed version's commit). Handled
+  since D108.
+
+## Iteration 2, session 3: bulk transfer and benchmarks
+
+### D106. Preflight: one test that failed by chance
+- `scripts/verify.sh 3` failed on unmodified code in
+  `serving_repository_paths`: "no names of a private repository" looks for
+  the directory name `s0` anywhere in the page, and the page holds the
+  pin's random ID, which contains "s0" in about 1 run in 27. Shown with
+  the unmodified binaries: a pin whose ID contains `s0` matches, and
+  matches nowhere once the ID is taken out. The product was right; the test
+  now removes the ID before looking. Everything else passed.
+- The first final `verify.sh all` of the session failed the same way in a
+  test this session had added: it assumed pin index 7 was free, and the
+  index of its other pin comes from a counter all tests in the process
+  share. Forcing the collision reproduced the failure; the test now picks an
+  index its own pin does not use.
+- The next runs found three more tests at fault, not the product. Two
+  expected Kubo to be rid of every block at once, which D119 changed; they
+  now wait, with a deadline. One looked for the three letters "sub" in two
+  megabytes of ciphertext, which hold them by chance about once in eight
+  runs (10 of 120 when counted); it now looks for long names, none of which
+  appeared in those 120 runs.
+
+### D107. A new pin from `git push` is private by default
+- `KUNAI_PUBLIC=1` makes it public. `KUNAI_PRIVATE=1`, the old switch, is
+  still read and wins when both are set: the mistake that cannot be undone
+  is publishing.
+- The push output (hidden by `-q`) names the visibility. It does not print
+  the share link, which holds the key: push output ends up in CI logs. It
+  names a new command, `kunai link <link>`, because the only command that
+  printed a link for an existing pin was `kunai revoke`, which replaces it.
+
+### D108. Pushing after the latest version was removed
+- The version record of a removed version stays, and holds its commit ID,
+  so the next version's parent is known. What is missing is git's side: it
+  refuses a push unless what `list for-push` names is an ancestor of what
+  is pushed. The helper therefore names the newest version that remains,
+  unless this repository has the removed commit and it does not descend
+  from that version here (a shallow boundary); then it names the removed
+  one.
+- Commits made on the remaining version are re-parented onto the removed
+  one, since a version's commit ID is computed with the previous version's
+  commit as parent (a format rule, not changed). The alternatives were a
+  format change, or asking the author to fetch a commit nobody serves.
+- Consequences, all said in the push output: new commit IDs, `gpgsig`
+  headers dropped (they sign the old parent), and `git reset --keep
+  <remote>/main` to move the local branch. Git learns the new ID through
+  the helper protocol's `option new-oid`, so the remote-tracking branch is
+  right.
+- The new version is built from the newest version that remains, so
+  unchanged files are neither read nor sent again. Before, a removed latest
+  version meant building from nothing.
+
+### D109. `Retry-After`
+- On every 429, from the bucket that refused: the time until it holds
+  enough. A request larger than the bucket is told when the bucket is full;
+  it can never pass, and the client gives up at its limit.
+- One wait-and-resend loop (`kunai_cli::pace`) serves the CLI and the git
+  helper. It honours the header in full (the helper capped it at 60 s
+  before), rebuilds signed commands for every attempt (they expire after
+  five minutes), and fails at once when the wait would exceed `KUNAI_WAIT`
+  (per request, default 900 s; `KUNAI_PUSH_WAIT` for a push).
+- The browser does not wait: it shows the refusal, as before.
+
+### D110. The benchmark harness
+- `scripts/bench.sh` drives the real binaries from outside: `kunai`, `git`
+  with `git-remote-kunai`, `kunai-server`, Kubo v0.41.0 offline in Docker.
+  A fresh instance and a fresh Kubo per first publish, so no publish finds
+  another's blocks; the other operations run on the last instance.
+- Repositories: pallets/flask, golang/go and rust-lang/rust, each at one
+  pinned commit fetched with `--depth 1`; the files are exported byte for
+  byte, without `.git`. rust-lang/rust has 13 submodules; an export
+  leaves empty directories there, which kunai, like git, does not store.
+- Limits are configured higher for the benchmark, not switched off: the
+  defaults (20 writes, then 12 a minute, per pin) would make every first
+  publish a measurement of the rate limiter. What the defaults cost is
+  reported separately in docs/performance.md.
+- The git baseline is git's own `git http-backend` behind a 130-line
+  loopback server (`scripts/bench/git_http.py`), so nothing had to be
+  installed.
+- `git clone` of kunai is measured on a pin with one version, and git's
+  with `--depth 1`: both transfer one snapshot.
+- Server CPU, peak memory and Kubo's CPU come from `/proc`. Request
+  counts, Kubo calls and the time in them come from `GET /api/v1/stats`,
+  which exists only with `KUNAI_STATS=true`. Work an operation leaves
+  running after its answer counts towards its CPU, not its time.
+- Seconds in Kubo calls are summed over calls, so concurrent calls can add
+  up to more than the wall time.
+
+### D111. Streams are CARv1
+- CARv1 is a list of length-prefixed blocks after a small header: about 40
+  bytes of overhead per block, decodable as it arrives, and what IPFS
+  gateways serve, so one reader (`kunai_core::car`) does for both. A
+  packfile or a format of our own would need git IDs or a new specification
+  and could not come from a gateway.
+- The writer and reader are ours (200 lines): they check hash, codec and
+  size of each block as it is decoded, so nothing downstream sees an
+  unchecked byte.
+- CAR and the endpoints around it are transfer formats. No record or block
+  changed.
+
+### D112. One stream per version, by difference
+- The stream is of one version, never its history: a clone of ten versions
+  asks for ten streams, each with `have` naming the version before it. It
+  keeps one rule on the server ("this version, less that one") and lets a
+  removed version in the middle be skipped.
+- `have` names a version of the same pin, not a list of blocks: git clients
+  know which commit they have, not which blocks. The server compares the
+  two trees level by level and never reads an equal subtree.
+- A client that names a version it does not fully have only hurts itself:
+  the missing blocks are fetched singly.
+- All chunks of a changed large file are sent, because the helper and the
+  CLI keep files, not chunks.
+- The instance leaves denied blocks out rather than refusing the whole
+  stream: the same version stays readable by path, and the client learns
+  the reason from the single request it then makes.
+
+### D113. Streams as a resource
+- A stream holds a connection, a compressor and read-ahead for as long as
+  the client reads, so they are counted: 64 at once, 16 per address. A
+  refused client still has the per-block routes, so a limit costs it speed
+  and not access; that is also why the answer is 503 and not 429.
+- Reads were never rate-limited per request and still are not.
+- Not publicly cacheable: a purge cannot name every stream that holds a
+  block denied later (as D91 for other whole-version routes).
+- zstd level 1 for public pins, none for private ones. Ciphertext sealed
+  per block does not compress.
+- The response has no overall time limit, as other streamed answers; the
+  idle limit ends a stalled one. Uploads are exempt from
+  `KUNAI_REQUEST_TIMEOUT_SECS` and have limits of their own.
+- A stream that fails partway ends with a transport error, never a clean
+  end, and the client in addition misses what was not sent.
+
+### D114. How clients read a stream
+- Blocks go to an unnamed temporary file next to the destination, not to
+  memory: a version may be larger than memory. The verifying readers run
+  unchanged on top and wait for a block until it has arrived, so checks are
+  the same however a block travelled.
+- A source can only send blocks reachable from the version asked for, in an
+  order in which each is linked by an earlier one; anything else ends the
+  stream. So a hostile source cannot fill the disk beyond the version.
+- Any failure falls back to single requests. `KUNAI_TRANSFER=stream` turns
+  the fallback off, for tests and measurements.
+
+### D115. Staging from a stream
+- The signed command names the list of blocks, as for `stage`, but the list
+  now travels in the CAR's `roots`, and the command in a header, so that
+  the signature, the pin's plan and the stream limit are checked before
+  the first block is accepted. CARv1 gives `roots` no meaning of its own.
+- One request takes one rate token, whatever it carries: the per-pin rate
+  exists to bound signature checks and commits. The upload budgets count
+  every byte, as before, and since a token now admits more blocks there is
+  a cap on blocks staged and unpublished (from the plan's file count).
+- Not all or nothing: staged blocks are private to the pin until a publish,
+  and keeping finished groups is what makes an upload resume.
+- Clients use it only for more than one batch; a small update stays one
+  `stage` request.
+
+### D116. Batch publish
+- One transaction, one head record, one IPNS record. The intermediate head
+  records a commit-by-commit push would make are never made; `seq` rises by
+  one per batch, which the head rules allow (higher, not consecutive).
+- Every version must chain from the pin's current head, and a batch cannot
+  create a pin: it is a push of several commits, not an import path. The
+  first version of a pin is still published on its own.
+- New trees of the whole batch are walked together, each block once.
+- The cap (100 versions, 16 MiB of records) bounds the work under the pin's
+  lock. The git helper splits a longer push.
+- A push of several commits therefore succeeds or fails as a whole up to
+  that size; before, it could stop between commits.
+
+### D117. The secret scan looks for literals first
+- Profiling the medium repository showed the client-side scan taking about
+  75 of the 87 seconds of a first public publish: eleven patterns tried on
+  every line by a small regex engine (chosen for the size of the wasm).
+- Every pattern needs one of a few fixed strings. One pass over the text
+  finds the lines holding one, and only those lines meet that pattern's
+  regex. The rules are unchanged. That the findings are too is shown three
+  ways: a test generates texts from every rule's own pattern, checks that
+  each match holds one of the rule's literals (the one assumption made), and
+  compares the scanner with every pattern on every line, on altered copies
+  too; a second test does so on fixed cases; and the old scanner, built from
+  `b36c7b6`, and the new one gave the same 26 findings on the 82,628 files
+  of the three benchmark repositories.
+- Files are scanned, hashed and built on all cores in the CLI. The browser
+  runs the same scan on one.
+
+### D118. The publish check reads ahead
+- The walk still checks blocks one at a time and in order. What changed is
+  that it looks up and reads the next blocks of its queue together (up to
+  512 blocks or 32 MiB, 32 reads at once), and that new blocks go to Kubo in
+  four requests at a time. A block missing from the head start is found
+  missing at its turn, with the same error as before.
+- A version with the same tree as the one before it is no longer pinned
+  again: Kubo walked the whole tree to find nothing to do.
+
+### D119. Replaced head records are deleted in the background
+- **Before (D21):** a publish deleted the head record it replaced before
+  answering. Kubo's `block/rm` first walks every pinned tree to see whether
+  the block is in use, so each publish cost time in proportion to
+  everything the node pins (0.15 s with one medium repository).
+- **Now:** the publish removes the pin's row for it, so kunai stops serving
+  it at once, and queues the bytes. The background loop deletes them within a
+  minute. Until then a peer can still fetch that record from Kubo by CID.
+- This moves the cost, it does not remove it. Kubo walks once for every
+  block it deletes, also when one request names many (measured,
+  docs/performance.md), and pin calls wait during the walk. So a publish
+  that meets the background delete stalls, and a busy instance could queue
+  more walks than fit in a minute. Not walking needs another way to delete
+  from Kubo, which was left for a decision (REPORT.md).
+- Because of that, deletes go to Kubo 16 blocks at a time for at most five
+  seconds of a step; the background loop finishes the rest one block at a
+  time, starting at once. An unpin so answers in time on a node with many
+  pins. Before, it could outlast the client's 60 seconds.
+- A block leaves the queue of freed blocks and enters the one of deletions
+  Kubo still owes (`kubo_unpins`) in one transaction, and leaves the second
+  when Kubo has answered. Before, a server killed between the two left the
+  block pinned in Kubo with nothing recording it. The second queue is now
+  also worked off at start, not only by the republish cycle. A test kills
+  the real binary with deletions pending in each queue and starts it again.
+- A revoke still deletes the old head before it answers: there the point is
+  that the old wrapped keys go away. An unpin still starts deleting before
+  it answers.
+
+### D120. The git helper's local work
+- Push asked git for the size of every file in the tree, one question and
+  answer at a time, to check the plan limits: 17,000 round trips for a
+  ten-file change. Questions now go out 500 at a time, and so do the
+  "does git have this object" ones of a fetch.
+- Objects are verified, opened and compressed on all cores and written in
+  order. The compressor is zlib-rs, a Rust port of zlib-ng, at the same
+  level (1) as before.
+- The temporary pack is no longer synced to disk. `git index-pack` reads it,
+  hashes every object again, and writes and syncs its own copy; the
+  temporary one is deleted.
+
+### D121. No delay on the server's sockets
+- The harness showed stream fetches of a small change taking either 0.04 or
+  0.08 seconds. A streamed answer leaves in several small writes, and
+  without `TCP_NODELAY` the last one can wait for the client's delayed
+  acknowledgement. The server now sets it on every connection.
+
+## Iteration 2, session 4: Kubo off the request path
+
+### D122. Kubo follows, through a durable queue
+- **Before (D53, D65, D119):** a publish put its blocks into Kubo and pinned
+  them before it answered, and answered 503 when Kubo did not. Unpin,
+  revoke and deny called Kubo too, with their own retry table.
+- **Now:** kunai answers from its own store and index. What Kubo has to be
+  told is a row in the table `kubo_queue`, written in the same SQLite
+  transaction as the change. So a server killed at any point either did not
+  make the change or still knows what it owes Kubo.
+- **Operations:** `import` (the new blocks of some versions, then their
+  pins), `sync` (a whole pin, for `resync-kubo`), `unpin`, `drop` (a whole
+  pin), `ipns`. An import keeps the list of new block IDs, not the bytes:
+  those are read from the block store when it runs.
+- **Order:** operations on one pin's blocks run one at a time, in order.
+  Four pins are worked on at once, so one that hangs holds up only itself.
+  An IPNS put waits for the imports queued before it, but nothing waits for
+  it: on the public network it can take a minute. Several puts for one
+  pin become one, of the current record.
+- **Every operation looks at the index when it runs** and does what is right
+  by then: it does not pin what was removed meanwhile, nor unpin what
+  another pin still uses. So each one can be repeated from its start, and
+  one cut short by a crash simply is.
+- **Retries** wait 0.5 s after the first failure and twice as long after each
+  more, up to a minute (ten for IPNS). When something fails, kunai asks Kubo
+  whether it is there at all. While it is not, nothing is tried, and
+  when it answers again everything is tried at once. Each retry also gets
+  twice the time, since a call can be slow without being stuck.
+- **One process works on the queue**, holding a lock on `kubo.lock` in the
+  data directory. The commands `resync-kubo` and `collect` do the work
+  themselves when no server runs, and otherwise wait for the server to.
+- **What this costs:** for a moment after a publish (the measured times are
+  in docs/performance.md) the content is served by kunai but not yet by the
+  IPFS node. `/healthz` shows how many operations wait and how old the
+  oldest is.
+- `/healthz` still answers 503 while Kubo is down, as before, though kunai
+  keeps working: the operator should know. A load balancer that acts on it
+  would take a working instance out of service. Its own question to Kubo is limited
+  to two seconds.
+- The republish cycle does not go through the queue. It is a loop over the
+  index that starts again by itself, so there is nothing to lose.
+- Losing the index loses the queue with it. `resync-kubo` after `reindex`
+  or `restore` makes Kubo right again.
+
+### D123. An import trusts earlier pins until one fails
+- An import sends only the blocks the pin did not hold before, because the
+  pins of earlier versions keep the others in Kubo. That is wrong if someone
+  else cleaned the node, its datastore was lost, or the earlier version is not in Kubo.
+- Where the index shows it (a removed version still being released, a
+  denied one), the import is marked `whole` and puts every block of its
+  versions again. Otherwise the recursive pin notices: Kubo has to walk the
+  tree to pin it. When a pin fails while Kubo is healthy, the next try is a `whole` one.
+- An online Kubo does not fail on a missing child block. It searches
+  the network for it, `offline=true` or not (tried on 0.41 with a node that had
+  no peers), so that failure shows as a timeout.
+
+### D124. Garbage collection instead of `block/rm`
+- **Before:** kunai deleted every freed block from Kubo by CID. Kubo walks
+  every pinned tree on the node for each one.
+- **Now:** an unpin or a replaced record only removes the pin. Kubo's
+  `repo/gc` deletes everything unpinned in one walk. It costs about as
+  much as one `block/rm` of one block did (measured).
+- **When:** once something was unpinned, a collection runs as soon as no
+  work on blocks is waiting, but at least `KUNAI_KUBO_GC_MIN_GAP_SECS` (600)
+  after the last one. Close to `KUNAI_KUBO_GC_CEILING_SECS` (3600) after the oldest
+  removal it no longer waits for the queue to empty. "Close" is one minute
+  plus twice the last collection's time, at most half the ceiling. A ceiling
+  below twice the gap is refused at start.
+- **Clock:** a removal's age counts from the request, not from the moment Kubo was told.
+  It passes from the queue to the `meta` table in the transaction that ends
+  the unpin, so it is always in one of the two.
+- **Imports are safe from it.** Between putting a block and pinning its root
+  nothing protects the block, and Kubo does accept `block/put` during a
+  collection. So operations hold a lock for reading and a collection holds
+  it for writing: it starts when none is half done, and none starts until it ends. An import
+  that failed or was cut off by a crash starts again from its first block, so a
+  collection in between costs only time.
+- **The ceiling needs a Kubo that answers.** While it is down nothing can be
+  deleted there. An operation that is still running (Kubo slow, but
+  there) is waited for as well.
+- **By hand:** `kunai-server collect` runs one now, whatever the gap, after
+  the removals queued so far (waiting up to 30 s for them). `deny` prints this.
+- Everything unpinned goes, also what others put on the same node without
+  pinning it. The node is kunai's; it should not be shared.
+- Kubo's own periodic collection (`--enable-gc`) must stay off, as it is in
+  our Compose file. It knows nothing of the lock. If it does hit an
+  import, D123 repairs it.
+
+### D125. A denied block inside a repository
+- Denying one block inside a repository stopped kunai from serving it, but Kubo
+  kept it, because the repository's recursive pin did. This was so before and was
+  found while testing deny.
+- Kubo pins a tree whole or not at all. So the versions holding a denied block
+  are unpinned in Kubo and listed in `kubo_withheld`. kunai still serves
+  their other files. Later versions that still have the block are withheld as
+  well when their import runs.
+- `allow` clears the entries; `resync-kubo` then pins the versions again.
+
+### D126. Staged totals are kept, not counted
+- Every staging request added up all blocks the pin had staged, to check the
+  plan's limits. Measured: 0.3 ms with nothing staged, 116 ms with 80,000
+  blocks, on every request.
+- The totals are now a row per pin in `staged_usage`, kept by SQLite triggers
+  on the `staged` table, so no code path can forget to update them.
+
+### D127. `git push` scans for secrets
+- A push to a public pin scans every new or changed text file of every
+  pushed commit, before anything is sent, with the CLI's rules and scanner. It
+  names the file, line, rule and commit, never the secret.
+  `KUNAI_ALLOW_SECRETS=1` lets the push through and still prints the findings.
+- Every commit counts, also when a later one in the same push removes the
+  secret: each commit becomes a version that anyone can read.
+- `--dry-run` refuses as well. A file whose content did not change is not
+  scanned again when only its mode did.
+- Commit messages, author lines, file names and symlink targets are not
+  scanned. The CLI does not look at them either.
+
+## Iteration 2, session 5: the web app
+
+### D128. One package gives both tools
+- **Before:** `kunai` and `git-remote-kunai` were two packages, so two
+  `cargo install` commands. The app and the README promise git clone lines,
+  which fail without the second.
+- **Now:** the helper is a second binary of `kunai-cli` (its code is
+  `kunai_cli::remote_helper`). `cargo install` of that package puts both on the
+  path. The other way round, a wrapper package depending on both, would have
+  built the same binary names twice in one workspace.
+- **The command** is `cargo install --git https://github.com/tpae/kunai kunai-cli --locked`.
+  The crates are not on crates.io, so the canvas's `cargo install kunai-cli`
+  would not work. `scripts/install-test.sh` takes the command out of the README, checks
+  that the app shows the same one, and runs it against a clone.
+- `KUNAI_INSTALL_COMMAND` changes what the app shows, for an instance that
+  ships packages.
+
+### D129. `/healthz` is about kunai, not Kubo
+- 200 while kunai can serve and accept writes. Kubo works behind the queue (D122), so
+  a Kubo outage no longer makes the container unhealthy: restarting kunai
+  would not bring Kubo back.
+- `ok` keeps its meaning of "200". New: `status` (`ok`, `degraded`, `down`),
+  `degraded` (a list) and `index`. The index is checked with a write that is
+  rolled back, so a read-only or locked database is seen.
+- A disk over the high-water mark is `degraded`, not `down`: existing pins
+  still take new versions, and everything is served.
+
+### D130. Plain modules, and what the canvas made unnecessary
+- The app is ES modules served as written. CodeMirror is gone: the canvas's
+  editor is a plain text area, and a keyboard user can Tab out of it.
+- `syntect` is gone: the canvas colours code in weights and greys, which a
+  small lexer in `kunai-render` does.
+- Three WebAssembly modules, loaded when a page needs them, so that reading a
+  public pin does not fetch the Markdown renderer or the `.gitignore` matcher.
+- The development build optimises the hash and cipher crates. Without that the
+  folder tests take minutes.
+
+### D131. The app makes only `#k=` links
+- `?k=` still works for curl and agents. Opened in the app, the key moves
+  behind the `#` with `replaceState`, so it is not in later requests or in a
+  copied address. The first request of such a link did carry it; that is the
+  form's nature.
+
+### D132. Errors are pages
+- For `Accept: text/html`, the same status codes with the canvas's words.
+  Other clients get the text they always did.
+- An old key on a pin whose link was replaced gets "This link was turned
+  off". A pasted key that never fit says so and leaves the field open.
+
+### D133. Alt+N, not ⌘N
+- The canvas shows ⌘N for a new pin. Browsers do not let a page have it. Search
+  is Ctrl+K or ⌘K as drawn.
+- Pressing the theme switch back to what the system has returns to following
+  the system.
+
+### D134. The secret warning is for private pins too
+- As in the canvas, and live while typing. A link can be passed on, and what
+  was in a version stays until it is unpinned. "Pin anyway" goes on.
+- Folders are scanned before the upload, file by file.
+
+### D135. A paste too large for a text pin stays out of the editor
+- 27 MB in a text area stopped Chromium for 8 to 20 seconds. Text over 1 MiB is
+  held beside the editor and offered as a file; over the plan it is refused.
+
+### D136. The folder chooser leaves out more than the CLI
+- The canvas leaves `.env`, `.DS_Store`, dependencies and build output
+  unticked. `kunai publish` leaves out only what `.gitignore` names and
+  `.git`. So the same folder gives the same root tree when the same files are
+  chosen, not by default in both when such files are there. The test does
+  both: with nothing to leave out, and with everything ticked back in.
+- `.git` is shown, but cannot be ticked: the CLI has no way to pin it either.
+- Symlinks: Chromium's folder picker leaves them out and does not say so.
+  Seen in a test: with a link `dl -> d` beside a real folder `d`, it left out
+  the files of `d` as well. The page cannot tell. `kunai publish` handles both.
+- Changing the CLI's default would change what existing users publish, so it
+  was left.
+
+### D137. A folder is sealed in a worker, a few MiB at a time
+- On the page's own thread, sealing made Cancel take 8 seconds. In a worker it
+  takes effect at once.
+- Two streams of 6 MiB at a time. Buffers are given back as soon as they are
+  used; waiting for the browser to collect them made memory drift up with the
+  folder. `tests/browser/s5-memory.cjs` compares 24 MiB with 96 MiB in a
+  browser with no debugger attached, because a debugger keeps the bodies.
+- A 429 is waited out and said so. Text pins wait up to 10 seconds, folders as
+  long as the server asks.
+- An upload that was cancelled is not resumed where it stopped. Pressing the
+  button again starts over; blocks already staged are not kept in Kubo.
+
+### D138. "Turn off" is a revoke
+- There is no other way to turn a link off in v1: a new link key, which this
+  browser then does not show. The owner can make a new link at any time.
+
+### D139. What the lists say
+- "+a −b" beside versions and "vN" beside files are worked out in the browser
+  from stored versions, for single files and over at most 20 versions. The
+  server does no extra work for them.
+- "Free, 12%" is stored bytes over `live_bytes_per_account`, counting the
+  account and pins of this key not linked to it.
+- `/pins` asks the server about the listed pins at most every five minutes.
+
+### D140. Official pins come from a file
+- `KUNAI_OFFICIAL` is a TOML file and not a signed list: whoever can write it
+  can already replace the server. The pins are signed; the badge is the
+  operator's word.
+- The operator's key is the CLI's. `scripts/official-pins.sh` runs wherever
+  that key is and never on the server.
+- Without the setting, `/welcome`, `/cli` and `/about` show the text built into
+  the server, with no badge.
+- The canvas's "[WHO MAKES KUNAI, AND WHERE]" is left out of About. Nobody has
+  said what belongs there.
+
+### D141. Contrast
+- Two of the canvas's greys are under 4.5 to 1 on their backgrounds (`#5e5e5e`
+  in both themes, `#8f8f8f` as mapped in light) and were moved just far enough.
+
+### D142. Browser tests run side by side
+- `scripts/browser-test.sh` gives each test its own server and runs three at a
+  time. The per-address write limit is raised there, since every person in the
+  tests has the same address; the 429 behaviour has its own tests.

@@ -49,6 +49,27 @@ pub fn walk<S: Source + ?Sized>(
     Ok(out)
 }
 
+/// The commit ID of the version before `version`: `Some(None)` for version
+/// 1, `None` when the previous record cannot be fetched (then the commit
+/// cannot be checked; everything else still is).
+pub fn parent_commit<S: Source + ?Sized>(
+    src: &S,
+    pin: &PinId,
+    version: &VersionRecord,
+    head: &HeadRecord,
+    key: Option<&[u8; 32]>,
+) -> Result<Option<Option<crate::git::Oid>>> {
+    let Some(prev_cid) = version.prev else { return Ok(Some(None)) };
+    let Ok(bytes) = src.block(&prev_cid) else { return Ok(None) };
+    let prev = verify::verify_version(pin, &prev_cid, &bytes)?;
+    verify::verify_link(version, &prev_cid, &prev)?;
+    let meta = verify::version_meta(&prev, &|e| match key {
+        Some(k) => verify::unwrap_content_key(head, k, e),
+        None => Err(Error::Decrypt("this pin is private and the link has no key")),
+    })?;
+    Ok(Some(Some(meta.git.id20()?)))
+}
+
 /// One verified, decrypted version.
 #[derive(Debug, Clone)]
 pub struct Read {
@@ -87,13 +108,19 @@ pub fn read<S: Source + ?Sized>(src: &S, target: &Target, key: Option<&[u8; 32]>
         }
         _ => (state.version, latest),
     };
-    let content = src.block(&version.content)?;
+    if version.is_tree() {
+        return Err(Error::Invalid(format!("version {} is a repository, not a single file", version.n)));
+    }
+    let content = src.block(&version.content_cid()?)?;
     let opened = if version.is_private() {
         let k = key.ok_or(Error::Decrypt("this pin is private and the link has no key"))?;
         verify::open_version(&head, k, &version, &content)?
     } else {
         verify::open_public(&version, &content)?
     };
+    if let Some(parent) = parent_commit(src, &pin, &version, &head, key)? {
+        verify::check_single_file_git(&version, &opened.meta, &opened.text, parent.as_ref())?;
+    }
     Ok(Read {
         pin,
         n: version.n,

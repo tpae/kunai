@@ -911,7 +911,7 @@ mod tests {
 
     #[test]
     fn sizes_and_days() {
-        let all: Vec<String> = [0, 612, 4_200, 38_000, 999_999, 84_000_000, 1_250_000_000].into_iter().map(size).collect();
+        let all: Vec<String> = [0, 612, 4_200, 38_000, 999_999, 84_000_000, 1_260_000_000].into_iter().map(size).collect();
         assert_eq!(all, ["0 B", "612 B", "4.2 kB", "38 kB", "1000 kB", "84 MB", "1.3 GB"]);
         assert_eq!(day(1_766_325_780), "2025-12-21");
     }

@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Publish an instance's official pins: the welcome page, the CLI guide and
+# About, from docs/official/, filled in for that instance. Writes the file
+# that KUNAI_OFFICIAL names. Run it again after the guides change: pins whose
+# text differs get a new version, the others are left alone.
+#
+#   KUNAI_PUBLIC_URL=https://pins.example KUNAI_CONTACT_EMAIL=... \
+#     scripts/official-pins.sh /etc/kunai/official.toml
+#
+# Uses the settings the server runs with (KUNAI_PUBLIC_URL,
+# KUNAI_CONTACT_EMAIL, KUNAI_INSTALL_COMMAND, KUNAI_PLANS) for the text, and
+# the CLI's key (KUNAI_SEED, or the key file) to sign. That key is the
+# operator's: keep it off the server. Any instance can be named with
+# KUNAI_INSTANCE; the default is KUNAI_PUBLIC_URL.
+set -euo pipefail
+FILE=${1:?usage: official-pins.sh <official.toml>}
+: "${KUNAI_PUBLIC_URL:?set KUNAI_PUBLIC_URL as the server has it}"
+export KUNAI_INSTANCE=${KUNAI_INSTANCE:-$KUNAI_PUBLIC_URL}
+AUTHOR=${KUNAI_OFFICIAL_AUTHOR:-Kunai}
+SERVER=${KUNAI_SERVER_BIN:-kunai-server}
+CLI=${KUNAI_CLI:-kunai}
+DIR=$(mktemp -d)
+trap 'rm -rf "$DIR"' EXIT
+"$SERVER" guides "$DIR"
+
+# The pin a slug already has in the file, if any.
+pin_of() {
+  [ -f "$FILE" ] || return 0
+  awk -v want="$1" -F'"' '/^\[\[pin\]\]/ {slug=""} /^slug/ {slug=$2} /^pin *=/ {if (slug == want) print $2}' "$FILE"
+}
+
+for slug in welcome cli about; do
+  text=$DIR/$slug.md
+  pin=$(pin_of "$slug")
+  if [ -z "$pin" ]; then
+    pin=$("$CLI" --json publish --public --lang markdown --title "$slug.md" "$text" | sed -n 's/.*"pin": *"\([^"]*\)".*/\1/p')
+    [ -n "$pin" ] || { echo "$slug: not published" >&2; exit 1; }
+    echo "$slug.md: published $pin" >&2
+  elif [ "$("$CLI" get "$KUNAI_INSTANCE/p/$pin"; echo x)" = "$(cat "$text"; echo x)" ]; then
+    echo "$slug.md: unchanged" >&2
+  else
+    "$CLI" update --lang markdown --title "$slug.md" "$KUNAI_INSTANCE/p/$pin" "$text" >/dev/null
+    echo "$slug.md: new version of $pin" >&2
+  fi
+  printf '[[pin]]\nslug = "%s"\nname = "%s.md"\npin = "%s"\nauthor = "%s"\n\n' "$slug" "$slug" "$pin" "$AUTHOR" >> "$DIR/out.toml"
+done
+# Pins the operator added by hand, under no slug, are kept.
+if [ -f "$FILE" ]; then
+  awk 'function out() { if (block != "" && block !~ /\nslug/) printf "%s", block } /^\[\[pin\]\]/ {out(); block=""; on=1} on {block = block $0 "\n"} END {out()}' "$FILE" >> "$DIR/out.toml"
+fi
+mkdir -p "$(dirname "$FILE")"
+cat "$DIR/out.toml" > "$FILE.new"
+mv "$FILE.new" "$FILE"
+echo "wrote $FILE. Start kunai-server with KUNAI_OFFICIAL=$FILE, or restart it if it runs with it already." >&2

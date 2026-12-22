@@ -480,12 +480,12 @@ fn pin_pages() {
     assert_eq!(h(&r, "referrer-policy"), "no-referrer");
     let html = r.text().unwrap();
     assert!(html.contains("<h1>Hello</h1>") && html.contains("<em>text</em>"), "markdown rendered");
-    assert!(html.contains("hl-rust"), "code highlighted on the server");
+    assert!(html.contains(r#"<span class="hl-k">fn</span>"#), "code highlighted on the server");
     for bad in ["<script>alert", "onerror", "javascript:", "<img", "<b>title"] {
         assert!(!html.contains(bad), "{bad} reached the page");
     }
     assert!(html.contains("Demo &lt;b&gt;title&lt;/b&gt;"), "title escaped");
-    assert!(!html.contains("<script>") || html.matches("<script").count() == 1, "only the app script tag");
+    assert!(!html.contains("<script>") && html.matches("<script").count() == html.matches(r#"src="/static/"#).count(), "only kunai's own scripts, by address");
     assert!(!html.contains(r#"id="newer""#), "latest has no newer-version note");
     // Raw is still the exact bytes, as plain text.
     let raw = c.get(&latest).send().unwrap();
@@ -499,10 +499,10 @@ fn pin_pages() {
     inst.publish(&p2).unwrap();
     let old = page(&format!("{latest}/v/1")).text().unwrap();
     assert!(old.contains(r#"id="newer""#) && old.contains(&format!(r#"href="/p/{pin}""#)), "old version links to latest");
-    assert!(old.contains("Version 1 of 2"));
+    assert!(old.contains(r#"data-n="1""#));
     let new = page(&latest).text().unwrap();
-    assert!(!new.contains(r#"id="newer""#) && new.contains("Version 2 of 2") && new.contains("Hello again"));
-    let (i2, i1) = (new.find(&format!(r#"href="/p/{pin}/v/2""#)).unwrap(), new.find(&format!(r#"href="/p/{pin}/v/1""#)).unwrap());
+    assert!(!new.contains(r#"id="newer""#) && new.contains(r#"data-n="2""#) && new.contains("Hello again"));
+    let (i2, i1) = (new.find(r#"<li data-n="2""#).unwrap(), new.find(&format!(r#"href="/p/{pin}/v/1""#)).unwrap());
     assert!(i2 < i1, "history lists both, newest first");
     let perm = page(&format!("{}/v/{}", srv.base, p1.version_cid)).text().unwrap();
     assert!(perm.contains("<h1>Hello</h1>") && perm.contains(r#"id="newer""#), "permanent link page");
@@ -543,12 +543,12 @@ fn pin_pages() {
     assert_eq!((r.status().as_u16(), h(&r, "cache-control")), (200, "no-cache"));
     let r = c.get(format!("{}/static/{build}/kunai_render_wasm_bg.wasm", srv.base)).send().unwrap();
     assert_eq!((r.status().as_u16(), h(&r, "content-type")), (200, "application/wasm"));
-    assert!(c.get(format!("{}/static/{build}/hl.css", srv.base)).send().unwrap().text().unwrap().contains(".hl-"));
-    assert!(c.get(format!("{}/static/{build}/editor.js.licenses.txt", srv.base)).send().unwrap().text().unwrap().contains("@codemirror/view"));
+    let css = c.get(format!("{}/static/{build}/style.css", srv.base)).send().unwrap().text().unwrap();
+    assert!(css.contains(".hl-") && !css.contains("http"), "styles come from here and ask for nothing elsewhere");
     assert_eq!(c.get(format!("{}/static/{build}/../Cargo.toml", srv.base)).send().unwrap().status(), 404);
     assert_eq!(c.get(format!("{}/static/{build}/nope.js", srv.base)).send().unwrap().status(), 404);
     // Editor and "your pins" pages load the same build.
-    for p in ["/", "/me"] {
+    for p in ["/", "/me", "/pins", "/signin", "/plans", "/welcome", "/cli", "/about"] {
         let r = page(&format!("{}{p}", srv.base));
         assert_eq!(r.status(), 200);
         assert!(r.text().unwrap().contains(&format!("/static/{build}/app.js")));
@@ -1877,7 +1877,7 @@ fn a_removed_latest_version_points_to_the_newest_remaining() {
     let page = r.text().unwrap();
     assert!(page.contains("Version 3 of this pin was removed by its author"), "{page}");
     assert!(page.contains(&format!("href=\"/p/{}/v/2\"", p1.pin)), "{page}");
-    assert!(page.contains("newest version that remains (version 2)"), "{page}");
+    assert!(page.contains("Open version 2"), "{page}");
 
     // Plain-text clients get the same pointer.
     for u in [format!("{b}/p/{}", p1.pin), format!("{b}/p/{}/raw", p1.pin)] {

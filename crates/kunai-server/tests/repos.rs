@@ -648,7 +648,7 @@ fn serving_repository_paths() {
     assert_eq!(hd(&r, "vary"), "Accept");
     not_public(&r);
     let page = r.text().unwrap();
-    assert!(page.contains("id=\"listing\"") && page.contains("d0/") && page.contains("latest →"), "root listing");
+    assert!(page.contains("id=\"listing\"") && page.contains(r#"data-kind="dir" data-name="d0""#) && page.contains(r#"data-kind="symlink" data-name="latest""#), "root listing");
     let r = get(&format!("/p/{pin}"), false, None);
     assert!(hd(&r, "content-type").starts_with("text/plain"));
     let idx = r.text().unwrap();
@@ -683,7 +683,7 @@ fn serving_repository_paths() {
     }
     assert!(hd(&get(&format!("/p/{pin}/raw/web/blob.dat"), false, None), "content-disposition").starts_with("attachment; filename=\"blob.dat\""));
     let page = get(&format!("/p/{pin}/files/web/page.html"), true, None).text().unwrap();
-    assert!(!page.contains("<script>alert") && page.contains("&lt;</span>") && page.contains(">script</span>"), "text is escaped on the page");
+    assert!(!page.contains("<script>alert") && page.contains("&lt;script&gt;"), "text is escaped on the page");
     assert!(get(&format!("/p/{pin}/files/web/blob.dat"), true, None).text().unwrap().contains("id=\"binary\""));
 
     // A large binary file: streamed whole, or by range across a chunk boundary.

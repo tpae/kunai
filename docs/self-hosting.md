@@ -172,6 +172,7 @@ protect the server:
 | `KUNAI_STREAM_IDLE_SECS` | 30 | A stream on which nothing moves for this long is ended |
 | `KUNAI_STREAM_TIMEOUT_SECS` | 1800 | Time for one uploaded stream |
 | `KUNAI_MAX_BATCH_VERSIONS` | 100 | Versions one batch publish may hold |
+| `KUNAI_STATS` | off | `true` adds `GET /api/v1/stats`: request counts, times and Kubo calls, for benchmarks. It is public, so leave it off on a real instance |
 | `KUNAI_MAX_CONNECTIONS` | 1024 | Open connections. More are closed on accept |
 | `KUNAI_KUBO_WRITE_TIMEOUT_SECS` | 15 | A Kubo call while publishing or unpinning. A publish answers 503 after it; an unpin's Kubo removal is queued and retried each republish cycle |
 

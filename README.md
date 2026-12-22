@@ -135,6 +135,10 @@ milestones B and C. The scale test (milestone D) is not part of `all`: it
 moves a few GiB and takes minutes. Run `scripts/scale-test.sh`; it writes
 `target/scale-report.json`.
 
+`scripts/verify.sh s3` is the gate of session 3 (bulk transfer).
+`scripts/bench.sh <label> [small|medium|large]` measures kunai beside git on
+real repositories; the results are in [docs/performance.md](docs/performance.md).
+
 ### Sandbox notes
 
 `scripts/setup.sh` installs what a fresh sandbox needs (wasm32 target,

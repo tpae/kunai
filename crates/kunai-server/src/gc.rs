@@ -144,13 +144,26 @@ pub async fn delete_freed(s: &AppState, budget: usize) -> Result<bool> {
         // Under the block's lock: a stage or publish adding the block back
         // takes the same lock (D65).
         let _g = s.locks.lock(format!("cid:{cid}")).await;
+        let mut gone = None;
         if s.db.unused(cid)? {
             if let Err(e) = s.store.delete_block(cid).await {
                 tracing::warn!("delete {cid}: {e}");
             }
-            from_kubo.push((cid.clone(), *direct, !s.db.same_hash_used(cid)?));
+            gone = Some(!s.db.same_hash_used(cid)?);
         }
-        s.db.conn().prepare_cached("DELETE FROM gc_blocks WHERE cid = ?1")?.execute([cid])?;
+        // Off this queue and, in the same step, onto Kubo's: a server
+        // killed before Kubo has answered finds the block there.
+        let mut c = s.db.conn();
+        let tx = c.transaction()?;
+        if let (Some(remove), Some(_)) = (gone, &s.kubo) {
+            tx.prepare_cached("INSERT OR REPLACE INTO kubo_unpins (cid, remove_block) VALUES (?1, ?2)")?.execute(params![cid, remove])?;
+        }
+        tx.prepare_cached("DELETE FROM gc_blocks WHERE cid = ?1")?.execute([cid])?;
+        tx.commit()?;
+        drop(c);
+        if let Some(remove) = gone {
+            from_kubo.push((cid.clone(), *direct, remove));
+        }
     }
     // Cached copies of deleted blocks go too.
     if !from_kubo.is_empty() {
@@ -162,37 +175,42 @@ pub async fn delete_freed(s: &AppState, budget: usize) -> Result<bool> {
 
 /// Remove deleted blocks from Kubo, in batches: Kubo walks every pinned
 /// tree for each delete request, however many blocks it names. Blocks
-/// pinned directly (records and single-file content) are unpinned first. A block
-/// Kubo refuses to delete (still pinned) is unpinned and deleted on its
-/// own; any failure is queued in `kubo_unpins` for retry.
+/// pinned directly (records and single-file content) are unpinned first. A
+/// block Kubo refuses to delete (still pinned) is unpinned and deleted on
+/// its own. The blocks are in `kubo_unpins` already and leave it one by
+/// one as Kubo has let go of them; whatever fails stays there for retry.
 async fn kubo_delete(s: &AppState, blocks: Vec<(String, bool, bool)>) {
     let Some(k) = &s.kubo else { return };
+    let limit = std::time::Duration::from_secs(s.cfg.kubo_write_timeout_secs);
     let mut batch = vec![];
     for (cid, direct, remove) in blocks {
-        if direct || !remove {
+        if !remove {
             crate::api::kubo_unpin(s, &cid, false).await;
+            continue;
         }
-        if remove {
-            batch.push(cid);
+        if direct && !matches!(tokio::time::timeout(limit, k.unpin(&cid, false)).await, Ok(Ok(()))) {
+            tracing::warn!("unpin {cid} from kubo failed; queued for retry");
+            continue;
         }
+        batch.push(cid);
     }
     for chunk in batch.chunks(500) {
-        match tokio::time::timeout(std::time::Duration::from_secs(s.cfg.kubo_write_timeout_secs), k.block_rm_many(chunk)).await {
-            Ok(Ok(refused)) => {
-                for (cid, _) in refused {
-                    crate::api::kubo_unpin(s, &cid, true).await;
-                }
-            }
+        let refused: std::collections::HashSet<String> = match tokio::time::timeout(limit, k.block_rm_many(chunk)).await {
+            Ok(Ok(refused)) => refused.into_iter().map(|(cid, _)| cid).collect(),
             Ok(Err(e)) => {
-                tracing::warn!("kubo block/rm: {e}; queued for retry");
-                for cid in chunk {
-                    crate::api::kubo_unpin(s, cid, true).await;
-                }
+                tracing::warn!("kubo block/rm: {e}; {} blocks queued for retry", chunk.len());
+                continue;
             }
             Err(_) => {
-                for cid in chunk {
-                    crate::api::kubo_unpin(s, cid, true).await;
-                }
+                tracing::warn!("kubo block/rm timed out; {} blocks queued for retry", chunk.len());
+                continue;
+            }
+        };
+        for cid in chunk {
+            if refused.contains(cid) {
+                crate::api::kubo_unpin(s, cid, true).await;
+            } else if let Err(e) = s.db.conn().execute("DELETE FROM kubo_unpins WHERE cid = ?1", [cid]) {
+                tracing::warn!("kubo_unpins: {e}");
             }
         }
     }
@@ -251,6 +269,8 @@ pub async fn backfill_sizes(s: &AppState) -> Result<usize> {
 pub fn spawn(s: &AppState) {
     let s = s.clone();
     tokio::spawn(async move {
+        // What a stopped server left for Kubo to delete.
+        crate::api::retry_kubo_unpins(&s).await;
         loop {
             if let Err(e) = expire_staged(&s).await {
                 tracing::warn!("expiring staged blocks: {e}");

@@ -200,6 +200,8 @@ s3() {
   KUNAI_TEST_KUBO=http://127.0.0.1:5001 KUNAI_TEST_GATEWAY=http://127.0.0.1:8088 cargo test -q -p kunai-server --test transfer
   KUNAI_TEST_KUBO=http://127.0.0.1:5001 KUNAI_TEST_GATEWAY=http://127.0.0.1:8088 cargo test -q -p git-remote-kunai --test git -- \
     by_stream one_batch identical corrupted
+  step "S3 D: deletions left to the background survive a killed server"
+  KUNAI_TEST_KUBO=http://127.0.0.1:5001 cargo test -q -p kunai-server --test repos pending_deletes
   scripts/kubo-offline.sh stop
 }
 

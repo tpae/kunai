@@ -1801,8 +1801,13 @@ was done instead. Each entry: what the spec said, what was done, and why.
   every line by a small regex engine (chosen for the size of the wasm).
 - Every pattern needs one of a few fixed strings. One pass over the text
   finds the lines holding one, and only those lines meet that pattern's
-  regex. The rules and the findings are unchanged; a test compares the two
-  methods on every case, cut and altered in many places.
+  regex. The rules are unchanged. That the findings are too is shown three
+  ways: a test generates texts from every rule's own pattern, checks that
+  each match holds one of the rule's literals (the one assumption made), and
+  compares the scanner with every pattern on every line, on altered copies
+  too; a second test does so on fixed cases; and the old scanner, built from
+  `b36c7b6`, and the new one gave the same 26 findings on the 82,628 files
+  of the three benchmark repositories.
 - Files are scanned, hashed and built on all cores in the CLI. The browser
   runs the same scan on one.
 
@@ -1824,6 +1829,14 @@ was done instead. Each entry: what the spec said, what was done, and why.
   it at once, and queues the bytes. The background loop deletes them within a
   minute, many in one request and one walk. The queue survives a restart.
   Until then a peer can still fetch that record from Kubo by CID.
+- A block leaves that queue and enters the one of deletions Kubo still owes
+  (`kubo_unpins`) in one transaction, and leaves the second when Kubo has
+  answered. Before, a server killed between the two left the block pinned
+  in Kubo with nothing recording it. The second queue is now also worked
+  off at start, not only by the republish cycle. A test kills the real
+  binary with deletions pending in each queue and starts it again.
+- When a whole delete request to Kubo fails, its blocks wait for that retry;
+  they were tried again at once, one request each.
 - Unpinning a whole pin had the same cost once per record. All blocks a step
   deletes, records included, now go in one request. Blocks Kubo refuses
   (another pinned tree on the node uses them) are still retried one by one.

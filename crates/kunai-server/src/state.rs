@@ -37,6 +37,8 @@ pub struct Inner {
     pub plans: crate::plans::Plans,
     /// Wakes the background garbage collector (see `gc`).
     pub gc_wake: tokio::sync::Notify,
+    /// Deletions Kubo still owes, for the background loop to finish.
+    pub kubo_left: std::sync::atomic::AtomicBool,
     /// Write locks per pin and per block (D65).
     pub locks: crate::locks::KeyedLocks,
     pub http: reqwest::Client,
@@ -85,6 +87,7 @@ impl AppState {
             limits,
             plans,
             gc_wake: Default::default(),
+            kubo_left: Default::default(),
             locks: Default::default(),
             http: reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?,
             requests: Default::default(),

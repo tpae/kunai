@@ -1827,21 +1827,26 @@ was done instead. Each entry: what the spec said, what was done, and why.
   everything the node pins (0.15 s with one medium repository).
 - **Now:** the publish removes the pin's row for it, so kunai stops serving
   it at once, and queues the bytes. The background loop deletes them within a
-  minute, many in one request and one walk. The queue survives a restart.
-  Until then a peer can still fetch that record from Kubo by CID.
-- A block leaves that queue and enters the one of deletions Kubo still owes
-  (`kubo_unpins`) in one transaction, and leaves the second when Kubo has
-  answered. Before, a server killed between the two left the block pinned
-  in Kubo with nothing recording it. The second queue is now also worked
-  off at start, not only by the republish cycle. A test kills the real
-  binary with deletions pending in each queue and starts it again.
-- When a whole delete request to Kubo fails, its blocks wait for that retry;
-  they were tried again at once, one request each.
-- Unpinning a whole pin had the same cost once per record. All blocks a step
-  deletes, records included, now go in one request. Blocks Kubo refuses
-  (another pinned tree on the node uses them) are still retried one by one.
+  minute. Until then a peer can still fetch that record from Kubo by CID.
+- This moves the cost, it does not remove it. Kubo walks once for every
+  block it deletes, also when one request names many (measured,
+  docs/performance.md), and pin calls wait during the walk. So a publish
+  that meets the background delete stalls, and a busy instance could queue
+  more walks than fit in a minute. Not walking needs another way to delete
+  from Kubo, which was left for a decision (REPORT.md).
+- Because of that, deletes go to Kubo 16 blocks at a time for at most five
+  seconds of a step; the background loop finishes the rest one block at a
+  time, starting at once. An unpin so answers in time on a node with many
+  pins. Before, it could outlast the client's 60 seconds.
+- A block leaves the queue of freed blocks and enters the one of deletions
+  Kubo still owes (`kubo_unpins`) in one transaction, and leaves the second
+  when Kubo has answered. Before, a server killed between the two left the
+  block pinned in Kubo with nothing recording it. The second queue is now
+  also worked off at start, not only by the republish cycle. A test kills
+  the real binary with deletions pending in each queue and starts it again.
 - A revoke still deletes the old head before it answers: there the point is
-  that the old wrapped keys go away. So does an unpin.
+  that the old wrapped keys go away. An unpin still starts deleting before
+  it answers.
 
 ### D120. The git helper's local work
 - Push asked git for the size of every file in the tree, one question and

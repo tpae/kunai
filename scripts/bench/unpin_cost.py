@@ -6,7 +6,9 @@
 Starts a fresh kunai-server and a fresh offline Kubo, fills the node with
 pins of small distinct repositories, and at each size in --sizes publishes,
 updates and unpins a few more pins of the same shape, recording the time and
-the time spent in Kubo calls.
+the time spent in Kubo calls. It also times Kubo's block/rm on its own, with no
+timeout, for 1, 10 and 100 blocks nothing pins: kunai gives up on a Kubo
+write after KUNAI_KUBO_WRITE_TIMEOUT_SECS (15), which would hide the real cost.
 """
 import argparse
 import json
@@ -22,9 +24,10 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--bin", default=os.path.join(ROOT, "target/release"))
 ap.add_argument("--out", required=True)
 ap.add_argument("--work", required=True, help="working directory, emptied first")
-ap.add_argument("--sizes", default="20,200", help="pins on the node when measuring")
+ap.add_argument("--sizes", default="20,100", help="pins on the node when measuring")
 ap.add_argument("--files", type=int, default=200, help="files per repository")
-ap.add_argument("--runs", type=int, default=5)
+ap.add_argument("--runs", type=int, default=3)
+ap.add_argument("--only-kubo", action="store_true", help="only Kubo's block/rm")
 A = ap.parse_args()
 PORT = 18472
 BASE = f"http://127.0.0.1:{PORT}"
@@ -61,14 +64,30 @@ def kunai(*args):
     secs = time.perf_counter() - t
     if r.returncode:
         raise RuntimeError(f"kunai {args}: {r.stderr[-2000:]}")
-    # Work left running after the answer.
-    while True:
-        b = stats()
-        time.sleep(0.3)
-        if stats()["kubo_calls"] == b["kubo_calls"]:
-            break
+    # Work left running after the answer: until Kubo has been quiet for a while.
+    b, since = stats(), time.perf_counter()
+    while time.perf_counter() - since < 1.5:
+        time.sleep(0.05)
+        n = stats()
+        if n["kubo_calls"] != b["kubo_calls"]:
+            b, since = n, time.perf_counter()
+    done = since - t
     calls = {k: {"calls": v["calls"] - a["kubo"].get(k, {}).get("calls", 0), "secs": round(v["secs"] - a["kubo"].get(k, {}).get("secs", 0), 4)} for k, v in b["kubo"].items()}
-    return json.loads(r.stdout), {"secs": round(secs, 4), "kubo": {k: v for k, v in calls.items() if v["calls"]}}
+    return json.loads(r.stdout), {"secs": round(secs, 4), "until_kubo_done": round(max(done, secs), 4), "kubo": {k: v for k, v in calls.items() if v["calls"]}}
+
+
+def kubo_rm(count):
+    """Seconds block/rm takes for this many fresh, unpinned blocks."""
+    global serial
+    cids = []
+    for _ in range(count):
+        serial += 1
+        cids.append(subprocess.run(["curl", "-sf", "--noproxy", "*", "-X", "POST", "-F", f"data=block {serial};type=application/octet-stream",
+                                    "http://127.0.0.1:5001/api/v0/block/put?cid-codec=raw"], check=True, capture_output=True, text=True).stdout)
+    q = "&".join("arg=" + json.loads(c)["Key"] for c in cids)
+    t = time.perf_counter()
+    subprocess.run(["curl", "-sf", "--noproxy", "*", "-X", "POST", f"http://127.0.0.1:5001/api/v0/block/rm?force=true&{q}"], check=True, capture_output=True)
+    return round(time.perf_counter() - t, 4)
 
 
 def main():
@@ -94,7 +113,7 @@ def main():
                 kunai("publish", "--public", tree())
                 have += 1
             res = out["sizes"][str(size)] = {"publish": [], "update": [], "unpin_pin": []}
-            for _ in range(A.runs):
+            for _ in range(0 if A.only_kubo else A.runs):
                 d = tree()
                 pin, s = kunai("publish", "--public", d)
                 res["publish"].append(s)
@@ -102,10 +121,14 @@ def main():
                     f.write("changed\n")
                 res["update"].append(kunai("update", pin["pin"], d)[1])
                 res["unpin_pin"].append(kunai("unpin", pin["pin"])[1])
+            raw = out.setdefault("kubo_block_rm", {})[str(size)] = {str(n): [kubo_rm(n) for _ in range(3 if n < 100 else 1)] for n in (1, 10, 100) if n * size <= 10000}
+            print(f"{size:5} pins  Kubo block/rm alone, blocks: seconds  {raw}", flush=True)
             for op, s in res.items():
+                if not s:
+                    continue
                 k = statistics.median(sum(v["secs"] for v in x["kubo"].values()) for x in s)
                 rm = statistics.median(x["kubo"].get("block/rm", {}).get("calls", 0) for x in s)
-                print(f"{size:5} pins  {op:10} {statistics.median(x['secs'] for x in s):.3f} s, in Kubo {k:.3f} s, {rm:.0f} block/rm calls", flush=True)
+                print(f"{size:5} pins  {op:10} {statistics.median(x['secs'] for x in s):.3f} s, all done {statistics.median(x['until_kubo_done'] for x in s):.3f} s, in Kubo {k:.3f} s, {rm:.0f} block/rm calls", flush=True)
     finally:
         srv.terminate()
         srv.wait()

@@ -38,8 +38,10 @@ fn assets() -> &'static (HashMap<&'static str, Asset>, String) {
             ("kunai.js", Asset { bytes: include_bytes!("../static/kunai.js"), ctype: JS }),
             ("kunai_wasm.js", Asset { bytes: include_bytes!("../static/kunai_wasm.js"), ctype: JS }),
             ("kunai_render_wasm.js", Asset { bytes: include_bytes!("../static/kunai_render_wasm.js"), ctype: JS }),
+            ("kunai_pick_wasm.js", Asset { bytes: include_bytes!("../static/kunai_pick_wasm.js"), ctype: JS }),
             ("kunai_wasm_bg.wasm", Asset { bytes: include_bytes!("../static/kunai_wasm_bg.wasm"), ctype: "application/wasm" }),
             ("kunai_render_wasm_bg.wasm", Asset { bytes: include_bytes!("../static/kunai_render_wasm_bg.wasm"), ctype: "application/wasm" }),
+            ("kunai_pick_wasm_bg.wasm", Asset { bytes: include_bytes!("../static/kunai_pick_wasm_bg.wasm"), ctype: "application/wasm" }),
             ("style.css", Asset { bytes: include_bytes!("../static/style.css"), ctype: "text/css; charset=utf-8" }),
             ("space-grotesk-latin-wght-normal.woff2", Asset { bytes: include_bytes!("../static/fonts/space-grotesk-latin-wght-normal.woff2"), ctype: "font/woff2" }),
             ("space-grotesk-latin-ext-wght-normal.woff2", Asset { bytes: include_bytes!("../static/fonts/space-grotesk-latin-ext-wght-normal.woff2"), ctype: "font/woff2" }),
@@ -558,6 +560,8 @@ pub struct RepoCtx<'a> {
 
 /// What the header, the byline and the details need of either kind of pin.
 struct Frame<'a> {
+    /// `https://<host>/p/<pin>`.
+    url: String,
     pin: &'a PinRow,
     version: &'a VersionRow,
     versions: &'a [VersionRow],
@@ -625,10 +629,10 @@ impl Frame<'_> {
                     p.ok-line { (icon("check", 18)) span { "This version was signed by " span.mono.strong #signer { (pin.id) } } }
                     p.ok-line { (icon("check", 18)) span { "The content matches its fingerprint " span.mono.strong #fingerprint { (v.content_cid) } ", so it has not been changed since." } }
                     p.bad-line #verify-problem hidden {}
-                    div.yourself { span { "Check it yourself" } code #verify-command { span { "$" } " kunai verify /p/" (pin.id) } }
+                    div.yourself { span { "Check it yourself" } code #verify-command { span { "$" } " kunai verify " (self.url) } }
                     p.small { "A signature proves which key published this. It does not prove who holds that key." }
                     details { summary { "What was checked" }
-                        p #verified-steps { "Without JavaScript this is the server's word. With it, your browser fetches the raw blocks and checks every signature and hash itself." }
+                        div #verified-steps { "Without JavaScript this is the server's word. With it, your browser fetches the raw blocks and checks every signature and hash itself." }
                         p #freshness {
                             "Signatures prove who wrote each version, not that no newer one exists: that is the instance's word. "
                             "This browser remembers the newest version it has checked for this pin and refuses an older one."
@@ -680,7 +684,7 @@ impl Frame<'_> {
                 }
                 section #link-panel {
                     h2.cap { "Link" }
-                    div.linkbox #link-box { span #link-a { "/p/" (pin.id) } span #link-b {} }
+                    div.linkbox #link-box { span #link-a { (self.url.split_once("://").map_or(self.url.as_str(), |(_, u)| u)) } span #link-b {} }
                     p.small #link-note hidden {}
                     div.two #link-actions hidden { button #new-key type="button" { "New key" } button #turn-off type="button" { "Turn off" } }
                 }
@@ -689,7 +693,7 @@ impl Frame<'_> {
             }
             nav.mnav.js aria-label="Pin" {
                 button type="button" data-do="sheet-versions" aria-label="Versions" { (icon("hist", 22)) "v" (v.n) }
-                button type="button" data-do="copy-link" aria-label="Copy link" { (icon("link", 22)) span.lines {} }
+                button type="button" data-do="copy-link" aria-label="Copy link" { (icon("link", 22)) span.upto {} }
                 button type="button" data-do="sheet-more" aria-label="More" { (icon("dots", 22)) }
             }
         }
@@ -697,7 +701,7 @@ impl Frame<'_> {
 
     fn locked_notice(&self) -> Markup {
         html! {
-            div.scroll.center #locked data-state="locked" {
+            div.scroll.center #locked data-state="opening" {
                 (notice("lock", 30, "This pin needs its key", html! {
                     "The link you opened is missing the part after the #. Ask the sender for the full link, or paste the key below."
                 }, html! {
@@ -707,7 +711,7 @@ impl Frame<'_> {
                 }))
             }
             div.scroll.center #turned-off hidden { (off_notice()) }
-            div.scroll.center #opening { p role="status" { "Opening…" } }
+            div.scroll.center.js #opening { p role="status" { "Opening…" } }
         }
     }
 
@@ -744,6 +748,7 @@ pub fn pin_page(s: &AppState, c: PageCtx) -> Response {
     let view = c.opened.map(|o| kunai_render::view(&name, &lang, &String::from_utf8_lossy(&o.text)));
     let kind = view.as_ref().map_or("text", |v| v.kind.as_str());
     let f = Frame {
+        url: format!("{}/p/{}", s.cfg.public_url.trim_end_matches('/'), pin.id),
         pin,
         version: v,
         versions: c.versions,
@@ -789,6 +794,7 @@ pub fn repo_page(s: &AppState, c: RepoCtx) -> Response {
     let segs: Vec<&str> = c.path.split('/').filter(|s| !s.is_empty()).collect();
     let locked = matches!(c.view, RepoView::Locked);
     let f = Frame {
+        url: format!("{}/p/{}", s.cfg.public_url.trim_end_matches('/'), pin.id),
         pin,
         version: v,
         versions: c.versions,

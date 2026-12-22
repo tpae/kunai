@@ -44,8 +44,7 @@ echo "== Python venv for the independent test-vector generator (cbor2, PyNaCl)"
 if [ ! -x "$VENV/bin/python" ]; then python3 -m venv "$VENV"; fi
 "$VENV/bin/pip" install -q cbor2 PyNaCl
 
-echo "== Node: CodeMirror bundle dependencies, and Playwright for the browser tests"
-(cd web && npm ci --silent --no-audit --no-fund)
+echo "== Playwright for the browser tests"
 if ! NODE_PATH=$(npm root -g) node -e "require('playwright')" 2>/dev/null; then
   npm install -g playwright
   npx playwright install --with-deps chromium

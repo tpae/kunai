@@ -14,8 +14,6 @@ wasm-bindgen = "=0.2.130"
 serde.workspace = true
 serde-wasm-bindgen = "0.6"
 kunai-render.workspace = true
-# Its .gitignore matcher only, so that the browser leaves out what the CLI does.
-ignore = "0.4"
 
 [dev-dependencies]
 kunai-cli.workspace = true

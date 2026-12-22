@@ -1404,6 +1404,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "kunai-pick-wasm"
+version = "0.1.0"
+dependencies = [
+ "ignore",
+ "kunai-cli",
+ "serde",
+ "serde-wasm-bindgen",
+ "tempfile",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "kunai-render"
 version = "0.1.0"
 dependencies = [
@@ -1473,7 +1485,6 @@ dependencies = [
 name = "kunai-wasm"
 version = "0.1.0"
 dependencies = [
- "ignore",
  "kunai-cli",
  "kunai-core",
  "kunai-render",

@@ -43,7 +43,7 @@ m3() {
 assets_reproducible() {
   local files=(crates/kunai-server/static/kunai_wasm.js crates/kunai-server/static/kunai_wasm_bg.wasm
     crates/kunai-server/static/kunai_render_wasm.js crates/kunai-server/static/kunai_render_wasm_bg.wasm
-    crates/kunai-server/static/editor.js crates/kunai-server/static/editor.js.licenses.txt)
+    crates/kunai-server/static/kunai_pick_wasm.js crates/kunai-server/static/kunai_pick_wasm_bg.wasm)
   sha256sum "${files[@]}" > "$TMP/assets.before"
   scripts/build-web.sh >/dev/null
   sha256sum "${files[@]}" > "$TMP/assets.after"
@@ -63,9 +63,8 @@ m4() {
 }
 
 m5() {
-  step "M5: rendering: Markdown, sanitizing, highlighting (server build and the no-highlight browser build)"
+  step "M5: rendering: Markdown, sanitizing, highlighting"
   cargo test -q -p kunai-render
-  cargo test -q -p kunai-render --no-default-features
   cargo build -q -p kunai-render-wasm --target wasm32-unknown-unknown --profile wasm
   step "M5: committed browser assets are reproducible from source"
   assets_reproducible

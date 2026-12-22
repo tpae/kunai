@@ -20,7 +20,6 @@ verified, and how, is in [REPORT.md](REPORT.md).
 | `crates/kunai-render` | Markdown and code rendering, sanitized |
 | `crates/kunai-wasm`, `crates/kunai-render-wasm` | The browser builds of core and render |
 | `crates/kunai-server/static` | Browser glue (plain ES modules) and the committed WASM and editor builds |
-| `web/` | The CodeMirror bundle's source |
 | `tools/kunai-tools` | The exit test and the IPNS measurement tool |
 | `deploy/` | Docker Compose for self-hosting |
 | `scripts/` | Milestone gates, end-to-end scripts, and the two measurements for a public server ([scripts/README.md](scripts/README.md)) |

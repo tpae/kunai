@@ -143,6 +143,7 @@ html[data-side="open"] .side.shut{display:none}
 .notice #key-problem{font-size:14px;color:var(--gf2);max-width:420px}
 .notice #key-problem:empty,#key-status:empty{display:none}
 #opening{color:var(--ga8)}
+html.js #locked[data-state="opening"]{display:none}
 
 /* Reading */
 .by{max-width:760px;margin:0 auto;padding:32px 40px 0;display:flex;flex-direction:column;gap:14px}
@@ -281,8 +282,8 @@ li[data-kind="dir"] .row>svg{color:var(--gff)}
 .rail.open{width:300px;overflow-y:auto;padding:22px 16px 28px;display:flex;flex-direction:column;gap:30px}
 html.js:not([data-rail="open"]) .rail.open{display:none}
 html[data-rail="open"] .rail.shut{display:none}
-.rail .grip,.scrim,.mnav,.sheet-only{display:none}
-.rail section{display:flex;flex-direction:column;gap:10px}
+.rail .grip,.scrim,.mnav,.rail .sheet-only{display:none}
+.rail section:not(.sheet-only){display:flex;flex-direction:column;gap:10px}
 .rail section>.cap{padding:0 8px}
 #history ol{position:relative;display:flex;flex-direction:column;gap:2px}
 #history ol::before{content:"";position:absolute;left:17px;top:26px;bottom:26px;width:1px;background:var(--g2e)}
@@ -343,7 +344,8 @@ a.ver:hover{background:var(--g15)}
 .diffs .mark{width:32px;flex-shrink:0;text-align:center}
 .diffs code{white-space:pre;font:inherit}
 .diffs .add{background:var(--g1e);color:var(--gff)}
-.diffs .del{color:var(--g8f);text-decoration:line-through}
+.diffs .del{color:var(--g8f)}
+.diffs .del code{text-decoration:line-through}
 .diffs .skip-lines{color:var(--g8f);padding-left:52px}
 .terminal{margin-top:14px;border:1px solid var(--g22);border-radius:14px;background:var(--g0f);padding:12px 18px;display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;font-size:14px;color:var(--gd6)}
 .terminal svg{color:var(--g8f)}
@@ -534,7 +536,7 @@ ul.rows{display:block;min-width:0;font-family:inherit;border-bottom:1px solid va
   .rail .grip{display:block;align-self:center;width:40px;height:4px;border-radius:2px;background:var(--g2e);flex-shrink:0}
   html[data-sheet] .scrim{display:block;position:fixed;inset:0;z-index:11;background:rgba(0,0,0,.62)}
   html[data-sheet="versions"] #link-panel,html[data-sheet="versions"] .unpin,html[data-sheet="versions"] .confirm,html[data-sheet="more"] #history{display:none}
-  html[data-sheet="more"] .sheet-only{display:flex;flex-direction:column}
+  html[data-sheet="more"] .rail .sheet-only{display:flex;flex-direction:column}
   .sheet-only a,.sheet-only button{min-height:52px;padding:0 10px;display:flex;align-items:center;gap:14px;font-size:16px;text-decoration:none;color:var(--gff);border-radius:10px;text-align:left}
   .sheet-only svg{color:var(--g8f)}
   .ver{min-height:56px;padding:8px 10px}
@@ -544,7 +546,7 @@ ul.rows{display:block;min-width:0;font-family:inherit;border-bottom:1px solid va
   .unpin{margin:0}
   .two button{min-height:44px}
 
-  .bar{padding:0 6px 0 16px}
+  .bar:not(.pinbar){padding:0 6px 0 16px}
   body[data-page="editor"] .bar{height:0;border:0;padding:0;position:relative;z-index:3}
   body[data-page="editor"] .bar>*:not(#compose-close):not(#compose-versions):not(h1){display:none}
   body[data-page="editor"] .bar h1{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
@@ -552,18 +554,18 @@ ul.rows{display:block;min-width:0;font-family:inherit;border-bottom:1px solid va
   #compose-versions{position:absolute;left:20px;top:64px}
   .composer{padding:0;max-width:none;flex:1;min-height:0}
   .scroll#compose{overflow:hidden}
-  .card{border:0;border-radius:0;background:var(--g0b);min-height:0;flex:1;overflow:visible}
+  .card{position:relative;border:0;border-radius:0;background:var(--g0b);min-height:0;flex:1;overflow:visible}
   .namerow{padding:6px 124px 6px 52px;gap:6px}
   .namerow input{font-size:16px}
   .namerow .type,.namerow .ghost{position:absolute}
   .pin{position:absolute;right:12px;top:6px;padding:0 16px 0 10px;border-radius:12px;font-size:16px;font-weight:500;z-index:3;overflow:hidden;max-width:112px;white-space:nowrap}
   #text{min-height:0;flex:1 1 0;font-size:16px;line-height:1.7;padding:18px 20px;background:var(--g0b)}
-  .edits #text,.edits #preview,.edits #folder{margin-top:44px}
+  .is-edit #text,.is-edit #preview{margin-top:44px}
   #preview{min-height:0;flex:1 1 0;overflow-y:auto}
   #preview .doc,#preview pre.plain{padding:20px 20px 28px}
   #preview .doc h1{font-size:30px;letter-spacing:-.02em;line-height:1.15}
   #preview .doc h2{font-size:21px}
-  .pinrow{gap:8px;padding:8px 12px max(12px,env(safe-area-inset-bottom)) 60px;background:var(--g0b);min-height:60px;position:relative;border-radius:0;flex-wrap:nowrap}
+  .pinrow{gap:8px;padding:8px 12px max(12px,env(safe-area-inset-bottom)) 60px;background:var(--g0b);min-height:60px;border-radius:0;flex-wrap:nowrap}
   .pinrow .hint,.pinrow kbd,.terminal,.facts,.composer kbd{display:none}
   .pinrow .seg{background:var(--g1c)}
   .pinrow .seg button{width:46px;padding:0}

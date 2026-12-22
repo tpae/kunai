@@ -75,6 +75,12 @@ pub fn pin_id(s: &[u8], index: u32) -> R<String> {
     Ok(seed(s)?.pin_key(index as u64).pin_id().to_string())
 }
 
+/// The public key of the seed's account: how an account is named.
+#[wasm_bindgen]
+pub fn account_id(s: &[u8]) -> R<String> {
+    Ok(seed(s)?.profile_key().pin_id().to_string())
+}
+
 #[wasm_bindgen]
 pub fn find_index(s: &[u8], pin_id: &str, limit: u32) -> R<Option<u32>> {
     Ok(core_find_index(&seed(s)?, &pin(pin_id)?, limit as u64).map(|i| i as u32))

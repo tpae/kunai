@@ -241,6 +241,8 @@ When someone unpins a version or a pin, or you `deny` one:
 
 - **It is gone from the instance at once.** Its links and its blocks are
   refused as soon as the request or the command has answered.
+- **Cloudflare**, if it is in front, is asked to purge its cached copies. That
+  needs `KUNAI_CF_ZONE` and `KUNAI_CF_TOKEN`; without them its copies live on until they expire.
 - **It is gone from the instance's IPFS node within the ceiling**
   (`KUNAI_KUBO_GC_CEILING_SECS`, one hour by default), as long as Kubo is
   up and answering. Until then an IPFS peer that knows a block's CID can still

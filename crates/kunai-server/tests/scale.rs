@@ -218,6 +218,16 @@ fn change(root: &Path, v: u64, rng: &mut Rng) -> Vec<String> {
     changed
 }
 
+/// Wait until nothing is queued for Kubo (D122).
+fn kubo_done(s: &kunai_server::state::AppState) {
+    let left = || s.db.conn().query_row("SELECT count(*) FROM kubo_queue", [], |r| r.get::<_, i64>(0)).unwrap();
+    let t = Instant::now();
+    while left() > 0 {
+        assert!(t.elapsed().as_secs() < 120, "{} still queued for Kubo", left());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 #[test]
 #[ignore = "moves a few GiB; run scripts/scale-test.sh"]
 fn scale_repository() {
@@ -248,6 +258,7 @@ fn scale_repository() {
     let index = kunai_cli::index_of(&seed, &pin).unwrap();
     let store_after_v1 = du(&Path::new(&data).join("store"));
     println!("v1: {} blocks, {:.1} MiB in {publish_secs:.1}s", p.sent.blocks, mib(p.sent.bytes));
+    kubo_done(&srv.state);
     report["v1"] = json!({
         "secs": publish_secs, "blocks": p.sent.blocks, "mib": mib(p.sent.bytes),
         "store_mib": mib(store_after_v1), "db_mib": mib(std::fs::metadata(format!("{data}/kunai.db")).unwrap().len()),
@@ -264,6 +275,7 @@ fn scale_repository() {
         let t0 = Instant::now();
         let (files, _) = dir::read_dir(&src, true).unwrap();
         let read_secs = t0.elapsed().as_secs_f64();
+        kubo_done(&srv.state);
         let (r0, w0, _) = srv.state.store.1.get();
         let rows0 = held_rows(&data).len();
         let t = Instant::now();
@@ -283,6 +295,8 @@ fn scale_repository() {
         )
         .unwrap();
         let secs = t.elapsed().as_secs_f64();
+        // Counted with what the version costs after the answer: its import.
+        kubo_done(&srv.state);
         let (r1, w1, _) = srv.state.store.1.get();
         let rows1 = held_rows(&data).len();
         built += up.sent.blocks;
@@ -317,6 +331,7 @@ fn scale_repository() {
     }
     report["versions"] = json!(per_version);
     let store_after_v21 = du(&Path::new(&data).join("store"));
+    kubo_done(&srv.state);
     report["after_21_versions"] = json!({
         "store_mib": mib(store_after_v21), "db_mib": mib(std::fs::metadata(format!("{data}/kunai.db")).unwrap().len()),
         "kubo_repo_mib": kubo_repo_size().map(mib),

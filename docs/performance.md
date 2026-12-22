@@ -19,6 +19,10 @@ keys, so the scan runs in full but its findings do not stop the publish. Rate li
 default ones would have been all there was to measure; what they cost is
 [measured separately](#what-the-default-limits-cost).
 
+**Sessions.** The tables under Times, Server work and Disk are from session 3.
+Session 4 took Kubo off the request path and measured the medium
+repository again: [After Kubo left the request path](#after-kubo-left-the-request-path).
+
 ## What was measured
 
 | Name | Repository and commit | Files | Size |
@@ -142,6 +146,68 @@ publishing changes to kunai.
 | `kunai get` |  | 40.55 s (40.00–43.43) | 4.41 s (4.29–4.43) | 51.82 s (51.58–54.57) | 5.13 s (4.54–5.16) |
 | Repository page, 50th / 95th |  | 3.0 / 4.9 ms | 3.8 / 6.3 ms | 4.1 / 5.1 ms | 3.8 / 4.9 ms |
 | Deep directory, 50th / 95th |  | 9.3 / 14.1 ms | 9.6 / 13.7 ms | 12.1 / 16.6 ms | 10.1 / 12.7 ms |
+
+## After Kubo left the request path
+
+Session 4, medium repository, stream transfers, medians of five
+(fastest–slowest); samples in [after-queue](bench/after-queue/medium.json).
+**Do not read all of the difference as gain:** git's own push was 16%
+faster in this series than in session 3's (1.54 s against 1.83 s), so the machine was too.
+
+| Operation | git | Public: session 3 | session 4 | Private: session 3 | session 4 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First publish | 1.54 s (1.50–1.79) | 6.79 s (6.70–7.43) | 4.66 s (4.55–5.08) | 5.78 s (5.37–6.44) | 4.05 s (3.95–4.34) |
+| `kunai update`, 10 files changed | 0.09 s (0.08–0.10) | 0.88 s (0.86–1.02) | 0.64 s (0.61–0.68) | 0.56 s (0.54–0.68) | 0.54 s (0.50–0.58) |
+| `git push`, 10 files changed | 0.09 s (0.08–0.10) | 0.37 s (0.34–0.47) | 0.31 s (0.27–0.33) | 0.42 s (0.33–1.33) | 0.33 s (0.24–0.36) |
+| `git push`, 10 commits | 0.12 s (0.09–0.13) | 0.62 s (0.51–0.67) | 0.43 s (0.36–0.46) | 0.57 s (0.47–0.59) | 0.42 s (0.35–0.50) |
+| `git clone` | 3.06 s (2.85–3.21) | 4.22 s (4.09–4.49) | 3.97 s (3.55–4.20) | 3.91 s (3.80–3.93) | 3.92 s (3.83–4.29) |
+| `git fetch`, 10 files changed | 0.09 s (0.08–0.10) | 0.09 s (0.08–0.10) | 0.08 s (0.07–0.10) | 0.09 s (0.08–0.11) | 0.08 s (0.07–0.09) |
+| `kunai get` |  | 1.85 s (1.76–1.87) | 1.54 s (1.41–1.71) | 1.69 s (1.54–1.77) | 1.67 s (1.63–1.78) |
+
+- A first publish no longer waits for Kubo. The work is still done: Kubo had
+  the medium repository 2.1 to 2.7 s after the answer, and the large one 8.0
+  to 8.4 s after it. Until then kunai serves the version and the IPFS node does not.
+- The public pushes of this series include the new secret scan.
+
+**The push stalls are gone.** Forty pushes of ten commits in a row, public,
+old and new code back to back ([stalls](bench/stalls)):
+
+| Code | Median | Slowest | Over 1 s | Kubo's `block/rm` or `repo/gc` meanwhile |
+| --- | ---: | ---: | --- | --- |
+| Session 3 | 0.55 s | 38.4 s | 2 (35.5 and 38.4 s) | 34 `block/rm`, 75 s in all |
+| Session 4 | 0.49 s | 0.63 s | none | none: the default gap is ten minutes |
+| Session 4, gap set to 0 | 0.49 s | 0.70 s | none | 14 collections, median 1.07 s, longest 1.96 s |
+
+Session 3 reported a slowest push of 7.8 s from five runs. Over forty, the
+same code did much worse, because the deletions pile up.
+
+**Staging one batch at a time.** Every staging request added up all blocks the
+pin had staged. Per request of 60 small blocks, release build
+([staging](bench/staging)):
+
+| Blocks staged already | Before | After |
+| ---: | ---: | ---: |
+| 0 | 5.4 ms | 5.2 ms |
+| 10,000 | 15.0 ms | 7.1 ms |
+| 20,000 | 30.0 ms | 7.4 ms |
+| 40,000 | 59.5 ms | 8.7 ms |
+| 80,000 | 121.8 ms | 9.2 ms |
+
+The sum itself went from 116 ms to 0.03 ms at 80,000 blocks. What still grows, a few milliseconds, is
+the rest of the request; where was not looked for.
+
+First publish of the large repository, medians of three, old and new code back to back:
+
+| Route | Before | After | Server CPU before | after |
+| --- | ---: | ---: | ---: | ---: |
+| Per block, public | 67.3 s (65.7–67.7) | 20.5 s (19.6–20.6) | 74.4 s | 34.9 s |
+| Per block, private | 70.3 s (68.3–71.5) | 19.3 s (19.2–20.0) | 78.1 s | 33.9 s |
+| Stream, public | 30.3 s (30.2–30.9) | 19.9 s (19.2–20.7) | 37.4 s | 36.0 s |
+
+Two changes are in this. The stream route hardly had the staging cost, so its
+10 s are what no longer waiting for Kubo saves. The rest of the per-block gain, about 36 s,
+is the staging fix. The two routes now take the same time on loopback; over a real
+network the 1,096 requests against 29 would still show.
 
 ## Server work
 
@@ -358,7 +424,7 @@ the first publish, `kunai update` and `kunai get`. Each fix is logged in
 | One request per block: 18,728 of them for one `kunai get` | One-stream fetch, 6 requests | D111 to D114 |
 | 304 staging requests per first publish | Staging from a stream, 21 requests | D115 |
 | The publish check read blocks one at a time | It reads ahead, in parallel, and still checks in order | D118 |
-| Kubo walking all pins to delete the replaced head record, in every publish | Deleted in the background. The cost moved, it did not go away: see [below](#what-an-unpin-costs) | D119 |
+| Kubo walking all pins to delete the replaced head record, in every publish | Deleted in the background (session 3), then by garbage collection (session 4): see [below](#what-an-unpin-costs) | D119, D124 |
 | The git helper asked git one question per file, and compressed on one core | Questions in batches, compression on all cores | D120 |
 | 40 ms of delayed acknowledgement on small streams | `TCP_NODELAY` | D121 |
 | One publish per commit in a push of several | Batch publish | D116 |
@@ -397,6 +463,8 @@ still decide what can be published at all:
 
 ## What an unpin costs
 
+### Before: `block/rm`
+
 Kubo's `block/rm` walks every pinned tree to see whether the block is still
 in use, and does it once per block, also when one request names many. So the
 cost of an unpin is (blocks freed) × (trees pinned on the node).
@@ -416,25 +484,58 @@ blocks, medians of three otherwise):
 Unpinning a whole 200-file repository through kunai (`scripts/bench/unpin_cost.py`,
 medians of three):
 
-| Pinned repositories on the node | Before: answer | Now: answer | Now: Kubo done |
+| Pinned repositories on the node | Before session 3: answer | Session 3: answer | Session 3: Kubo done |
 | ---: | ---: | ---: | ---: |
 | 20 | 5.9 s | 5.2 s | 7.0 s |
 | 100 | 55.0 s | 7.1 s | 32.7 s |
 
-- **Growth is linear in both directions**, so by extrapolation (not measured) a
-  node with 1,000 such 200-file pins would need about seven hours of Kubo time to delete
-  the medium repository's 18,302 blocks. This is
-  the first thing that will hurt a real instance.
-- **What this session changed:** a publish no longer waits for a delete, and
-  an unpin answers after about five to seven seconds and leaves the rest to the
-  background. The old code made one request for up to 500 blocks, ran into its own 15 s
-  limit on the fuller node, and started again one block at a time. At 200
-  pins its unpin outlasted the client's 60 seconds and failed.
-- **What remains:** while Kubo walks, calls that pin wait. The slowest
-  `git push` of ten commits on the medium repository took 7.8 s against a
-  median of 0.62 s: one `block/rm` of 8.1 s ran during it.
-- kunai stops serving an unpinned version at once in every case. What
-  waits is only the removal of the bytes from Kubo.
+- **Growth was linear in both directions.** By extrapolation (not measured) a
+  node with 1,000 such 200-file pins would have needed about seven hours of Kubo time to
+  delete the medium repository's 18,302 blocks.
+- Session 3 moved most of this out of the request. That hid the cost and did not
+  remove it: while Kubo walked, calls that pin waited, and a `git push` with them.
+
+### Now: garbage collection
+
+Since session 4 an unpin only removes pins, and Kubo's `repo/gc` deletes
+everything unpinned in one walk. On the same kind of node, one after the
+other, no kunai involved ([unpin-queue](bench/unpin-queue); all runs of both series, three each
+with 0, 1, 100 and 1,000 blocks of garbage; `block/rm` as above, measured again):
+
+| Pinned repositories | Blocks on the node | `block/rm` of 1 block | 10 blocks | 100 blocks | `repo/gc`, 0 to 1,000 blocks of garbage |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 20 | 4,261 | 0.04 s | 0.34 s | 3.1–3.2 s | 0.05–0.12 s |
+| 100 | 21,343 | 0.17 s | 1.5–1.6 s | 16.1 s | 0.20–0.25 s |
+
+A collection costs about as much as deleting one block did, and the amount of
+garbage made no visible difference. It does grow with what the node holds: with
+the medium repository on the node and pushes going on, it took 1.07 s (median of 14; longest 1.96 s).
+
+What other Kubo calls wait when they start 0.02 s after a collection:
+
+| Call | Idle | During, 20 repositories | During, 100 repositories |
+| --- | ---: | ---: | ---: |
+| `pin/add`, `pin/rm` | 0.01–0.02 s | 0.02–0.08 s | 0.16–0.24 s |
+| `block/put`, `block/get`, `pin/ls` | 0.01–0.02 s | 0.01–0.12 s | 0.01–0.08 s |
+
+- **Pin calls wait for the whole collection**, the others do not. No kunai
+  request waits, since none calls Kubo; imports in the queue do.
+- Because `block/put` goes on during a collection, a block that is put but not
+  yet pinned can be deleted. In these runs several `pin/add` calls failed for
+  that reason. kunai never runs the two together (DECISIONS D124).
+
+Unpinning a whole 200-file repository through kunai, the same day, old code and new
+(medians of three; new with the minimum gap set to 0, so that each unpin is
+followed by its collection):
+
+| Pinned repositories on the node | Session 3: answer | Kubo done | Now: answer | Now: gone from Kubo |
+| ---: | ---: | ---: | ---: | ---: |
+| 20 | 5.38 s | 7.50 s | 0.11 s | 0.12 s |
+| 100 | 5.23 s | 37.5 s | 0.13 s | 0.27 s |
+
+With the default settings the collection comes up to ten minutes after the
+one before, and an hour after the removal at the latest. kunai stops serving an
+unpinned version at once in every case.
 
 ## Where kunai is slower than git, and why
 
@@ -451,7 +552,7 @@ medians of three):
   is computed again. `git clone` through kunai then writes a pack that
   `git index-pack` hashes once more: when profiled, about half of a medium
   clone was git's own indexing and checkout.
-- **Kubo.** Every new block is written to Kubo a second time, and the publish waits for it. In a first publish of the medium repository that is about 4 s of Kubo's CPU beside the server's 7 to 8.
+- **Kubo.** Every new block is written to Kubo a second time. The publish no longer waits for it, but the work is done on the same box: in a first publish of the medium repository about 4 to 5 s of Kubo's CPU beside the server's 8.
 - **Encryption** is a small cost. On the medium repository private pins are as
   fast as public ones, because they are not scanned for secrets and their
   streams are not compressed. On the large one, clone and `kunai get` of a
@@ -463,15 +564,14 @@ medians of three):
 
 ## What would close each gap
 
-None of this was built. Sizes are rough: S is days, M is one to two weeks,
+None of what is left here was built. Sizes are rough: S is days, M is one to two weeks,
 L is more.
 
 | Gap | What it needs | Size | Format change |
 | --- | --- | --- | --- |
-| Unpin and background deletes grow with everything pinned | Stop using `block/rm`: let Kubo's own garbage collection run at quiet times, or give Kubo the instance's block store to read instead of a copy | M | No |
+| A collection walks everything the node pins, however little there is to delete | Kubo reading the instance's store (next row), or a node that keeps reference counts as kunai does | L | No |
 | Disk: a second copy of every block in Kubo | Kubo reading the instance's store through a datastore plugin or a small Bitswap server | L | No |
 | First publish: a file and a request into Kubo per block | Import whole streams (`dag/import`); store small blocks in packs on the instance | M | No |
-| Staging one batch at a time is slow on very large trees (per-block route only). Likely cause, not measured: each request counts all that is staged | Keep a running count | S | No |
 | `kunai update` reads everything | A local cache of size, time and block ID per file | S | No |
 | `kunai get` and clone of private pins send full size | Compress before sealing | M | Yes |
 | Transfer and storage of changed files | Content-defined chunking, or deltas between versions | L | Yes |

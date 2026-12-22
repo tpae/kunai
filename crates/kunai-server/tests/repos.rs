@@ -1132,6 +1132,20 @@ impl Drop for Process {
     }
 }
 
+/// A port for a server that is started, and started again, as a process of
+/// its own. Below the range the system gives out for port 0, so no other
+/// listener or connection can take it in between.
+fn own_port() -> u16 {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    loop {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let port = 20_000 + ((std::process::id() * 101 + n) % 12_000) as u16;
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+}
+
 /// Deletion a publish leaves to the background loop survives the server
 /// being killed: the real binary, SIGKILL, and a new process. (What Kubo is
 /// owed: `kubo_queue.rs`.)
@@ -1140,7 +1154,7 @@ fn pending_deletes_survive_a_restart() {
     config_dir();
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = own_port();
     let base = format!("http://127.0.0.1:{port}");
     let serve = || {
         let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_kunai-server"));

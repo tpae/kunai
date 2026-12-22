@@ -180,6 +180,20 @@ impl Drop for Server {
     }
 }
 
+/// A port for a server that is started, and started again, as a process of
+/// its own. Below the range the system gives out for port 0, so no other
+/// listener or connection can take it in between.
+fn own_port() -> u16 {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    loop {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let port = 20_000 + ((std::process::id() * 101 + n) % 12_000) as u16;
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+}
+
 impl Server {
     fn command(&self) -> std::process::Command {
         let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_kunai-server"));
@@ -206,7 +220,7 @@ impl Server {
             eprintln!("skipped: set KUNAI_TEST_KUBO");
             return None;
         };
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let port = own_port();
         let mut s = Server {
             child: None,
             dir: tempfile::tempdir().unwrap(),
@@ -228,6 +242,7 @@ impl Server {
     fn run(&mut self) {
         self.spawn();
         for _ in 0..400 {
+            assert!(self.child.as_mut().unwrap().try_wait().unwrap().is_none(), "kunai-server ended at its start");
             if std::net::TcpStream::connect(("127.0.0.1", self.port)).is_ok() {
                 return;
             }

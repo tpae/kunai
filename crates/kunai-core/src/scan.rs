@@ -284,6 +284,158 @@ mod tests {
         assert!(found > 1000, "{found}");
     }
 
+    /// The part of the regex syntax the patterns use, as something to
+    /// generate matching text from.
+    enum Re {
+        Lit(char, bool),
+        Set(Vec<char>),
+        Seq(Vec<Re>),
+        Alt(Vec<Re>),
+        Rep(Box<Re>, usize, usize),
+    }
+
+    struct Rng(u64);
+    impl Rng {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 11) as usize % n
+        }
+    }
+
+    /// Parse alternatives up to the end or a closing bracket. Panics on
+    /// syntax it does not know, so a new pattern cannot go untested.
+    fn parse(p: &mut std::iter::Peekable<std::str::Chars>, mut fold: bool) -> Re {
+        let mut alts = vec![vec![]];
+        while let Some(c) = p.next_if(|c| *c != ')') {
+            let seq: &mut Vec<Re> = alts.last_mut().unwrap();
+            match c {
+                '|' => alts.push(vec![]),
+                '(' => {
+                    if p.next_if_eq(&'?').is_some() {
+                        assert_eq!((p.next(), p.next()), (Some('i'), Some(')')), "only (?i)");
+                        fold = true;
+                    } else {
+                        seq.push(parse(p, fold));
+                        assert_eq!(p.next(), Some(')'));
+                    }
+                }
+                '[' => {
+                    let not = p.next_if_eq(&'^').is_some();
+                    let mut set = vec![];
+                    while let Some(c) = p.next_if(|c| *c != ']') {
+                        let c = if c == '\\' { p.next().unwrap() } else { c };
+                        if c == 's' && not {
+                            set.extend([' ', '\t']);
+                        } else if p.peek() == Some(&'-') && p.clone().nth(1) != Some(']') {
+                            p.next();
+                            set.extend(c..=p.next().unwrap());
+                        } else {
+                            set.push(c);
+                        }
+                    }
+                    assert_eq!(p.next(), Some(']'));
+                    seq.push(Re::Set(if not { ('!'..='~').chain(['é', '本']).filter(|c| !set.contains(c)).collect() } else { set }));
+                }
+                '\\' => match p.next().unwrap() {
+                    'b' => {}
+                    's' => seq.push(Re::Set(vec![' ', '\t'])),
+                    c if c.is_ascii_punctuation() => seq.push(Re::Lit(c, false)),
+                    c => panic!("\\{c}"),
+                },
+                '*' | '+' | '?' | '{' => {
+                    let (lo, hi) = match c {
+                        '*' => (0, 3),
+                        '+' => (1, 12),
+                        '?' => (0, 1),
+                        _ => {
+                            let n: String = std::iter::from_fn(|| p.next_if(|c| *c != '}')).collect();
+                            p.next();
+                            match n.split_once(',') {
+                                None => (n.parse().unwrap(), n.parse().unwrap()),
+                                Some((lo, "")) => (lo.parse().unwrap(), lo.parse::<usize>().unwrap() + 9),
+                                Some((lo, hi)) => (lo.parse().unwrap(), hi.parse().unwrap()),
+                            }
+                        }
+                    };
+                    let last = seq.pop().unwrap();
+                    seq.push(Re::Rep(Box::new(last), lo, hi));
+                }
+                '^' | '$' | '.' => panic!("{c}"),
+                c => seq.push(Re::Lit(c, fold)),
+            }
+        }
+        Re::Alt(alts.into_iter().map(Re::Seq).collect())
+    }
+
+    fn generate(re: &Re, rng: &mut Rng, out: &mut String) {
+        match re {
+            Re::Lit(c, true) if rng.below(2) == 0 => out.push(if c.is_ascii_lowercase() { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() }),
+            Re::Lit(c, _) => out.push(*c),
+            Re::Set(s) => out.push(s[rng.below(s.len())]),
+            Re::Seq(v) => v.iter().for_each(|r| generate(r, rng, out)),
+            Re::Alt(v) => generate(&v[rng.below(v.len())], rng, out),
+            Re::Rep(r, lo, hi) => (0..lo + rng.below(hi - lo + 1)).for_each(|_| generate(r, rng, out)),
+        }
+    }
+
+    /// For every rule, texts generated from its own pattern: each match
+    /// holds one of the rule's literals (what the search for literals
+    /// rests on), and the scanner finds in it, in altered copies of it and
+    /// among other rules' matches just what every pattern on every line finds.
+    #[test]
+    fn literals_miss_nothing_generated_from_every_rule() {
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        let rules: Vec<Re> = PATTERNS
+            .iter()
+            .map(|(_, _, p)| {
+                let mut it = p.chars().peekable();
+                let re = parse(&mut it, false);
+                assert_eq!(it.next(), None, "{p}");
+                re
+            })
+            .collect();
+        for (i, (kind, literals, _)) in PATTERNS.iter().enumerate() {
+            let re = &super::compiled()[i].1;
+            let (mut matched, mut fired) = (0, 0);
+            for _ in 0..400 {
+                let mut m = String::new();
+                generate(&rules[i], &mut rng, &mut m);
+                // A generated text can still miss a word boundary at its end.
+                let Some(hit) = re.find(&m) else { continue };
+                let lower = hit.as_str().to_ascii_lowercase();
+                assert!(literals.iter().any(|l| lower.contains(&l.to_ascii_lowercase())), "{kind}: {m:?} holds no literal");
+                matched += 1;
+                if matched > 100 {
+                    break;
+                }
+                let mut other = String::new();
+                generate(&rules[rng.below(rules.len())], &mut rng, &mut other);
+                let chars: Vec<char> = m.chars().collect();
+                let at = rng.below(chars.len());
+                let cut: String = chars.iter().enumerate().filter(|(j, _)| *j != at).map(|(_, c)| c).collect();
+                let split: String = chars[..at].iter().chain(&['\n']).chain(&chars[at..]).collect();
+                let swapped: String = chars.iter().map(|c| if c.is_ascii_lowercase() { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() }).collect();
+                // Key material, so that a private key header counts.
+                let body = "Q".repeat(64);
+                for t in [
+                    format!("{m}\n{body}"),
+                    format!("é\r\n\r\nlet x = \"{m}\";\r\n{body}\r\n{other}"),
+                    format!("{other} {m}\n\n{m}{other}\n"),
+                    cut,
+                    split,
+                    swapped,
+                ] {
+                    let want = scan_all(&t);
+                    fired += want.iter().filter(|f| f.kind == *kind).count();
+                    assert_eq!(scan(&t), want, "{t:?}");
+                }
+            }
+            assert!(matched >= 50 && fired >= 50, "{kind}: {matched} matches, {fired} findings");
+        }
+    }
+
     #[test]
     fn anthropic_key_reported_once() {
         let t = format!("sk-ant-api03-{}", "Z".repeat(60));

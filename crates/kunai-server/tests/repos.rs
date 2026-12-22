@@ -1114,3 +1114,88 @@ fn unpublished_claims_do_not_count_as_pins() {
     assert_eq!(u["usage"]["pins"].as_u64(), Some(1), "{u}");
     assert_eq!(q(&srv, "SELECT count(*) FROM claims WHERE pin = ?1", &pin.to_string()), 1);
 }
+
+/// A server process, killed (SIGKILL) when the test lets go of it.
+struct Process(std::process::Child);
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Deletion a publish leaves to the background loop survives the server
+/// being killed: the real binary, SIGKILL, and a new process.
+#[test]
+fn pending_deletes_survive_a_restart() {
+    config_dir();
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let base = format!("http://127.0.0.1:{port}");
+    let serve = || {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_kunai-server"));
+        c.arg("serve").env("KUNAI_DATA", &data).env("KUNAI_BIND", format!("127.0.0.1:{port}")).env("KUNAI_PUBLIC_URL", &base).env("RUST_LOG", "warn");
+        if let Ok(k) = std::env::var("KUNAI_TEST_KUBO") {
+            c.env("KUNAI_KUBO_API", k).env("KUNAI_KUBO_OFFLINE", "true");
+        }
+        let child = Process(c.spawn().unwrap());
+        for _ in 0..200 {
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                return child;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("kunai-server did not start");
+    };
+    let sql = |q: &str| -> Vec<String> {
+        let d = kunai_server::db::Db::open(data.join("kunai.db").to_str().unwrap()).unwrap();
+        let c = d.conn();
+        let mut st = c.prepare(q).unwrap();
+        st.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+    };
+    let on_disk = |cid: &str| data.join("store/blocks").join(cid).exists();
+    let in_kubo = |cid: &str| kubo().is_none_or(|k| rt().block_on(k.has_block(cid)));
+
+    let server = serve();
+    let inst = Instance::new(&base);
+    let seed = Seed::generate();
+    let mut files = sample(2, 2, 3, &format!("restart {port} {:?}", std::time::SystemTime::now()));
+    let pin = PinId::parse(&publish_new(&inst, &seed, &files, false, false).unwrap().published.pin).unwrap();
+    let mut heads = vec![];
+    for i in 0..2 {
+        heads.push(inst.pin_info(&pin).unwrap()["head"].as_str().unwrap().to_string());
+        files.insert("d0/s0/f0.txt".into(), FileNode::File { data: format!("change {i}\n").into_bytes(), exec: false });
+        update(&inst, &seed, &pin, &files).unwrap();
+    }
+    drop(server);
+
+    // Both replaced heads are waiting; nothing has deleted them.
+    let mut waiting = sql("SELECT cid FROM gc_blocks");
+    waiting.sort();
+    let mut want = heads.clone();
+    want.sort();
+    assert_eq!(waiting, want);
+    assert!(heads.iter().all(|h| on_disk(h) && in_kubo(h)));
+    // One of them as a server killed a step later leaves it: gone from the
+    // store and that queue, not yet from Kubo.
+    if kubo().is_some() {
+        let d = kunai_server::db::Db::open(data.join("kunai.db").to_str().unwrap()).unwrap();
+        d.conn().execute("DELETE FROM gc_blocks WHERE cid = ?1", [&heads[1]]).unwrap();
+        d.conn().execute("INSERT INTO kubo_unpins (cid, remove_block) VALUES (?1, 1)", [&heads[1]]).unwrap();
+        std::fs::remove_file(data.join("store/blocks").join(&heads[1])).unwrap();
+    }
+
+    let server = serve();
+    let left = || heads.iter().any(|h| on_disk(h) || (kubo().is_some() && in_kubo(h)));
+    for _ in 0..200 {
+        if !left() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(!left(), "a replaced head is still stored after the restart");
+    assert_eq!(sql("SELECT cid FROM gc_blocks UNION SELECT cid FROM kubo_unpins"), Vec::<String>::new());
+    assert_eq!(read(&inst, &pin, None, None, "d0/s0/f0.txt").unwrap(), b"change 1\n");
+    drop(server);
+}

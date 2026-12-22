@@ -212,9 +212,15 @@ class Server:
         s["kubo_cpu_secs"] = proc_cpu(self.kubo_pid) if self.kubo_pid else 0
         return s
 
+    def owed(self):
+        """Operations queued for Kubo (servers before the queue: none)."""
+        return get_json(self.base + "/healthz").get("kubo_queue", {}).get("depth", 0) if self.kubo_pid else 0
+
     def disk(self):
         if A.instance:
             return None
+        while self.owed():
+            time.sleep(0.1)
         out = {"store": du(os.path.join(self.data, "store")), "index_bytes": sum(
             os.path.getsize(os.path.join(self.data, f)) for f in os.listdir(self.data) if f.startswith("kunai.db"))}
         if self.kubo_pid:
@@ -300,6 +306,7 @@ def diff(a, b):
 def measure(srv, cell, op, args, cwd=None, env=None):
     settle(srv)
     before = srv.snap()
+    owed = srv.owed() if isinstance(srv, Server) else 0
     if isinstance(srv, Server) and srv.p:
         reset_peak(srv.p.pid)
     try:
@@ -315,6 +322,9 @@ def measure(srv, cell, op, args, cwd=None, env=None):
         settle(srv)
         s["server"] = diff(before, srv.snap())
         s["server"].pop("max_rss_kib", None)
+        # An operation starts whether or not Kubo has caught up with the
+        # one before, as it would for a user.
+        s["kubo_queue"] = {"before": owed, "after": srv.owed() if isinstance(srv, Server) else 0}
         if peak is not None:
             s["server"]["peak_kib"] = peak
     record(cell, op, s)

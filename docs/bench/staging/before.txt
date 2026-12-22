@@ -1,0 +1,8 @@
+     0 blocks staged before: 5.4 ms a request of 60 blocks (4.6 to 8.0); working out the staged total 0.31 ms
+ 10000 blocks staged before: 15.0 ms a request of 60 blocks (13.4 to 22.8); working out the staged total 10.20 ms
+ 20000 blocks staged before: 30.0 ms a request of 60 blocks (27.9 to 39.1); working out the staged total 21.89 ms
+ 40000 blocks staged before: 59.5 ms a request of 60 blocks (53.1 to 69.8); working out the staged total 45.38 ms
+ 80000 blocks staged before: 121.8 ms a request of 60 blocks (107.4 to 140.9); working out the staged total 115.82 ms
+thread 'a_staging_request_costs_the_same_whatever_is_staged' (21751) panicked at crates/kunai-server/tests/staging.rs:78:5:
+a request takes 121.8 ms with 80,000 blocks staged, 5.4 ms with none
+error: test failed, to rerun pass `-p kunai-server --test staging`

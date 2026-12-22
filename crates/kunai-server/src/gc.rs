@@ -3,8 +3,8 @@
 //! When a data block's count reaches zero its links are released in turn,
 //! so a version's blocks go one changed path at a time and nothing walks a
 //! whole repository. Rows that reach zero name their block in
-//! `gc_blocks`; a block is deleted from the store and from Kubo once no
-//! pin holds or stages it. The queue is in the index, so the work survives
+//! `gc_blocks`; a block is deleted from the store once no pin holds or
+//! stages it. Kubo lets go of it on its own (see `kubo_queue`). The queue is in the index, so the work survives
 //! a restart; it runs in bounded steps, inline after an unpin and in the
 //! background.
 
@@ -69,14 +69,13 @@ async fn release(s: &AppState, id: i64, pin: &str, cid: &str, op: &str) -> Resul
         // until none is left.
         let mut c = s.db.conn();
         let tx = c.transaction()?;
-        let rows: Vec<(String, bool, Option<u64>)> = {
-            let mut st = tx.prepare_cached("SELECT cid, data, size FROM held WHERE pin = ?1 LIMIT 1000")?;
-            st.query_map([pin], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?
+        let rows: Vec<(String, Option<u64>)> = {
+            let mut st = tx.prepare_cached("SELECT cid, size FROM held WHERE pin = ?1 LIMIT 1000")?;
+            st.query_map([pin], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
         };
-        for (cid, data, size) in &rows {
+        for (cid, size) in &rows {
             tx.prepare_cached("DELETE FROM held WHERE pin = ?1 AND cid = ?2")?.execute(params![pin, cid])?;
-            let direct = crate::db::pinned_directly(&tx, cid, *data)?;
-            tx.prepare_cached("INSERT OR IGNORE INTO gc_blocks (cid, direct) VALUES (?1, ?2)")?.execute(params![cid, direct])?;
+            tx.prepare_cached("INSERT OR IGNORE INTO gc_blocks (cid) VALUES (?1)")?.execute([cid])?;
             crate::db::add_usage(&tx, pin, -1, -(size.unwrap_or(0) as i64))?;
         }
         if rows.len() < 1000 {
@@ -114,10 +113,9 @@ async fn release(s: &AppState, id: i64, pin: &str, cid: &str, op: &str) -> Resul
     }
     match row {
         None => {}
-        Some((_, data, size)) if last => {
+        Some((_, _, size)) if last => {
             tx.prepare_cached("DELETE FROM held WHERE pin = ?1 AND cid = ?2")?.execute(params![pin, cid])?;
-            let direct = crate::db::pinned_directly(&tx, cid, data)?;
-            tx.prepare_cached("INSERT OR IGNORE INTO gc_blocks (cid, direct) VALUES (?1, ?2)")?.execute(params![cid, direct])?;
+            tx.prepare_cached("INSERT OR IGNORE INTO gc_blocks (cid) VALUES (?1)")?.execute([cid])?;
             crate::db::add_usage(&tx, pin, -1, -(size.unwrap_or(0) as i64))?;
             for l in &children {
                 crate::db::enqueue(&tx, pin, &l.to_string(), "dec")?;
@@ -131,107 +129,50 @@ async fn release(s: &AppState, id: i64, pin: &str, cid: &str, op: &str) -> Resul
     Ok(1)
 }
 
-/// Delete up to `budget` freed blocks that nothing holds or stages any
-/// more. Returns whether more are waiting.
+/// Delete up to `budget` freed blocks from the store that nothing holds or
+/// stages any more. Returns whether more are waiting.
 pub async fn delete_freed(s: &AppState, budget: usize) -> Result<bool> {
-    let batch: Vec<(String, bool)> = {
+    let batch: Vec<String> = {
         let c = s.db.conn();
-        let mut st = c.prepare_cached("SELECT cid, direct FROM gc_blocks LIMIT ?1")?;
-        st.query_map([budget as i64], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
+        let mut st = c.prepare_cached("SELECT cid FROM gc_blocks LIMIT ?1")?;
+        st.query_map([budget as i64], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
     };
-    let mut from_kubo = vec![];
-    for (cid, direct) in &batch {
+    let mut gone = vec![];
+    for cid in &batch {
         // Under the block's lock: a stage or publish adding the block back
         // takes the same lock (D65).
         let _g = s.locks.lock(format!("cid:{cid}")).await;
-        let mut gone = None;
         if s.db.unused(cid)? {
             if let Err(e) = s.store.delete_block(cid).await {
                 tracing::warn!("delete {cid}: {e}");
             }
-            gone = Some(!s.db.same_hash_used(cid)?);
+            gone.push(s.url(&format!("/api/v1/blocks/{cid}")));
         }
-        // Off this queue and, in the same step, onto Kubo's: a server
-        // killed before Kubo has answered finds the block there.
-        let mut c = s.db.conn();
-        let tx = c.transaction()?;
-        if let (Some(remove), Some(_)) = (gone, &s.kubo) {
-            tx.prepare_cached("INSERT OR REPLACE INTO kubo_unpins (cid, remove_block) VALUES (?1, ?2)")?.execute(params![cid, remove])?;
-        }
-        tx.prepare_cached("DELETE FROM gc_blocks WHERE cid = ?1")?.execute([cid])?;
-        tx.commit()?;
-        drop(c);
-        if let Some(remove) = gone {
-            from_kubo.push((cid.clone(), *direct, remove));
-        }
+        s.db.conn().prepare_cached("DELETE FROM gc_blocks WHERE cid = ?1")?.execute([cid])?;
     }
     // Cached copies of deleted blocks go too.
-    if !from_kubo.is_empty() {
-        s.purge(from_kubo.iter().map(|(c, _, _)| s.url(&format!("/api/v1/blocks/{c}"))).collect());
+    if !gone.is_empty() {
+        s.purge(gone);
     }
-    kubo_delete(s, from_kubo).await;
     Ok(batch.len() >= budget)
 }
 
-/// Blocks per delete request to Kubo, and how long one step may spend on
-/// them. Kubo walks every pinned tree for each block it deletes, and makes
-/// pins wait meanwhile, so requests are short and an unpin answers in time.
-const KUBO_RM: usize = 16;
-const KUBO_STEP: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// Remove deleted blocks from Kubo. Blocks pinned directly (records and
-/// single-file content) are unpinned first. A block Kubo refuses to delete
-/// (still pinned) is unpinned and deleted on its own. The blocks are in
-/// `kubo_unpins` already and leave it as Kubo lets go of them; what fails or
-/// does not fit the step is left there for the background loop.
-async fn kubo_delete(s: &AppState, blocks: Vec<(String, bool, bool)>) {
-    let Some(k) = &s.kubo else { return };
-    let limit = std::time::Duration::from_secs(s.cfg.kubo_write_timeout_secs);
-    let until = std::time::Instant::now() + KUBO_STEP;
-    let mut left = false;
-    let mut batch = vec![];
-    for (cid, direct, remove) in blocks {
-        if !remove {
-            crate::api::kubo_unpin(s, &cid, false).await;
+/// Every block reachable from a repository root, read from the store.
+pub async fn tree_blocks(s: &AppState, root: &str, out: &mut std::collections::HashSet<String>) -> Result<()> {
+    let mut stack = vec![root.to_string()];
+    while let Some(c) = stack.pop() {
+        if !out.insert(c.clone()) {
             continue;
         }
-        if direct && !matches!(tokio::time::timeout(limit, k.unpin(&cid, false)).await, Ok(Ok(()))) {
-            tracing::warn!("unpin {cid} from kubo failed; queued for retry");
-            left = true;
+        let cid = cids::parse(&c)?;
+        if cid.codec() != cids::DAG_CBOR {
             continue;
         }
-        batch.push(cid);
-    }
-    for chunk in batch.chunks(KUBO_RM) {
-        if left || std::time::Instant::now() >= until {
-            left = true;
-            break;
-        }
-        let refused: std::collections::HashSet<String> = match tokio::time::timeout(limit, k.block_rm_many(chunk)).await {
-            Ok(Ok(refused)) => refused.into_iter().map(|(cid, _)| cid).collect(),
-            Ok(Err(e)) => {
-                tracing::warn!("kubo block/rm: {e}; {} blocks queued for retry", chunk.len());
-                left = true;
-                continue;
-            }
-            Err(_) => {
-                tracing::warn!("kubo block/rm timed out; {} blocks queued for retry", chunk.len());
-                left = true;
-                continue;
-            }
-        };
-        for cid in chunk {
-            if refused.contains(cid) {
-                crate::api::kubo_unpin(s, cid, true).await;
-            } else if let Err(e) = s.db.conn().execute("DELETE FROM kubo_unpins WHERE cid = ?1", [cid]) {
-                tracing::warn!("kubo_unpins: {e}");
-            }
+        if let Some(b) = s.store.get_block(&c).await? {
+            stack.extend(links(&cid, &b).into_iter().map(|l| l.to_string()));
         }
     }
-    if left {
-        s.kubo_left.store(true, std::sync::atomic::Ordering::Relaxed);
-        s.gc_wake.notify_one();
-    }
+    Ok(())
 }
 
 /// Delete staged blocks whose publish never came. Each pin's rows go under
@@ -248,10 +189,7 @@ pub async fn expire_staged(s: &AppState) -> Result<usize> {
         let mut c = s.db.conn();
         let tx = c.transaction()?;
         let t = crate::api::now() as i64;
-        tx.execute(
-            "INSERT OR IGNORE INTO gc_blocks (cid, direct) SELECT cid, 0 FROM staged WHERE pin = ?1 AND expires < ?2",
-            params![pin, t],
-        )?;
+        tx.execute("INSERT OR IGNORE INTO gc_blocks (cid) SELECT cid FROM staged WHERE pin = ?1 AND expires < ?2", params![pin, t])?;
         n += tx.execute("DELETE FROM staged WHERE pin = ?1 AND expires < ?2", params![pin, t])?;
         tx.commit()?;
     }
@@ -287,8 +225,6 @@ pub async fn backfill_sizes(s: &AppState) -> Result<usize> {
 pub fn spawn(s: &AppState) {
     let s = s.clone();
     tokio::spawn(async move {
-        // What a stopped server left for Kubo to delete.
-        crate::api::retry_kubo_unpins(&s).await;
         loop {
             if let Err(e) = expire_staged(&s).await {
                 tracing::warn!("expiring staged blocks: {e}");
@@ -302,11 +238,6 @@ pub fn spawn(s: &AppState) {
                         break;
                     }
                 }
-            }
-            // One block at a time, and once: what fails again waits for the
-            // next republish cycle or start.
-            if s.kubo_left.swap(false, std::sync::atomic::Ordering::Relaxed) {
-                crate::api::retry_kubo_unpins(&s).await;
             }
             let _ = tokio::time::timeout(std::time::Duration::from_secs(60), s.gc_wake.notified()).await;
         }

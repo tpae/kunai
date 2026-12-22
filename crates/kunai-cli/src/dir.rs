@@ -82,14 +82,20 @@ pub fn read_dir(root: &Path, use_ignore: bool) -> Result<(BTreeMap<String, FileN
 pub fn scan_files(files: &BTreeMap<String, FileNode>) -> Vec<(String, usize, String)> {
     let files: Vec<_> = files.iter().collect();
     let found = crate::par::map(&files, |(p, f)| {
-        let FileNode::File { data, .. } = f else { return vec![] };
-        if data.contains(&0) {
+        let FileNode::File { data, .. } = f else {
             return vec![];
-        }
-        let Ok(text) = std::str::from_utf8(data) else { return vec![] };
-        kunai_core::scan::scan(text).into_iter().map(|h| (p.to_string(), h.line, h.kind.to_string())).collect()
+        };
+        scan_file(data).into_iter().map(|h| (p.to_string(), h.line, h.kind.to_string())).collect()
     });
     found.into_iter().flatten().collect()
+}
+
+/// Possible secrets in one file of a repository: none if it is not text.
+pub fn scan_file(data: &[u8]) -> Vec<kunai_core::scan::Finding> {
+    if data.contains(&0) {
+        return vec![];
+    }
+    std::str::from_utf8(data).map(kunai_core::scan::scan).unwrap_or_default()
 }
 
 // ---------------------------------------------------------------- building an update

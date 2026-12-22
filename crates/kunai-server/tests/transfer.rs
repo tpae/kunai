@@ -57,6 +57,19 @@ fn start(tweak: impl FnOnce(&mut Config)) -> Srv {
     Srv { base, cfg, state, _dir: dir }
 }
 
+/// Wait until nothing is queued for Kubo (D122).
+fn kubo_done(base: &str) {
+    let c = reqwest::blocking::Client::new();
+    for _ in 0..1200 {
+        let h: serde_json::Value = c.get(format!("{base}/healthz")).send().unwrap().json().unwrap();
+        if h["kubo_queue"]["depth"] == 0 {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("still queued for Kubo after a minute");
+}
+
 fn rt() -> tokio::runtime::Runtime {
     tokio::runtime::Runtime::new().unwrap()
 }
@@ -436,6 +449,7 @@ fn kubo_gateway_streams() {
         let pin = publish(&inst, &seed, &files, private);
         files.insert("new.txt".into(), file("new\n"));
         update(&inst, &seed, &pin, &files);
+        kubo_done(&srv.base);
         let (v, root) = version(&inst, &pin, 2);
         let want = set(&decode(&get(&format!("{}/v/{v}/car", srv.base), "").bytes().unwrap()).1);
         let dir = tempfile::tempdir().unwrap();
@@ -482,7 +496,9 @@ fn get_is_the_same_by_stream_and_by_block() {
         }
         assert_eq!(out[0], out[1]);
         for (path, f) in &files {
-            let FileNode::File { data, .. } = f else { continue };
+            let FileNode::File { data, .. } = f else {
+                continue;
+            };
             assert_eq!(&out[0][path], data, "{path}");
         }
     }

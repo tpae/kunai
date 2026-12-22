@@ -21,6 +21,7 @@ use kunai_cli::repo::Summary;
 use kunai_core::build::{self, Prepared};
 use kunai_core::cids::Cid;
 use kunai_core::git::{self, Oid, hex};
+use kunai_core::scan::Finding;
 use kunai_core::tree::{self, Access, Change, Child, Sealing};
 use kunai_core::verify::PinState;
 use kunai_core::wire::MAX_HAVE;
@@ -167,7 +168,9 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
             None => break,
         }
     }
-    let Some((_, first)) = commits.last() else { return Ok(None) };
+    let Some((_, first)) = commits.last() else {
+        return Ok(None);
+    };
     let bottom = first.parents.first().copied();
     let reached_head = bottom.is_some() && bottom == remote_head;
     // Commits made on the newest version that remains (or, when none
@@ -245,10 +248,15 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
         }
     };
     let mut stats = TreeStats::default();
+    let mut secrets = (!private).then(Secrets::default);
     let mut drafts: Vec<Draft> = vec![];
     for (oid, c) in &commits {
         let mut changes = vec![];
-        diff(&mut db, base_tree, c.tree, "", seal.as_ref(), &mut changes, &mut blocks).map_err(|e| anyhow!("commit {}: {e:#}", short(oid)))?;
+        if let Some(s) = &mut secrets {
+            s.commit = Some(*oid);
+        }
+        let mut found = Found { changes: &mut changes, blocks: &mut blocks, secrets: secrets.as_mut() };
+        diff(&mut db, base_tree, c.tree, "", seal.as_ref(), &mut found).map_err(|e| anyhow!("commit {}: {e:#}", short(oid)))?;
         let mut src = |cid: &Cid| match blocks.get(cid) {
             Some(b) => Ok(b.clone()),
             None => kunai_core::fetch::Source::block(&isrc, cid),
@@ -274,6 +282,10 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
         drafts.push(Draft { commit: *oid, fields: c.fields.clone(), title, root: root.clone(), summary });
         base = root;
         base_tree = Some(c.tree);
+    }
+
+    if let Some(s) = secrets {
+        s.check()?;
     }
 
     // What the pin lacks, and the plan check, before sending anything.
@@ -376,7 +388,9 @@ fn without_signature(headers: &[u8]) -> Vec<u8> {
 /// Put the commits that were moved onto a removed version into the local
 /// repository, so that git's remote-tracking branch can name the last one.
 fn keep_rewritten(db: &mut GitDb, commits: &[(Oid, Vec<u8>)], head: Option<Oid>) -> Result<()> {
-    let (Some((first, _)), Some((last, _)), Some(head)) = (commits.first(), commits.last(), head) else { return Ok(()) };
+    let (Some((first, _)), Some((last, _)), Some(head)) = (commits.first(), commits.last(), head) else {
+        return Ok(());
+    };
     let has_parent = db.has(&head)?;
     for (oid, body) in commits {
         crate::gitdb::write_commit(oid, body)?;
@@ -437,6 +451,13 @@ fn push_single(
         let draft = build::Draft { text: &text, meta: meta.clone(), private: state.private };
         build::prepare_publish(seed, index, Some(state), &draft, kunai_cli::now()).map_err(|e| anyhow!("commit {}: {e}", short(oid)))?;
         texts.push((*oid, text, meta.clone()));
+    }
+    if !state.private {
+        // As `kunai update` of a single file does: whatever its bytes.
+        let hits = texts
+            .iter()
+            .flat_map(|(oid, text, _)| kunai_core::scan::scan(&String::from_utf8_lossy(text)).into_iter().map(|h| (*oid, name.clone(), h)));
+        Secrets { hits: hits.collect(), ..Default::default() }.check()?;
     }
     let poster = Poster::new(&s.url.base);
     let usage = poster.ask("/api/v1/usage", &mut || Ok(build::prepare_usage(&seed.pin_key(index), &s.url.base, kunai_cli::now())?.encode()))?;
@@ -591,17 +612,73 @@ fn read_tree(db: &mut GitDb, oid: &Oid) -> Result<Vec<TreeEntry>> {
     Ok(out)
 }
 
+/// The scan of a push to a public pin: every new or changed file of every
+/// commit, by the rules of `kunai publish` and `kunai update`.
+#[derive(Default)]
+struct Secrets {
+    /// The commit being read.
+    commit: Option<Oid>,
+    /// Files read and not scanned yet: they are scanned side by side, some
+    /// megabytes at a time.
+    waiting: Vec<(Oid, String, Vec<u8>)>,
+    bytes: usize,
+    hits: Vec<(Oid, String, Finding)>,
+}
+
+impl Secrets {
+    const AT_ONCE: usize = 32 << 20;
+
+    fn file(&mut self, path: &str, data: Vec<u8>) {
+        let Some(commit) = self.commit else { return };
+        self.bytes += data.len();
+        self.waiting.push((commit, path.to_string(), data));
+        if self.bytes >= Self::AT_ONCE {
+            self.scan();
+        }
+    }
+
+    fn scan(&mut self) {
+        let files = std::mem::take(&mut self.waiting);
+        self.bytes = 0;
+        let found = kunai_cli::par::map(&files, |(_, _, data)| kunai_cli::dir::scan_file(data));
+        for ((commit, path, _), hits) in files.into_iter().zip(found) {
+            self.hits.extend(hits.into_iter().map(|h| (commit, path.clone(), h)));
+        }
+    }
+
+    /// Name what was found, never the secret itself, and refuse the push
+    /// unless `KUNAI_ALLOW_SECRETS=1`.
+    fn check(mut self) -> Result<()> {
+        self.scan();
+        let Some((_, path, first)) = self.hits.first() else {
+            return Ok(());
+        };
+        for (commit, path, h) in &self.hits {
+            eprintln!("kunai: warning: {path}:{} looks like a {} (commit {})", h.line, h.kind, short(commit));
+        }
+        if std::env::var("KUNAI_ALLOW_SECRETS").is_ok_and(|v| v == "1") {
+            return Ok(());
+        }
+        bail!(
+            "{path}:{} looks like a {}: this pin is public, so nothing was sent. Take it out of every commit being pushed \
+             (each one becomes a version), or set KUNAI_ALLOW_SECRETS=1 if it is not a secret (kunai rule: no secrets in public pins)",
+            first.line,
+            first.kind
+        )
+    }
+}
+
+/// What `diff` finds.
+struct Found<'a> {
+    changes: &'a mut Vec<Change>,
+    blocks: &'a mut HashMap<Cid, Vec<u8>>,
+    /// For a public pin.
+    secrets: Option<&'a mut Secrets>,
+}
+
 /// The changes that turn git tree `old` into `new`, with the blocks of
 /// every changed file. Directories with equal tree IDs are skipped unread.
-fn diff(
-    db: &mut GitDb,
-    old: Option<Oid>,
-    new: Oid,
-    prefix: &str,
-    seal: Option<&Sealing>,
-    changes: &mut Vec<Change>,
-    blocks: &mut HashMap<Cid, Vec<u8>>,
-) -> Result<()> {
+fn diff(db: &mut GitDb, old: Option<Oid>, new: Oid, prefix: &str, seal: Option<&Sealing>, out: &mut Found<'_>) -> Result<()> {
     if old == Some(new) {
         return Ok(());
     }
@@ -614,7 +691,7 @@ fn diff(
     for name in old_entries.keys() {
         if !new_names.contains(name.as_slice()) {
             // Old names were stored by kunai, so they are UTF-8.
-            changes.push(Change::Delete(format!("{prefix}{}", String::from_utf8_lossy(name))));
+            out.changes.push(Change::Delete(format!("{prefix}{}", String::from_utf8_lossy(name))));
         }
     }
     for e in &new_entries {
@@ -631,12 +708,12 @@ fn diff(
                 let old_dir = match before {
                     Some((m, o)) if m == "40000" => Some(*o),
                     Some(_) => {
-                        changes.push(Change::Delete(path.clone()));
+                        out.changes.push(Change::Delete(path.clone()));
                         None
                     }
                     None => None,
                 };
-                diff(db, old_dir, e.oid, &format!("{path}/"), seal, changes, blocks)?;
+                diff(db, old_dir, e.oid, &format!("{path}/"), seal, out)?;
             }
             "100644" | "100755" | "120000" => {
                 let (kind, data) = db.read(&e.oid)?.ok_or_else(|| anyhow!("blob {} of {path} is missing", short(&e.oid)))?;
@@ -649,10 +726,17 @@ fn diff(
                     tree::build_file(&n, &data, e.mode == "100755", seal)
                 }
                 .map_err(|err| anyhow!("{path}: {err}"))?;
-                blocks.extend(b);
-                changes.push(Change::Put(path, c));
+                out.blocks.extend(b);
+                // Not a mode change of text that is published already.
+                let known = before.is_some_and(|(m, o)| m.starts_with("100") && *o == e.oid);
+                if let (Some(s), true, false) = (&mut out.secrets, e.mode.starts_with("100"), known) {
+                    s.file(&path, data);
+                }
+                out.changes.push(Change::Put(path, c));
             }
-            "160000" => bail!("{path} is a submodule: kunai stores files only (kunai rule: no submodules)"),
+            "160000" => {
+                bail!("{path} is a submodule: kunai stores files only (kunai rule: no submodules)")
+            }
             m => bail!("{path} has mode {m}, which kunai cannot store (kunai rule: modes 100644, 100755, 120000 and 040000)"),
         }
     }

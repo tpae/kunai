@@ -84,6 +84,19 @@ fn kubo() -> Option<kunai_server::kubo::Kubo> {
     std::env::var("KUNAI_TEST_KUBO").ok().map(|u| kunai_server::kubo::Kubo::new(&u, true))
 }
 
+/// Wait until nothing is queued for Kubo (D122).
+fn kubo_done(base: &str) {
+    let c = reqwest::blocking::Client::new();
+    for _ in 0..1200 {
+        let h: serde_json::Value = c.get(format!("{base}/healthz")).send().unwrap().json().unwrap();
+        if h["kubo_queue"]["depth"] == 0 {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("still queued for Kubo after a minute");
+}
+
 fn rt() -> tokio::runtime::Runtime {
     tokio::runtime::Runtime::new().unwrap()
 }
@@ -241,6 +254,7 @@ fn end_to_end() {
 
     // --- Kubo: pinned, IPNS resolves, verifiable with no kunai server ---------------
     if let Some(k) = kubo() {
+        kubo_done(&srv.base);
         let rt = rt();
         assert!(rt.block_on(k.is_pinned(&p2.version)).unwrap());
         assert!(rt.block_on(k.is_pinned(&q.content)).unwrap());
@@ -263,6 +277,7 @@ fn end_to_end() {
     let hist = kunai_cli::history(&inst, &pin, None).unwrap();
     assert_eq!(hist.iter().map(|e| (e.n, e.available)).collect::<Vec<_>>(), vec![(3, true), (2, true), (1, false)]);
     if let Some(k) = kubo() {
+        kubo_done(&srv.base);
         assert!(!rt().block_on(k.is_pinned(&p.content)).unwrap(), "unpinned from Kubo");
     }
     // A stale unpin command is refused.
@@ -977,6 +992,7 @@ fn shared_public_text_survives_the_other_pins_unpin() {
     assert_eq!(http().get(format!("{}/api/v1/blocks/{}", srv.base, pa.content)).send().unwrap().status(), 200);
     assert_eq!(http().get(&pb.latest).send().unwrap().status(), 410);
     if let Some(k) = kubo() {
+        kubo_done(&srv.base);
         assert!(rt().block_on(k.is_pinned(&pa.content)).unwrap(), "unpinned from Kubo while still in use");
     }
 }
@@ -1037,6 +1053,8 @@ fn same_bytes_under_another_codec_stay_in_kubo() {
     assert_eq!(forged.content_cid.hash(), kunai_core::cids::parse(&head).unwrap().hash());
     inst.publish(&forged).unwrap();
     inst.unpin(kunai_core::build::prepare_unpin(&attacker, 0, &srv.base, None, kunai_cli::now()).unwrap().encode()).unwrap();
+    kubo_done(&srv.base);
+    rt().block_on(k.collect()).unwrap();
     assert_eq!(rt().block_on(k.get_block(&head)).unwrap(), head_bytes, "the victim's head record left Kubo");
     // And the attacker's raw CID is unpinned.
     assert!(!rt().block_on(k.is_pinned(&forged.content_cid.to_string())).unwrap());
@@ -1067,6 +1085,7 @@ fn deny_spares_blocks_other_pins_use() {
     assert!(works(), "denying the copy's pin took the original down");
     assert_eq!(http().get(&block).send().unwrap().status(), 200);
     if let Some(k) = kubo() {
+        kubo_done(&srv.base);
         assert!(rt().block_on(k.is_pinned(&pv.content)).unwrap(), "unpinned from Kubo while still in use");
     }
 
@@ -1075,6 +1094,7 @@ fn deny_spares_blocks_other_pins_use() {
     assert_eq!(http().get(&block).send().unwrap().status(), 451);
     assert!(rt().block_on(kunai_server::store::Store::open(&srv.cfg).unwrap().get_block(&pv.content)).unwrap().is_none(), "purged");
     if let Some(k) = kubo() {
+        kubo_done(&srv.base);
         assert!(!rt().block_on(k.is_pinned(&pv.content)).unwrap());
     }
 
@@ -1127,15 +1147,16 @@ fn shared_blocks_survive_backup_restore_and_resync() {
 
     if let Some(k) = kubo() {
         // Remove the shared block from Kubo, then resync puts it back.
-        rt().block_on(k.unpin(&a.content, true)).unwrap();
+        kubo_done(&srv.base);
+        rt().block_on(k.unpin(&a.content)).unwrap();
         assert!(!rt().block_on(k.is_pinned(&a.content)).unwrap());
         rt().block_on(kunai_server::admin::resync_kubo(srv.cfg.clone())).unwrap();
         assert!(rt().block_on(k.is_pinned(&a.content)).unwrap());
     }
 }
 
-/// Kubo pins are direct, so unpinning one version removes its content from
-/// Kubo while the pin lives on. A Kubo node pinned recursively by an older
+/// Kubo pins are direct, so once one version is unpinned a collection takes
+/// its content while the pin lives on. A Kubo node pinned recursively by an older
 /// kunai is converted by resync-kubo.
 #[test]
 fn unpinned_version_leaves_kubo() {
@@ -1147,6 +1168,7 @@ fn unpinned_version_leaves_kubo() {
     let pin = PinId::parse(&p1.pin).unwrap();
     let p2 = kunai_cli::update(&inst, &seed, &pin, b"still here\n", None).unwrap();
     kunai_cli::unpin(&inst, &seed, &pin, Some(1)).unwrap();
+    rt().block_on(kunai_server::admin::collect(srv.cfg.clone())).unwrap();
     assert!(!rt().block_on(k.has_block(&p1.content)), "an unpinned version's content is still in Kubo");
     assert!(rt().block_on(k.has_block(&p2.content)));
     assert_eq!(rt().block_on(k.pin_type(&p2.content)).unwrap().as_deref(), Some("direct"));
@@ -1383,25 +1405,30 @@ fn fake_kubo() -> (String, std::sync::Arc<std::sync::Mutex<FakeKuboState>>) {
             axum::Json(serde_json::json!({ "ID": "", "Extra": "" })).into_response()
         }
     }
-    /// `block/put`: answers with the CID of the uploaded bytes, after the
-    /// configured delay; hangs when the bytes contain `HANG`.
+    /// `block/put`: answers with the CID of each uploaded block, a line
+    /// each, after the configured delay; hangs when one contains `HANG`.
     async fn block_put(
         State(st): State<std::sync::Arc<std::sync::Mutex<FakeKuboState>>>,
         Query(q): Query<std::collections::HashMap<String, String>>,
         headers: axum::http::HeaderMap,
         body: axum::body::Bytes,
-    ) -> axum::Json<serde_json::Value> {
+    ) -> String {
         let ct = headers.get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
-        let boundary = ct.split("boundary=").nth(1).unwrap_or_default().to_string();
-        let start = body.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
-        let end_marker = format!("\r\n--{boundary}--");
-        let end = body.windows(end_marker.len()).rposition(|w| w == end_marker.as_bytes()).unwrap();
-        let bytes = &body[start..end];
+        let marker = format!("--{}", ct.split("boundary=").nth(1).unwrap_or_default());
+        let find = |from: usize, what: &[u8]| body[from..].windows(what.len()).position(|w| w == what).map(|i| from + i);
         let codec = if q.get("cid-codec").map(String::as_str) == Some("raw") { kunai_core::cids::RAW } else { kunai_core::cids::DAG_CBOR };
+        let (mut out, mut at) = (String::new(), 0);
+        while let Some(head) = find(at, b"\r\n\r\n") {
+            let start = head + 4;
+            let end = find(start, format!("\r\n{marker}").as_bytes()).unwrap();
+            let bytes = &body[start..end];
+            out += &format!("{}\n", serde_json::json!({ "Key": kunai_core::cids::cid_of(codec, bytes).to_string(), "Size": bytes.len() }));
+            at = end + 2;
+        }
         let delay = st.lock().unwrap().delay_ms;
-        let hang = bytes.windows(4).any(|w| w == b"HANG");
+        let hang = body.windows(4).any(|w| w == b"HANG");
         tokio::time::sleep(std::time::Duration::from_millis(if hang { 30_000 } else { delay })).await;
-        axum::Json(serde_json::json!({ "Key": kunai_core::cids::cid_of(codec, bytes).to_string(), "Size": bytes.len() }))
+        out
     }
     async fn ok() -> axum::Json<serde_json::Value> {
         axum::Json(serde_json::json!({}))
@@ -1596,56 +1623,60 @@ fn byte_budgets_and_disk_high_water() {
 
 // --- Write locks ---------------------------------------------------------------------------------
 
-/// Writes to one pin do not wait for another pin's write, and a Kubo call
-/// on the write path gives up after a short, configurable timeout.
+/// Writes wait neither for another pin's write nor for a Kubo that hangs,
+/// and what one pin is owed there does not hold up another's.
 #[test]
 fn writes_to_one_pin_do_not_wait_for_another() {
     let (kubo, st) = fake_kubo();
-    let kubo2 = kubo.clone();
     let srv = start(move |c| {
-        c.kubo_api = Some(kubo.clone());
-        c.kubo_write_timeout_secs = 2;
+        c.kubo_api = Some(kubo);
+        c.kubo_write_timeout_secs = 1;
     });
-    let base = srv.base.clone();
     let prep = |t: &[u8]| {
         kunai_core::build::prepare_publish(&Seed::generate(), 0, None, &kunai_core::build::Draft { text: t, meta: meta_for("text", None), private: false }, kunai_cli::now()).unwrap()
     };
-    // Pin A: Kubo never answers its block/put.
-    let stuck = prep(b"HANG in Kubo\n");
-    let b2 = base.clone();
-    let a = std::thread::spawn(move || {
+    let quick = |what: &str, f: &mut dyn FnMut()| {
         let t = std::time::Instant::now();
-        let code = publish_raw(&b2, &stuck).0;
-        (code, t.elapsed())
-    });
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    // Pin B meanwhile: done at once.
-    let t = std::time::Instant::now();
-    assert_eq!(publish_raw(&base, &prep(b"quick\n")).0, 201);
-    let quick = t.elapsed();
-    let (code, slow) = a.join().unwrap();
-    assert!(quick < std::time::Duration::from_secs(1), "pin B waited {quick:?} for pin A");
-    assert_eq!(code, 503, "a Kubo timeout is a retryable 503");
-    assert!(slow < std::time::Duration::from_secs(5), "the Kubo call on the write path took {slow:?}");
-
-    // An unpin whose Kubo call hangs answers within the timeout, and the
-    // Kubo unpin is queued and done by the next republish cycle.
-    let inst = Instance::new(&base);
-    let seed = Seed::generate();
-    let p = kunai_cli::publish_new(&inst, &seed, b"to unpin\n", meta_for("text", None), false).unwrap();
-    st.lock().unwrap().hang.insert(p.content.clone());
-    let t = std::time::Instant::now();
-    kunai_cli::unpin(&inst, &seed, &PinId::parse(&p.pin).unwrap(), None).unwrap();
-    assert!(t.elapsed() < std::time::Duration::from_secs(10), "unpin waited {:?} for Kubo", t.elapsed());
+        f();
+        assert!(t.elapsed() < std::time::Duration::from_secs(1), "{what} waited {:?} for Kubo", t.elapsed());
+    };
     let db = kunai_server::db::Db::open(&format!("{}/kunai.db", srv.cfg.data)).unwrap();
-    let queued = || db.conn().query_row("SELECT count(*) FROM kubo_unpins WHERE cid = ?1", [&p.content], |r| r.get::<_, i64>(0)).unwrap();
-    assert_eq!(queued(), 1, "the hung Kubo unpin is queued");
+    let blocks_owed = || db.conn().query_row("SELECT count(*) FROM kubo_queue WHERE op != 'ipns'", [], |r| r.get::<_, i64>(0)).unwrap();
+    // Pin A: Kubo never answers its block/put. Pin B meanwhile: published,
+    // and pinned in Kubo.
+    let stuck = prep(b"HANG in Kubo\n");
+    quick("publish A", &mut || assert_eq!(publish_raw(&srv.base, &stuck).0, 201));
+    quick("publish B", &mut || assert_eq!(publish_raw(&srv.base, &prep(b"quick\n")).0, 201));
+    let wait = |what: &str, done: &dyn Fn() -> bool| {
+        for _ in 0..200 {
+            if done() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("{what}: not within ten seconds");
+    };
+    wait("B is imported past A", &|| blocks_owed() == 1);
+
+    // An unpin whose Kubo call hangs answers at once; the call is retried
+    // until it goes through.
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let draft = kunai_core::build::Draft { text: b"to unpin\n", meta: meta_for("text", None), private: false };
+    let p = kunai_core::build::prepare_publish(&seed, 0, None, &draft, kunai_cli::now()).unwrap();
+    inst.publish(&p).unwrap();
+    let content = p.content_cid.to_string();
+    wait("the third import", &|| blocks_owed() == 1);
+    st.lock().unwrap().hang.insert(content.clone());
+    let command = kunai_core::build::prepare_unpin(&seed, 0, &srv.base, None, kunai_cli::now()).unwrap().encode();
+    quick("unpin", &mut || {
+        inst.unpin(command.clone()).unwrap();
+    });
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert_eq!(blocks_owed(), 2, "the hung unpin is still queued");
     st.lock().unwrap().hang.clear();
-    let mut cfg = srv.cfg.clone();
-    cfg.kubo_api = Some(kubo2);
-    rt().block_on(async { kunai_server::state::AppState::open(cfg).await.unwrap().republish_all().await });
-    assert_eq!(queued(), 0, "retried by the republish cycle");
-    assert!(st.lock().unwrap().arrivals.contains(&format!("pin/rm {}", p.content)));
+    wait("the unpin is retried", &|| blocks_owed() == 1);
+    assert!(st.lock().unwrap().arrivals.contains(&format!("pin/rm {content}")));
 }
 
 // --- Rollback detection --------------------------------------------------------------------------

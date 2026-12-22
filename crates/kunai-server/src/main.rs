@@ -15,7 +15,14 @@ enum Cmd {
     /// Run the HTTP server (the default).
     Serve,
     /// Denylist a pin ID or CID: stop serving it and refuse re-publishing.
-    Deny { target: String, #[arg(long, default_value = "")] reason: String },
+    Deny {
+        target: String,
+        #[arg(long, default_value = "")]
+        reason: String,
+    },
+    /// Have Kubo delete the blocks of everything removed or denied so far
+    /// now, instead of within KUNAI_KUBO_GC_CEILING_SECS.
+    Collect,
     /// Remove a pin ID or CID from the denylist.
     Allow { target: String },
     /// List the denylist.
@@ -60,6 +67,7 @@ async fn main() -> anyhow::Result<()> {
     match cli.cmd.unwrap_or(Cmd::Serve) {
         Cmd::Serve => kunai_server::run(cli.cfg).await,
         Cmd::Deny { target, reason } => admin::deny(cli.cfg, &target, &reason).await,
+        Cmd::Collect => admin::collect(cli.cfg).await,
         Cmd::Allow { target } => admin::allow(cli.cfg, &target).await,
         Cmd::Denylist => admin::list_denied(cli.cfg).await,
         Cmd::Reindex => admin::reindex(cli.cfg).await,

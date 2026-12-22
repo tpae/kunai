@@ -28,10 +28,19 @@ pub struct Config {
     /// Pass allow-offline when publishing IPNS records (Kubo run with --offline).
     #[arg(long, env = "KUNAI_KUBO_OFFLINE", default_value_t = false)]
     pub kubo_offline: bool,
-    /// Seconds a Kubo call may take on the write path (pinning a block,
-    /// unpinning one). A publish answers 503 when it runs out.
+    /// Seconds one call to Kubo may take before it is given up and tried
+    /// again, with more time. Nothing a client asks for waits on Kubo.
     #[arg(long, env = "KUNAI_KUBO_WRITE_TIMEOUT_SECS", default_value_t = 15)]
     pub kubo_write_timeout_secs: u64,
+    /// Least seconds between two garbage collections in Kubo. A collection
+    /// walks every pin and every block of the node.
+    #[arg(long, env = "KUNAI_KUBO_GC_MIN_GAP_SECS", default_value_t = 600)]
+    pub kubo_gc_min_gap_secs: u64,
+    /// Most seconds from a removal (an unpin, a denial, a replaced record)
+    /// until the blocks are gone from Kubo, while Kubo is up. At least
+    /// twice the least gap.
+    #[arg(long, env = "KUNAI_KUBO_GC_CEILING_SECS", default_value_t = 3600)]
+    pub kubo_gc_ceiling_secs: u64,
     /// `deny` also deletes denied blocks from the block store (not only
     /// unpins them from Kubo). Blocks another pin still uses are kept.
     #[arg(long, env = "KUNAI_DENY_PURGE", default_value_t = false)]
@@ -152,6 +161,8 @@ impl Config {
             kubo_offline: true,
             deny_purge: false,
             kubo_write_timeout_secs: 15,
+            kubo_gc_min_gap_secs: 600,
+            kubo_gc_ceiling_secs: 3600,
             kubo_api: kubo,
             republish_secs: 43_200,
             republish_concurrency: 32,

@@ -132,16 +132,9 @@ fn gc(srv: &Srv) {
     rt().block_on(async { while kunai_server::gc::run(&srv.state, 100_000).await.unwrap() {} });
 }
 
-/// Wait for a block to leave Kubo. An unpin deletes from Kubo for a few
-/// seconds and leaves the rest to the background loop (D119).
-async fn left_kubo(k: &kunai_server::kubo::Kubo, cid: &str) -> bool {
-    for _ in 0..240 {
-        if !k.has_block(cid).await {
-            return true;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-    }
-    false
+/// Have Kubo told everything, and its garbage collected.
+fn collect(srv: &Srv) {
+    rt().block_on(kunai_server::admin::collect(srv.cfg.clone())).unwrap();
 }
 
 fn all_cids(d: &TreeDraft) -> HashSet<String> {
@@ -174,7 +167,7 @@ fn versions_cost_what_changed() {
 
     // Version 2: one file changes. Four blocks are new: the file, its two
     // directories and the root.
-    files.insert("d3/s2/f7.txt".into(), FileNode::File { data: b"changed\n".to_vec(), exec: false });
+    files.insert("d3/s2/f7.txt".into(), FileNode::File { data: b"changed, in this test alone\n".to_vec(), exec: false });
     let d2 = draft(&files, None);
     let (r0, w0, _) = counters(&srv);
     let rows0 = q(&srv, "SELECT count(*) FROM held WHERE pin = ?1", &pin.to_string());
@@ -191,13 +184,14 @@ fn versions_cost_what_changed() {
     assert_eq!(w1 - w0, 6, "server writes");
     // Reads: the 4 new blocks and the previous version record: a fixed
     // handful.
-    // (and, with Kubo, the 4 new blocks again for its batch import).
+    // (and, with Kubo, the 4 new blocks and the two new records again, for
+    // the import that follows the answer).
     // The client's own reads of the head and version records through the
     // block API count here too.
-    assert!(r1 - r0 <= 12, "the publish read {} blocks", r1 - r0);
+    assert!(r1 - r0 <= 14, "the publish read {} blocks", r1 - r0);
     let rows1 = q(&srv, "SELECT count(*) FROM held WHERE pin = ?1", &pin.to_string());
     assert_eq!(rows1 - rows0, 4 + 1, "rows: four blocks and a version record (the new head replaces the old)");
-    assert_eq!(read(&inst, &pin, None, None, "d3/s2/f7.txt").unwrap(), b"changed\n");
+    assert_eq!(read(&inst, &pin, None, None, "d3/s2/f7.txt").unwrap(), b"changed, in this test alone\n");
     assert_eq!(read(&inst, &pin, None, Some(1), "d3/s2/f7.txt").unwrap(), b"v1 file 3/2/7\n");
 
     // Version 3: the same file changes again, so version 2's copy of it
@@ -231,11 +225,12 @@ fn versions_cost_what_changed() {
     assert!(read(&inst, &pin, None, Some(2), "d3/s2/f7.txt").is_err(), "version 2 is gone");
     assert_eq!(read(&inst, &pin, None, None, "d3/s2/f7.txt").unwrap(), b"third\n");
     if let Some(k) = kubo() {
+        collect(&srv);
         rt().block_on(async {
             assert_eq!(k.pin_type(&d3.root.cid.to_string()).await.unwrap().as_deref(), Some("recursive"));
             assert_eq!(k.pin_type(&d2.root.cid.to_string()).await.unwrap(), None, "version 2's root is unpinned");
             for c in &only_v2 {
-                assert!(left_kubo(&k, c).await, "{c} removed from Kubo");
+                assert!(!k.has_block(c).await, "{c} removed from Kubo");
             }
             assert!(k.has_block(&d1.root.cid.to_string()).await);
         });
@@ -251,9 +246,10 @@ fn versions_cost_what_changed() {
     assert_eq!(q(&srv, "SELECT count(*) FROM usage WHERE pin = ?1", &pin.to_string()), 0);
     assert_eq!(q(&srv, "SELECT count(*) FROM gc_queue WHERE pin = ?1", &pin.to_string()), 0);
     if let Some(k) = kubo() {
+        collect(&srv);
         rt().block_on(async {
             assert_eq!(k.pin_type(&d1.root.cid.to_string()).await.unwrap(), None);
-            assert!(left_kubo(&k, &d1.root.cid.to_string()).await);
+            assert!(!k.has_block(&d1.root.cid.to_string()).await);
         });
     }
 }
@@ -1137,7 +1133,8 @@ impl Drop for Process {
 }
 
 /// Deletion a publish leaves to the background loop survives the server
-/// being killed: the real binary, SIGKILL, and a new process.
+/// being killed: the real binary, SIGKILL, and a new process. (What Kubo is
+/// owed: `kubo_queue.rs`.)
 #[test]
 fn pending_deletes_survive_a_restart() {
     config_dir();
@@ -1167,7 +1164,6 @@ fn pending_deletes_survive_a_restart() {
         st.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
     };
     let on_disk = |cid: &str| data.join("store/blocks").join(cid).exists();
-    let in_kubo = |cid: &str| kubo().is_none_or(|k| rt().block_on(k.has_block(cid)));
 
     let server = serve();
     let inst = Instance::new(&base);
@@ -1188,18 +1184,10 @@ fn pending_deletes_survive_a_restart() {
     let mut want = heads.clone();
     want.sort();
     assert_eq!(waiting, want);
-    assert!(heads.iter().all(|h| on_disk(h) && in_kubo(h)));
-    // One of them as a server killed a step later leaves it: gone from the
-    // store and that queue, not yet from Kubo.
-    if kubo().is_some() {
-        let d = kunai_server::db::Db::open(data.join("kunai.db").to_str().unwrap()).unwrap();
-        d.conn().execute("DELETE FROM gc_blocks WHERE cid = ?1", [&heads[1]]).unwrap();
-        d.conn().execute("INSERT INTO kubo_unpins (cid, remove_block) VALUES (?1, 1)", [&heads[1]]).unwrap();
-        std::fs::remove_file(data.join("store/blocks").join(&heads[1])).unwrap();
-    }
+    assert!(heads.iter().all(|h| on_disk(h)));
 
     let server = serve();
-    let left = || heads.iter().any(|h| on_disk(h) || (kubo().is_some() && in_kubo(h)));
+    let left = || heads.iter().any(|h| on_disk(h));
     for _ in 0..200 {
         if !left() {
             break;
@@ -1207,7 +1195,7 @@ fn pending_deletes_survive_a_restart() {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     assert!(!left(), "a replaced head is still stored after the restart");
-    assert_eq!(sql("SELECT cid FROM gc_blocks UNION SELECT cid FROM kubo_unpins"), Vec::<String>::new());
+    assert_eq!(sql("SELECT cid FROM gc_blocks"), Vec::<String>::new());
     assert_eq!(read(&inst, &pin, None, None, "d0/s0/f0.txt").unwrap(), b"change 1\n");
     drop(server);
 }

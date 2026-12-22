@@ -52,10 +52,6 @@ CREATE TABLE IF NOT EXISTS keychains (
     version    INTEGER NOT NULL,
     updated    INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS kubo_unpins (
-    cid          TEXT PRIMARY KEY,
-    remove_block INTEGER NOT NULL
-);
 CREATE TABLE IF NOT EXISTS denylist (
     target  TEXT PRIMARY KEY,
     reason  TEXT NOT NULL,
@@ -120,8 +116,7 @@ CREATE TABLE IF NOT EXISTS gc_queue (
     op  TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS gc_blocks (
-    cid    TEXT PRIMARY KEY,
-    direct INTEGER NOT NULL DEFAULT 0
+    cid    TEXT PRIMARY KEY
 );
 CREATE TABLE IF NOT EXISTS tree_stats (
     cid     TEXT NOT NULL,
@@ -150,6 +145,55 @@ CREATE TABLE IF NOT EXISTS claims (
 );
 CREATE INDEX IF NOT EXISTS claims_account ON claims(account);
 CREATE INDEX IF NOT EXISTS versions_content ON versions(content_cid);
+"#;
+
+/// Schema version 4: Kubo off the request path (D122).
+///
+/// `kubo_queue` holds what Kubo has still to be told, written in the same
+/// transaction as the change it follows from; see `kubo_queue` (the module)
+/// for the operations. `next` is when a failed one is tried again, in
+/// milliseconds. `kubo_withheld` names repository roots kunai does not pin
+/// in Kubo because a denied block is somewhere below them (D125).
+///
+/// `staged_usage` is the count and size of each pin's staged blocks, kept
+/// by triggers so that no code path can forget it: adding them up anew for
+/// every staging request made a large publish quadratic (D126).
+const V4: &str = r#"
+CREATE TABLE IF NOT EXISTS kubo_queue (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    pin      TEXT NOT NULL,
+    op       TEXT NOT NULL,
+    cid      TEXT NOT NULL DEFAULT '',
+    first    INTEGER NOT NULL DEFAULT 0,
+    last     INTEGER NOT NULL DEFAULT -1,
+    blocks   BLOB,
+    whole    INTEGER NOT NULL DEFAULT 0,
+    created  INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next     INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS kubo_queue_pin ON kubo_queue(pin, id) WHERE op != 'ipns';
+CREATE INDEX IF NOT EXISTS kubo_queue_ipns ON kubo_queue(pin, id) WHERE op = 'ipns';
+CREATE INDEX IF NOT EXISTS kubo_queue_removals ON kubo_queue(created) WHERE op IN ('unpin', 'drop');
+CREATE TABLE IF NOT EXISTS kubo_withheld (
+    root   TEXT NOT NULL,
+    target TEXT NOT NULL,
+    PRIMARY KEY (root, target)
+);
+CREATE INDEX IF NOT EXISTS kubo_withheld_target ON kubo_withheld(target);
+CREATE TABLE IF NOT EXISTS staged_usage (
+    pin    TEXT PRIMARY KEY,
+    blocks INTEGER NOT NULL,
+    bytes  INTEGER NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS staged_added AFTER INSERT ON staged BEGIN
+    INSERT INTO staged_usage (pin, blocks, bytes) VALUES (new.pin, 1, new.size)
+      ON CONFLICT(pin) DO UPDATE SET blocks = blocks + 1, bytes = bytes + excluded.bytes;
+END;
+CREATE TRIGGER IF NOT EXISTS staged_removed AFTER DELETE ON staged BEGIN
+    UPDATE staged_usage SET blocks = blocks - 1, bytes = bytes - old.size WHERE pin = old.pin;
+    DELETE FROM staged_usage WHERE pin = old.pin AND blocks <= 0;
+END;
 "#;
 
 /// What a checked block of a repository adds up to (see `repo::verify`):
@@ -187,7 +231,7 @@ pub fn staged_size(c: &Connection, pin: &str, cid: &str) -> rusqlite::Result<Opt
     c.prepare_cached("SELECT size FROM staged WHERE pin = ?1 AND cid = ?2")?.query_row(params![pin, cid], |r| r.get(0)).optional()
 }
 
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// The multihash of a CID, as stored in `held.mh` and `staged.mh`.
 pub fn mh(cid: &str) -> String {
@@ -222,6 +266,31 @@ fn migrate(c: &mut Connection) -> Result<()> {
     if v < 3 {
         migrate_2_to_3(c)?;
     }
+    if v < 4 {
+        migrate_3_to_4(c)?;
+    }
+    Ok(())
+}
+
+/// Version 4: the Kubo queue and the staged totals. Unpins an older server
+/// still owed Kubo (`kubo_unpins`) become queued ones; `gc_blocks` no
+/// longer says how Kubo pinned a block.
+fn migrate_3_to_4(c: &mut Connection) -> Result<()> {
+    let tx = c.transaction()?;
+    tx.execute_batch(V4)?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS kubo_unpins (cid TEXT PRIMARY KEY, remove_block INTEGER NOT NULL);
+         INSERT INTO kubo_queue (pin, op, cid, created) SELECT '', 'unpin', cid, unixepoch() FROM kubo_unpins;
+         DROP TABLE kubo_unpins;
+         INSERT INTO staged_usage (pin, blocks, bytes) SELECT pin, count(*), sum(size) FROM staged GROUP BY pin;",
+    )?;
+    let direct: bool =
+        tx.query_row("SELECT count(*) FROM pragma_table_info('gc_blocks') WHERE name = 'direct'", [], |r| r.get::<_, i64>(0))? > 0;
+    if direct {
+        tx.execute_batch("ALTER TABLE gc_blocks DROP COLUMN direct;")?;
+    }
+    tx.execute_batch("PRAGMA user_version = 4;")?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -321,13 +390,6 @@ pub fn add_usage(c: &Connection, pin: &str, blocks: i64, bytes: i64) -> rusqlite
     )?
     .execute(params![pin, blocks, bytes])?;
     Ok(())
-}
-
-/// Whether kunai pins a block directly in Kubo: records, and the content
-/// of single-file versions. Repository blocks are kept by recursive pins
-/// on their roots.
-pub fn pinned_directly(c: &Connection, cid: &str, data: bool) -> rusqlite::Result<bool> {
-    Ok(!data || c.prepare_cached("SELECT 1 FROM versions WHERE content_cid = ?1 AND tree = 0")?.exists([cid])?)
 }
 
 /// Queue a release of one count (`dec`) or of the whole row (`drop`) for
@@ -515,23 +577,6 @@ impl Db {
             && !c.prepare_cached("SELECT 1 FROM staged WHERE cid = ?1")?.exists([cid])?)
     }
 
-    /// Whether another CID with the same multihash is still held or
-    /// staged (Kubo stores blocks by multihash).
-    pub fn same_hash_used(&self, cid: &str) -> Result<bool> {
-        let c = self.conn();
-        let m = mh(cid);
-        Ok(c.prepare_cached("SELECT 1 FROM held WHERE mh = ?1 AND cid != ?2")?.exists(params![m, cid])?
-            || c.prepare_cached("SELECT 1 FROM staged WHERE mh = ?1 AND cid != ?2")?.exists(params![m, cid])?)
-    }
-
-    /// Other CIDs with the same multihash that some pin holds.
-    pub fn same_hash_cids(&self, cid: &str) -> Result<Vec<String>> {
-        let c = self.conn();
-        let mut st = c.prepare_cached("SELECT DISTINCT cid FROM held WHERE mh = ?1 AND cid != ?2")?;
-        let rows = st.query_map(params![mh(cid), cid], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
-    }
-
     /// Whether a block may be served: some pin holds it, its CID is not
     /// denied, and some holding pin is not denied. A version's content or
     /// root tree is not served for a pin if every version of that pin that
@@ -680,20 +725,82 @@ impl Db {
 
     /// (blocks, bytes) a pin has staged and not yet published.
     pub fn staged_usage(&self, pin: &str) -> Result<(u64, u64)> {
-        Ok(self.conn().query_row("SELECT count(*), coalesce(sum(size), 0) FROM staged WHERE pin = ?1", [pin], |r| {
-            Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64))
-        })?)
-    }
-
-    /// Whether another live version, of any pin, has this content or root.
-    pub fn body_in_use(&self, body: &str, except_version: &str) -> Result<bool> {
         Ok(self
             .conn()
-            .prepare_cached("SELECT 1 FROM versions WHERE content_cid = ?1 AND removed = 0 AND cid != ?2")?
-            .exists(params![body, except_version])?)
+            .prepare_cached("SELECT blocks, bytes FROM staged_usage WHERE pin = ?1")?
+            .query_row([pin], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)))
+            .optional()?
+            .unwrap_or((0, 0)))
+    }
+
+    /// Whether kunai wants `cid` pinned in Kubo on its own account: the
+    /// record of a live pin, or the content or root tree of a live version;
+    /// still served, and not withheld. Blocks inside a repository are kept
+    /// by the recursive pin on their root and are not wanted themselves.
+    pub fn wanted_in_kubo(&self, cid: &str) -> Result<bool> {
+        let named = {
+            let c = self.conn();
+            c.prepare_cached("SELECT 1 FROM held h JOIN pins p ON p.id = h.pin WHERE h.cid = ?1 AND h.data = 0 AND p.removed = 0")?
+                .exists([cid])?
+                || (c
+                    .prepare_cached(
+                        "SELECT 1 FROM versions v JOIN pins p ON p.id = v.pin WHERE v.content_cid = ?1 AND v.removed = 0 AND p.removed = 0",
+                    )?
+                    .exists([cid])?
+                    && !c.prepare_cached("SELECT 1 FROM kubo_withheld WHERE root = ?1")?.exists([cid])?)
+        };
+        Ok(named && self.block_servable(cid)? == Some(true))
     }
 
     pub fn alias(&self, alias: &str) -> Result<Option<String>> {
         Ok(self.conn().query_row("SELECT pin FROM aliases WHERE alias = ?1", [alias], |r| r.get(0)).optional()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An index of the version before the Kubo queue: what that server
+    /// still owed Kubo is queued, and staged blocks are counted.
+    #[test]
+    fn schema_3_owes_kubo_its_unpins() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kunai.db");
+        let path = path.to_str().unwrap();
+        {
+            let c = Connection::open(path).unwrap();
+            c.execute_batch(SCHEMA).unwrap();
+            c.execute_batch(&V3.replace("cid    TEXT PRIMARY KEY\n", "cid    TEXT PRIMARY KEY,\n    direct INTEGER NOT NULL DEFAULT 0\n"))
+                .unwrap();
+            c.execute_batch(
+                "ALTER TABLE pins ADD COLUMN ipns_put INTEGER;
+                 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 CREATE TABLE kubo_unpins (cid TEXT PRIMARY KEY, remove_block INTEGER NOT NULL);
+                 INSERT INTO kubo_unpins VALUES ('bafyone', 1), ('bafytwo', 0);
+                 INSERT INTO gc_blocks (cid, direct) VALUES ('bafythree', 1);
+                 INSERT INTO staged VALUES ('p', 'a', 'x', 10, 0), ('p', 'b', 'y', 5, 0), ('q', 'a', 'x', 10, 0);
+                 PRAGMA user_version = 3;",
+            )
+            .unwrap();
+        }
+        let db = Db::open(path).unwrap();
+        assert_eq!(db.staged_usage("p").unwrap(), (2, 15));
+        let c = db.conn();
+        let owed: Vec<String> = c
+            .prepare("SELECT op || ' ' || cid FROM kubo_queue ORDER BY cid")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(owed, ["unpin bafyone", "unpin bafytwo"]);
+        assert_eq!(c.query_row("SELECT cid FROM gc_blocks", [], |r| r.get::<_, String>(0)).unwrap(), "bafythree");
+        // Totals follow what happens to the rows.
+        c.execute("INSERT INTO staged VALUES ('p', 'a', 'x', 10, 7) ON CONFLICT(pin, cid) DO UPDATE SET expires = 7", []).unwrap();
+        c.execute("DELETE FROM staged WHERE pin = 'p' AND cid = 'b'", []).unwrap();
+        c.execute("DELETE FROM staged WHERE pin = 'q'", []).unwrap();
+        drop(c);
+        assert_eq!((db.staged_usage("p").unwrap(), db.staged_usage("q").unwrap()), ((1, 10), (0, 0)));
     }
 }

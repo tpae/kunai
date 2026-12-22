@@ -37,8 +37,11 @@ pub struct Inner {
     pub plans: crate::plans::Plans,
     /// Wakes the background garbage collector (see `gc`).
     pub gc_wake: tokio::sync::Notify,
-    /// Deletions Kubo still owes, for the background loop to finish.
-    pub kubo_left: std::sync::atomic::AtomicBool,
+    /// Wakes the worker on the Kubo queue (see `kubo_queue`).
+    pub kubo_wake: tokio::sync::Notify,
+    /// Held for reading by operations on Kubo's blocks and pins, for
+    /// writing by a collection.
+    pub kubo_ops: tokio::sync::RwLock<()>,
     /// Write locks per pin and per block (D65).
     pub locks: crate::locks::KeyedLocks,
     pub http: reqwest::Client,
@@ -62,6 +65,13 @@ impl AppState {
     pub async fn open(cfg: Config) -> anyhow::Result<Self> {
         // Unpin commands are signed for this origin (D70).
         kunai_core::util::origin(&cfg.public_url).map_err(|e| anyhow::anyhow!("KUNAI_PUBLIC_URL: {e}"))?;
+        if cfg.kubo_gc_min_gap_secs * 2 > cfg.kubo_gc_ceiling_secs {
+            anyhow::bail!(
+                "KUNAI_KUBO_GC_CEILING_SECS ({}) must be at least twice KUNAI_KUBO_GC_MIN_GAP_SECS ({})",
+                cfg.kubo_gc_ceiling_secs,
+                cfg.kubo_gc_min_gap_secs
+            );
+        }
         std::fs::create_dir_all(&cfg.data)?;
         let db = Db::open(&format!("{}/kunai.db", cfg.data))?;
         let store = Store::open(&cfg)?;
@@ -87,7 +97,8 @@ impl AppState {
             limits,
             plans,
             gc_wake: Default::default(),
-            kubo_left: Default::default(),
+            kubo_wake: Default::default(),
+            kubo_ops: Default::default(),
             locks: Default::default(),
             http: reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?,
             requests: Default::default(),
@@ -108,8 +119,9 @@ impl AppState {
     /// put is recorded per pin and the cycle's numbers in `meta`.
     pub async fn republish_all(&self) -> RepublishReport {
         use futures::StreamExt;
-        let Some(kubo) = &self.kubo else { return RepublishReport::default() };
-        api::retry_kubo_unpins(self).await;
+        let Some(kubo) = &self.kubo else {
+            return RepublishReport::default();
+        };
         let started = std::time::Instant::now();
         let pins = match self.db.pins_to_republish() {
             Ok(p) => p,
@@ -184,7 +196,9 @@ impl AppState {
     /// which would otherwise exit before the purge is sent). Returns the
     /// number of failed requests; 0 when no zone is configured.
     pub async fn purge_now(&self, mut urls: Vec<String>) -> usize {
-        let (Some(zone), Some(token)) = (self.cfg.cf_zone.clone(), self.cfg.cf_token.clone()) else { return 0 };
+        let (Some(zone), Some(token)) = (self.cfg.cf_zone.clone(), self.cfg.cf_token.clone()) else {
+            return 0;
+        };
         urls.sort();
         urls.dedup();
         let mut failed = 0;

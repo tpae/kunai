@@ -54,7 +54,9 @@ fn start(record: bool, tweak: impl FnOnce(&mut Config)) -> Srv {
                 let Ok(c) = c else { continue };
                 let log = log2.clone();
                 std::thread::spawn(move || {
-                    let Ok(s) = std::net::TcpStream::connect(server_addr) else { return };
+                    let Ok(s) = std::net::TcpStream::connect(server_addr) else {
+                        return;
+                    };
                     let (mut cr, mut sw) = (c.try_clone().unwrap(), s.try_clone().unwrap());
                     let t = std::thread::spawn(move || {
                         let mut buf = [0u8; 65536];
@@ -741,6 +743,82 @@ fn a_new_pin_from_git_push_is_private_by_default() {
     let (_t, d, pin) = unpublished(&srv, &seed, 2);
     git(&d, &me.clone().with("KUNAI_PUBLIC", "1").with("KUNAI_PRIVATE", "1"), &["push", "-q", "origin", "main"]);
     assert!(private(&pin));
+}
+
+/// A push to a public pin is scanned for secrets like `kunai publish`,
+/// before anything is staged: every new or changed file of every pushed
+/// commit. `KUNAI_ALLOW_SECRETS=1` lets it through; a private pin is not
+/// scanned.
+#[test]
+fn a_secret_stops_a_push_to_a_public_pin() {
+    let srv = start(true, |_| {});
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let me = Who::owner(&seed);
+    let key = "aws_key = AKIAIOSFODNN7EXAMPLQ\n";
+    let commit = |d: &Path, path: &str, text: &str| {
+        write(d, path, text.as_bytes());
+        git(d, &me, &["add", "-A"]);
+        git(d, &me, &["commit", "-q", "-m", path]);
+    };
+    let staged = |srv: &Srv| requests(srv, "/api/v1/stage") + requests(srv, "/api/v1/publish");
+    let refused = |srv: &Srv, d: &Path, who: &Who, args: &[&str], what: &[&str]| {
+        let before = staged(srv);
+        let o = git_in(d, who, args);
+        assert!(!o.ok, "{}", o.stderr);
+        for w in what {
+            assert!(o.stderr.contains(w), "{w:?} is not in:\n{}", o.stderr);
+        }
+        assert!(!o.stderr.contains("AKIAIOSFODNN7EXAMPLQ"), "the secret itself is printed:\n{}", o.stderr);
+        assert_eq!(staged(srv), before, "something was sent");
+    };
+
+    // An existing public repository.
+    let pin = publish(&inst, &seed, &sample(2, 2, "scan"), false);
+    let (_t, d) = clone(&srv, &pin, &me);
+    commit(&d, "conf/deploy.env", &format!("# settings\n{key}"));
+    let found = ["conf/deploy.env:2", "AWS access key", "KUNAI_ALLOW_SECRETS=1"];
+    refused(&srv, &d, &me, &["push", "origin", "main"], &found);
+    refused(&srv, &d, &me, &["push", "--dry-run", "origin", "main"], &found);
+    // Taking it out in a later commit does not help: the first commit
+    // would be published too, as a version of its own.
+    commit(&d, "conf/deploy.env", "# settings\n");
+    refused(&srv, &d, &me, &["push", "origin", "main"], &found);
+    assert_eq!(latest_n(&inst, &pin), 1);
+    // The override says what it lets through.
+    let o = git_in(&d, &me.clone().with("KUNAI_ALLOW_SECRETS", "1"), &["push", "origin", "main"]);
+    assert!(o.ok && o.stderr.contains("conf/deploy.env:2"), "{}", o.stderr);
+    assert_eq!(latest_n(&inst, &pin), 3);
+    // What is published already and unchanged is not looked at again.
+    commit(&d, "conf/deploy.env", &format!("# settings\n{key}"));
+    git(&d, &me.clone().with("KUNAI_ALLOW_SECRETS", "1"), &["push", "-q", "origin", "main"]);
+    commit(&d, "other.txt", "nothing here\n");
+    let o = git_in(&d, &me, &["push", "origin", "main"]);
+    assert!(o.ok && !o.stderr.contains("deploy.env"), "{}", o.stderr);
+
+    // Files that are not text are left alone, as in the CLI.
+    let mut bin = key.as_bytes().to_vec();
+    bin.push(0);
+    write(&d, "blob.bin", &bin);
+    git(&d, &me, &["add", "-A"]);
+    git(&d, &me, &["commit", "-q", "-m", "binary"]);
+    git(&d, &me, &["push", "-q", "origin", "main"]);
+
+    // A new pin: refused if public, not looked at if private.
+    let (_t, d, pin) = unpublished(&srv, &seed, 1);
+    write(&d, "key.txt", key.as_bytes());
+    git(&d, &me, &["add", "-A"]);
+    git(&d, &me, &["commit", "-q", "--amend", "-m", "first"]);
+    refused(&srv, &d, &me.clone().with("KUNAI_PUBLIC", "1"), &["push", "origin", "main"], &["key.txt:1", "AWS access key"]);
+    git(&d, &me, &["push", "-q", "origin", "main"]);
+    assert_eq!(latest_n(&inst, &pin), 1);
+
+    // A public pin of a single file.
+    let p = kunai_cli::publish_new(&inst, &seed, b"plain\n", kunai_core::lang::meta_for("text", None), false).unwrap();
+    let (_t, d) = clone(&srv, &PinId::parse(&p.pin).unwrap(), &me);
+    commit(&d, "pin.txt", key);
+    refused(&srv, &d, &me, &["push", "origin", "main"], &["pin.txt:1", "AWS access key"]);
+    git(&d, &me.clone().with("KUNAI_ALLOW_SECRETS", "1"), &["push", "-q", "origin", "main"]);
 }
 
 /// Session 3, milestone 0: the author removes the latest version, then

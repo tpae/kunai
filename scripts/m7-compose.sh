@@ -33,7 +33,8 @@ services:
     env_file: !override $WORK/.env
 YAML
 DC=(docker compose -p $P -f deploy/compose.yaml -f "$WORK/override.yaml")
-cleanup() { "${DC[@]}" down -v >/dev/null 2>&1 || true; rm -rf "$WORK"; }
+cleankubo_done() { for _ in $(seq 300); do curl -s "$KUNAI_INSTANCE/healthz" | grep -q '"depth":0' && return; sleep 0.2; done; echo "FAIL Kubo's queue did not empty"; exit 1; }
+up() { "${DC[@]}" down -v >/dev/null 2>&1 || true; rm -rf "$WORK"; }
 trap cleanup EXIT
 pass() { echo "ok   $*"; }
 fail() { echo "FAIL $*"; "${DC[@]}" logs --tail 30 >&2 || true; exit 1; }
@@ -49,6 +50,7 @@ PUB=$(printf 'compose public\n' | $BIN/kunai --json publish --public -)
 PUBLINK=$(echo "$PUB" | sed -n 's/.*"latest": "\(.*\)".*/\1/p')
 CONTENT=$(echo "$PUB" | sed -n 's/.*"content": "\(.*\)".*/\1/p')
 [ "$(curl -s "$LINK")" = "compose private" ] && [ "$(curl -s "$PUBLINK")" = "compose public" ] && pass "publish and read through the stack" || fail publish
+kubo_done
 "${DC[@]}" exec -T kubo ipfs pin ls --type=direct "$CONTENT" >/dev/null && pass "content pinned in the stack's Kubo" || fail "not pinned"
 
 # Exposure.

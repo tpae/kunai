@@ -2,12 +2,12 @@
 //! blocks and IPNS records. Writes are authenticated by signed records.
 
 use crate::error::{ApiError, ApiResult};
-use crate::repo;
 use crate::state::AppState;
+use crate::{kubo_queue, repo};
+use axum::Extension;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Path, State};
-use axum::Extension;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use kunai_core::cids::{self, Cid};
@@ -178,78 +178,21 @@ pub fn links(s: &AppState, pin: &str, n: u64, version: &str) -> Value {
     })
 }
 
-/// Store a block, pin it in Kubo with the same codec, and index it.
-async fn put_block(s: &AppState, cid: &Cid, bytes: &[u8]) -> ApiResult<()> {
-    let c = cid.to_string();
-    s.store.put_block(&c, bytes).await?;
-    if let Some(k) = &s.kubo {
-        let codec = if cid.codec() == cids::RAW { "raw" } else { "dag-cbor" };
-        let fail = || ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "ipfs", "pinning on IPFS failed; try again");
-        match tokio::time::timeout(kubo_timeout(s), k.put_block(&c, codec, bytes)).await {
-            Ok(Ok(())) => {}
-            // The error names Kubo's internal URL; it is logged, not returned.
-            Ok(Err(e)) => {
-                tracing::error!("kubo block/put {c}: {e}");
-                return Err(fail());
-            }
-            Err(_) => {
-                tracing::error!("kubo block/put {c}: timed out after {}s", s.cfg.kubo_write_timeout_secs);
-                return Err(fail());
-            }
-        }
-    }
-    Ok(())
-}
-
-fn kubo_timeout(s: &AppState) -> std::time::Duration {
-    std::time::Duration::from_secs(s.cfg.kubo_write_timeout_secs)
-}
-
-/// Unpin a block from Kubo within the write timeout. One that fails or
-/// times out is queued in `kubo_unpins` and retried by every republish
-/// cycle and by `resync-kubo`, so an unpinned block does not stay on IPFS.
-pub async fn kubo_unpin(s: &AppState, cid: &str, remove_block: bool) {
-    let Some(k) = &s.kubo else { return };
-    let err = match tokio::time::timeout(kubo_timeout(s), k.unpin(cid, remove_block)).await {
-        Ok(Ok(())) => {
-            let _ = s.db.conn().execute("DELETE FROM kubo_unpins WHERE cid = ?1", [cid]);
-            return;
-        }
-        Ok(Err(e)) => e.to_string(),
-        Err(_) => format!("timed out after {}s", s.cfg.kubo_write_timeout_secs),
-    };
-    tracing::warn!("unpin {cid} from kubo: {err}; queued for retry");
-    let _ = s.db.conn().execute("INSERT OR REPLACE INTO kubo_unpins (cid, remove_block) VALUES (?1, ?2)", params![cid, remove_block]);
-}
-
-/// Retry queued Kubo unpins, skipping any block that is referenced again.
-pub async fn retry_kubo_unpins(s: &AppState) {
-    let queued: Vec<(String, bool)> = {
-        let c = s.db.conn();
-        let Ok(mut st) = c.prepare("SELECT cid, remove_block FROM kubo_unpins") else { return };
-        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default()
-    };
-    for (cid, remove_block) in queued {
-        let _g = s.locks.lock(format!("cid:{cid}")).await;
-        if s.db.block_servable(&cid).ok().flatten() == Some(true) {
-            let _ = s.db.conn().execute("DELETE FROM kubo_unpins WHERE cid = ?1", [&cid]);
-            continue;
-        }
-        kubo_unpin(s, &cid, remove_block).await;
-    }
-}
-
 /// Take one count off a pin's row for a record (a version or head
 /// record: records have no links), inside a transaction. A row that
-/// reaches zero goes, and its block is queued for deletion.
-pub fn unhold_record(tx: &rusqlite::Transaction, pin: &str, cid: &str) -> rusqlite::Result<()> {
-    let row: Option<(i64, Option<u64>)> = rusqlite::OptionalExtension::optional(
-        tx.query_row("SELECT count, size FROM held WHERE pin = ?1 AND cid = ?2", params![pin, cid], |r| Ok((r.get(0)?, r.get(1)?))),
-    )?;
+/// reaches zero goes, and its block is queued for deletion, here and in
+/// Kubo.
+pub fn unhold_record(s: &AppState, tx: &rusqlite::Transaction, pin: &str, cid: &str) -> rusqlite::Result<()> {
+    let row: Option<(i64, Option<u64>)> = rusqlite::OptionalExtension::optional(tx.query_row(
+        "SELECT count, size FROM held WHERE pin = ?1 AND cid = ?2",
+        params![pin, cid],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    ))?;
     match row {
         Some((n, size)) if n <= 1 => {
             tx.execute("DELETE FROM held WHERE pin = ?1 AND cid = ?2", params![pin, cid])?;
-            tx.execute("INSERT OR IGNORE INTO gc_blocks (cid, direct) VALUES (?1, 1)", [cid])?;
+            tx.execute("INSERT OR IGNORE INTO gc_blocks (cid) VALUES (?1)", [cid])?;
+            kubo_queue::unpin(s, tx, pin, cid)?;
             crate::db::add_usage(tx, pin, -1, -(size.unwrap_or(0) as i64))?;
         }
         Some(_) => {
@@ -258,52 +201,6 @@ pub fn unhold_record(tx: &rusqlite::Transaction, pin: &str, cid: &str) -> rusqli
         None => {}
     }
     Ok(())
-}
-
-/// Stop hosting a denied block: unpin it from Kubo and, with `purge`,
-/// delete it from the store. Its rows stay, so `allow` can bring it
-/// back. Kubo's copy is kept if another CID with the same multihash is
-/// still served.
-pub async fn evict(s: &AppState, cid: &str, purge: bool) -> ApiResult<()> {
-    let mut shared_hash = false;
-    for other in s.db.same_hash_cids(cid)? {
-        shared_hash |= s.db.block_servable(&other)? == Some(true);
-    }
-    if purge {
-        if let Err(e) = s.store.delete_block(cid).await {
-            tracing::warn!("delete {cid}: {e}");
-        }
-    }
-    kubo_unpin(s, cid, !shared_hash).await;
-    Ok(())
-}
-
-async fn put_ipns(s: &AppState, pin: &PinId, record: &[u8]) -> ApiResult<()> {
-    s.store.put_ipns(&pin.to_string(), record).await?;
-    Ok(())
-}
-
-/// Put a pin's new IPNS record to the DHT, after the index holds it. A DHT
-/// put can take tens of seconds; it runs after the response, not under the
-/// write lock, bounded by the republish put timeout. A failure is not
-/// fatal: the record's `ipns_put` stays NULL, so the republisher puts it
-/// first next cycle, and Kubo keeps the record with the highest sequence if
-/// two puts race.
-fn announce(s: &AppState, pin: &PinId, record: &[u8]) {
-    let Some(k) = s.kubo.clone() else { return };
-    let (s, pin, record) = (s.clone(), pin.to_string(), record.to_vec());
-    tokio::spawn(async move {
-        let t = std::time::Duration::from_secs(s.cfg.republish_put_timeout_secs);
-        match tokio::time::timeout(t, k.put_ipns(&pin, &record)).await {
-            Ok(Ok(())) => {
-                if let Err(e) = s.db.ipns_put_ok(&pin, &record, now()) {
-                    tracing::warn!("recording the ipns put for {pin}: {e}");
-                }
-            }
-            Ok(Err(e)) => tracing::warn!("ipns put for {pin} failed, will retry: {e}"),
-            Err(_) => tracing::warn!("ipns put for {pin} timed out, will retry"),
-        }
-    });
 }
 
 /// The cached URLs that change when a pin gets a new head.
@@ -398,7 +295,9 @@ fn incoming(s: &AppState, head: &Head, v: BatchVersion) -> ApiResult<Incoming> {
     // A single-file version carries its content; a repository version
     // names its root tree, whose blocks were staged (D79).
     match (record.is_tree(), &v.content) {
-        (true, Some(_)) => return Err(ApiError::bad("a repository version carries no content: stage its blocks, then publish")),
+        (true, Some(_)) => {
+            return Err(ApiError::bad("a repository version carries no content: stage its blocks, then publish"));
+        }
         (true, None) => {}
         (false, Some(c)) => {
             verify::verify_content(&record, c)?;
@@ -493,12 +392,6 @@ async fn commit(s: &AppState, head: Head, versions: Vec<BatchVersion>, size: usi
             format!("this instance is not accepting new pins: its disk is over {}% full. Existing pins can still be updated.", s.cfg.disk_high_water_pct),
         ));
     }
-    // The previous version: its commit is the parent of this one, and a
-    // repository's Kubo pin moves from its root.
-    let prev_row = match &row {
-        Some(r) => s.db.version_by_cid(&r.version_cid)?,
-        None => None,
-    };
     let git_of = |v: &VersionRecord| -> ApiResult<[u8; 20]> {
         Ok(v.meta.as_ref().ok_or_else(|| ApiError::internal("public version without meta"))?.git.id20()?)
     };
@@ -550,7 +443,8 @@ async fn commit(s: &AppState, head: Head, versions: Vec<BatchVersion>, size: usi
         repo::enforce(s, &pin_s, a)?;
     }
 
-    // 5. Blocks to the store, pinned in Kubo, IPNS published. The blocks'
+    // 5. Blocks to the store. What Kubo has to do is queued with the index
+    //    update below; this answer does not wait for it (D122). The blocks'
     //    locks are held until the references are committed, so another
     //    pin's unpin cannot delete a shared block in between. A
     //    repository's new blocks are staged rows until the commit, which
@@ -558,18 +452,14 @@ async fn commit(s: &AppState, head: Head, versions: Vec<BatchVersion>, size: usi
     let keys = ids.iter().flat_map(|(v, c)| [format!("cid:{v}"), format!("cid:{c}")]).chain([format!("cid:{hs}")]);
     let block_locks = s.locks.lock_all(keys).await;
     let checked = started.elapsed();
-    if let Some(w) = &walk {
-        let prev_root = prev_row.as_ref().filter(|v| v.tree && !v.removed).map(|v| v.content_cid.clone());
-        repo::kubo_tree(s, w, &roots, prev_root.as_deref()).await?;
-    }
     for v in &vs {
         if let Some(c) = &v.content {
-            put_block(s, &v.body, c).await?;
+            s.store.put_block(&v.body.to_string(), c).await?;
         }
-        put_block(s, &v.cid, &v.bytes).await?;
+        s.store.put_block(&v.cid.to_string(), &v.bytes).await?;
     }
-    put_block(s, &head.cid, &head.bytes).await?;
-    put_ipns(s, &pin, &head.ipns).await?;
+    s.store.put_block(&hs, &head.bytes).await?;
+    s.store.put_ipns(&pin_s, &head.ipns).await?;
 
     // 6. Index.
     let stored = started.elapsed();
@@ -611,22 +501,24 @@ async fn commit(s: &AppState, head: Head, versions: Vec<BatchVersion>, size: usi
             repo::hold_tree(&tx, &pin_s, private, &roots, w)?;
         }
         crate::db::hold(&tx, &pin_s, &hs, Some(head.bytes.len() as u64), false, 1)?;
+        let new = walk.iter().flat_map(|w| w.new.iter().map(|b| b.cid));
+        kubo_queue::import(s, &tx, &pin_s, &hs, first.record.n as i64, last.record.n as i64, new)?;
         if let Some(r) = &row {
-            unhold_record(&tx, &pin_s, &r.head_cid)?;
+            unhold_record(s, &tx, &pin_s, &r.head_cid)?;
         }
+        kubo_queue::ipns(s, &tx, &pin_s)?;
         tx.commit()?;
     }
     drop(block_locks);
     drop(_pin_lock);
+    s.kubo_wake.notify_one();
     tracing::debug!(
-        "publish: checked in {checked:?}, blocks to Kubo and records stored in {:?}, indexed in {:?}",
+        "publish: checked in {checked:?}, records stored in {:?}, indexed in {:?}",
         stored - checked,
         started.elapsed() - stored
     );
-    announce(s, &pin, &head.ipns);
     // The previous head record is no longer served (its row is gone). Its
-    // bytes are deleted by the background loop, within a minute: Kubo walks
-    // every pinned tree to delete even one block.
+    // bytes are deleted by the background loop, within a minute.
     purge_head_change(s, &pin_s, row.as_ref().map(|r| r.head_cid.as_str()));
     Ok(published(s, &pin_s, last.record.n, &last_vs, &last_cs, &hs, if row.is_some() { StatusCode::OK } else { StatusCode::CREATED }))
 }
@@ -685,8 +577,8 @@ pub async fn revoke(
         return Err(ApiError::bad("a revoke must increase the generation"));
     }
     let block_lock = s.locks.lock(format!("cid:{hs}")).await;
-    put_block(&s, &head.cid, &head.bytes).await?;
-    put_ipns(&s, &head.pin, &head.ipns).await?;
+    s.store.put_block(&hs, &head.bytes).await?;
+    s.store.put_ipns(&pin_s, &head.ipns).await?;
     {
         let mut c = s.db.conn();
         let tx = c.transaction().map_err(ApiError::internal)?;
@@ -696,13 +588,15 @@ pub async fn revoke(
         )
         .map_err(ApiError::internal)?;
         crate::db::hold(&tx, &pin_s, &hs, Some(head.bytes.len() as u64), false, 1).map_err(ApiError::internal)?;
-        unhold_record(&tx, &pin_s, &r.head_cid).map_err(ApiError::internal)?;
+        kubo_queue::import(&s, &tx, &pin_s, &hs, 0, -1, std::iter::empty()).map_err(ApiError::internal)?;
+        unhold_record(&s, &tx, &pin_s, &r.head_cid).map_err(ApiError::internal)?;
+        kubo_queue::ipns(&s, &tx, &pin_s).map_err(ApiError::internal)?;
         tx.commit().map_err(ApiError::internal)?;
     }
     drop(block_lock);
     drop(_pin_lock);
-    announce(&s, &head.pin, &head.ipns);
-    // Unpin the old head record: old share links stop working here.
+    s.kubo_wake.notify_one();
+    // Delete the old head record: old share links stop working here.
     crate::gc::delete_freed(&s, 64).await?;
     purge_head_change(&s, &pin_s, Some(&r.head_cid));
     Ok(Json(json!({ "pin": pin_s, "head": hs, "generation": g })).into_response())
@@ -761,8 +655,6 @@ pub async fn unpin(
     let pin_lock = s.locks.lock(format!("pin:{pin_s}")).await;
     let r = s.db.pin(&pin_s)?.ok_or_else(|| ApiError::not_found("pin"))?;
     let mut purge = latest_urls(&s, &pin_s);
-    // Repository roots whose Kubo pin goes, if no other live version uses them.
-    let mut roots = vec![];
     match cmd.target {
         None => {
             // The whole pin: its blocks, the IPNS record, aliases and its
@@ -770,9 +662,6 @@ pub async fn unpin(
             // The release runs in bounded steps (see `gc`).
             for v in s.db.versions(&pin_s)? {
                 purge.extend(version_urls(&s, &pin_s, &v));
-                if v.tree && !v.removed {
-                    roots.push(v.clone());
-                }
             }
             purge.push(s.url(&format!("/api/v1/blocks/{}", r.head_cid)));
             s.store.delete_ipns(&pin_s).await?;
@@ -780,7 +669,9 @@ pub async fn unpin(
                 let mut c = s.db.conn();
                 let tx = c.transaction().map_err(ApiError::internal)?;
                 crate::db::enqueue(&tx, &pin_s, "*", "drop").map_err(ApiError::internal)?;
-                tx.execute("INSERT OR IGNORE INTO gc_blocks (cid, direct) SELECT cid, 0 FROM staged WHERE pin = ?1", [&pin_s]).map_err(ApiError::internal)?;
+                kubo_queue::drop_pin(&s, &tx, &pin_s).map_err(ApiError::internal)?;
+                tx.execute("INSERT OR IGNORE INTO gc_blocks (cid) SELECT cid FROM staged WHERE pin = ?1", [&pin_s])
+                    .map_err(ApiError::internal)?;
                 tx.execute("DELETE FROM staged WHERE pin = ?1", [&pin_s]).map_err(ApiError::internal)?;
                 tx.execute("UPDATE versions SET removed = 1 WHERE pin = ?1", [&pin_s]).map_err(ApiError::internal)?;
                 tx.execute("UPDATE pins SET removed = 1, updated = ?2 WHERE id = ?1", params![pin_s, now()]).map_err(ApiError::internal)?;
@@ -803,24 +694,14 @@ pub async fn unpin(
                 let tx = c.transaction().map_err(ApiError::internal)?;
                 tx.execute("UPDATE versions SET removed = 1 WHERE cid = ?1", [&v.cid]).map_err(ApiError::internal)?;
                 crate::db::enqueue(&tx, &pin_s, &v.content_cid, "dec").map_err(ApiError::internal)?;
+                kubo_queue::unpin(&s, &tx, &pin_s, &v.content_cid).map_err(ApiError::internal)?;
                 tx.commit().map_err(ApiError::internal)?;
-                if v.tree {
-                    roots.push(v.clone());
-                }
             }
             purge.extend(version_urls(&s, &pin_s, &v));
         }
     }
     drop(pin_lock);
-    if let Some(k) = &s.kubo {
-        for v in roots {
-            if !s.db.body_in_use(&v.content_cid, &v.cid)? {
-                if let Err(e) = k.unpin_root(&v.content_cid).await {
-                    tracing::warn!("kubo unpin {}: {e}", v.content_cid);
-                }
-            }
-        }
-    }
+    s.kubo_wake.notify_one();
     s.purge(purge);
     // Release what can be released now; the rest continues in the background.
     match crate::gc::run(&s, crate::gc::INLINE_STEPS).await {
@@ -974,5 +855,7 @@ pub async fn healthz(State(s): State<AppState>) -> Response {
     });
     let (used, accepting) = disk_status(&s);
     let disk = json!({ "used_pct": used, "high_water_pct": s.cfg.disk_high_water_pct, "accepting_new_pins": accepting });
-    (status, Json(json!({ "ok": ok, "kubo": kubo, "blockstore": store, "ipns": ipns, "disk": disk }))).into_response()
+    let (queue, gc) = crate::kubo_queue::status(&s).unwrap_or_default();
+    (status, Json(json!({ "ok": ok, "kubo": kubo, "kubo_queue": queue, "kubo_gc": gc, "blockstore": store, "ipns": ipns, "disk": disk })))
+        .into_response()
 }

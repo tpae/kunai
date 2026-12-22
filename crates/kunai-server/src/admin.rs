@@ -25,9 +25,10 @@ fn normalize(target: &str) -> Result<String> {
     bail!("{target} is neither a pin ID nor a CID")
 }
 
-/// Denylist a pin or CID. It stops being served or accepted for publishing,
-/// and every block that is now denied is unpinned from Kubo so the network
-/// stops fetching it from here; with `KUNAI_DENY_PURGE=1` it is also deleted
+/// Denylist a pin or CID. It stops being served or accepted for publishing
+/// at once. Its pins in Kubo are queued for removal in the same
+/// transaction, and Kubo deletes the blocks at its next collection
+/// (`collect` runs one now); with `KUNAI_DENY_PURGE=1` they are also deleted
 /// from the block store. A block is denied if its CID is, or if every pin
 /// and version that references it is (see `Db::block_servable`): a block
 /// that another pin still uses keeps being served for that pin.
@@ -40,86 +41,115 @@ pub async fn deny(cfg: Config, target: &str, reason: &str) -> Result<()> {
     let s = AppState::open(cfg).await?;
     let t = normalize(target)?;
     let mut targets = vec![t.clone()];
-    let version = s.db.version_by_cid(&t)?;
-    if let Some(v) = &version {
-        let public = s.db.pin(&v.pin)?.is_some_and(|p| !p.private);
-        if public {
-            targets.push(v.content_cid.clone());
-        }
-    }
-    for x in &targets {
-        s.db.conn().execute(
-            "INSERT OR REPLACE INTO denylist (target, reason, created) VALUES (?1, ?2, ?3)",
-            params![x, if x == &t { reason.to_string() } else { format!("content of {t}: {reason}") }, now()],
-        )?;
-    }
-    let purge = s.cfg.deny_purge;
+    let mut own = vec![];
     let mut urls = vec![];
-    let candidates: Vec<String> = if PinId::parse(&t).is_ok() {
+    let mut candidates = vec![];
+    // Repositories that have the denied block inside: Kubo pins them whole
+    // or not at all.
+    let mut withheld = vec![];
+    let version = s.db.version_by_cid(&t)?;
+    if PinId::parse(&t).is_ok() {
         for v in s.db.versions(&t)? {
             urls.extend(crate::api::version_urls(&s, &t, &v));
         }
         urls.extend(crate::api::latest_urls(&s, &t));
-        s.db.cids_of(&t)?
+        candidates = s.db.cids_of(&t)?;
     } else if let Some(v) = &version {
+        if s.db.pin(&v.pin)?.is_some_and(|p| !p.private) {
+            targets.push(v.content_cid.clone());
+        }
         urls.extend(crate::api::version_urls(&s, &v.pin, v));
         urls.extend(crate::api::latest_urls(&s, &v.pin));
-        let mut c = vec![v.cid.clone(), v.content_cid.clone()];
+        candidates.extend([v.cid.clone(), v.content_cid.clone()]);
         if v.tree {
             // A repository version: the blocks of its tree that no other
             // live version of any pin uses are denied with it (D86).
-            let own = only_in_version(&s, v).await?;
-            for b in &own {
-                s.db.conn().execute(
-                    "INSERT OR REPLACE INTO denylist (target, reason, created) VALUES (?1, ?2, ?3)",
-                    params![b, format!("part of {t}: {reason}"), now()],
-                )?;
-            }
-            c.extend(own);
+            own = only_in_version(&s, v).await?;
+            candidates.extend(own.iter().cloned());
         }
-        c
     } else {
+        let mut roots = vec![];
         for p in s.db.holders(&t)? {
             urls.extend(crate::api::latest_urls(&s, &p));
+            roots.extend(s.db.versions(&p)?.into_iter().filter(|v| v.tree && !v.removed).map(|v| (p.clone(), v.content_cid)));
         }
-        vec![t.clone()]
-    };
+        let all: Vec<String> = roots.iter().map(|r| r.1.clone()).collect();
+        let having: std::collections::HashSet<String> = crate::kubo_queue::roots_with(&s, &all, &t).await?.into_iter().collect();
+        withheld = roots.into_iter().filter(|r| having.contains(&r.1)).collect();
+        candidates.push(t.clone());
+    }
+    {
+        let mut c = s.db.conn();
+        let tx = c.transaction()?;
+        let add = |x: &str, why: String| {
+            tx.execute("INSERT OR REPLACE INTO denylist (target, reason, created) VALUES (?1, ?2, ?3)", params![x, why, now()])
+        };
+        add(&t, reason.to_string())?;
+        for x in &targets[1..] {
+            add(x, format!("content of {t}: {reason}"))?;
+        }
+        for b in &own {
+            add(b, format!("part of {t}: {reason}"))?;
+        }
+        // Whatever is still wanted by then keeps its pin.
+        if PinId::parse(&t).is_ok() {
+            crate::kubo_queue::drop_pin(&s, &tx, &t)?;
+        } else if let Some(v) = &version {
+            crate::kubo_queue::unpin(&s, &tx, &v.pin, &v.cid)?;
+            crate::kubo_queue::unpin(&s, &tx, &v.pin, &v.content_cid)?;
+        } else {
+            crate::kubo_queue::unpin(&s, &tx, "", &t)?;
+            for (pin, root) in &withheld {
+                tx.execute("INSERT OR IGNORE INTO kubo_withheld (root, target) VALUES (?1, ?2)", params![root, t])?;
+                crate::kubo_queue::unpin(&s, &tx, pin, root)?;
+            }
+        }
+        tx.commit()?;
+    }
     let mut evicted = 0;
     for c in &candidates {
         urls.push(s.url(&format!("/api/v1/blocks/{c}")));
         if s.db.block_servable(c)? == Some(true) {
             continue; // still used by a pin that is not denied
         }
-        crate::api::evict(&s, c, purge).await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        // Its rows stay, so `allow` can bring it back.
+        if s.cfg.deny_purge
+            && let Err(e) = s.store.delete_block(c).await
+        {
+            tracing::warn!("delete {c}: {e}");
+        }
         evicted += 1;
     }
     urls.sort();
     urls.dedup();
     let failed = s.purge_now(urls).await;
     println!(
-        "denied {} ({evicted} block(s) {}, {} still used elsewhere){}",
+        "denied {} ({evicted} block(s) no longer served{}, {} still used elsewhere){}{}",
         targets.join(" and "),
-        if purge { "deleted" } else { "unpinned from Kubo" },
+        if s.cfg.deny_purge { " and deleted from the block store" } else { "" },
         candidates.len() - evicted,
-        if failed > 0 { format!("; {failed} Cloudflare purge request(s) failed, see the log") } else { String::new() }
+        if failed > 0 { format!("; {failed} Cloudflare purge request(s) failed, see the log") } else { String::new() },
+        if s.kubo.is_some() {
+            format!(
+                "\nKubo drops them within {} s of now while it is up; `kunai-server collect` does it at once",
+                s.cfg.kubo_gc_ceiling_secs
+            )
+        } else {
+            String::new()
+        }
     );
     Ok(())
 }
 
-/// Every block reachable from a repository root, read from the store.
-async fn tree_blocks(s: &AppState, root: &str, out: &mut std::collections::HashSet<String>) -> Result<()> {
-    let mut stack = vec![root.to_string()];
-    while let Some(c) = stack.pop() {
-        if !out.insert(c.clone()) {
-            continue;
-        }
-        let cid = cids::parse(&c)?;
-        if cid.codec() != cids::DAG_CBOR {
-            continue;
-        }
-        if let Some(b) = s.store.get_block(&c).await? {
-            stack.extend(crate::gc::links(&cid, &b).into_iter().map(|l| l.to_string()));
-        }
+/// Delete what was removed from Kubo now, without waiting for the minimum
+/// gap between collections.
+pub async fn collect(cfg: Config) -> Result<()> {
+    let s = AppState::open(cfg).await?;
+    let r = crate::kubo_queue::force(&s).await?;
+    println!("Kubo deleted {} unpinned blocks in {:.1} s", r["removed"], r["secs"].as_f64().unwrap_or(0.0));
+    let left: u64 = s.db.conn().query_row("SELECT count(*) FROM kubo_queue WHERE op IN ('unpin', 'drop')", [], |r| r.get(0))?;
+    if left > 0 {
+        bail!("{left} removal(s) are still queued for Kubo; see the server's log and run this again");
     }
     Ok(())
 }
@@ -129,11 +159,11 @@ async fn tree_blocks(s: &AppState, root: &str, out: &mut std::collections::HashS
 /// of the same pin. An operator command, so it may read the pin's trees.
 async fn only_in_version(s: &AppState, v: &crate::db::VersionRow) -> Result<Vec<String>> {
     let mut mine = std::collections::HashSet::new();
-    tree_blocks(s, &v.content_cid, &mut mine).await?;
+    crate::gc::tree_blocks(s, &v.content_cid, &mut mine).await?;
     let mut others = std::collections::HashSet::new();
     for o in s.db.versions(&v.pin)? {
         if o.cid != v.cid && !o.removed && o.tree {
-            tree_blocks(s, &o.content_cid, &mut others).await?;
+            crate::gc::tree_blocks(s, &o.content_cid, &mut others).await?;
         }
     }
     let mut out = vec![];
@@ -153,6 +183,7 @@ pub async fn allow(cfg: Config, target: &str) -> Result<()> {
     let s = AppState::open(cfg).await?;
     let t = normalize(target)?;
     let n = s.db.conn().execute("DELETE FROM denylist WHERE target = ?1", [&t])?;
+    s.db.conn().execute("DELETE FROM kubo_withheld WHERE target = ?1", [&t])?;
     println!("{}", if n == 1 { format!("allowed {t}; run resync-kubo to pin it again") } else { format!("{t} was not denied") });
     Ok(())
 }
@@ -264,93 +295,48 @@ pub async fn reindex(cfg: Config) -> Result<()> {
     Ok(())
 }
 
-/// Put every served block into Kubo, then republish every IPNS record.
-/// Records and single-file content are pinned directly; a repository's
-/// blocks go in batches and each live version's root tree is pinned
-/// recursively. Also upgrades a Kubo node pinned by kunai before schema 1:
-/// recursive pins on records become direct pins, and content of unpinned
-/// versions that a recursive head pin was still keeping is removed.
+/// Put every served block into Kubo, then republish every IPNS record: a
+/// `sync` for every live pin, and an unpin for everything a removed version
+/// may have left pinned, through the same queue as every other change (a
+/// running server works on it; without one, this command does). Also
+/// upgrades a Kubo node pinned by kunai before schema 1: recursive pins on
+/// records become direct pins. Ends with a collection, so nothing
+/// unreferenced is left.
 pub async fn resync_kubo(cfg: Config) -> Result<()> {
     let s = AppState::open(cfg).await?;
-    let k = s.kubo.clone().context("KUNAI_KUBO_API is not set")?;
-    crate::api::retry_kubo_unpins(&s).await;
-    let (mut n, mut converted, mut removed, mut roots) = (0, 0, 0, 0);
-    let live = s.db.live_cids()?;
-    // Blocks pinned directly: records (held as data = 0) and the content of
-    // single-file versions.
-    let direct: std::collections::HashSet<String> = {
-        let c = s.db.conn();
-        let mut st = c.prepare(
-            "SELECT cid FROM held WHERE data = 0 UNION SELECT content_cid FROM versions WHERE tree = 0 AND removed = 0",
-        )?;
-        st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
-    };
-    let mut served = vec![];
-    let mut batch: Vec<(String, Vec<u8>)> = vec![];
-    for cid in &live {
-        if s.db.block_servable(cid)? != Some(true) {
-            continue;
-        }
-        let Some(b) = s.store.get_block(cid).await? else {
-            eprintln!("missing from store: {cid}");
-            continue;
-        };
-        let parsed = cids::parse(cid)?;
-        let codec = if parsed.codec() == cids::RAW { "raw" } else { "dag-cbor" };
-        if direct.contains(cid) {
-            k.put_block(cid, codec, &b).await?;
-        } else {
-            batch.push((cid.clone(), b.to_vec()));
-            if batch.len() >= 256 {
-                put_batches(&k, &mut batch).await?;
+    s.kubo.as_ref().context("KUNAI_KUBO_API is not set")?;
+    let (pins, blocks) = {
+        let mut c = s.db.conn();
+        let tx = c.transaction()?;
+        let rows: Vec<(String, bool)> = tx
+            .prepare("SELECT id, removed FROM pins ORDER BY id")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (pin, removed) in &rows {
+            if *removed {
+                crate::kubo_queue::drop_pin(&s, &tx, pin)?;
+                continue;
+            }
+            crate::kubo_queue::sync(&tx, pin)?;
+            let gone: Vec<String> = tx
+                .prepare_cached("SELECT DISTINCT content_cid FROM versions WHERE pin = ?1 AND removed = 1")?
+                .query_map([pin], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for cid in gone {
+                crate::kubo_queue::unpin(&s, &tx, pin, &cid)?;
             }
         }
-        served.push(cid.clone());
-        n += 1;
-    }
-    put_batches(&k, &mut batch).await?;
-    for v in s.db.live_pins()?.iter().flat_map(|p| s.db.versions(&p.id).unwrap_or_default()) {
-        if v.tree && !v.removed && s.db.block_servable(&v.content_cid)? == Some(true) {
-            k.pin_root(&v.content_cid, None).await?;
-            roots += 1;
-        }
-    }
-    // Only once every served block has its own pin can a recursive pin go.
-    for cid in served.iter().filter(|c| direct.contains(*c)) {
-        converted += k.make_direct(cid).await? as usize;
-    }
-    // Content of removed versions that nothing holds any more.
-    let orphans: Vec<String> = {
-        let c = s.db.conn();
-        let mut st = c.prepare("SELECT DISTINCT content_cid FROM versions WHERE removed = 1 AND content_cid NOT IN (SELECT cid FROM held)")?;
-        st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?
+        let blocks: u64 = tx.query_row("SELECT count(DISTINCT cid) FROM held", [], |r| r.get(0))?;
+        tx.commit()?;
+        (rows.iter().filter(|r| !r.1).count(), blocks)
     };
-    for cid in orphans {
-        let shared_hash = s.db.same_hash_cids(&cid)?.iter().any(|o| served.contains(o));
-        if k.has_block(&cid).await && !shared_hash {
-            let _ = k.unpin_root(&cid).await;
-            match k.unpin(&cid, true).await {
-                Ok(()) => removed += 1,
-                Err(e) => eprintln!("could not remove {cid} from Kubo: {e}"),
-            }
-        }
-    }
+    crate::kubo_queue::settle(&s).await?;
+    let gc = crate::kubo_queue::force(&s).await?;
     let r = s.republish_all().await;
     println!(
-        "re-put {n} blocks into Kubo ({roots} repository roots pinned, {converted} recursive pins made direct, {removed} unreferenced blocks removed); ipns {} ok, {} failed",
-        r.ok, r.failed
+        "re-put {pins} pins ({blocks} blocks) into Kubo; {} unreferenced blocks removed; ipns {} ok, {} failed",
+        gc["removed"], r.ok, r.failed
     );
-    Ok(())
-}
-
-/// Put a batch of blocks into Kubo, one request per codec.
-async fn put_batches(k: &crate::kubo::Kubo, batch: &mut Vec<(String, Vec<u8>)>) -> Result<()> {
-    for (codec, name) in [(cids::RAW, "raw"), (cids::DAG_CBOR, "dag-cbor")] {
-        let part: Vec<(String, &[u8])> =
-            batch.iter().filter(|(c, _)| cids::parse(c).map(|p| p.codec() == codec).unwrap_or(false)).map(|(c, b)| (c.clone(), b.as_slice())).collect();
-        k.put_blocks(name, &part).await?;
-    }
-    batch.clear();
     Ok(())
 }
 
@@ -471,7 +457,9 @@ pub async fn restore(cfg: Config, dir: &str, force: bool) -> Result<()> {
     for e in std::fs::read_dir(root.join("store/blocks"))? {
         let e = e?;
         let name = e.file_name().into_string().map_err(|_| anyhow::anyhow!("bad file name in backup"))?;
-        let Ok(cid) = cids::parse(&name) else { continue }; // leftovers such as *.tmp
+        let Ok(cid) = cids::parse(&name) else {
+            continue;
+        }; // leftovers such as *.tmp
         let b = std::fs::read(e.path())?;
         cids::check(&cid, &b).with_context(|| format!("{name} in the backup is corrupt"))?;
         s.store.put_block(&cid.to_string(), &b).await?;
@@ -480,7 +468,9 @@ pub async fn restore(cfg: Config, dir: &str, force: bool) -> Result<()> {
     for e in std::fs::read_dir(root.join("store/ipns"))? {
         let e = e?;
         let name = e.file_name().into_string().map_err(|_| anyhow::anyhow!("bad file name in backup"))?;
-        let Ok(pin) = PinId::parse(&name) else { continue };
+        let Ok(pin) = PinId::parse(&name) else {
+            continue;
+        };
         let rec = std::fs::read(e.path())?;
         verify::verify_ipns(&pin, &rec, now()).with_context(|| format!("IPNS record of {pin} in the backup does not verify"))?;
         s.store.put_ipns(&pin.to_string(), &rec).await?;
@@ -490,7 +480,9 @@ pub async fn restore(cfg: Config, dir: &str, force: bool) -> Result<()> {
     if removed.exists() {
         for e in std::fs::read_dir(&removed)? {
             let e = e?;
-            let Ok(pin) = PinId::parse(&e.file_name().to_string_lossy()) else { continue };
+            let Ok(pin) = PinId::parse(&e.file_name().to_string_lossy()) else {
+                continue;
+            };
             for f in std::fs::read_dir(e.path())? {
                 if let Ok(n) = f?.file_name().to_string_lossy().parse::<u64>() {
                     s.store.put_tombstone(&pin.to_string(), n).await?;

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Milestone gates. Each gate must pass before work on the next milestone
-# starts. Usage: scripts/verify.sh 1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|all
+# starts. Usage: scripts/verify.sh 1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|all
 # Requires Docker (offline Kubo), the wasm32 target, wasm-bindgen-cli, Node
 # with Playwright, and the Python venv for the reference vectors
 # (KUNAI_VECTOR_PYTHON, see crates/kunai-core/vectors/gen_vectors.py).
@@ -205,12 +205,29 @@ s3() {
   scripts/kubo-offline.sh stop
 }
 
+# Session 4: Kubo off the request path, collections, constant staging cost,
+# secrets in pushes.
+s4() {
+  step "S4 1+2: writes answer with Kubo down, paused and slow; a kill at every step; publishes racing collections;"
+  step "    the ceiling, a forced collection, denied blocks inside repositories; the index of the version before"
+  scripts/kubo-offline.sh start
+  KUNAI_TEST_KUBO=http://127.0.0.1:5001 cargo test -q -p kunai-server --test kubo_queue
+  cargo test -q -p kunai-server --lib
+  scripts/kubo-offline.sh stop
+  step "S4 1: the same with a real Kubo container stopped, paused and started again"
+  scripts/kubo-away.sh
+  step "S4: a staging request costs the same whatever is staged"
+  cargo test -q --release -p kunai-server --test staging
+  step "S4: a push to a public pin is scanned for secrets"
+  cargo test -q -p git-remote-kunai --test git -- a_secret
+}
+
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"; scripts/kubo-offline.sh stop >/dev/null 2>&1 || true' EXIT
 case "${1:-all}" in
-  i2m0) i2m0 ;; i2b) i2b ;; i2c) i2c ;; s2) s2 ;; s3) s3 ;;
+  i2m0) i2m0 ;; i2b) i2b ;; i2c) i2c ;; s2) s2 ;; s3) s3 ;; s4) s4 ;;
   1) m1 ;; 2) m2 ;; 3) m3 ;; 4) m4 ;; 5) m5 ;; 6) m6 ;; 7) m7 ;; fixes) fixes ;;
-  all) m1; m2; m3; m4; m5; m6; m7; fixes; i2m0; i2b; i2c; s2; s3 ;;
-  *) echo "usage: $0 1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|all" >&2; exit 2 ;;
+  all) m1; m2; m3; m4; m5; m6; m7; fixes; i2m0; i2b; i2c; s2; s3; s4 ;;
+  *) echo "usage: $0 1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|all" >&2; exit 2 ;;
 esac
 echo; echo "verify ${1:-all}: passed"

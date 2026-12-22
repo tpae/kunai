@@ -17,6 +17,7 @@ pub mod gc;
 pub mod headers;
 pub mod keychain;
 pub mod kubo;
+pub mod kubo_queue;
 pub mod limits;
 pub mod locks;
 pub mod pages;
@@ -51,6 +52,7 @@ pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> anyhow
 
     let cfg = state.cfg.clone();
     gc::spawn(&state);
+    kubo_queue::spawn(&state);
     let total = Duration::from_secs(cfg.request_timeout_secs);
     let app = router(state).layer(axum::middleware::from_fn(move |req: axum::extract::Request, next: axum::middleware::Next| async move {
         // An uploaded stream may take longer; it has limits of its own.

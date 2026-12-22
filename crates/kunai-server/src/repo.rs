@@ -363,7 +363,9 @@ async fn store_staged(s: &AppState, ip: &str, pin: &str, blocks: &[(Cid, Bytes)]
     let mut c = s.db.conn();
     let tx = c.transaction()?;
     {
-        let mut ins = tx.prepare_cached("INSERT OR REPLACE INTO staged (pin, cid, mh, size, expires) VALUES (?1, ?2, ?3, ?4, ?5)")?;
+        let mut ins = tx.prepare_cached(
+            "INSERT INTO staged (pin, cid, mh, size, expires) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(pin, cid) DO UPDATE SET expires = ?5",
+        )?;
         for (cid, b) in &new {
             ins.execute(params![pin, cid.to_string(), db::mh_of(cid), b.len() as u64, expires])?;
         }
@@ -662,8 +664,6 @@ const AHEAD_BLOCKS: usize = 512;
 const AHEAD_BYTES: u64 = 32 << 20;
 /// Block-store reads in flight for one publish.
 const READS: usize = 32;
-/// `block/put` requests in flight for one publish.
-const PUTS: usize = 4;
 
 fn not_uploaded(cid: &Cid) -> ApiError {
     ApiError::new(
@@ -775,7 +775,9 @@ impl Walker<'_> {
                 until_ahead = self.read_ahead(&queue, &done).await?.max(1);
             }
             until_ahead -= 1;
-            let Some((cid, force)) = queue.pop_front() else { break };
+            let Some((cid, force)) = queue.pop_front() else {
+                break;
+            };
             let is_new = self.admit(&cid)?.new;
             if done.contains(&cid) && !(force && cid.codec() == cids::DAG_CBOR && !self.trees.contains_key(&cid)) {
                 continue;
@@ -923,7 +925,9 @@ impl Walker<'_> {
                 Kind::File | Kind::Symlink => "blob",
                 Kind::Chunked => "chunks",
                 Kind::Dir => "tree",
-                Kind::Gitlink => return Err(ApiError::bad("gitlink entries are reserved and not accepted yet")),
+                Kind::Gitlink => {
+                    return Err(ApiError::bad("gitlink entries are reserved and not accepted yet"));
+                }
                 Kind::Part => return Err(ApiError::bad("a part inside a directory listing")),
             };
             let cs = self.stat(&c.cid)?;
@@ -1022,67 +1026,6 @@ pub fn hold_tree(tx: &rusqlite::Transaction, pin: &str, private: bool, roots: &[
     }
     for (cid, st) in &walk.stats {
         db::put_stats(tx, &cid.to_string(), private, st)?;
-    }
-    Ok(())
-}
-
-fn kubo_failed(e: String) -> ApiError {
-    tracing::error!("kubo: {e}");
-    ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "ipfs", "pinning on IPFS failed; try again")
-}
-
-/// Read some blocks from the store and put them into Kubo in one request.
-async fn put_batch(s: &AppState, k: &crate::kubo::Kubo, t: std::time::Duration, codec: &str, keys: Vec<String>) -> ApiResult<()> {
-    let reads: Vec<_> = keys.iter().map(|key| s.store.get_block(key)).collect();
-    let got: Vec<Option<Bytes>> = futures::stream::iter(reads).buffered(READS / PUTS).try_collect().await?;
-    let mut blocks = Vec::with_capacity(keys.len());
-    for (key, b) in keys.iter().zip(&got) {
-        let b = b.as_ref().ok_or_else(|| ApiError::internal(format!("staged block {key} vanished")))?;
-        blocks.push((key.clone(), &b[..]));
-    }
-    match tokio::time::timeout(t, k.put_blocks(codec, &blocks)).await {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(e)) => Err(kubo_failed(format!("block/put: {e}"))),
-        Err(_) => Err(kubo_failed("block/put timed out".into())),
-    }
-}
-
-/// Put the new blocks of tree versions into Kubo in batches, then pin each
-/// root recursively, oldest first (from the previous version's pin when
-/// there is one, so only what differs is walked).
-pub async fn kubo_tree(s: &AppState, walk: &Walk, roots: &[Cid], prev_root: Option<&str>) -> ApiResult<()> {
-    let Some(k) = &s.kubo else { return Ok(()) };
-    let t = std::time::Duration::from_secs(s.cfg.kubo_write_timeout_secs);
-    // Batches are made up from the sizes the walk found, then read and sent
-    // a few at a time, so memory stays bounded.
-    let mut batches: Vec<(&str, Vec<String>)> = vec![];
-    for codec in [cids::RAW, cids::DAG_CBOR] {
-        let name = if codec == cids::RAW { "raw" } else { "dag-cbor" };
-        let mut batch = vec![];
-        let mut bytes = 0u64;
-        for b in walk.new.iter().filter(|b| b.cid.codec() == codec) {
-            batch.push(b.cid.to_string());
-            bytes += b.size;
-            if batch.len() >= 256 || bytes >= 16 << 20 {
-                batches.push((name, std::mem::take(&mut batch)));
-                bytes = 0;
-            }
-        }
-        if !batch.is_empty() {
-            batches.push((name, batch));
-        }
-    }
-    let puts: Vec<_> = batches.into_iter().map(|(name, keys)| put_batch(s, k, t, name, keys)).collect();
-    futures::stream::iter(puts).buffer_unordered(PUTS).try_collect::<Vec<()>>().await?;
-    let mut prev = prev_root.map(str::to_string);
-    for root in roots {
-        let root = root.to_string();
-        match tokio::time::timeout(t * 4, k.pin_root(&root, prev.as_deref())).await {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => return Err(kubo_failed(format!("pin {root}: {e}"))),
-            Err(_) => return Err(kubo_failed(format!("pin {root}: timed out"))),
-        }
-        prev = Some(root);
     }
     Ok(())
 }

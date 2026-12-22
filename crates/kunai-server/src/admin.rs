@@ -32,15 +32,12 @@ fn normalize(target: &str) -> Result<String> {
 /// from the block store. A block is denied if its CID is, or if every pin
 /// and version that references it is (see `Db::block_servable`): a block
 /// that another pin still uses keeps being served for that pin.
-/// Denying a public version record also denies its content block: the
-/// version CID is what an operator sees in a `/v/<cid>` link, and the text
-/// is in the content block. A private version's ciphertext is not denied
-/// by CID, because anyone can publish a copy of someone else's ciphertext
-/// under their own key (DECISIONS D59).
+/// Denying a version denies its record. A single file's content block is
+/// not denied by CID with it, because anyone can publish a copy of someone
+/// else's ciphertext under their own key (DECISIONS D59).
 pub async fn deny(cfg: Config, target: &str, reason: &str) -> Result<()> {
     let s = AppState::open(cfg).await?;
     let t = normalize(target)?;
-    let mut targets = vec![t.clone()];
     let mut own = vec![];
     let mut urls = vec![];
     let mut candidates = vec![];
@@ -50,15 +47,12 @@ pub async fn deny(cfg: Config, target: &str, reason: &str) -> Result<()> {
     let version = s.db.version_by_cid(&t)?;
     if PinId::parse(&t).is_ok() {
         for v in s.db.versions(&t)? {
-            urls.extend(crate::api::version_urls(&s, &t, &v));
+            urls.extend(crate::api::version_urls(&s, &v));
         }
         urls.extend(crate::api::latest_urls(&s, &t));
         candidates = s.db.cids_of(&t)?;
     } else if let Some(v) = &version {
-        if s.db.pin(&v.pin)?.is_some_and(|p| !p.private) {
-            targets.push(v.content_cid.clone());
-        }
-        urls.extend(crate::api::version_urls(&s, &v.pin, v));
+        urls.extend(crate::api::version_urls(&s, v));
         urls.extend(crate::api::latest_urls(&s, &v.pin));
         candidates.extend([v.cid.clone(), v.content_cid.clone()]);
         if v.tree {
@@ -85,9 +79,6 @@ pub async fn deny(cfg: Config, target: &str, reason: &str) -> Result<()> {
             tx.execute("INSERT OR REPLACE INTO denylist (target, reason, created) VALUES (?1, ?2, ?3)", params![x, why, now()])
         };
         add(&t, reason.to_string())?;
-        for x in &targets[1..] {
-            add(x, format!("content of {t}: {reason}"))?;
-        }
         for b in &own {
             add(b, format!("part of {t}: {reason}"))?;
         }
@@ -125,7 +116,7 @@ pub async fn deny(cfg: Config, target: &str, reason: &str) -> Result<()> {
     let failed = s.purge_now(urls).await;
     println!(
         "denied {} ({evicted} block(s) no longer served{}, {} still used elsewhere){}{}",
-        targets.join(" and "),
+        t,
         if s.cfg.deny_purge { " and deleted from the block store" } else { "" },
         candidates.len() - evicted,
         if failed > 0 { format!("; {failed} Cloudflare purge request(s) failed, see the log") } else { String::new() },
@@ -204,7 +195,7 @@ pub async fn list_denied(cfg: Config) -> Result<()> {
 /// or root tree is missing or a tombstone records its unpinning. A
 /// repository's blocks are found by walking the trees of its live
 /// versions; each block's count is the number of live versions naming it
-/// plus the number of links to it from the pin's other blocks. Aliases,
+/// plus the number of links to it from the pin's other blocks. Grants,
 /// keychains, claims, account plans and the denylist are not in the block
 /// store and come from backups.
 pub async fn reindex(cfg: Config) -> Result<()> {
@@ -265,22 +256,21 @@ pub async fn reindex(cfg: Config) -> Result<()> {
         let mut c = s.db.conn();
         let tx = c.transaction()?;
         tx.execute(
-            "INSERT OR REPLACE INTO pins (id, private, seq, head_cid, version_cid, latest_n, generation, ipns, created, updated, removed)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0)",
-            params![ps, head.is_private(), head.seq, hs, latest_cid.to_string(), latest.n, head.generation, rec.to_vec(), chain.last().unwrap().1.created, t],
+            "INSERT OR REPLACE INTO pins (id, seq, head_cid, version_cid, latest_n, ipns, created, updated, removed)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0)",
+            params![ps, head.seq, hs, latest_cid.to_string(), latest.n, rec.to_vec(), chain.last().unwrap().1.created, t],
         )?;
         tx.execute("DELETE FROM held WHERE pin = ?1", [&ps])?;
         tx.execute("DELETE FROM usage WHERE pin = ?1", [&ps])?;
         crate::db::hold(&tx, &ps, &hs, Some(hbytes.len() as u64), false, 1)?;
         for (vc, v, present, vsize) in rows {
-            let m = v.meta.as_ref();
             // Files and bytes of a repository version are filled in again
             // only for versions published after the reindex.
-            let (files, bytes) = if v.is_tree() { (None, None) } else { (Some(1u64), held.get(&v.body_cid().to_string()).map(|h| h.1)) };
+            let (files, bytes) = if v.is_tree() { (None, None) } else { (Some(1u64), held.get(&v.body_cid().to_string()).map(|h| h.1.saturating_sub(kunai_core::SEAL_OVERHEAD as u64))) };
             tx.execute(
-                "INSERT OR REPLACE INTO versions (pin, n, cid, content_cid, created, title, mime, lang, removed, tree, files, bytes)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                params![ps, v.n, vc, v.body_cid().to_string(), v.created, m.and_then(|m| m.title.clone()), m.map(|m| m.mime.clone()), m.and_then(|m| m.lang.clone()), !present, v.is_tree(), files, bytes],
+                "INSERT OR REPLACE INTO versions (pin, n, cid, content_cid, created, removed, tree, files, bytes)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![ps, v.n, vc, v.body_cid().to_string(), v.created, !present, v.is_tree(), files, bytes],
             )?;
             crate::db::hold(&tx, &ps, &vc, Some(vsize), false, 1)?;
             versions += 1;
@@ -298,9 +288,7 @@ pub async fn reindex(cfg: Config) -> Result<()> {
 /// Put every served block into Kubo, then republish every IPNS record: a
 /// `sync` for every live pin, and an unpin for everything a removed version
 /// may have left pinned, through the same queue as every other change (a
-/// running server works on it; without one, this command does). Also
-/// upgrades a Kubo node pinned by kunai before schema 1: recursive pins on
-/// records become direct pins. Ends with a collection, so nothing
+/// running server works on it; without one, this command does). Ends with a collection, so nothing
 /// unreferenced is left.
 pub async fn resync_kubo(cfg: Config) -> Result<()> {
     let s = AppState::open(cfg).await?;
@@ -373,7 +361,7 @@ pub async fn restore_store(cfg: Config) -> Result<()> {
 }
 
 /// Write a backup to `dir`: a consistent snapshot of the index database
-/// (the only copy of aliases, keychains and the denylist), then every block
+/// (the only copy of keychains, claims and the denylist), then every block
 /// and IPNS record the snapshot refers to. Safe while the server runs.
 /// Blocks are immutable, so a block already in `dir` is not copied again:
 /// running it nightly into the same directory is incremental.

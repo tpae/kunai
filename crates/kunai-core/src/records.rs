@@ -15,14 +15,35 @@ use crate::pinid::PinId;
 use crate::{Error, MAX_RECORD, Result, SCHEMA};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-pub const DOMAIN_VERSION: &[u8] = b"kunai/v1/version-record\0";
-pub const DOMAIN_HEAD: &[u8] = b"kunai/v1/head-record\0";
-pub const DOMAIN_COMMAND: &[u8] = b"kunai/v1/command\0";
-pub const DOMAIN_AUTHOR: &[u8] = b"kunai/v1/author\0";
-pub const DOMAIN_CLAIM: &[u8] = b"kunai/v1/claim\0";
+pub const DOMAIN_VERSION: &[u8] = b"kunai/v2/version-record\0";
+pub const DOMAIN_HEAD: &[u8] = b"kunai/v2/head-record\0";
+pub const DOMAIN_COMMAND: &[u8] = b"kunai/v2/command\0";
+pub const DOMAIN_AUTHOR: &[u8] = b"kunai/v2/author\0";
+pub const DOMAIN_GRANT: &[u8] = b"kunai/v2/grant\0";
+pub const DOMAIN_CLAIM: &[u8] = b"kunai/v2/claim\0";
 
 pub fn to_cbor<T: Serialize>(v: &T) -> Vec<u8> {
     serde_ipld_dagcbor::to_vec(v).expect("records always serialize")
+}
+
+/// The error for a record or body of another protocol version.
+pub fn wrong_schema(schema: u64) -> Error {
+    let why = if schema < SCHEMA { "made by an older kunai, which this one does not read" } else { "made by a newer kunai" };
+    Error::Record(format!("unsupported schema {schema}: {why}"))
+}
+
+/// Refuse the bytes of another protocol version by name, before anything
+/// about their shape is said. Bytes with no readable schema pass: they fail
+/// where they are decoded.
+pub fn check_schema(bytes: &[u8]) -> Result<()> {
+    #[derive(Deserialize)]
+    struct Only {
+        schema: u64,
+    }
+    match serde_ipld_dagcbor::from_slice::<Only>(bytes) {
+        Ok(o) if o.schema != SCHEMA => Err(wrong_schema(o.schema)),
+        _ => Ok(()),
+    }
 }
 
 /// Decode DAG-CBOR and require that it is in canonical form.
@@ -30,14 +51,15 @@ pub fn from_cbor_strict<T: Serialize + DeserializeOwned>(bytes: &[u8]) -> Result
     if bytes.len() > MAX_RECORD {
         return Err(Error::TooLarge("record".into()));
     }
-    let v: T = serde_ipld_dagcbor::from_slice(bytes).map_err(|e| Error::Record(e.to_string()))?;
+    let v: T = serde_ipld_dagcbor::from_slice(bytes).map_err(|e| check_schema(bytes).err().unwrap_or_else(|| Error::Record(e.to_string())))?;
     if to_cbor(&v) != bytes {
+        check_schema(bytes)?;
         return Err(Error::Record("not canonical DAG-CBOR, or unknown fields".into()));
     }
     Ok(v)
 }
 
-/// Public metadata. Encrypted into `enc.meta` for private pins.
+/// A version's metadata, sealed into `enc.meta`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 pub struct Meta {
     pub title: Option<String>,
@@ -102,13 +124,37 @@ impl Git {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Enc {
     pub alg: String,
+    /// The epoch of the pin's root key.
     pub epoch: u64,
-    /// Sealed DAG-CBOR `Meta`.
+    /// Sealed DAG-CBOR [`Meta`].
     #[serde(with = "serde_bytes")]
     pub meta: Vec<u8>,
+    /// Sealed DAG-CBOR [`Note`], for the owner only.
+    #[serde(with = "serde_bytes")]
+    pub own: Vec<u8>,
 }
 
-/// Reserved author signature slot. Always null in v1.
+/// What only the pin's owner can read of a version.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+pub struct Note {
+    pub findings: Vec<Finding>,
+}
+
+/// Something the secret scan found, without the secret.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Finding {
+    /// The version it was first found in.
+    pub n: u64,
+    /// The file, empty for a single-file pin.
+    pub path: String,
+    pub line: u64,
+    pub kind: String,
+}
+
+/// Most findings kept in a note.
+pub const MAX_FINDINGS: usize = 20;
+
+/// Reserved author signature slot. Always null for now.
 ///
 /// When used, `sig` is the profile key's signature over
 /// `DOMAIN_AUTHOR ‖ encoding of the version record with sig absent and
@@ -139,19 +185,10 @@ pub struct VersionRecord {
     pub parents: Option<Vec<Cid>>,
     pub prev: Option<Cid>,
     pub created: u64,
-    pub meta: Option<Meta>,
-    pub enc: Option<Enc>,
+    pub enc: Enc,
     pub author: Option<Author>,
     #[serde(with = "serde_bytes", default, skip_serializing_if = "Vec::is_empty")]
     pub sig: Vec<u8>,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
-pub struct WrappedKey {
-    pub epoch: u64,
-    /// Content key sealed under the link key of the head's generation.
-    #[serde(with = "serde_bytes")]
-    pub key: Vec<u8>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -161,8 +198,6 @@ pub struct HeadRecord {
     pub pin: Vec<u8>,
     pub seq: u64,
     pub head: Cid,
-    pub generation: Option<u64>,
-    pub keys: Option<Vec<WrappedKey>>,
     #[serde(with = "serde_bytes", default, skip_serializing_if = "Vec::is_empty")]
     pub sig: Vec<u8>,
 }
@@ -171,7 +206,7 @@ pub struct HeadRecord {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Command {
     pub schema: u64,
-    /// `unpin`.
+    /// `unpin`, `unshare`, `grants`, `stage`, `have` or `usage`.
     pub op: String,
     /// The origin of the instance the command is for, as
     /// [`crate::util::origin`] writes it. An instance refuses a command
@@ -179,7 +214,8 @@ pub struct Command {
     pub origin: String,
     #[serde(with = "serde_bytes")]
     pub pin: Vec<u8>,
-    /// A version record CID, or null for the whole pin.
+    /// What the command is about: for `unpin` a version record's CID, or
+    /// null for the whole pin.
     pub target: Option<Cid>,
     /// Unix seconds, set by the signer.
     pub ts: u64,
@@ -219,7 +255,7 @@ pub trait Signed: Serialize + DeserializeOwned + Clone {
     /// Check the schema and that the pin key in the record signed it.
     fn verify_sig(&self) -> Result<PinId> {
         if self.schema() != SCHEMA {
-            return Err(Error::Record(format!("unsupported schema {}", self.schema())));
+            return Err(wrong_schema(self.schema()));
         }
         let pin = self.pin_id()?;
         verify_sig(pin.public(), &self.signing_bytes(), self.sig(), Self::WHAT)?;
@@ -247,9 +283,11 @@ pub trait Signed: Serialize + DeserializeOwned + Clone {
     }
 }
 
-macro_rules! signed {
+#[macro_export]
+#[doc(hidden)]
+macro_rules! signed_record {
     ($t:ty, $dom:expr, $what:expr) => {
-        impl Signed for $t {
+        impl $crate::records::Signed for $t {
             const DOMAIN: &'static [u8] = $dom;
             const WHAT: &'static str = $what;
             fn sig_mut(&mut self) -> &mut Vec<u8> {
@@ -267,12 +305,12 @@ macro_rules! signed {
         }
     };
 }
-signed!(VersionRecord, DOMAIN_VERSION, "version record");
-signed!(HeadRecord, DOMAIN_HEAD, "head record");
-signed!(Command, DOMAIN_COMMAND, "command");
+signed_record!(VersionRecord, DOMAIN_VERSION, "version record");
+signed_record!(HeadRecord, DOMAIN_HEAD, "head record");
+signed_record!(Command, DOMAIN_COMMAND, "command");
 
 impl Meta {
-    /// Rules on metadata that hold for public and (once opened) private pins.
+    /// Rules on metadata.
     pub fn check_shape(&self, tree: bool) -> Result<()> {
         if tree != (self.mime == TREE_MIME) {
             return Err(Error::Record(format!("meta.mime must be {TREE_MIME} exactly when the version is a tree")));
@@ -285,9 +323,6 @@ impl Meta {
 }
 
 impl VersionRecord {
-    pub fn is_private(&self) -> bool {
-        self.enc.is_some()
-    }
     pub fn is_tree(&self) -> bool {
         self.tree.is_some()
     }
@@ -329,36 +364,8 @@ impl VersionRecord {
                 return Err(Error::Record("parents must be distinct, non-empty and not repeat prev".into()));
             }
         }
-        if let Some(m) = &self.meta {
-            m.check_shape(self.tree.is_some())?;
-        }
-        match (&self.meta, &self.enc) {
-            (Some(_), None) | (None, Some(_)) => {}
-            _ => return Err(Error::Record("exactly one of meta and enc must be set".into())),
-        }
-        if let Some(e) = &self.enc {
-            if e.alg != crate::crypto::ALG {
-                return Err(Error::Record(format!("unknown algorithm {}", e.alg)));
-            }
-        }
-        Ok(())
-    }
-}
-
-impl HeadRecord {
-    pub fn is_private(&self) -> bool {
-        self.generation.is_some()
-    }
-    pub fn check_shape(&self) -> Result<()> {
-        if self.generation.is_some() != self.keys.is_some() {
-            return Err(Error::Record("generation and keys go together".into()));
-        }
-        if let Some(keys) = &self.keys {
-            for (i, k) in keys.iter().enumerate() {
-                if k.epoch != i as u64 {
-                    return Err(Error::Record("wrapped keys must list epochs 0..n in order".into()));
-                }
-            }
+        if self.enc.alg != crate::crypto::ALG {
+            return Err(Error::Record(format!("unknown algorithm {}", self.enc.alg)));
         }
         Ok(())
     }
@@ -403,7 +410,7 @@ impl Claim {
     /// Check the schema, the op and both signatures. Returns (pin, account).
     pub fn verify(&self) -> Result<(PinId, PinId)> {
         if self.schema != SCHEMA {
-            return Err(Error::Record(format!("unsupported schema {}", self.schema)));
+            return Err(wrong_schema(self.schema));
         }
         if self.op != "claim" && self.op != "unclaim" {
             return Err(Error::Record("a claim's op is claim or unclaim".into()));

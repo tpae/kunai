@@ -1,9 +1,10 @@
 //! The index database. Pins, versions and IPNS records can be rebuilt from
-//! the block store (see `admin::reindex`). Aliases, keychains and the
+//! the block store (see `admin::reindex`). Keychains, claims, grants and the
 //! denylist are local to an instance and need backups.
 //!
-//! Nothing secret is ever written here: no seeds, pin keys, content keys or
-//! link keys. Private pins store no titles or languages.
+//! Nothing secret is ever written here: no seeds, no signing keys, no node
+//! keys and no tokens. Titles, file names and git IDs are sealed inside the
+//! records and blocks, and the index has no column for any of them.
 
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -12,38 +13,54 @@ use std::sync::{Arc, Mutex, MutexGuard};
 #[derive(Clone)]
 pub struct Db(Arc<Mutex<Connection>>);
 
+/// The schema of protocol 2.
+///
+/// `held` has one row per block a pin keeps, with a count of what keeps it
+/// inside that pin: the versions naming it as their content or root tree,
+/// the tree blocks and chunk lists linking to it, and, for records, the
+/// version or head that is it (D78). `data` marks blocks of a version's
+/// content graph, whose links are followed; records (version and head) are
+/// kept by their own rows only. `mh` is the block's multihash in hex: Kubo
+/// stores blocks by multihash, so a raw block and a dag-cbor block with the
+/// same bytes are one block there. `size` is NULL only inside a publish.
+///
+/// `pins.ipns_put` is the time of the last successful IPNS put, NULL when
+/// the current record was never put: the republisher goes stalest first.
+///
+/// `kubo_queue` holds what Kubo has still to be told, written in the same
+/// transaction as the change it follows from (D122); see `kubo_queue` (the
+/// module) for the operations. `next` is when a failed one is tried again,
+/// in milliseconds. `kubo_withheld` names repository roots kunai does not
+/// pin in Kubo because a denied block is somewhere below them (D125).
+///
+/// `staged_usage` is the count and size of each pin's staged blocks, kept
+/// by triggers so that no code path can forget it: adding them up anew for
+/// every staging request made a large publish quadratic (D126).
 const SCHEMA: &str = r#"
-PRAGMA journal_mode = WAL;
-PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS pins (
     id          TEXT PRIMARY KEY,
-    private     INTEGER NOT NULL,
     seq         INTEGER NOT NULL,
     head_cid    TEXT NOT NULL,
     version_cid TEXT NOT NULL,
     latest_n    INTEGER NOT NULL,
-    generation  INTEGER,
     ipns        BLOB NOT NULL,
     created     INTEGER NOT NULL,
     updated     INTEGER NOT NULL,
-    removed     INTEGER NOT NULL DEFAULT 0
+    removed     INTEGER NOT NULL DEFAULT 0,
+    ipns_put    INTEGER
 );
+CREATE INDEX IF NOT EXISTS pins_ipns_put ON pins(removed, ipns_put);
 CREATE TABLE IF NOT EXISTS versions (
     pin         TEXT NOT NULL REFERENCES pins(id),
     n           INTEGER NOT NULL,
     cid         TEXT NOT NULL UNIQUE,
     content_cid TEXT NOT NULL,
     created     INTEGER NOT NULL,
-    title       TEXT,
-    mime        TEXT,
-    lang        TEXT,
     removed     INTEGER NOT NULL DEFAULT 0,
+    tree        INTEGER NOT NULL DEFAULT 0,
+    files       INTEGER,
+    bytes       INTEGER,
     PRIMARY KEY (pin, n)
-);
-CREATE TABLE IF NOT EXISTS aliases (
-    alias   TEXT PRIMARY KEY,
-    pin     TEXT NOT NULL,
-    created INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS keychains (
     credential TEXT PRIMARY KEY,
@@ -57,36 +74,7 @@ CREATE TABLE IF NOT EXISTS denylist (
     reason  TEXT NOT NULL,
     created INTEGER NOT NULL
 );
-"#;
-
-/// Schema version 1: block references. One row per block per version that
-/// uses it (kind `content` or `version`, with the version's number) and one
-/// for each pin's current head record (kind `head`, n = 0). A block is kept
-/// while any row names it. `mh` is the block's multihash in hex: Kubo stores
-/// blocks by multihash, so a raw block and a dag-cbor block with the same
-/// bytes are one block there.
-const REFS: &str = r#"
-CREATE TABLE IF NOT EXISTS refs (
-    cid  TEXT NOT NULL,
-    mh   TEXT NOT NULL,
-    pin  TEXT NOT NULL,
-    n    INTEGER NOT NULL,
-    kind TEXT NOT NULL,
-    PRIMARY KEY (cid, pin, n, kind)
-);
-CREATE INDEX IF NOT EXISTS refs_pin ON refs(pin, n);
-CREATE INDEX IF NOT EXISTS refs_mh ON refs(mh);
-"#;
-
-/// Schema version 3: references follow links (D78). `held` has one row per
-/// block a pin keeps, with a count of what keeps it inside that pin: the
-/// versions naming it as their content or root tree, the tree blocks and
-/// chunk lists linking to it, and, for records, the version or head that
-/// is it. `data` marks blocks of a version's content graph, whose links are
-/// followed; records (version and head) are kept by their own rows only.
-/// `size` is NULL until known (rows migrated from schema 2 are filled in
-/// by `AppState::backfill`).
-const V3: &str = r#"
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS held (
     pin   TEXT NOT NULL,
     cid   TEXT NOT NULL,
@@ -119,14 +107,11 @@ CREATE TABLE IF NOT EXISTS gc_blocks (
     cid    TEXT PRIMARY KEY
 );
 CREATE TABLE IF NOT EXISTS tree_stats (
-    cid     TEXT NOT NULL,
-    private INTEGER NOT NULL,
+    cid     TEXT PRIMARY KEY,
     kind    TEXT NOT NULL,
     files   INTEGER NOT NULL,
     bytes   INTEGER NOT NULL,
-    largest INTEGER NOT NULL,
-    git     BLOB,
-    PRIMARY KEY (cid, private)
+    largest INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS usage (
     pin    TEXT PRIMARY KEY,
@@ -145,20 +130,6 @@ CREATE TABLE IF NOT EXISTS claims (
 );
 CREATE INDEX IF NOT EXISTS claims_account ON claims(account);
 CREATE INDEX IF NOT EXISTS versions_content ON versions(content_cid);
-"#;
-
-/// Schema version 4: Kubo off the request path (D122).
-///
-/// `kubo_queue` holds what Kubo has still to be told, written in the same
-/// transaction as the change it follows from; see `kubo_queue` (the module)
-/// for the operations. `next` is when a failed one is tried again, in
-/// milliseconds. `kubo_withheld` names repository roots kunai does not pin
-/// in Kubo because a denied block is somewhere below them (D125).
-///
-/// `staged_usage` is the count and size of each pin's staged blocks, kept
-/// by triggers so that no code path can forget it: adding them up anew for
-/// every staging request made a large publish quadratic (D126).
-const V4: &str = r#"
 CREATE TABLE IF NOT EXISTS kubo_queue (
     id       INTEGER PRIMARY KEY AUTOINCREMENT,
     pin      TEXT NOT NULL,
@@ -196,29 +167,27 @@ CREATE TRIGGER IF NOT EXISTS staged_removed AFTER DELETE ON staged BEGIN
 END;
 "#;
 
-/// What a checked block of a repository adds up to (see `repo::verify`):
-/// `blob` (a file or symlink block), `chunks` (a chunk list) or `tree`
-/// (a tree block, its parts flattened), with the files and bytes below it
-/// counted as a snapshot counts them, the largest file, and, for public
-/// pins, the git ID it was checked against.
+/// What a checked block of a repository adds up to (see `repo::check_trees`):
+/// `blob` (a file or symlink block), `chunks` (a chunk list) or `tree` (a
+/// tree block), with the files and bytes below it and the largest file. All
+/// of it follows from the shape and sizes of sealed blocks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stats {
     pub kind: String,
     pub files: u64,
     pub bytes: u64,
     pub largest: u64,
-    pub git: Option<Vec<u8>>,
 }
 
-pub fn stats(c: &Connection, cid: &str, private: bool) -> rusqlite::Result<Option<Stats>> {
-    c.prepare_cached("SELECT kind, files, bytes, largest, git FROM tree_stats WHERE cid = ?1 AND private = ?2")?
-        .query_row(params![cid, private], |r| Ok(Stats { kind: r.get(0)?, files: r.get(1)?, bytes: r.get(2)?, largest: r.get(3)?, git: r.get(4)? }))
+pub fn stats(c: &Connection, cid: &str) -> rusqlite::Result<Option<Stats>> {
+    c.prepare_cached("SELECT kind, files, bytes, largest FROM tree_stats WHERE cid = ?1")?
+        .query_row([cid], |r| Ok(Stats { kind: r.get(0)?, files: r.get(1)?, bytes: r.get(2)?, largest: r.get(3)? }))
         .optional()
 }
 
-pub fn put_stats(c: &Connection, cid: &str, private: bool, st: &Stats) -> rusqlite::Result<()> {
-    c.prepare_cached("INSERT OR REPLACE INTO tree_stats (cid, private, kind, files, bytes, largest, git) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?
-        .execute(params![cid, private, st.kind, st.files, st.bytes, st.largest, st.git])?;
+pub fn put_stats(c: &Connection, cid: &str, st: &Stats) -> rusqlite::Result<()> {
+    c.prepare_cached("INSERT OR REPLACE INTO tree_stats (cid, kind, files, bytes, largest) VALUES (?1, ?2, ?3, ?4, ?5)")?
+        .execute(params![cid, st.kind, st.files, st.bytes, st.largest])?;
     Ok(())
 }
 
@@ -231,7 +200,7 @@ pub fn staged_size(c: &Connection, pin: &str, cid: &str) -> rusqlite::Result<Opt
     c.prepare_cached("SELECT size FROM staged WHERE pin = ?1 AND cid = ?2")?.query_row(params![pin, cid], |r| r.get(0)).optional()
 }
 
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// The multihash of a CID, as stored in `held.mh` and `staged.mh`.
 pub fn mh(cid: &str) -> String {
@@ -246,126 +215,21 @@ pub fn mh_of(c: &kunai_core::cids::Cid) -> String {
     c.hash().digest().iter().flat_map(|b| [HEX[(b >> 4) as usize] as char, HEX[(b & 15) as usize] as char]).collect()
 }
 
-/// Upgrade an index in place. Version 0 (milestones 1 to 7) kept one row
-/// per block in `blocks`, keyed by CID, so a block shared by two pins or two
-/// versions had one owner. Version 1 replaces it with `refs`, rebuilt from
-/// the pins and versions tables: the head of every live pin, the version
-/// record of every version of a live pin, and the content of every version
-/// not removed.
-fn migrate(c: &mut Connection) -> Result<()> {
+/// Refuse an index this server cannot read, before touching it. Versions 1
+/// to 4 (and 0, which only the first milestones wrote) index protocol 1
+/// pins, some of them public plaintext: they are never migrated or guessed at.
+fn check_version(c: &Connection) -> Result<()> {
     let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let pins: bool = c.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pins'")?.exists([])?;
     if v > SCHEMA_VERSION {
         anyhow::bail!("the index database is schema version {v}; this kunai-server knows up to {SCHEMA_VERSION}");
     }
-    if v < 1 {
-        migrate_0_to_1(c)?;
+    if pins && v < SCHEMA_VERSION {
+        anyhow::bail!(
+            "the index database holds protocol 1 pins (schema version {v}), made by an older kunai. This kunai-server reads protocol 2 only \
+             and does not convert them: start with an empty KUNAI_DATA directory and an empty block store, and publish again"
+        );
     }
-    if v < 2 {
-        migrate_1_to_2(c)?;
-    }
-    if v < 3 {
-        migrate_2_to_3(c)?;
-    }
-    if v < 4 {
-        migrate_3_to_4(c)?;
-    }
-    Ok(())
-}
-
-/// Version 4: the Kubo queue and the staged totals. Unpins an older server
-/// still owed Kubo (`kubo_unpins`) become queued ones; `gc_blocks` no
-/// longer says how Kubo pinned a block.
-fn migrate_3_to_4(c: &mut Connection) -> Result<()> {
-    let tx = c.transaction()?;
-    tx.execute_batch(V4)?;
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS kubo_unpins (cid TEXT PRIMARY KEY, remove_block INTEGER NOT NULL);
-         INSERT INTO kubo_queue (pin, op, cid, created) SELECT '', 'unpin', cid, unixepoch() FROM kubo_unpins;
-         DROP TABLE kubo_unpins;
-         INSERT INTO staged_usage (pin, blocks, bytes) SELECT pin, count(*), sum(size) FROM staged GROUP BY pin;",
-    )?;
-    let direct: bool =
-        tx.query_row("SELECT count(*) FROM pragma_table_info('gc_blocks') WHERE name = 'direct'", [], |r| r.get::<_, i64>(0))? > 0;
-    if direct {
-        tx.execute_batch("ALTER TABLE gc_blocks DROP COLUMN direct;")?;
-    }
-    tx.execute_batch("PRAGMA user_version = 4;")?;
-    tx.commit()?;
-    Ok(())
-}
-
-/// Version 3: `refs` (one row per block per version) becomes `held` (one
-/// row per block per pin, with a count). Every schema-2 reference is a
-/// root: a version's record, its content block, or the head. Sizes are
-/// unknown here and filled in from the block store on the next start.
-/// Versions gain `tree` and the `files` and `bytes` of their snapshot.
-fn migrate_2_to_3(c: &mut Connection) -> Result<()> {
-    let tx = c.transaction()?;
-    tx.execute_batch(V3)?;
-    for (col, ty) in [("tree", "INTEGER NOT NULL DEFAULT 0"), ("files", "INTEGER"), ("bytes", "INTEGER")] {
-        let has: bool = tx.query_row("SELECT count(*) FROM pragma_table_info('versions') WHERE name = ?1", [col], |r| r.get::<_, i64>(0))? > 0;
-        if !has {
-            tx.execute_batch(&format!("ALTER TABLE versions ADD COLUMN {col} {ty};"))?;
-        }
-    }
-    tx.execute_batch(
-        "INSERT INTO held (pin, cid, mh, size, count, data)
-           SELECT pin, cid, mh, NULL, count(*), max(kind = 'content') FROM refs GROUP BY pin, cid;
-         DROP TABLE refs;
-         PRAGMA user_version = 3;",
-    )?;
-    tx.commit()?;
-    Ok(())
-}
-
-/// Version 2: the time of each pin's last successful IPNS put
-/// (`pins.ipns_put`, NULL when its current record was never put), so the
-/// republisher goes stalest first, and a `meta` table for the last
-/// republish cycle's numbers.
-fn migrate_1_to_2(c: &mut Connection) -> Result<()> {
-    let tx = c.transaction()?;
-    let has: bool = tx.query_row("SELECT count(*) FROM pragma_table_info('pins') WHERE name = 'ipns_put'", [], |r| r.get::<_, i64>(0))? > 0;
-    if !has {
-        tx.execute_batch("ALTER TABLE pins ADD COLUMN ipns_put INTEGER;")?;
-    }
-    tx.execute_batch(
-        "CREATE INDEX IF NOT EXISTS pins_ipns_put ON pins(removed, ipns_put);
-         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-         PRAGMA user_version = 2;",
-    )?;
-    tx.commit()?;
-    Ok(())
-}
-
-fn migrate_0_to_1(c: &mut Connection) -> Result<()> {
-    let tx = c.transaction()?;
-    tx.execute_batch(REFS)?;
-    let mut rows: Vec<(String, String, u64, &str)> = vec![];
-    {
-        let mut st = tx.prepare("SELECT id, head_cid FROM pins WHERE removed = 0")?;
-        for r in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
-            let (pin, head) = r?;
-            rows.push((head, pin, 0, "head"));
-        }
-        let mut st = tx.prepare(
-            "SELECT v.pin, v.n, v.cid, v.content_cid, v.removed FROM versions v JOIN pins p ON p.id = v.pin WHERE p.removed = 0",
-        )?;
-        for r in st.query_map([], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, u64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, bool>(4)?))
-        })? {
-            let (pin, n, cid, content, removed) = r?;
-            rows.push((cid, pin.clone(), n, "version"));
-            if !removed {
-                rows.push((content, pin, n, "content"));
-            }
-        }
-    }
-    for (cid, pin, n, kind) in &rows {
-        tx.execute("INSERT OR IGNORE INTO refs (cid, mh, pin, n, kind) VALUES (?1, ?2, ?3, ?4, ?5)", params![cid, mh(cid), pin, n, kind])?;
-    }
-    tx.execute_batch("DROP INDEX IF EXISTS blocks_pin; DROP TABLE IF EXISTS blocks;")?;
-    tx.execute_batch("PRAGMA user_version = 1;")?;
-    tx.commit()?;
     Ok(())
 }
 
@@ -403,12 +267,10 @@ pub fn enqueue(c: &Connection, pin: &str, cid: &str, op: &str) -> rusqlite::Resu
 #[derive(Debug, Clone)]
 pub struct PinRow {
     pub id: String,
-    pub private: bool,
     pub seq: u64,
     pub head_cid: String,
     pub version_cid: String,
     pub latest_n: u64,
-    pub generation: Option<u64>,
     pub ipns: Vec<u8>,
     pub created: u64,
     pub updated: u64,
@@ -421,9 +283,6 @@ pub struct VersionRow {
     pub cid: String,
     pub content_cid: String,
     pub created: u64,
-    pub title: Option<String>,
-    pub mime: Option<String>,
-    pub lang: Option<String>,
     pub removed: bool,
     #[serde(skip)]
     pub pin: String,
@@ -437,21 +296,19 @@ pub struct VersionRow {
 fn pin_row(r: &rusqlite::Row) -> rusqlite::Result<PinRow> {
     Ok(PinRow {
         id: r.get(0)?,
-        private: r.get(1)?,
-        seq: r.get(2)?,
-        head_cid: r.get(3)?,
-        version_cid: r.get(4)?,
-        latest_n: r.get(5)?,
-        generation: r.get(6)?,
-        ipns: r.get(7)?,
-        created: r.get(8)?,
-        updated: r.get(9)?,
-        removed: r.get(10)?,
+        seq: r.get(1)?,
+        head_cid: r.get(2)?,
+        version_cid: r.get(3)?,
+        latest_n: r.get(4)?,
+        ipns: r.get(5)?,
+        created: r.get(6)?,
+        updated: r.get(7)?,
+        removed: r.get(8)?,
     })
 }
 
-const PIN_COLS: &str = "id, private, seq, head_cid, version_cid, latest_n, generation, ipns, created, updated, removed";
-const VERSION_COLS: &str = "n, cid, content_cid, created, title, mime, lang, removed, pin, tree, files, bytes";
+const PIN_COLS: &str = "id, seq, head_cid, version_cid, latest_n, ipns, created, updated, removed";
+const VERSION_COLS: &str = "n, cid, content_cid, created, removed, pin, tree, files, bytes";
 
 fn version_row(r: &rusqlite::Row) -> rusqlite::Result<VersionRow> {
     Ok(VersionRow {
@@ -459,22 +316,21 @@ fn version_row(r: &rusqlite::Row) -> rusqlite::Result<VersionRow> {
         cid: r.get(1)?,
         content_cid: r.get(2)?,
         created: r.get(3)?,
-        title: r.get(4)?,
-        mime: r.get(5)?,
-        lang: r.get(6)?,
-        removed: r.get(7)?,
-        pin: r.get(8)?,
-        tree: r.get(9)?,
-        files: r.get(10)?,
-        bytes: r.get(11)?,
+        removed: r.get(4)?,
+        pin: r.get(5)?,
+        tree: r.get(6)?,
+        files: r.get(7)?,
+        bytes: r.get(8)?,
     })
 }
 
 impl Db {
     pub fn open(path: &str) -> Result<Self> {
-        let mut c = Connection::open(path)?;
-        c.execute_batch(SCHEMA)?;
-        migrate(&mut c)?;
+        let c = Connection::open(path)?;
+        check_version(&c)?;
+        // Deleted rows are overwritten: a revoked grant leaves no bytes.
+        c.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
+        c.execute_batch(&format!("BEGIN IMMEDIATE; {SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"))?;
         Ok(Db(Arc::new(Mutex::new(c))))
     }
 
@@ -726,8 +582,8 @@ impl Db {
         Ok(self.conn().query_row(
             "SELECT coalesce(max(CASE WHEN v.tree THEN ts.largest ELSE v.bytes END), 0),
                     coalesce(max(v.files), 0), coalesce(max(v.bytes), 0)
-             FROM versions v JOIN pins p ON p.id = v.pin
-             LEFT JOIN tree_stats ts ON ts.cid = v.content_cid AND ts.private = p.private
+             FROM versions v
+             LEFT JOIN tree_stats ts ON ts.cid = v.content_cid
              WHERE v.pin = ?1 AND v.removed = 0",
             [pin],
             |r| Ok((r.get::<_, i64>(0)?.max(0) as u64, r.get::<_, i64>(1)?.max(0) as u64, r.get::<_, i64>(2)?.max(0) as u64)),
@@ -762,52 +618,47 @@ impl Db {
         };
         Ok(named && self.block_servable(cid)? == Some(true))
     }
-
-    pub fn alias(&self, alias: &str) -> Result<Option<String>> {
-        Ok(self.conn().query_row("SELECT pin FROM aliases WHERE alias = ?1", [alias], |r| r.get(0)).optional()?)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// An index of the version before the Kubo queue: what that server
-    /// still owed Kubo is queued, and staged blocks are counted.
+    /// An index of protocol 1 is refused with a message that says what to
+    /// do, and is left as it was.
     #[test]
-    fn schema_3_owes_kubo_its_unpins() {
+    fn an_old_index_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("kunai.db");
-        let path = path.to_str().unwrap();
-        {
-            let c = Connection::open(path).unwrap();
-            c.execute_batch(SCHEMA).unwrap();
-            c.execute_batch(&V3.replace("cid    TEXT PRIMARY KEY\n", "cid    TEXT PRIMARY KEY,\n    direct INTEGER NOT NULL DEFAULT 0\n"))
+        for v in [0, 1, 4] {
+            let path = dir.path().join(format!("{v}.db"));
+            let path = path.to_str().unwrap();
+            {
+                let c = Connection::open(path).unwrap();
+                c.execute_batch(&format!(
+                    "CREATE TABLE pins (id TEXT PRIMARY KEY, private INTEGER NOT NULL); INSERT INTO pins VALUES ('p', 0); PRAGMA user_version = {v};"
+                ))
                 .unwrap();
-            c.execute_batch(
-                "ALTER TABLE pins ADD COLUMN ipns_put INTEGER;
-                 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-                 CREATE TABLE kubo_unpins (cid TEXT PRIMARY KEY, remove_block INTEGER NOT NULL);
-                 INSERT INTO kubo_unpins VALUES ('bafyone', 1), ('bafytwo', 0);
-                 INSERT INTO gc_blocks (cid, direct) VALUES ('bafythree', 1);
-                 INSERT INTO staged VALUES ('p', 'a', 'x', 10, 0), ('p', 'b', 'y', 5, 0), ('q', 'a', 'x', 10, 0);
-                 PRAGMA user_version = 3;",
-            )
-            .unwrap();
+            }
+            let before = std::fs::read(path).unwrap();
+            let e = Db::open(path).err().expect("refused").to_string();
+            assert!(e.contains("protocol 1") && e.contains("older kunai") && e.contains("empty KUNAI_DATA"), "{e}");
+            assert_eq!(std::fs::read(path).unwrap(), before);
         }
-        let db = Db::open(path).unwrap();
-        assert_eq!(db.staged_usage("p").unwrap(), (2, 15));
+        let path = dir.path().join("new.db");
+        let path = path.to_str().unwrap();
+        Db::open(path).unwrap();
+        Db::open(path).unwrap();
+        Connection::open(path).unwrap().execute_batch("PRAGMA user_version = 99").unwrap();
+        assert!(Db::open(path).err().unwrap().to_string().contains("knows up to"));
+    }
+
+    /// Totals follow what happens to the staged rows.
+    #[test]
+    fn staged_blocks_are_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(dir.path().join("k.db").to_str().unwrap()).unwrap();
         let c = db.conn();
-        let owed: Vec<String> = c
-            .prepare("SELECT op || ' ' || cid FROM kubo_queue ORDER BY cid")
-            .unwrap()
-            .query_map([], |r| r.get(0))
-            .unwrap()
-            .map(Result::unwrap)
-            .collect();
-        assert_eq!(owed, ["unpin bafyone", "unpin bafytwo"]);
-        assert_eq!(c.query_row("SELECT cid FROM gc_blocks", [], |r| r.get::<_, String>(0)).unwrap(), "bafythree");
-        // Totals follow what happens to the rows.
+        c.execute_batch("INSERT INTO staged VALUES ('p', 'a', 'x', 10, 0), ('p', 'b', 'y', 5, 0), ('q', 'a', 'x', 10, 0);").unwrap();
         c.execute("INSERT INTO staged VALUES ('p', 'a', 'x', 10, 7) ON CONFLICT(pin, cid) DO UPDATE SET expires = 7", []).unwrap();
         c.execute("DELETE FROM staged WHERE pin = 'p' AND cid = 'b'", []).unwrap();
         c.execute("DELETE FROM staged WHERE pin = 'q'", []).unwrap();

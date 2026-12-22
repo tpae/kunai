@@ -1,4 +1,4 @@
-//! Local secret scanning before a public publish. Warnings only.
+//! Local secret scanning before a publish. Warnings only.
 
 use regex_lite::Regex;
 use std::sync::OnceLock;

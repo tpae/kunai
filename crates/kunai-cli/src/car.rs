@@ -86,7 +86,7 @@ impl CarSource {
                 .header("Accept", "application/vnd.ipld.car; version=1; order=dfs; dups=n")
         } else {
             let q = j.have.map(|h| format!("?have={h}")).unwrap_or_default();
-            self.http.get(format!("{}/v/{}/car{q}", self.base, j.version)).header("Accept", car::MEDIA_TYPE)
+            self.http.get(format!("{}/api/v1/car/{}{q}", self.base, j.version)).header("Accept", car::MEDIA_TYPE)
         };
         // The client's timeout is per read here, so a stream may take as
         // long as it needs while bytes keep coming.
@@ -316,26 +316,13 @@ fn receive(shared: &Shared, job: &Job, r: Response, gateway: bool) -> Result<()>
 
 /// A CAR stream of `cids` for `POST /api/v1/stage/car`, whose header names
 /// every block in it, in order: what the signed command covers.
-pub fn encode(cids: &[Cid], blocks: &HashMap<Cid, Vec<u8>>, compress: bool) -> Result<Vec<u8>> {
-    use std::io::Write;
+pub fn encode(cids: &[Cid], blocks: &HashMap<Cid, Vec<u8>>) -> Result<Vec<u8>> {
     let head = car::header(cids);
-    let mut section = Vec::new();
-    let mut each = |out: &mut dyn Write| -> Result<()> {
-        out.write_all(&head)?;
-        for c in cids {
-            section.clear();
-            car::put_block(&mut section, c, blocks.get(c).ok_or_else(|| anyhow!("block {c} is not here"))?);
-            out.write_all(&section)?;
-        }
-        Ok(())
-    };
     let size: usize = cids.iter().filter_map(|c| blocks.get(c)).map(|b| b.len() + 40).sum::<usize>() + head.len();
-    if !compress {
-        let mut out = Vec::with_capacity(size);
-        each(&mut out)?;
-        return Ok(out);
+    let mut out = Vec::with_capacity(size);
+    out.extend_from_slice(&head);
+    for c in cids {
+        car::put_block(&mut out, c, blocks.get(c).ok_or_else(|| anyhow!("block {c} is not here"))?);
     }
-    let mut z = zstd::stream::write::Encoder::new(Vec::with_capacity(size / 3), 1)?;
-    each(&mut z)?;
-    Ok(z.finish()?)
+    Ok(out)
 }

@@ -21,8 +21,8 @@ use crate::repo::Summary;
 use kunai_core::build::{self, Prepared};
 use kunai_core::cids::Cid;
 use kunai_core::git::{self, Oid, hex};
-use kunai_core::scan::Finding;
-use kunai_core::tree::{self, Access, Change, Child, Sealing};
+use kunai_core::records::Finding;
+use kunai_core::tree::{self, Change, Child, Fetch, PathKeys};
 use kunai_core::verify::PinState;
 use kunai_core::wire::MAX_HAVE;
 use serde_json::Value;
@@ -94,6 +94,7 @@ struct Draft {
     title: Option<String>,
     root: Child,
     summary: Summary,
+    findings: Vec<Finding>,
 }
 
 fn short(o: &Oid) -> String {
@@ -101,8 +102,11 @@ fn short(o: &Oid) -> String {
 }
 
 fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<Option<Oid>> {
-    let pin = s.url.pin;
+    let pin = s.pin;
     let Some((seed, index)) = s.owner.clone() else {
+        if s.shared {
+            bail!("this remote is a share link, which can only be read: the pin's owner pushes to kunai://<host>/<pin id> with their key");
+        }
         bail!(
             "pushing to {pin} needs its key: set KUNAI_SEED or keep the key file that made the pin \
              (the pin must be one this key made)"
@@ -119,7 +123,7 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
 
     // The pin's state, read from the instance (pushes go to the instance
     // even when reads come from a gateway).
-    let inst_blocks = InstanceBlocks::new(&s.url.base);
+    let inst_blocks = InstanceBlocks::new(&s.base);
     let isrc = Src { blocks: &inst_blocks, fresh: s.fresh.clone() };
     let state: Option<PinState> = match inst_blocks.ipns(&pin)? {
         Some(_) => Some(kunai_core::fetch::latest(&isrc, &pin, crate::now()).map_err(|e| anyhow!("{e}"))?.0),
@@ -199,7 +203,6 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
     }
     let answer = rewritten.last().map(|(o, _)| *o);
 
-    // The pin's privacy and keys.
     if let Some(st) = &state
         && !st.record.is_tree()
     {
@@ -209,17 +212,10 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
         }
         return Ok(answer);
     }
-    let private = match &state {
-        Some(st) => st.private,
-        None => new_pin_is_private(),
-    };
     if state.is_none() {
-        note(&visibility(&s.url.base, &pin, private));
+        note(&format!("new pin {pin}: nobody else can open it until `kunai share {}/p/{pin}` makes a link", s.base));
     }
-    let generation = state.as_ref().and_then(|s| s.generation).or(private.then_some(0));
-    let seal: Option<Sealing> = generation.map(|g| build::sealing(&seed, index, g));
-    let keyf = |e: u64| -> kunai_core::Result<[u8; 32]> { Ok(seed.content_key(index, e)) };
-    let access = if private { Access::Private { pin: *pin.public(), keys: &keyf } } else { Access::Public };
+    let root_key = build::root_key(&seed, index, state.as_ref());
 
     // Build every version before sending anything.
     let mut blocks: HashMap<Cid, Vec<u8>> = HashMap::new();
@@ -234,7 +230,7 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
         Some((rec, commit)) => {
             let root = rec.tree.ok_or_else(|| anyhow!("version {} is not a repository", rec.n))?;
             let mut src = |c: &Cid| kunai_core::fetch::Source::block(&isrc, c);
-            let root = crate::repo::root_child(&access, &mut src, &root, rec.enc.as_ref().map(|e| e.epoch))?;
+            let root = crate::repo::root_child(&mut src, &root, &seed.root_key(index, rec.enc.epoch))?;
             let t = commit_tree(&mut db, &commit)?;
             if root.entry.oid() != t {
                 bail!("version {} does not match its commit {} (its tree differs)", rec.n, short(&commit));
@@ -242,26 +238,24 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
             (root, Some(t))
         }
         _ => {
-            let (c, b) = tree::build_dir("", vec![], seal.as_ref())?;
+            let (c, b) = tree::build_dir("", vec![], &root_key)?;
             blocks.extend(b);
             (c, None)
         }
     };
     let mut stats = TreeStats::default();
-    let mut secrets = (!private).then(Secrets::default);
     let mut drafts: Vec<Draft> = vec![];
     for (oid, c) in &commits {
-        let mut changes = vec![];
-        if let Some(s) = &mut secrets {
-            s.commit = Some(*oid);
-        }
-        let mut found = Found { changes: &mut changes, blocks: &mut blocks, secrets: secrets.as_mut() };
-        diff(&mut db, base_tree, c.tree, "", seal.as_ref(), &mut found).map_err(|e| anyhow!("commit {}: {e:#}", short(oid)))?;
+        let (mut changes, mut fresh, mut secrets) = (vec![], HashMap::new(), Secrets::default());
         let mut src = |cid: &Cid| match blocks.get(cid) {
             Some(b) => Ok(b.clone()),
             None => kunai_core::fetch::Source::block(&isrc, cid),
         };
-        let (root, new) = tree::apply(&access, seal.as_ref(), &mut src, &base, changes).map_err(|e| anyhow!("commit {}: {e}", short(oid)))?;
+        let mut keys = PathKeys::new(&base);
+        let mut found = Found { src: &mut src, keys: &mut keys, changes: &mut changes, blocks: &mut fresh, secrets: &mut secrets };
+        diff(&mut db, base_tree, c.tree, "", &mut found).map_err(|e| anyhow!("commit {}: {e:#}", short(oid)))?;
+        let (root, new) = tree::apply(&mut src, &base, changes).map_err(|e| anyhow!("commit {}: {e}", short(oid)))?;
+        blocks.extend(fresh);
         blocks.extend(new);
         if root.entry.oid() != c.tree {
             bail!(
@@ -275,25 +269,22 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
         }
         let summary = stats.of(&mut db, &c.tree)?;
         let title = title_of(&c.fields.message);
+        let findings = secrets.report(oid);
         // Catch what the builder refuses (a version record over the record
         // cap) before anything is sent.
-        build::prepare_publish_commit(&seed, index, state.as_ref(), &root, title.clone(), private, Some(&c.fields), crate::now())
+        build::prepare_publish_commit(&seed, index, state.as_ref(), &root, title.clone(), &findings, Some(&c.fields), crate::now())
             .map_err(|e| anyhow!("commit {}: {e}", short(oid)))?;
-        drafts.push(Draft { commit: *oid, fields: c.fields.clone(), title, root: root.clone(), summary });
+        drafts.push(Draft { commit: *oid, fields: c.fields.clone(), title, root: root.clone(), summary, findings });
         base = root;
         base_tree = Some(c.tree);
     }
 
-    if let Some(s) = secrets {
-        s.check()?;
-    }
-
     // What the pin lacks, and the plan check, before sending anything.
-    let poster = Poster::new(&s.url.base);
+    let poster = Poster::new(&s.base);
     let candidates: Vec<Cid> = blocks.keys().copied().collect();
     let mut need = vec![];
     for chunk in candidates.chunks(MAX_HAVE) {
-        let v = poster.ask("/api/v1/have", &mut || Ok(build::prepare_have(&seed, index, &s.url.base, chunk, crate::now())?.encode()))?;
+        let v = poster.ask("/api/v1/have", &mut || Ok(build::prepare_have(&seed, index, &s.base, chunk, crate::now())?.encode()))?;
         let set: HashSet<String> = ["held", "staged"]
             .iter()
             .flat_map(|k| v[*k].as_array().cloned().unwrap_or_default())
@@ -302,7 +293,7 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
         need.extend(chunk.iter().filter(|c| !set.contains(&c.to_string())).copied());
     }
     let adding: u64 = need.iter().map(|c| blocks[c].len() as u64).sum();
-    let usage = poster.ask("/api/v1/usage", &mut || Ok(build::prepare_usage(&seed.pin_key(index), &s.url.base, crate::now())?.encode()))?;
+    let usage = poster.ask("/api/v1/usage", &mut || Ok(build::prepare_usage(&seed.pin_key(index), &s.base, crate::now())?.encode()))?;
     for d in &drafts {
         crate::repo::precheck(&usage, &d.summary, adding)
             .map_err(|e| anyhow!("commit {}: {e} (kunai rule: the instance's plan limits)", short(&d.commit)))?;
@@ -314,36 +305,18 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
 
     // Upload.
     note(&format!("{} version(s): sending {} block(s), {}", drafts.len(), need.len(), crate::repo::human(adding)));
-    crate::repo::stage_all(&poster, &seed, index, &need, &blocks, &usage, !private, &|_, _, _, _| {})?;
+    crate::repo::stage_all(&poster, &seed, index, &need, &blocks, &usage, &|_, _, _, _| {})?;
 
     // Publish one version per commit, in order.
     let prepare = |i: usize, prev: Option<&PinState>| {
         let d = &drafts[i];
-        build::prepare_publish_commit(&seed, index, prev, &d.root, d.title.clone(), private, Some(&d.fields), crate::now())
+        build::prepare_publish_commit(&seed, index, prev, &d.root, d.title.clone(), &d.findings, Some(&d.fields), crate::now())
     };
     let ids: Vec<Oid> = drafts.iter().map(|d| d.commit).collect();
     publish_all(s, &poster, &usage, state, &ids, &prepare)?;
     s.listed = None;
     keep_rewritten(&mut db, &rewritten, remote_head)?;
     Ok(answer)
-}
-
-/// A new pin is private, like one made with any other kunai client, unless
-/// `KUNAI_PUBLIC=1` asks for a public one. `KUNAI_PRIVATE=1` wins over it.
-fn new_pin_is_private() -> bool {
-    let set = |k: &str| std::env::var(k).is_ok_and(|v| v == "1");
-    set("KUNAI_PRIVATE") || !set("KUNAI_PUBLIC")
-}
-
-fn visibility(base: &str, pin: &kunai_core::pinid::PinId, private: bool) -> String {
-    if private {
-        format!(
-            "new pin {pin}: private. Only this key and people with its share link can read it; \
-             `kunai link {base}/p/{pin}` prints the link. (KUNAI_PUBLIC=1 makes a new pin public.)"
-        )
-    } else {
-        format!("new pin {pin}: public (KUNAI_PUBLIC=1). Anyone can read it, and it is announced to the IPFS network, which cannot be taken back")
-    }
 }
 
 /// Give the first of `commits` (oldest first) the parent `head`, and each
@@ -421,12 +394,8 @@ fn push_single(
     state: &PinState,
     commits: &[(Oid, git::Commit)],
 ) -> Result<()> {
-    let pin = s.url.pin;
-    let mut meta = match (&state.record.meta, &state.record.enc) {
-        (Some(m), _) => m.clone(),
-        (None, Some(e)) => kunai_core::verify::open_meta(&state.record, &seed.content_key(index, e.epoch))?,
-        _ => bail!("the latest version has no metadata"),
-    };
+    let pin = s.pin;
+    let mut meta = kunai_core::verify::open_meta(&state.record, &seed.root_key(index, state.record.enc.epoch))?;
     let name = git::single_file_name(&meta);
     let mut texts = vec![];
     for (oid, c) in commits {
@@ -448,21 +417,16 @@ fn push_single(
         if git::single_file_tree(&meta, &text) != c.tree {
             bail!("commit {}: its tree is not the pin's single-file tree", short(oid));
         }
-        let draft = build::Draft { text: &text, meta: meta.clone(), private: state.private };
+        let found = build::findings("", &kunai_core::scan::scan(&String::from_utf8_lossy(&text)));
+        warn(&found, &name, oid);
+        let draft = build::Draft { text: &text, meta: meta.clone(), findings: found.clone() };
         build::prepare_publish(seed, index, Some(state), &draft, crate::now()).map_err(|e| anyhow!("commit {}: {e}", short(oid)))?;
-        texts.push((*oid, text, meta.clone()));
+        texts.push((*oid, text, meta.clone(), found));
     }
-    if !state.private {
-        // As `kunai update` of a single file does: whatever its bytes.
-        let hits = texts
-            .iter()
-            .flat_map(|(oid, text, _)| kunai_core::scan::scan(&String::from_utf8_lossy(text)).into_iter().map(|h| (*oid, name.clone(), h)));
-        Secrets { hits: hits.collect(), ..Default::default() }.check()?;
-    }
-    let poster = Poster::new(&s.url.base);
-    let usage = poster.ask("/api/v1/usage", &mut || Ok(build::prepare_usage(&seed.pin_key(index), &s.url.base, crate::now())?.encode()))?;
-    let adding: u64 = texts.iter().map(|(_, t, _)| t.len() as u64).sum();
-    for (oid, text, _) in &texts {
+    let poster = Poster::new(&s.base);
+    let usage = poster.ask("/api/v1/usage", &mut || Ok(build::prepare_usage(&seed.pin_key(index), &s.base, crate::now())?.encode()))?;
+    let adding: u64 = texts.iter().map(|(_, t, ..)| t.len() as u64).sum();
+    for (oid, text, ..) in &texts {
         let n = text.len() as u64;
         crate::repo::precheck(&usage, &Summary { files: 1, bytes: n, largest: n }, adding)
             .map_err(|e| anyhow!("commit {}: {e} (kunai rule: the instance's plan limits)", short(oid)))?;
@@ -471,8 +435,8 @@ fn push_single(
         return Ok(());
     }
     let prepare = |i: usize, prev: Option<&PinState>| {
-        let (_, text, meta) = &texts[i];
-        build::prepare_publish(seed, index, prev, &build::Draft { text, meta: meta.clone(), private: state.private }, crate::now())
+        let (_, text, meta, found) = &texts[i];
+        build::prepare_publish(seed, index, prev, &build::Draft { text, meta: meta.clone(), findings: found.clone() }, crate::now())
     };
     let ids: Vec<Oid> = texts.iter().map(|t| t.0).collect();
     publish_all(s, &poster, &usage, Some(state.clone()), &ids, &prepare)?;
@@ -505,7 +469,7 @@ fn publish_all(
     };
     let record = |seq: u64| {
         if let Some(f) = &s.fresh {
-            f.seen.record(&s.url.pin, seq);
+            f.seen.record(&s.pin, seq);
         }
     };
     let batch = usage["transfer"]["batch_versions"].as_u64().unwrap_or(1).max(1) as usize;
@@ -534,9 +498,9 @@ fn publish_all(
         published(p.n, i);
         i += 1;
         if i < commits.len() {
-            let inst_blocks = InstanceBlocks::new(&s.url.base);
+            let inst_blocks = InstanceBlocks::new(&s.base);
             let isrc = Src { blocks: &inst_blocks, fresh: s.fresh.clone() };
-            let st = kunai_core::fetch::latest(&isrc, &s.url.pin, crate::now()).map_err(|e| anyhow!("{e}"))?.0;
+            let st = kunai_core::fetch::latest(&isrc, &s.pin, crate::now()).map_err(|e| anyhow!("{e}"))?.0;
             if st.version != p.version_cid {
                 bail!("the pin changed while pushing; run `git pull --rebase` and push again");
             }
@@ -612,26 +576,23 @@ fn read_tree(db: &mut GitDb, oid: &Oid) -> Result<Vec<TreeEntry>> {
     Ok(out)
 }
 
-/// The scan of a push to a public pin: every new or changed file of every
-/// commit, by the rules of `kunai publish` and `kunai update`.
+/// The scan of a push: every new or changed file of one commit, by the
+/// rules of `kunai publish` and `kunai update`.
 #[derive(Default)]
 struct Secrets {
-    /// The commit being read.
-    commit: Option<Oid>,
     /// Files read and not scanned yet: they are scanned side by side, some
     /// megabytes at a time.
-    waiting: Vec<(Oid, String, Vec<u8>)>,
+    waiting: Vec<(String, Vec<u8>)>,
     bytes: usize,
-    hits: Vec<(Oid, String, Finding)>,
+    found: Vec<Finding>,
 }
 
 impl Secrets {
     const AT_ONCE: usize = 32 << 20;
 
     fn file(&mut self, path: &str, data: Vec<u8>) {
-        let Some(commit) = self.commit else { return };
         self.bytes += data.len();
-        self.waiting.push((commit, path.to_string(), data));
+        self.waiting.push((path.to_string(), data));
         if self.bytes >= Self::AT_ONCE {
             self.scan();
         }
@@ -640,45 +601,44 @@ impl Secrets {
     fn scan(&mut self) {
         let files = std::mem::take(&mut self.waiting);
         self.bytes = 0;
-        let found = crate::par::map(&files, |(_, _, data)| crate::dir::scan_file(data));
-        for ((commit, path, _), hits) in files.into_iter().zip(found) {
-            self.hits.extend(hits.into_iter().map(|h| (commit, path.clone(), h)));
+        for f in crate::par::map(&files, |(path, data)| build::findings(path, &crate::dir::scan_file(data))) {
+            self.found.extend(f);
         }
     }
 
-    /// Name what was found, never the secret itself, and refuse the push
-    /// unless `KUNAI_ALLOW_SECRETS=1`.
-    fn check(mut self) -> Result<()> {
+    /// Name what was found, never the secret itself. Nobody else can open
+    /// the pin, so the push goes on; a share link that reaches it is
+    /// refused later, from the owner's note.
+    fn report(mut self, commit: &Oid) -> Vec<Finding> {
         self.scan();
-        let Some((_, path, first)) = self.hits.first() else {
-            return Ok(());
-        };
-        for (commit, path, h) in &self.hits {
-            eprintln!("kunai: warning: {path}:{} looks like a {} (commit {})", h.line, h.kind, short(commit));
-        }
-        if std::env::var("KUNAI_ALLOW_SECRETS").is_ok_and(|v| v == "1") {
-            return Ok(());
-        }
-        bail!(
-            "{path}:{} looks like a {}: this pin is public, so nothing was sent. Take it out of every commit being pushed \
-             (each one becomes a version), or set KUNAI_ALLOW_SECRETS=1 if it is not a secret (kunai rule: no secrets in public pins)",
-            first.line,
-            first.kind
-        )
+        warn(&self.found, "", commit);
+        self.found
     }
 }
 
-/// What `diff` finds.
-struct Found<'a> {
+fn warn(found: &[Finding], name: &str, commit: &Oid) {
+    for f in found {
+        let path = if f.path.is_empty() { name } else { &f.path };
+        eprintln!("kunai: warning: {path}:{} looks like a {} (commit {})", f.line, f.kind, short(commit));
+    }
+    if !found.is_empty() {
+        eprintln!("kunai: only you can open this pin, so it is published; `kunai share` will ask before making a link that reaches this");
+    }
+}
+
+/// What `diff` finds, and what it needs to seal it.
+struct Found<'a, 'b> {
+    src: &'a mut Fetch<'b>,
+    /// Keys of the paths, from the version built on.
+    keys: &'a mut PathKeys,
     changes: &'a mut Vec<Change>,
     blocks: &'a mut HashMap<Cid, Vec<u8>>,
-    /// For a public pin.
-    secrets: Option<&'a mut Secrets>,
+    secrets: &'a mut Secrets,
 }
 
 /// The changes that turn git tree `old` into `new`, with the blocks of
 /// every changed file. Directories with equal tree IDs are skipped unread.
-fn diff(db: &mut GitDb, old: Option<Oid>, new: Oid, prefix: &str, seal: Option<&Sealing>, out: &mut Found<'_>) -> Result<()> {
+fn diff(db: &mut GitDb, old: Option<Oid>, new: Oid, prefix: &str, out: &mut Found) -> Result<()> {
     if old == Some(new) {
         return Ok(());
     }
@@ -713,24 +673,25 @@ fn diff(db: &mut GitDb, old: Option<Oid>, new: Oid, prefix: &str, seal: Option<&
                     }
                     None => None,
                 };
-                diff(db, old_dir, e.oid, &format!("{path}/"), seal, out)?;
+                diff(db, old_dir, e.oid, &format!("{path}/"), out)?;
             }
             "100644" | "100755" | "120000" => {
                 let (kind, data) = db.read(&e.oid)?.ok_or_else(|| anyhow!("blob {} of {path} is missing", short(&e.oid)))?;
                 if kind != "blob" {
                     bail!("{path} is not a blob");
                 }
+                let key = out.keys.key(out.src, &path).map_err(|err| anyhow!("{path}: {err}"))?;
                 let (c, b) = if e.mode == "120000" {
-                    tree::build_symlink(&n, &data, seal)
+                    tree::build_symlink(&n, &data, &key)
                 } else {
-                    tree::build_file(&n, &data, e.mode == "100755", seal)
+                    tree::build_file(&n, &data, e.mode == "100755", &key)
                 }
                 .map_err(|err| anyhow!("{path}: {err}"))?;
                 out.blocks.extend(b);
                 // Not a mode change of text that is published already.
                 let known = before.is_some_and(|(m, o)| m.starts_with("100") && *o == e.oid);
-                if let (Some(s), true, false) = (&mut out.secrets, e.mode.starts_with("100"), known) {
-                    s.file(&path, data);
+                if e.mode.starts_with("100") && !known {
+                    out.secrets.file(&path, data);
                 }
                 out.changes.push(Change::Put(path, c));
             }

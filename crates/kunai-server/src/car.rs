@@ -7,29 +7,28 @@
 //! already, and finds that out by walking the two trees side by side, so
 //! the work follows the difference and not the repository.
 //!
-//! The blocks are the stored ones: a private pin's stream is ciphertext,
-//! and no key is read here. A block on the denylist is left out; a client
+//! The blocks are the stored ones: ciphertext, which does not shrink, so
+//! the stream is not compressed, and no key is read here. A block on the denylist is left out; a client
 //! that asks for it on its own is told why.
 
 use crate::db::{PinRow, VersionRow};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use axum::body::Body;
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use futures::StreamExt;
 use kunai_core::car::{self, Links};
 use kunai_core::cids::{self, Cid, RAW};
 use std::collections::{HashMap, HashSet};
-use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
 /// Blocks read ahead of the client, per stream: at most this many MiB.
 const READ_AHEAD: usize = 16;
-/// The stream is sent, and compressed, in pieces of about this size.
+/// The stream is sent in pieces of about this size.
 const PIECE: usize = 128 << 10;
 
 // ------------------------------------------------------------------ slots
@@ -82,118 +81,27 @@ impl Drop for Slot {
     }
 }
 
-// --------------------------------------------------------------- encoding
+// ------------------------------------------------------------------- body
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Coding {
-    Identity,
-    Gzip,
-    Zstd,
-}
-
-/// The compression to use: the client's zstd or gzip, for a public pin.
-/// Ciphertext does not shrink, so a private pin's stream is sent as it is.
-pub fn coding(h: &HeaderMap, private: bool) -> Coding {
-    let accepts = |name: &str| {
-        h.get_all(header::ACCEPT_ENCODING).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')).any(|p| {
-            let mut it = p.split(';').map(str::trim);
-            it.next().is_some_and(|n| n.eq_ignore_ascii_case(name))
-                && !it.any(|q| q.strip_prefix("q=").and_then(|q| q.parse::<f32>().ok()) == Some(0.0))
-        })
-    };
-    match () {
-        _ if private => Coding::Identity,
-        _ if accepts("zstd") => Coding::Zstd,
-        _ if accepts("gzip") => Coding::Gzip,
-        _ => Coding::Identity,
-    }
-}
-
-/// A piece of the body, or `None` for its end. The channel closing without
-/// the end is a failure (see [`body`]).
-type Out = mpsc::Sender<Option<Bytes>>;
+/// A piece of the body, or why there is no more. An empty piece is the end:
+/// the channel closing without it means the sender failed.
+type Piece = Result<Vec<u8>, String>;
 
 /// The response body. A stream that broke off ends with an error, so a
 /// client never takes it for a whole one.
-fn body(rx: mpsc::Receiver<Option<Bytes>>) -> Body {
+fn body(rx: mpsc::Receiver<Piece>) -> Body {
     Body::from_stream(futures::stream::unfold(Some(rx), |rx| async move {
         let mut rx = rx?;
         match rx.recv().await {
-            Some(Some(b)) => Some((Ok(b), Some(rx))),
-            Some(None) => None,
+            Some(Ok(b)) if b.is_empty() => None,
+            Some(Ok(b)) => Some((Ok(Bytes::from(b)), Some(rx))),
+            Some(Err(e)) => {
+                tracing::debug!("car stream: {e}");
+                Some((Err(std::io::Error::other("the stream broke off")), None))
+            }
             None => Some((Err(std::io::Error::other("the stream broke off")), None)),
         }
     }))
-}
-
-/// A `Write` whose bytes go to the response body in pieces. A client that
-/// takes nothing for `idle` ends the stream.
-struct Pipe {
-    out: Out,
-    buf: Vec<u8>,
-    idle: Duration,
-    rt: tokio::runtime::Handle,
-}
-
-impl Pipe {
-    fn send(&mut self) -> std::io::Result<()> {
-        if self.buf.is_empty() {
-            return Ok(());
-        }
-        let b = Bytes::from(std::mem::replace(&mut self.buf, Vec::with_capacity(PIECE + (8 << 10))));
-        self.put(Some(b))
-    }
-
-    fn put(&mut self, b: Option<Bytes>) -> std::io::Result<()> {
-        let out = &self.out;
-        self.rt
-            .block_on(async { tokio::time::timeout(self.idle, out.send(b)).await })
-            .map_err(|_| std::io::Error::other("the client stopped reading"))?
-            .map_err(|_| std::io::Error::other("the client is gone"))
-    }
-}
-
-impl Write for Pipe {
-    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-        self.buf.extend_from_slice(b);
-        if self.buf.len() >= PIECE {
-            self.send()?;
-        }
-        Ok(b.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.send()
-    }
-}
-
-/// Compress what arrives on `rx` into the body. An empty piece is the end:
-/// the channel closing without it means the sender failed.
-fn pump(mut rx: mpsc::Receiver<Result<Vec<u8>, String>>, mut pipe: Pipe, coding: Coding) -> std::io::Result<()> {
-    let mut each = |w: &mut dyn Write| -> std::io::Result<()> {
-        loop {
-            match rx.blocking_recv() {
-                Some(Ok(b)) if b.is_empty() => return Ok(()),
-                Some(Ok(b)) => w.write_all(&b)?,
-                Some(Err(e)) => return Err(std::io::Error::other(e)),
-                None => return Err(std::io::Error::other("the walk broke off")),
-            }
-        }
-    };
-    match coding {
-        Coding::Identity => each(&mut pipe)?,
-        Coding::Zstd => {
-            let mut z = zstd::stream::write::Encoder::new(pipe, 1)?;
-            each(&mut z)?;
-            pipe = z.finish()?;
-        }
-        Coding::Gzip => {
-            let mut z = flate2::write::GzEncoder::new(pipe, flate2::Compression::fast());
-            each(&mut z)?;
-            pipe = z.finish()?;
-        }
-    }
-    pipe.flush()?;
-    pipe.put(None)
 }
 
 // ------------------------------------------------------------------- walk
@@ -209,10 +117,12 @@ fn read<'a>(s: &'a AppState, cids: &'a [Cid]) -> impl futures::Stream<Item = Res
         .buffered(READ_AHEAD)
 }
 
-/// Collects blocks into pieces for the compressor.
+/// Collects blocks into pieces for the body. A client that takes nothing
+/// for `idle` ends the stream.
 struct Sink {
-    tx: mpsc::Sender<Result<Vec<u8>, String>>,
+    tx: mpsc::Sender<Piece>,
     buf: Vec<u8>,
+    idle: Duration,
 }
 
 impl Sink {
@@ -225,7 +135,10 @@ impl Sink {
             return Ok(());
         }
         let b = std::mem::replace(&mut self.buf, Vec::with_capacity(PIECE));
-        self.tx.send(Ok(b)).await.map_err(|_| "the client is gone".to_string())
+        match tokio::time::timeout(self.idle, self.tx.send(Ok(b))).await {
+            Ok(r) => r.map_err(|_| "the client is gone".to_string()),
+            Err(_) => Err("the client stopped reading".into()),
+        }
     }
 }
 
@@ -313,53 +226,34 @@ fn have_of(s: &AppState, pin: &PinRow, query: Option<&str>) -> ApiResult<Option<
     Ok(Some(cids::parse(&v.content_cid)?))
 }
 
-/// `GET <version>/car`. The caller has checked that the pin and version
-/// are neither removed nor denied.
-pub async fn serve(s: &AppState, pin: &PinRow, v: &VersionRow, headers: &HeaderMap, query: Option<&str>, ip: &str) -> ApiResult<Response> {
+/// `GET /api/v1/car/<version>`. The caller has checked that the pin and
+/// version are neither removed nor denied.
+pub async fn serve(s: &AppState, pin: &PinRow, v: &VersionRow, query: Option<&str>, ip: &str) -> ApiResult<Response> {
     let have = have_of(s, pin, query)?;
     let version = cids::parse(&v.cid)?;
     let root = cids::parse(&v.content_cid)?;
     let record = s.store.get_block(&v.cid).await?.ok_or_else(|| ApiError::internal("missing version record"))?;
-    let slot = s.streams.open(ip).map_err(ApiError::plain)?;
-    let coding = coding(headers, pin.private);
+    let slot = s.streams.open(ip)?;
 
     let (tx, rx) = mpsc::channel(8);
-    let (out, pieces) = mpsc::channel(8);
-    let pipe = Pipe { out, buf: vec![], idle: Duration::from_secs(s.cfg.stream_idle_secs), rt: tokio::runtime::Handle::current() };
-    tokio::task::spawn_blocking(move || {
-        if let Err(e) = pump(rx, pipe, coding) {
-            tracing::debug!("car stream: {e}");
-        }
-        drop(slot);
-    });
     let st = s.clone();
     tokio::spawn(async move {
-        let mut sink = Sink { tx: tx.clone(), buf: car::header(&[version]) };
+        let mut sink = Sink { tx: tx.clone(), buf: car::header(&[version]), idle: Duration::from_secs(st.cfg.stream_idle_secs) };
         let r = async {
             sink.block(&version, &record).await?;
             walk(&st, root, have, &mut sink).await?;
             sink.flush().await
         }
         .await;
-        let _ = tx.send(r.map(|()| vec![])).await;
+        let _ = tokio::time::timeout(sink.idle, tx.send(r.map(|()| vec![]))).await;
+        drop(slot);
     });
 
-    let mut r = body(pieces).into_response();
+    let mut r = body(rx).into_response();
     let h = r.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/vnd.ipld.car; version=1; order=unk; dups=n"));
     h.insert(header::CONTENT_DISPOSITION, HeaderValue::from_str(&format!("attachment; filename=\"{version}.car\"")).map_err(ApiError::internal)?);
-    match coding {
-        Coding::Identity => {}
-        Coding::Gzip => {
-            h.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
-        }
-        Coding::Zstd => {
-            h.insert(header::CONTENT_ENCODING, HeaderValue::from_static("zstd"));
-        }
-    }
-    h.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
-    // Like the other whole-version routes: a purge cannot name every
-    // stream a block denied later is in.
+    // A purge cannot name every stream a block denied later is in.
     let cache = if query.is_some() { "no-store" } else { "private, no-cache" };
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     Ok(r)

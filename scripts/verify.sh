@@ -11,8 +11,8 @@ step() { echo; echo "=== $*"; }
 m1() {
   step "M1: reference vectors regenerate identically from the Python reference"
   PY=${KUNAI_VECTOR_PYTHON:-python3}
-  "$PY" -I crates/kunai-core/vectors/gen_vectors.py > "$TMP/v1.json"
-  diff -q "$TMP/v1.json" crates/kunai-core/vectors/v1.json
+  "$PY" -I crates/kunai-core/vectors/gen_vectors.py > "$TMP/v2.json"
+  diff -q "$TMP/v2.json" crates/kunai-core/vectors/v2.json
   step "M1: kunai-core tests (native)"
   cargo test -p kunai-core --quiet
   step "M1: kunai-core vectors under wasm32 (Node)"

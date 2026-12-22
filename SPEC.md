@@ -319,7 +319,7 @@ Every command is a `Command` record (schema, op, origin, pin, target, ts, sig), 
 
 - Every block reached must be held by the pin or staged by it. Anything else is refused as `missing_block`, worded the same whether or not another pin has the block.
 - Every new block is well formed: a tree block or a chunk list, canonical, within the block cap.
-- The server cannot open a tree block, so it checks what it can see: a tree block has one tag per link; a chunk list's chunks are full blocks but the last and add up to its `size`. Files are counted as file blocks and chunk lists under tree blocks; bytes are sealed sizes. Names, git IDs and the version's commit are the readers' to check, and every client does (see [Verifying a path](#verifying-a-path)).
+- The server cannot open a tree block, so it checks what it can see: a tree block has one tag per link; a chunk list's chunks are full blocks but the last and add up to its `size`. Files are counted as file blocks and chunk lists under tree blocks; bytes are the text's own, which is a sealed block's size less its 40 bytes of nonce and tag. Names, git IDs and the version's commit are the readers' to check, and every client does (see [Verifying a path](#verifying-a-path)).
 - The version's files, bytes and largest file, and the pin's stored bytes after it, are checked against the plan.
 
 For each checked block the server records what it adds up to (kind; files, bytes and largest file below it), so a later version is checked without reading its unchanged parts. The server takes chunk lists of one level (files up to 16 GiB).

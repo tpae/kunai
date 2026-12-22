@@ -1,5 +1,5 @@
 //! A folder pinned from the browser. The page reads one file at a time and
-//! hands it over; this builds the file's blocks (sealed, for a private pin),
+//! hands it over; this builds the file's sealed blocks,
 //! packs them into signed CAR streams for `POST /api/v1/stage/car`, and
 //! forgets them once the page says a stream has arrived. Only the entries
 //! (name, size, hashes) of files already sent are kept, so a folder is
@@ -7,8 +7,9 @@
 
 use kunai_core::build;
 use kunai_core::cids::Cid;
-use kunai_core::keys::Seed;
-use kunai_core::tree::{self, Block, Child, Sealing};
+use kunai_core::keys::{NodeKey, Seed};
+use kunai_core::records;
+use kunai_core::tree::{self, Block, Child};
 use kunai_core::{Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use wasm_bindgen::prelude::*;
@@ -22,7 +23,7 @@ struct Stream {
     blocks: Vec<Block>,
 }
 
-/// Something that looks like a secret in a file of a public folder.
+/// Something that looks like a secret in a file of a folder.
 #[derive(serde::Serialize, Debug, PartialEq, Eq)]
 pub struct Found {
     pub path: String,
@@ -33,7 +34,8 @@ pub struct Found {
 pub struct Builder {
     seed: Seed,
     index: u64,
-    seal: Option<Sealing>,
+    root_key: NodeKey,
+    findings: Vec<records::Finding>,
     files: BTreeMap<String, Child>,
     waiting: Vec<Block>,
     waiting_bytes: usize,
@@ -44,12 +46,13 @@ pub struct Builder {
 }
 
 impl Builder {
-    pub fn new(seed: Seed, index: u64, private: bool) -> Self {
-        let seal = private.then(|| build::sealing(&seed, index, 0));
+    pub fn new(seed: Seed, index: u64) -> Self {
+        let root_key = build::root_key(&seed, index, None);
         Builder {
             seed,
             index,
-            seal,
+            root_key,
+            findings: vec![],
             files: Default::default(),
             waiting: vec![],
             waiting_bytes: 0,
@@ -76,7 +79,8 @@ impl Builder {
         if self.files.contains_key(&path) {
             return Err(Error::Invalid(format!("two files are named {path:?}")));
         }
-        let (c, blocks) = tree::build_file(&name, data, false, self.seal.as_ref())?;
+        let (c, blocks) = tree::build_file(&name, data, false, &tree::path_key(&self.root_key, &path)?)?;
+        self.findings.extend(scan(&path, data).into_iter().map(|f| records::Finding { n: 0, path: f.path, line: f.line as u64, kind: f.kind }));
         for b in blocks {
             self.push(b);
         }
@@ -88,7 +92,7 @@ impl Builder {
     pub fn finish(&mut self) -> Result<()> {
         let files = std::mem::take(&mut self.files).into_iter().collect();
         let mut blocks = vec![];
-        self.root = Some(tree::build_root(files, self.seal.as_ref(), &mut |b| blocks.push(b))?);
+        self.root = Some(tree::build_root(files, &self.root_key, &mut |b| blocks.push(b))?);
         for b in blocks {
             self.push(b);
         }
@@ -155,7 +159,7 @@ impl Builder {
 
     pub fn publish(&self, title: Option<String>, now: u64) -> Result<build::Prepared> {
         let root = self.root.as_ref().ok_or_else(|| Error::Invalid("the folder is not finished".into()))?;
-        build::prepare_publish_tree(&self.seed, self.index, None, root, title, self.seal.is_some(), now)
+        build::prepare_publish_tree(&self.seed, self.index, None, root, title, &self.findings, now)
     }
 }
 
@@ -182,8 +186,8 @@ pub struct Folder(Builder);
 #[wasm_bindgen]
 impl Folder {
     #[wasm_bindgen(constructor)]
-    pub fn new(seed: &[u8], index: u32, private: bool) -> crate::R<Folder> {
-        Ok(Folder(Builder::new(crate::seed(seed)?, index as u64, private)))
+    pub fn new(seed: &[u8], index: u32) -> crate::R<Folder> {
+        Ok(Folder(Builder::new(crate::seed(seed)?, index as u64)))
     }
 
     pub fn add(&mut self, path: &str, data: &[u8]) -> crate::R<()> {
@@ -257,35 +261,42 @@ mod tests {
         ]
     }
 
-    /// The browser's builder and the CLI's give the same root, public and
-    /// private, and the streams hold every block of the version.
+    /// The browser's builder and the CLI's give the same tree, block for
+    /// block, and the streams hold every block of the version.
     #[test]
-    fn same_root_as_the_cli() {
+    fn same_tree_as_the_cli() {
         let d = tempfile::tempdir().unwrap();
         write(d.path(), &sample());
         let (files, _) = kunai_cli::dir::read_dir(d.path(), true).unwrap();
-        for private in [false, true] {
-            let seed = Seed::generate();
-            let seal = private.then(|| build::sealing(&seed, 7, 0));
-            let cli = kunai_cli::repo::build_files(&files, seal.as_ref()).unwrap();
-            let mut b = Builder::new(Seed::from_slice(seed.as_bytes()).unwrap(), 7, private);
-            let mut sent = BTreeMap::new();
-            let mut biggest = 0;
-            for (p, n) in files.iter().rev() {
-                let FileNode::File { data, .. } = n else { panic!() };
-                b.add(p, data).unwrap();
-                while b.waiting().1 > 1 << 20 {
-                    take(&mut b, &mut sent, &mut biggest);
-                }
-            }
-            b.finish().unwrap();
-            while b.waiting().0 > 0 {
+        let seed = Seed::generate();
+        let cli = kunai_cli::repo::build_files(&files, &build::root_key(&seed, 7, None)).unwrap();
+        let mut b = Builder::new(seed, 7);
+        let mut sent = BTreeMap::new();
+        let mut biggest = 0;
+        for (p, n) in files.iter().rev() {
+            let FileNode::File { data, .. } = n else { panic!() };
+            b.add(p, data).unwrap();
+            while b.waiting().1 > 1 << 20 {
                 take(&mut b, &mut sent, &mut biggest);
             }
-            assert_eq!(b.root().unwrap(), &cli.root, "private: {private}");
-            assert_eq!(sent, cli.blocks.into_iter().collect::<BTreeMap<_, _>>());
-            assert!(biggest <= 2 << 20, "{biggest}");
-            assert_eq!(b.publish(Some("t".into()), 1).unwrap().content_cid, b.root().unwrap().cid);
+        }
+        b.finish().unwrap();
+        while b.waiting().0 > 0 {
+            take(&mut b, &mut sent, &mut biggest);
+        }
+        assert_eq!(b.root().unwrap(), &cli.root);
+        assert_eq!(sent, cli.blocks.into_iter().collect::<BTreeMap<_, _>>());
+        assert!(biggest <= 2 << 20, "{biggest}");
+        assert_eq!(b.publish(Some("t".into()), 1).unwrap().content_cid, b.root().unwrap().cid);
+        // Two files with the same bytes are two blocks: each has its own key.
+        assert_eq!(sample().iter().filter(|f| f.1 == b"fn main() {}\n").count(), 2);
+        assert_ne!(b.files_cid("src/main.rs"), b.files_cid("src/copy.rs"));
+    }
+
+    impl Builder {
+        fn files_cid(&self, path: &str) -> Cid {
+            let (name, data) = sample().into_iter().find(|f| f.0 == path).unwrap();
+            tree::build_file(path.rsplit('/').next().unwrap(), data, false, &tree::path_key(&self.root_key, name).unwrap()).unwrap().0.cid
         }
     }
 
@@ -304,7 +315,7 @@ mod tests {
 
     #[test]
     fn names_the_cli_would_refuse_are_refused() {
-        let mut b = Builder::new(Seed::generate(), 0, false);
+        let mut b = Builder::new(Seed::generate(), 0);
         b.add("cafe\u{301}.txt", b"x").unwrap();
         assert!(b.add("caf\u{e9}.txt", b"y").is_err());
         assert!(b.add("a/.git/x", b"y").is_err());

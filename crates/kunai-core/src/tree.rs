@@ -1,13 +1,12 @@
-//! Repository trees: tree blocks, chunked files, names, sealing for private
-//! pins, and verification of one path at a time.
+//! Repository trees: tree blocks, chunked files, names, a key per path, and
+//! verification of one path at a time.
 //!
 //! A version of a repository names a root tree block. Each directory is a
-//! DAG-CBOR tree block whose `links` are its children's CIDs, always in the
-//! clear and real IPLD links, and whose `entries` describe those children in
-//! the same order. A private pin seals the entries (and every file, chunk
-//! and symlink block) under the content key of an epoch; the links stay in
-//! the clear so an instance can store, count and garbage-collect blocks
-//! without reading them.
+//! DAG-CBOR tree block whose `links` are its children's CIDs, in the clear
+//! and real IPLD links, so an instance can store, count and collect blocks
+//! without reading them. Everything that describes the children is sealed
+//! under the directory's own key, from which the children's keys derive (see
+//! [`NodeKey`]).
 //!
 //! Kinds of entry and the block their link names:
 //! * `file`: one raw block with the whole file (at most one chunk).
@@ -20,8 +19,9 @@
 //!   split such directories; see [`build_dir`]).
 
 use crate::cids::{Cid, DAG_CBOR, RAW, cbor_cid, check, raw_cid, sha256};
-use crate::crypto::{ad_file, ad_tree, open, seal_det};
+use crate::crypto::{ad_file, ad_symlink, ad_tree, open, seal_det};
 use crate::git::{self, BlobHasher, GitEntry, Oid};
+use crate::keys::{NodeKey, Tag};
 use crate::records::to_cbor;
 use crate::{Error, MAX_BLOCK, Result, SEAL_OVERHEAD};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -77,12 +77,11 @@ pub struct Entry {
     /// The executable bit. Only files may set it.
     pub exec: bool,
     /// The git object ID of the child: blob, tree or commit. 20 zero bytes
-    /// for a part.
+    /// for a part, and for nothing else.
     #[serde(with = "serde_bytes")]
     pub git: Vec<u8>,
-    /// Private pins: the key epoch the child's blocks are sealed under.
-    /// Null for public pins.
-    pub epoch: Option<u64>,
+    /// The epoch of the child's key: 0 unless its path was re-keyed.
+    pub epoch: u64,
 }
 
 impl Entry {
@@ -95,34 +94,30 @@ impl Entry {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct TreeBlock {
     pub links: Vec<Cid>,
-    /// The entries, for a public pin. Null for a private pin.
-    pub entries: Option<Vec<Entry>>,
-    /// The DAG-CBOR list of entries sealed under the content key, for a
-    /// private pin. Null for a public pin.
+    /// 8 bytes per link: each child's [`Tag`], zeros for a part. In the
+    /// clear, so that a holder of one child's key can find it.
     #[serde(with = "serde_bytes")]
-    pub sealed: Option<Vec<u8>>,
+    pub tags: Vec<u8>,
+    /// The DAG-CBOR list of entries, sealed under the directory's key.
+    #[serde(with = "serde_bytes")]
+    pub sealed: Vec<u8>,
 }
 
 /// A chunk-list block: the chunks of one large file, or (for files of more
-/// than [`FANOUT`] chunks) lower chunk lists. Its size and git ID are in the
-/// entry that links to it.
+/// than [`FANOUT`] chunks) lower chunk lists.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct ChunkList {
     pub chunks: Vec<Cid>,
+    /// Plaintext bytes beneath this list.
+    pub size: u64,
 }
 
-/// Chunk size of a public pin: one whole block.
-pub const PUBLIC_CHUNK: usize = MAX_BLOCK;
-/// Chunk size of a private pin: a sealed chunk is one whole block.
-pub const PRIVATE_CHUNK: usize = MAX_BLOCK - SEAL_OVERHEAD;
+/// Plaintext bytes of one chunk: sealed, it is one whole block.
+pub const CHUNK: usize = MAX_BLOCK - SEAL_OVERHEAD;
 /// Most links in one chunk-list block.
 pub const FANOUT: usize = 16384;
 /// Longest name, in bytes.
 pub const MAX_NAME: usize = 255;
-
-pub fn chunk_size(private: bool) -> usize {
-    if private { PRIVATE_CHUNK } else { PUBLIC_CHUNK }
-}
 
 /// Decode a block's DAG-CBOR strictly: canonical, no unknown fields.
 pub fn decode_block<T: Serialize + DeserializeOwned>(bytes: &[u8]) -> Result<T> {
@@ -191,50 +186,33 @@ fn check_order<'a>(names: impl Iterator<Item = &'a str>) -> Result<()> {
     Ok(())
 }
 
-// ---------------------------------------------------------------- access
+// ---------------------------------------------------------------- sealing
 
-/// How blocks are opened: in the clear, or with the content keys of a
-/// private pin (by epoch).
-#[derive(Clone, Copy)]
-pub enum Access<'a> {
-    Public,
-    Private { pin: [u8; 32], keys: &'a (dyn Fn(u64) -> Result<[u8; 32]> + Sync) },
-}
-
-impl Access<'_> {
-    pub fn is_private(&self) -> bool {
-        matches!(self, Access::Private { .. })
-    }
-    fn epoch_rule(&self, epoch: Option<u64>) -> Result<()> {
-        if self.is_private() != epoch.is_some() {
-            return Err(Error::Record("an entry has an epoch exactly when the pin is private".into()));
-        }
-        Ok(())
-    }
-    /// Open a file, chunk or symlink block (hash already checked).
-    fn open_leaf(&self, epoch: Option<u64>, bytes: Vec<u8>) -> Result<Vec<u8>> {
-        match (self, epoch) {
-            (Access::Public, _) => Ok(bytes),
-            (Access::Private { pin, keys }, Some(e)) => open(&keys(e)?, &ad_file(pin, e), &bytes, "file block"),
-            _ => Err(Error::Record("missing epoch".into())),
-        }
-    }
-}
-
-/// The key and epoch new blocks of a private pin are sealed under.
-#[derive(Clone)]
-pub struct Sealing {
-    pub pin: [u8; 32],
-    pub epoch: u64,
-    pub key: [u8; 32],
-}
-
-fn leaf_block(seal: Option<&Sealing>, pt: &[u8]) -> (Cid, Vec<u8>) {
-    let b = match seal {
-        None => pt.to_vec(),
-        Some(s) => seal_det(&s.key, &ad_file(&s.pin, s.epoch), pt),
-    };
+fn leaf_block(key: &NodeKey, pt: &[u8]) -> Block {
+    let b = seal_det(&key.seal_key(), &ad_file(&key.pin), pt);
     (raw_cid(&b), b)
+}
+
+fn link_block(key: &NodeKey, target: &[u8]) -> Block {
+    let b = seal_det(&key.seal_key(), &ad_symlink(&key.pin), target);
+    (raw_cid(&b), b)
+}
+
+/// The content block of a single-file pin: its text sealed as a file, under
+/// the pin's root key.
+pub fn seal_text(root: &NodeKey, text: &[u8]) -> Block {
+    leaf_block(root, text)
+}
+
+/// Open a file or chunk block, or a symlink's (hash already checked).
+fn open_leaf(kind: Kind, key: &NodeKey, bytes: &[u8]) -> Result<Vec<u8>> {
+    let ad = if kind == Kind::Symlink { ad_symlink(&key.pin) } else { ad_file(&key.pin) };
+    open(&key.seal_key(), &ad, bytes, "file block")
+}
+
+/// Open the content block of a single-file pin.
+pub fn open_text(root: &NodeKey, bytes: &[u8]) -> Result<Vec<u8>> {
+    open_leaf(Kind::File, root, bytes)
 }
 
 // ---------------------------------------------------------------- building
@@ -242,15 +220,18 @@ fn leaf_block(seal: Option<&Sealing>, pt: &[u8]) -> (Cid, Vec<u8>) {
 /// A block to store: its CID and bytes.
 pub type Block = (Cid, Vec<u8>);
 
-/// A finished child: its entry (with name) and the CID its link names.
+/// A finished child: its entry (with name), the CID its link names, and its
+/// key. A part has its directory's key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Child {
     pub entry: Entry,
     pub cid: Cid,
+    pub key: NodeKey,
 }
 
-fn child(name: &str, kind: Kind, size: u64, exec: bool, git: Oid, seal: Option<&Sealing>, cid: Cid) -> Child {
-    Child { entry: Entry { name: name.into(), kind, size, exec, git: git.to_vec(), epoch: seal.map(|s| s.epoch) }, cid }
+fn child(name: &str, kind: Kind, size: u64, exec: bool, git: Oid, key: &NodeKey, cid: Cid) -> Child {
+    let epoch = if kind == Kind::Part { 0 } else { key.epoch };
+    Child { entry: Entry { name: name.into(), kind, size, exec, git: git.to_vec(), epoch }, cid, key: key.clone() }
 }
 
 /// Number of leaves under each child of a chunk list with `n` leaves, or
@@ -269,12 +250,17 @@ pub fn chunk_span(n: usize, fanout: usize) -> Option<usize> {
     Some(span)
 }
 
-fn chunk_lists(leaves: &[Cid], fanout: usize, out: &mut Vec<Block>) -> Cid {
+/// The chunk lists over `leaves`, chunks of `chunk` bytes that hold `size`
+/// bytes in all. Returns the top list's CID.
+pub fn chunk_lists(leaves: &[Cid], size: u64, chunk: usize, fanout: usize, out: &mut Vec<Block>) -> Cid {
     let chunks = match chunk_span(leaves.len(), fanout) {
         None => leaves.to_vec(),
-        Some(span) => leaves.chunks(span).map(|c| chunk_lists(c, fanout, out)).collect(),
+        Some(span) => {
+            let under = (span * chunk) as u64;
+            leaves.chunks(span).enumerate().map(|(i, c)| chunk_lists(c, under.min(size - i as u64 * under), chunk, fanout, out)).collect()
+        }
     };
-    let b = to_cbor(&ChunkList { chunks });
+    let b = to_cbor(&ChunkList { chunks, size });
     let cid = cbor_cid(&b);
     out.push((cid, b));
     cid
@@ -282,31 +268,31 @@ fn chunk_lists(leaves: &[Cid], fanout: usize, out: &mut Vec<Block>) -> Cid {
 
 /// A file, with chunk size and fanout as parameters (for tests and test
 /// vectors; [`build_file`] uses the fixed values).
-pub fn build_file_with(name: &str, data: &[u8], exec: bool, seal: Option<&Sealing>, chunk: usize, fanout: usize) -> (Child, Vec<Block>) {
+pub fn build_file_with(name: &str, data: &[u8], exec: bool, key: &NodeKey, chunk: usize, fanout: usize) -> (Child, Vec<Block>) {
     let git = git::blob_id(data);
     if data.len() <= chunk {
-        let (cid, b) = leaf_block(seal, data);
-        return (child(name, Kind::File, data.len() as u64, exec, git, seal, cid), vec![(cid, b)]);
+        let (cid, b) = leaf_block(key, data);
+        return (child(name, Kind::File, data.len() as u64, exec, git, key, cid), vec![(cid, b)]);
     }
-    let mut blocks: Vec<Block> = data.chunks(chunk).map(|c| leaf_block(seal, c)).collect();
+    let mut blocks: Vec<Block> = data.chunks(chunk).map(|c| leaf_block(key, c)).collect();
     let leaves: Vec<Cid> = blocks.iter().map(|b| b.0).collect();
-    let top = chunk_lists(&leaves, fanout, &mut blocks);
-    (child(name, Kind::Chunked, data.len() as u64, exec, git, seal, top), blocks)
+    let top = chunk_lists(&leaves, data.len() as u64, chunk, fanout, &mut blocks);
+    (child(name, Kind::Chunked, data.len() as u64, exec, git, key, top), blocks)
 }
 
-/// A regular file: one block, or chunks of [`chunk_size`] bytes under
-/// chunk lists of at most [`FANOUT`] links.
-pub fn build_file(name: &str, data: &[u8], exec: bool, seal: Option<&Sealing>) -> Result<(Child, Vec<Block>)> {
+/// A regular file, sealed under its own `key`: one block, or chunks of
+/// [`CHUNK`] bytes under chunk lists of at most [`FANOUT`] links.
+pub fn build_file(name: &str, data: &[u8], exec: bool, key: &NodeKey) -> Result<(Child, Vec<Block>)> {
     check_name(name)?;
-    Ok(build_file_with(name, data, exec, seal, chunk_size(seal.is_some()), FANOUT))
+    Ok(build_file_with(name, data, exec, key, CHUNK, FANOUT))
 }
 
 /// A symbolic link. The target is 1 byte to one chunk, with no NUL.
-pub fn build_symlink(name: &str, target: &[u8], seal: Option<&Sealing>) -> Result<(Child, Vec<Block>)> {
+pub fn build_symlink(name: &str, target: &[u8], key: &NodeKey) -> Result<(Child, Vec<Block>)> {
     check_name(name)?;
-    check_target(target, chunk_size(seal.is_some()))?;
-    let (cid, b) = leaf_block(seal, target);
-    Ok((child(name, Kind::Symlink, target.len() as u64, false, git::blob_id(target), seal, cid), vec![(cid, b)]))
+    check_target(target, CHUNK)?;
+    let (cid, b) = link_block(key, target);
+    Ok((child(name, Kind::Symlink, target.len() as u64, false, git::blob_id(target), key, cid), vec![(cid, b)]))
 }
 
 fn check_target(t: &[u8], max: usize) -> Result<()> {
@@ -329,20 +315,18 @@ pub fn dir_summary(children: &[Child]) -> Result<(Oid, u64)> {
     Ok((git::tree_id(&ge), size))
 }
 
-fn encode_node(children: &[Child], seal: Option<&Sealing>) -> Vec<u8> {
+fn encode_node(children: &[Child], key: &NodeKey) -> Vec<u8> {
     let links = children.iter().map(|c| c.cid).collect();
-    let entries: Vec<Entry> = children.iter().map(|c| c.entry.clone()).collect();
-    let block = match seal {
-        None => TreeBlock { links, entries: Some(entries), sealed: None },
-        Some(s) => TreeBlock { links, entries: None, sealed: Some(seal_det(&s.key, &ad_tree(&s.pin, s.epoch), &to_cbor(&entries))) },
-    };
-    to_cbor(&block)
+    let tags = children.iter().flat_map(|c| if c.entry.kind == Kind::Part { [0; 8] } else { c.key.tag() }).collect();
+    let entries: Vec<&Entry> = children.iter().map(|c| &c.entry).collect();
+    let sealed = seal_det(&key.seal_key(), &ad_tree(&key.pin), &to_cbor(&entries));
+    to_cbor(&TreeBlock { links, tags, sealed })
 }
 
 /// Builder convention for splitting a large directory: close a part after
 /// an entry whose name's SHA-256 starts with a zero byte and a byte below
 /// 64 (one name in 1024 on average), or before an entry that would take
-/// the part's entries and links over [`PART_TARGET`] bytes. Content-defined
+/// the part's entries, links and tags over [`PART_TARGET`] bytes. Content-defined
 /// boundaries keep most parts unchanged when a few names change.
 pub const PART_TARGET: usize = 768 * 1024;
 
@@ -351,20 +335,20 @@ fn is_boundary(name: &str) -> bool {
     h[0] == 0 && h[1] < 64
 }
 
-fn split(children: Vec<Child>, seal: Option<&Sealing>, out: &mut Vec<Block>) -> Vec<Child> {
+fn split(children: Vec<Child>, key: &NodeKey, out: &mut Vec<Block>) -> Vec<Child> {
     let mut parts = Vec::new();
     let mut cur: Vec<Child> = Vec::new();
     let mut cur_size = 0usize;
     let mut close = |cur: &mut Vec<Child>, parts: &mut Vec<Child>| {
-        let b = encode_node(cur, seal);
+        let b = encode_node(cur, key);
         let cid = cbor_cid(&b);
         out.push((cid, b));
         let size = cur.iter().map(|c| c.entry.size).fold(0u64, u64::saturating_add);
-        parts.push(child(&cur[0].entry.name, Kind::Part, size, false, [0; 20], seal, cid));
+        parts.push(child(&cur[0].entry.name, Kind::Part, size, false, [0; 20], key, cid));
         cur.clear();
     };
     for c in children {
-        let cost = to_cbor(&c.entry).len() + to_cbor(&c.cid).len();
+        let cost = to_cbor(&c.entry).len() + to_cbor(&c.cid).len() + 8;
         if !cur.is_empty() && cur_size + cost > PART_TARGET {
             close(&mut cur, &mut parts);
             cur_size = 0;
@@ -386,7 +370,7 @@ fn split(children: Vec<Child>, seal: Option<&Sealing>, out: &mut Vec<Block>) -> 
 /// A directory from its children, in any order. Writes one tree block, or,
 /// when the entries do not fit in one block, parts under an index block.
 /// Returns the directory's entry (kind `dir`) and the new blocks.
-pub fn build_dir(name: &str, mut children: Vec<Child>, seal: Option<&Sealing>) -> Result<(Child, Vec<Block>)> {
+pub fn build_dir(name: &str, mut children: Vec<Child>, key: &NodeKey) -> Result<(Child, Vec<Block>)> {
     if !name.is_empty() {
         check_name(name)?;
     }
@@ -395,8 +379,8 @@ pub fn build_dir(name: &str, mut children: Vec<Child>, seal: Option<&Sealing>) -
         if c.entry.kind == Kind::Part {
             return Err(Error::Invalid("parts are made by build_dir".into()));
         }
-        if c.entry.epoch.is_some() != seal.is_some() {
-            return Err(Error::Invalid("child epochs must match the pin's privacy".into()));
+        if c.key != key.child(&c.entry.name, c.entry.epoch) {
+            return Err(Error::Invalid(format!("{:?} was sealed for another path", c.entry.name)));
         }
     }
     children.sort_by(|a, b| a.entry.name.as_bytes().cmp(b.entry.name.as_bytes()));
@@ -405,13 +389,13 @@ pub fn build_dir(name: &str, mut children: Vec<Child>, seal: Option<&Sealing>) -
     let mut blocks = Vec::new();
     let mut level = children;
     loop {
-        let b = encode_node(&level, seal);
+        let b = encode_node(&level, key);
         if b.len() <= MAX_BLOCK {
             let cid = cbor_cid(&b);
             blocks.push((cid, b));
-            return Ok((child(name, Kind::Dir, size, false, oid, seal, cid), blocks));
+            return Ok((child(name, Kind::Dir, size, false, oid, key, cid), blocks));
         }
-        level = split(level, seal, &mut blocks);
+        level = split(level, key, &mut blocks);
     }
 }
 
@@ -423,15 +407,16 @@ struct DirDraft {
 
 /// The directories of a whole version, from its built files by path
 /// (`a/b/c.txt`). New blocks go to `sink`; the root's entry is returned.
-/// The CLI and the browser both build a version with this, so the same
-/// files give the same root.
-pub fn build_root(files: Vec<(String, Child)>, seal: Option<&Sealing>, sink: &mut dyn FnMut(Block)) -> Result<Child> {
-    fn dir(name: &str, d: DirDraft, seal: Option<&Sealing>, sink: &mut dyn FnMut(Block)) -> Result<Child> {
+/// The CLI and the browser both build a new pin with this, so the same
+/// files give the same root. Each file was built with the key
+/// [`path_key`] gives for its path.
+pub fn build_root(files: Vec<(String, Child)>, key: &NodeKey, sink: &mut dyn FnMut(Block)) -> Result<Child> {
+    fn dir(name: &str, d: DirDraft, key: &NodeKey, sink: &mut dyn FnMut(Block)) -> Result<Child> {
         let mut children = d.files;
         for (n, sub) in d.dirs {
-            children.push(dir(&n, sub, seal, sink)?);
+            children.push(dir(&n, sub, &key.child(&n, 0), sink)?);
         }
-        let (c, blocks) = build_dir(name, children, seal)?;
+        let (c, blocks) = build_dir(name, children, key)?;
         blocks.into_iter().for_each(sink);
         Ok(c)
     }
@@ -448,7 +433,55 @@ pub fn build_root(files: Vec<(String, Child)>, seal: Option<&Sealing>, sink: &mu
         }
         d.files.push(child);
     }
-    dir("", root, seal, sink)
+    dir("", root, key, sink)
+}
+
+/// The key of a path below `root` when nothing on it was re-keyed: that of
+/// every path of a new pin. For a path in an existing version see
+/// [`PathKeys`].
+pub fn path_key(root: &NodeKey, path: &str) -> Result<NodeKey> {
+    Ok(segments(path)?.iter().fold(root.clone(), |k, s| k.child(s, 0)))
+}
+
+/// Keys of paths in an existing version, for building what goes there next:
+/// each part of a path keeps the epoch its entry has; what does not exist
+/// yet starts at 0. Directories are read once.
+pub struct PathKeys {
+    root: (Cid, NodeKey),
+    dirs: std::collections::HashMap<String, Option<Node>>,
+}
+
+impl PathKeys {
+    pub fn new(root: &Child) -> Self {
+        PathKeys { root: (root.cid, root.key.clone()), dirs: Default::default() }
+    }
+
+    pub fn key(&mut self, src: &mut Fetch, path: &str) -> Result<NodeKey> {
+        let segs = segments(path)?;
+        let (mut at, mut key) = (String::new(), self.root.1.clone());
+        if !self.dirs.contains_key("") {
+            let n = load_node(src, &self.root.0, &key)?;
+            self.dirs.insert(String::new(), Some(n));
+        }
+        for (i, s) in segs.iter().enumerate() {
+            let c = match &self.dirs[&at] {
+                Some(n) => lookup(src, n, s)?,
+                None => None,
+            };
+            key = key.child(s, c.as_ref().map_or(0, |c| c.entry.epoch));
+            if i + 1 < segs.len() {
+                at = format!("{at}/{s}");
+                if !self.dirs.contains_key(&at) {
+                    let n = match c {
+                        Some(c) if c.entry.kind == Kind::Dir => Some(load_node(src, &c.cid, &c.key)?),
+                        _ => None,
+                    };
+                    self.dirs.insert(at.clone(), n);
+                }
+            }
+        }
+        Ok(key)
+    }
 }
 
 // ---------------------------------------------------------------- reading
@@ -465,10 +498,12 @@ pub fn is_text(kind: Kind, bytes: &[u8]) -> bool {
 /// A fetcher of blocks by CID. Every block it returns is hash-checked here.
 pub type Fetch<'a> = dyn FnMut(&Cid) -> Result<Vec<u8>> + 'a;
 
-/// An opened tree block: its links and (decrypted) entries.
+/// An opened tree block.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Node {
     pub cid: Cid,
+    /// The directory's key.
+    pub key: NodeKey,
     pub children: Vec<Child>,
 }
 
@@ -479,37 +514,44 @@ impl Node {
     }
 }
 
-/// Check one tree block: hash, canonical encoding, sealing, and the
-/// entry rules. `epoch` is the epoch the block is sealed under (null for
-/// public pins).
-pub fn open_node(access: &Access, cid: &Cid, bytes: &[u8], epoch: Option<u64>) -> Result<Node> {
-    check(cid, bytes)?;
-    if cid.codec() != DAG_CBOR {
-        return Err(Error::Record("a tree block must be dag-cbor".into()));
-    }
-    access.epoch_rule(epoch)?;
-    let block: TreeBlock = decode_block(bytes)?;
-    let entries: Vec<Entry> = match (access, &block.entries, &block.sealed, epoch) {
-        (Access::Public, Some(e), None, _) => e.clone(),
-        (Access::Private { pin, keys }, None, Some(s), Some(ep)) => {
-            decode_block(&open(&keys(ep)?, &ad_tree(pin, ep), s, "tree block")?)?
-        }
-        _ => return Err(Error::Record("a tree block has entries if public and sealed entries if private".into())),
-    };
+/// Check one tree block: hash, canonical encoding, sealing, tags and the
+/// entry rules. `key` is the key of the directory it belongs to.
+pub fn open_node(cid: &Cid, bytes: &[u8], key: &NodeKey) -> Result<Node> {
+    let block = tree_block(cid, bytes)?;
+    let entries: Vec<Entry> = decode_block(&open(&key.seal_key(), &ad_tree(&key.pin), &block.sealed, "tree block")?)?;
     if entries.len() != block.links.len() {
         return Err(Error::Record("a tree block has one entry per link".into()));
     }
     let parts = entries.first().is_some_and(|e| e.kind == Kind::Part);
-    for (e, l) in entries.iter().zip(&block.links) {
-        check_entry(access, e, l, parts)?;
+    let mut children = Vec::with_capacity(entries.len());
+    for ((entry, cid), tag) in entries.into_iter().zip(block.links).zip(block.tags.chunks(8)) {
+        check_entry(&entry, &cid, parts)?;
+        let (k, want) = if parts { (key.clone(), [0; 8]) } else { let k = key.child(&entry.name, entry.epoch); let t = k.tag(); (k, t) };
+        if tag != want {
+            return Err(Error::Record(format!("entry {:?}: wrong tag", entry.name)));
+        }
+        children.push(Child { entry, cid, key: k });
     }
-    check_order(entries.iter().map(|e| e.name.as_str()))?;
-    Ok(Node { cid: *cid, children: entries.into_iter().zip(block.links).map(|(entry, cid)| Child { entry, cid }).collect() })
+    check_order(children.iter().map(|c| c.entry.name.as_str()))?;
+    Ok(Node { cid: *cid, key: key.clone(), children })
 }
 
-fn check_entry(access: &Access, e: &Entry, link: &Cid, parts: bool) -> Result<()> {
+/// A tree block as anyone can check it, with no key: hash, canonical
+/// encoding, one tag per link.
+pub fn tree_block(cid: &Cid, bytes: &[u8]) -> Result<TreeBlock> {
+    check(cid, bytes)?;
+    if cid.codec() != DAG_CBOR {
+        return Err(Error::Record("a tree block must be dag-cbor".into()));
+    }
+    let b: TreeBlock = decode_block(bytes)?;
+    if b.tags.len() != 8 * b.links.len() {
+        return Err(Error::Record("a tree block has one tag per link".into()));
+    }
+    Ok(b)
+}
+
+fn check_entry(e: &Entry, link: &Cid, parts: bool) -> Result<()> {
     check_name(&e.name)?;
-    access.epoch_rule(e.epoch)?;
     let bad = |why: &str| Err(Error::Record(format!("entry {:?}: {why}", e.name)));
     if e.git.len() != 20 {
         return bad("git must be 20 bytes");
@@ -529,7 +571,8 @@ fn check_entry(access: &Access, e: &Entry, link: &Cid, parts: bool) -> Result<()
         return bad("link codec does not match the kind");
     }
     match e.kind {
-        Kind::Part if e.git != [0; 20] => bad("a part has a zero git ID"),
+        k if (k == Kind::Part) != (e.git == [0; 20]) => bad("a part, and nothing else, has a zero git ID"),
+        Kind::Part if e.epoch != 0 => bad("a part has epoch 0"),
         Kind::Gitlink if e.size != 0 => bad("a gitlink has size 0"),
         Kind::Symlink if e.size == 0 => bad("a symlink target is not empty"),
         _ => Ok(()),
@@ -537,31 +580,31 @@ fn check_entry(access: &Access, e: &Entry, link: &Cid, parts: bool) -> Result<()
 }
 
 /// Fetch and open a tree block.
-pub fn load_node(access: &Access, src: &mut Fetch, cid: &Cid, epoch: Option<u64>) -> Result<Node> {
+pub fn load_node(src: &mut Fetch, cid: &Cid, key: &NodeKey) -> Result<Node> {
     let bytes = src(cid)?;
-    open_node(access, cid, &bytes, epoch)
+    open_node(cid, &bytes, key)
 }
 
 /// All children of a directory, following its parts. Checks that parts are
 /// named by their first entry, add up, and that names are in order and
 /// unique (ignoring case) across the whole directory.
-pub fn list_dir(access: &Access, src: &mut Fetch, node: &Node) -> Result<Vec<Child>> {
+pub fn list_dir(src: &mut Fetch, node: &Node) -> Result<Vec<Child>> {
     let mut out = Vec::new();
-    flatten(access, src, node, &mut out)?;
+    flatten(src, node, &mut out)?;
     check_order(out.iter().map(|c| c.entry.name.as_str()))?;
     Ok(out)
 }
 
-fn flatten(access: &Access, src: &mut Fetch, node: &Node, out: &mut Vec<Child>) -> Result<()> {
+fn flatten(src: &mut Fetch, node: &Node, out: &mut Vec<Child>) -> Result<()> {
     if !node.is_index() {
         out.extend(node.children.iter().cloned());
         return Ok(());
     }
     for p in &node.children {
-        let sub = load_node(access, src, &p.cid, p.entry.epoch)?;
+        let sub = load_node(src, &p.cid, &p.key)?;
         check_part(p, &sub)?;
         let start = out.len();
-        flatten(access, src, &sub, out)?;
+        flatten(src, &sub, out)?;
         let sum = out[start..].iter().map(|c| c.entry.size).fold(0u64, u64::saturating_add);
         if sum != p.entry.size {
             return Err(Error::Record(format!("part {:?} size does not add up", p.entry.name)));
@@ -578,24 +621,24 @@ fn check_part(p: &Child, sub: &Node) -> Result<()> {
 }
 
 /// Find one name in a directory, opening only the parts on the way.
-pub fn lookup(access: &Access, src: &mut Fetch, node: &Node, name: &str) -> Result<Option<Child>> {
+pub fn lookup(src: &mut Fetch, node: &Node, name: &str) -> Result<Option<Child>> {
     if node.is_index() {
         let i = node.children.partition_point(|c| c.entry.name.as_bytes() <= name.as_bytes());
         if i == 0 {
             return Ok(None);
         }
         let p = &node.children[i - 1];
-        let sub = load_node(access, src, &p.cid, p.entry.epoch)?;
+        let sub = load_node(src, &p.cid, &p.key)?;
         check_part(p, &sub)?;
-        return lookup(access, src, &sub, name);
+        return lookup(src, &sub, name);
     }
     Ok(node.children.binary_search_by(|c| c.entry.name.as_bytes().cmp(name.as_bytes())).ok().map(|i| node.children[i].clone()))
 }
 
 /// The git tree ID and size of a directory, reading its parts if any.
-pub fn node_summary(access: &Access, src: &mut Fetch, node: &Node) -> Result<(Oid, u64)> {
+pub fn node_summary(src: &mut Fetch, node: &Node) -> Result<(Oid, u64)> {
     if node.is_index() {
-        dir_summary(&list_dir(access, src, node)?)
+        dir_summary(&list_dir(src, node)?)
     } else {
         dir_summary(&node.children)
     }
@@ -619,27 +662,34 @@ pub fn segments(path: &str) -> Result<Vec<&str>> {
 pub struct Resolved {
     /// The root tree's git ID, for checking the version's commit.
     pub root_oid: Oid,
+    /// Bytes of every file below the root.
+    pub root_size: u64,
     /// The entry the path names, or `None` for the root.
     pub child: Option<Child>,
     /// The directory node, when the path names a directory (or the root).
     pub dir: Option<Node>,
+    /// The tags on the way from the root to the path: what a holder of the
+    /// path's key needs to find it again. See [`follow`].
+    pub route: Vec<Tag>,
 }
 
 /// Verify one path from a root tree, fetching only the blocks on the path
 /// (and the parts of directories on it). Each directory's git ID and size
 /// are checked against the entry that names it. A file's own bytes are
 /// checked when read, by [`read_file`].
-pub fn resolve(access: &Access, src: &mut Fetch, root: &Cid, root_epoch: Option<u64>, path: &str) -> Result<Resolved> {
+pub fn resolve(src: &mut Fetch, root: &Cid, key: &NodeKey, path: &str) -> Result<Resolved> {
     let segs = segments(path)?;
-    let mut node = load_node(access, src, root, root_epoch)?;
-    let (root_oid, _) = node_summary(access, src, &node)?;
+    let mut node = load_node(src, root, key)?;
+    let (root_oid, root_size) = node_summary(src, &node)?;
     let mut current: Option<Child> = None;
+    let mut route = Vec::with_capacity(segs.len());
     for (i, seg) in segs.iter().enumerate() {
-        let c = lookup(access, src, &node, seg)?.ok_or_else(|| Error::Invalid(format!("no such path: {path}")))?;
+        let c = lookup(src, &node, seg)?.ok_or_else(|| Error::Invalid(format!("no such path: {path}")))?;
         let last = i + 1 == segs.len();
+        route.push(c.key.tag());
         if c.entry.kind == Kind::Dir {
-            node = load_node(access, src, &c.cid, c.entry.epoch)?;
-            let (oid, size) = node_summary(access, src, &node)?;
+            node = load_node(src, &c.cid, &c.key)?;
+            let (oid, size) = node_summary(src, &node)?;
             if oid != c.entry.oid() || size != c.entry.size {
                 return Err(Error::Hash(format!("directory {seg:?} does not match its entry's git ID or size")));
             }
@@ -649,28 +699,115 @@ pub fn resolve(access: &Access, src: &mut Fetch, root: &Cid, root_epoch: Option<
         current = Some(c);
     }
     let is_dir = current.as_ref().is_none_or(|c| c.entry.kind == Kind::Dir);
-    Ok(Resolved { root_oid, child: current, dir: is_dir.then_some(node) })
+    Ok(Resolved { root_oid, root_size, child: current, dir: is_dir.then_some(node), route })
 }
 
-/// The leaf CIDs `from..to` of a chunked file with `n` leaves, opening
+/// Find the node a route leads to, from a version's root tree and with no
+/// key but the node's own (SPEC.md, "Verifying with one path's key").
+/// `name` is what the holder was told the path is called. `None` when the
+/// version has no such path, or the key no longer opens it.
+///
+/// The child is verified from the root by hash, and as the owner's by the
+/// key. What only the directory above knows is missing from its entry: the
+/// executable bit, and the git ID of a chunked file, which is 20 zero bytes.
+pub fn follow(src: &mut Fetch, root: &Cid, route: &[Tag], key: &NodeKey, name: &str) -> Result<Option<Child>> {
+    check_name(name)?;
+    if route.last() != Some(&key.tag()) {
+        return Err(Error::Record("the route does not end at this key".into()));
+    }
+    let mut at = *root;
+    for tag in route {
+        match find_tag(src, &at, tag)? {
+            Some(c) => at = c,
+            None => return Ok(None),
+        }
+    }
+    let bytes = src(&at)?;
+    check(&at, &bytes)?;
+    let opened = if at.codec() == RAW {
+        let (kind, data) = match open_leaf(Kind::File, key, &bytes) {
+            Ok(d) => (Kind::File, d),
+            Err(_) => match open_leaf(Kind::Symlink, key, &bytes) {
+                Ok(d) => (Kind::Symlink, d),
+                Err(_) => return Ok(None),
+            },
+        };
+        child(name, kind, data.len() as u64, false, git::blob_id(&data), key, at)
+    } else if let Ok(list) = decode_block::<ChunkList>(&bytes) {
+        // Chunk lists are in the clear: open the first chunk to know the
+        // file was sealed under this key.
+        let n = usize::try_from(list.size).map_err(|_| Error::TooLarge("file".into()))?.div_ceil(CHUNK);
+        if n < 2 {
+            return Err(Error::Record("a chunked file has at least two chunks".into()));
+        }
+        let first = chunk_leaves(src, &at, list.size, 0, 1, CHUNK, FANOUT)?[0];
+        let b = src(&first)?;
+        check(&first, &b)?;
+        if open_leaf(Kind::File, key, &b).is_err() {
+            return Ok(None);
+        }
+        child(name, Kind::Chunked, list.size, false, [0; 20], key, at)
+    } else {
+        let node = match open_node(&at, &bytes, key) {
+            Ok(n) => n,
+            Err(Error::Decrypt(_)) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let (oid, size) = node_summary(src, &node)?;
+        child(name, Kind::Dir, size, false, oid, key, at)
+    };
+    Ok(Some(opened))
+}
+
+/// The one link with `tag` in a directory, searching its parts.
+fn find_tag(src: &mut Fetch, dir: &Cid, tag: &Tag) -> Result<Option<Cid>> {
+    if dir.codec() != DAG_CBOR {
+        return Ok(None);
+    }
+    let bytes = src(dir)?;
+    check(dir, &bytes)?;
+    // A file may sit where a directory was.
+    let Ok(b) = tree_block(dir, &bytes) else { return Ok(None) };
+    let mut found = None;
+    for (l, t) in b.links.iter().zip(b.tags.chunks(8)) {
+        let hit = if t == tag {
+            Some(*l)
+        } else if t == [0; 8] {
+            find_tag(src, l, tag)?
+        } else {
+            None
+        };
+        if hit.is_some() && found.replace(hit).is_some() {
+            return Err(Error::Record("two entries with one tag".into()));
+        }
+    }
+    Ok(found.flatten())
+}
+
+/// The leaf CIDs `from..to` of a chunked file of `size` bytes, opening
 /// only the chunk lists that hold them.
-pub fn chunk_leaves(src: &mut Fetch, list: &Cid, n: usize, from: usize, to: usize, fanout: usize) -> Result<Vec<Cid>> {
+pub fn chunk_leaves(src: &mut Fetch, list: &Cid, size: u64, from: usize, to: usize, chunk: usize, fanout: usize) -> Result<Vec<Cid>> {
     let bytes = src(list)?;
     check(list, &bytes)?;
     if list.codec() != DAG_CBOR {
         return Err(Error::Record("a chunk list must be dag-cbor".into()));
     }
     let cl: ChunkList = decode_block(&bytes)?;
+    let n = usize::try_from(size.div_ceil(chunk as u64)).map_err(|_| Error::TooLarge("file".into()))?;
+    let bad = || Error::Record("chunk list does not match the file size".into());
+    if cl.size != size {
+        return Err(bad());
+    }
     match chunk_span(n, fanout) {
         None => {
             if cl.chunks.len() != n || cl.chunks.iter().any(|c| c.codec() != RAW) {
-                return Err(Error::Record("chunk list does not match the file size".into()));
+                return Err(bad());
             }
             Ok(cl.chunks[from..to].to_vec())
         }
         Some(span) => {
             if cl.chunks.len() != n.div_ceil(span) || cl.chunks.iter().any(|c| c.codec() != DAG_CBOR) {
-                return Err(Error::Record("chunk list does not match the file size".into()));
+                return Err(bad());
             }
             let mut out = Vec::new();
             for (i, c) in cl.chunks.iter().enumerate() {
@@ -678,7 +815,9 @@ pub fn chunk_leaves(src: &mut Fetch, list: &Cid, n: usize, from: usize, to: usiz
                 if hi <= from || lo >= to {
                     continue;
                 }
-                out.extend(chunk_leaves(src, c, hi - lo, from.max(lo) - lo, to.min(hi) - lo, fanout)?);
+                let under = (span * chunk) as u64;
+                let sub = under.min(size - i as u64 * under);
+                out.extend(chunk_leaves(src, c, sub, from.max(lo) - lo, to.min(hi) - lo, chunk, fanout)?);
             }
             Ok(out)
         }
@@ -687,20 +826,19 @@ pub fn chunk_leaves(src: &mut Fetch, list: &Cid, n: usize, from: usize, to: usiz
 
 /// Read a file or symlink target, checking every block, the size and the
 /// git blob ID. The bytes go to `sink` one chunk at a time.
-pub fn read_file_with(access: &Access, src: &mut Fetch, c: &Child, sink: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> {
-    read_file_param(access, src, c, chunk_size(access.is_private()), FANOUT, sink)
+pub fn read_file_with(src: &mut Fetch, c: &Child, sink: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> {
+    read_file_param(src, c, CHUNK, FANOUT, sink)
 }
 
-pub fn read_file_param(access: &Access, src: &mut Fetch, c: &Child, chunk: usize, fanout: usize, sink: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> {
+pub fn read_file_param(src: &mut Fetch, c: &Child, chunk: usize, fanout: usize, sink: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> {
     let e = &c.entry;
-    access.epoch_rule(e.epoch)?;
     let size = usize::try_from(e.size).map_err(|_| Error::TooLarge("file".into()))?;
     let mut hasher = BlobHasher::new(e.size);
     let leaves = match e.kind {
         Kind::File | Kind::Symlink if size <= chunk => vec![c.cid],
         Kind::Chunked if size > chunk => {
             let n = size.div_ceil(chunk);
-            chunk_leaves(src, &c.cid, n, 0, n, fanout)?
+            chunk_leaves(src, &c.cid, e.size, 0, n, chunk, fanout)?
         }
         Kind::File | Kind::Symlink | Kind::Chunked => {
             return Err(Error::Record(format!("entry {:?}: kind does not match its size", e.name)));
@@ -711,7 +849,7 @@ pub fn read_file_param(access: &Access, src: &mut Fetch, c: &Child, chunk: usize
     for (i, leaf) in leaves.iter().enumerate() {
         let bytes = src(leaf)?;
         check(leaf, &bytes)?;
-        let pt = access.open_leaf(e.epoch, bytes)?;
+        let pt = open_leaf(e.kind, &c.key, &bytes)?;
         let want = if i + 1 < n { chunk } else { size - (n - 1) * chunk };
         if pt.len() != want {
             return Err(Error::Record(format!("entry {:?}: a block has the wrong size", e.name)));
@@ -719,16 +857,17 @@ pub fn read_file_param(access: &Access, src: &mut Fetch, c: &Child, chunk: usize
         hasher.update(&pt);
         sink(&pt)?;
     }
-    if hasher.finish()? != e.oid() {
+    // A file reached by a route has no git ID to compare (see [`follow`]).
+    if hasher.finish()? != e.oid() && e.oid() != [0; 20] {
         return Err(Error::Hash(format!("{:?} does not match its git blob ID", e.name)));
     }
     Ok(())
 }
 
 /// Read a whole file or symlink target. See [`read_file_with`].
-pub fn read_file(access: &Access, src: &mut Fetch, c: &Child) -> Result<Vec<u8>> {
+pub fn read_file(src: &mut Fetch, c: &Child) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(c.entry.size.min(64 << 20) as usize);
-    read_file_with(access, src, c, &mut |b| {
+    read_file_with(src, c, &mut |b| {
         out.extend_from_slice(b);
         Ok(())
     })?;
@@ -737,19 +876,17 @@ pub fn read_file(access: &Access, src: &mut Fetch, c: &Child) -> Result<Vec<u8>>
 
 /// Read bytes `start..end` of a file, checking the hash of each block read.
 /// The git blob ID covers the whole file, so it is not checked here.
-pub fn read_range(access: &Access, src: &mut Fetch, c: &Child, start: u64, end: u64) -> Result<Vec<u8>> {
+pub fn read_range(src: &mut Fetch, c: &Child, start: u64, end: u64) -> Result<Vec<u8>> {
     let e = &c.entry;
-    access.epoch_rule(e.epoch)?;
     let end = end.min(e.size);
     if start >= end {
         return Ok(vec![]);
     }
-    let chunk = chunk_size(access.is_private()) as u64;
+    let chunk = CHUNK as u64;
     let leaves = match e.kind {
         Kind::File | Kind::Symlink => vec![c.cid],
         Kind::Chunked => {
-            let n = e.size.div_ceil(chunk) as usize;
-            chunk_leaves(src, &c.cid, n, (start / chunk) as usize, end.div_ceil(chunk) as usize, FANOUT)?
+            chunk_leaves(src, &c.cid, e.size, (start / chunk) as usize, end.div_ceil(chunk) as usize, CHUNK, FANOUT)?
         }
         _ => return Err(Error::Invalid(format!("{:?} is not a file", e.name))),
     };
@@ -758,7 +895,7 @@ pub fn read_range(access: &Access, src: &mut Fetch, c: &Child, start: u64, end: 
     for (i, leaf) in leaves.iter().enumerate() {
         let bytes = src(leaf)?;
         check(leaf, &bytes)?;
-        let pt = access.open_leaf(e.epoch, bytes)?;
+        let pt = open_leaf(e.kind, &c.key, &bytes)?;
         let base = first + i as u64 * chunk;
         let lo = start.saturating_sub(base) as usize;
         let hi = ((end - base) as usize).min(pt.len());
@@ -780,12 +917,11 @@ pub enum Change {
 }
 
 /// A new root from an old one and a list of changes. Only the directories
-/// on changed paths are fetched, rebuilt and returned as new blocks;
-/// every other subtree is reused by CID, entry and git ID, unread. A
-/// directory left empty is removed, as git does. For a private pin the
-/// root is always sealed under `seal`'s epoch (the version's epoch); an
-/// unchanged child keeps the epoch it was sealed under.
-pub fn apply(access: &Access, seal: Option<&Sealing>, src: &mut Fetch, root: &Child, changes: Vec<Change>) -> Result<(Child, Vec<Block>)> {
+/// on changed paths are fetched, rebuilt and returned as new blocks; every
+/// other subtree is reused by CID, entry and git ID, unread. A directory
+/// left empty is removed, as git does. Every path keeps its epoch, and a new
+/// child must have been built with the key [`PathKeys`] gives for its path.
+pub fn apply(src: &mut Fetch, root: &Child, changes: Vec<Change>) -> Result<(Child, Vec<Block>)> {
     let mut tree = Edit::default();
     for ch in changes {
         let (path, put) = match ch {
@@ -801,12 +937,10 @@ pub fn apply(access: &Access, seal: Option<&Sealing>, src: &mut Fetch, root: &Ch
         at.leaf.insert((*last).to_string(), put);
     }
     let mut blocks = Vec::new();
-    let force = seal.map(|s| s.epoch) != root.entry.epoch;
-    let new = rebuild(access, seal, src, Some(root), "", &tree, force, &mut blocks)?;
-    let root = match new {
+    let root = match rebuild(src, Some(root), "", &root.key, &tree, &mut blocks)? {
         Some(r) => r,
         None => {
-            let (r, b) = build_dir("", vec![], seal)?;
+            let (r, b) = build_dir("", vec![], &root.key)?;
             blocks.extend(b);
             r
         }
@@ -820,34 +954,26 @@ struct Edit {
     sub: std::collections::BTreeMap<String, Edit>,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn rebuild(
-    access: &Access,
-    seal: Option<&Sealing>,
-    src: &mut Fetch,
-    old: Option<&Child>,
-    name: &str,
-    edit: &Edit,
-    force: bool,
-    out: &mut Vec<Block>,
-) -> Result<Option<Child>> {
-    if edit.leaf.is_empty() && edit.sub.is_empty() && !force {
+fn rebuild(src: &mut Fetch, old: Option<&Child>, name: &str, key: &NodeKey, edit: &Edit, out: &mut Vec<Block>) -> Result<Option<Child>> {
+    if edit.leaf.is_empty() && edit.sub.is_empty() {
         return Ok(old.cloned());
     }
     let mut kids: std::collections::BTreeMap<String, Child> = match old {
         Some(o) if o.entry.kind == Kind::Dir => {
-            let node = load_node(access, src, &o.cid, o.entry.epoch)?;
-            let all = if node.is_index() { list_dir(access, src, &node)? } else { node.children };
+            let node = load_node(src, &o.cid, &o.key)?;
+            let all = if node.is_index() { list_dir(src, &node)? } else { node.children };
             all.into_iter().map(|c| (c.entry.name.clone(), c)).collect()
         }
         _ => Default::default(),
     };
+    let epoch = |kids: &std::collections::BTreeMap<String, Child>, n: &str| kids.get(n).map_or(0, |c| c.entry.epoch);
     for (n, put) in &edit.leaf {
         match put {
             Some(c) => {
-                let mut c = c.clone();
-                c.entry.name = n.clone();
-                kids.insert(n.clone(), c);
+                if c.entry.name != *n || c.key != key.child(n, epoch(&kids, n)) {
+                    return Err(Error::Invalid(format!("{n:?} was sealed for another path")));
+                }
+                kids.insert(n.clone(), c.clone());
             }
             None => {
                 kids.remove(n);
@@ -856,7 +982,8 @@ fn rebuild(
     }
     for (n, sub) in &edit.sub {
         let prev = kids.get(n).cloned();
-        match rebuild(access, seal, src, prev.as_ref(), n, sub, false, out)? {
+        let k = key.child(n, epoch(&kids, n));
+        match rebuild(src, prev.as_ref(), n, &k, sub, out)? {
             Some(c) => kids.insert(n.clone(), c),
             None => kids.remove(n),
         };
@@ -864,7 +991,7 @@ fn rebuild(
     if kids.is_empty() && !name.is_empty() {
         return Ok(None);
     }
-    let (c, b) = build_dir(name, kids.into_values().collect(), seal)?;
+    let (c, b) = build_dir(name, kids.into_values().collect(), key)?;
     out.extend(b);
     Ok(Some(c))
 }

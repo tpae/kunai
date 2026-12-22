@@ -1,7 +1,7 @@
-//! The remote a `kunai://` URL names: the instance, the pin, the keys that
-//! open it, and the place blocks are read from (the instance, or an IPFS
-//! gateway). Every request carries only CIDs and pin IDs: no link key, seed
-//! or content key is ever sent anywhere.
+//! The remote a `kunai://` URL names: the instance, the pin or the share
+//! link, and the place blocks are read from (the instance, or an IPFS
+//! gateway). Every request carries only CIDs, pin IDs and lookup IDs: no
+//! token, seed or key is ever sent anywhere.
 
 use anyhow::{Context, Result, anyhow, bail};
 use crate::car::{CarSource, Spool};
@@ -9,20 +9,27 @@ use crate::pace::Patience;
 use crate::{Fresh, SeenSeqs};
 use kunai_core::cids::{self, Cid};
 use kunai_core::fetch::Source;
+use kunai_core::grant::Token;
 use kunai_core::keys::Seed;
 use kunai_core::pinid::PinId;
-use kunai_core::records::HeadRecord;
 use reqwest::blocking::Client;
 use std::time::Duration;
+
+/// What a remote URL names on its instance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Name {
+    /// The owner's pin.
+    Pin(PinId),
+    /// A share link: read-only.
+    Share(Token),
+}
 
 /// A parsed remote URL.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Url {
     /// The instance, as an `http(s)://host[:port]` base.
     pub base: String,
-    pub pin: PinId,
-    /// A link key given in the URL fragment (`#k=<key>`).
-    pub key: Option<[u8; 32]>,
+    pub name: Name,
 }
 
 fn loopback(host: &str) -> bool {
@@ -30,43 +37,42 @@ fn loopback(host: &str) -> bool {
     h == "localhost" || h.starts_with("127.") || h == "[::1]"
 }
 
-/// `kunai://<host>/<pin id>[#k=<key>]`, or, for an instance at an explicit
-/// scheme, `kunai::https://<host>/<pin id>` (git passes the part after
-/// `kunai::`). `kunai://` means HTTPS, except for loopback hosts, which
-/// are spoken to in plain HTTP.
+/// `kunai://<host>/<pin id>` or `kunai://<host>/s/<token>`, or, for an
+/// instance at an explicit scheme, `kunai::https://<host>/...` (git passes
+/// the part after `kunai::`). `kunai://` means HTTPS, except for loopback
+/// hosts, which are spoken to in plain HTTP. Errors never repeat the URL: it
+/// may hold a token.
 pub fn parse_url(url: &str) -> Result<Url> {
-    let (rest, frag) = match url.split_once('#') {
-        Some((r, f)) => (r, Some(f)),
-        None => (url, None),
-    };
-    let (scheme, rest) = if let Some(r) = rest.strip_prefix("kunai://") {
+    if url.contains(['#', '?']) {
+        bail!("addresses with ?k= or #k= were made by an older kunai and no longer work; ask the owner for a share link");
+    }
+    let (scheme, rest) = if let Some(r) = url.strip_prefix("kunai://") {
         let host = r.split('/').next().unwrap_or_default();
         (if loopback(host) { "http" } else { "https" }, r)
-    } else if let Some(r) = rest.strip_prefix("https://") {
+    } else if let Some(r) = url.strip_prefix("https://") {
         ("https", r)
-    } else if let Some(r) = rest.strip_prefix("http://") {
+    } else if let Some(r) = url.strip_prefix("http://") {
         ("http", r)
     } else {
-        bail!("{url}: a kunai remote is kunai://<instance host>/<pin id>");
+        bail!("a kunai remote is kunai://<instance host>/<pin id> or kunai://<instance host>/s/<token>");
     };
-    let (host, path) = rest.split_once('/').ok_or_else(|| anyhow!("{url}: no pin ID after the instance host"))?;
-    if host.is_empty() || host.contains(['?', '@']) {
-        bail!("{url}: bad instance host");
+    let (host, path) = rest.split_once('/').ok_or_else(|| anyhow!("no pin ID or share link after the instance host"))?;
+    if host.is_empty() || host.contains('@') {
+        bail!("bad instance host in the remote's address");
     }
-    let id = path.trim_end_matches('/');
-    let id = id.strip_prefix("p/").unwrap_or(id);
-    if id.contains(['/', '?']) {
-        bail!("{url}: a kunai remote names a whole pin: kunai://<instance host>/<pin id>");
-    }
-    let pin = PinId::parse(id).with_context(|| format!("{url}: {id:?} is not a pin ID"))?;
-    let key = match frag {
-        None | Some("") => None,
-        Some(f) => {
-            let k = f.strip_prefix("k=").ok_or_else(|| anyhow!("{url}: the fragment is #k=<link key>"))?;
-            Some(kunai_core::util::key_from_b64url(k).context("the link key in the URL is not a 43-character key")?)
+    let base = format!("{scheme}://{host}");
+    let path = path.trim_end_matches('/');
+    if let Some(t) = path.strip_prefix("s/") {
+        if t.contains('/') {
+            bail!("a kunai remote names a whole share link, with nothing after it");
         }
-    };
-    Ok(Url { base: format!("{scheme}://{host}"), pin, key })
+        return Ok(Url { base, name: Name::Share(Token::parse(t)?) });
+    }
+    let id = path.strip_prefix("p/").unwrap_or(path);
+    if id.contains('/') {
+        bail!("a kunai remote names a whole pin: kunai://<instance host>/<pin id>");
+    }
+    Ok(Url { base, name: Name::Pin(PinId::parse(id).context("the remote's address does not name a pin")?) })
 }
 
 // ------------------------------------------------------------------ sources
@@ -257,46 +263,12 @@ pub fn fresh() -> Fresh {
 
 // ------------------------------------------------------------------ keys
 
-/// What opens a private pin: the owner's seed, or a reader's link key.
-#[derive(Clone)]
-pub enum Keys {
-    Public,
-    Owner { seed: Seed, index: u64 },
-    Reader { link: [u8; 32], head: HeadRecord },
-}
-
-impl Keys {
-    pub fn content_key(&self, epoch: u64) -> kunai_core::Result<[u8; 32]> {
-        match self {
-            Keys::Public => Err(kunai_core::Error::Decrypt("this pin is public")),
-            Keys::Owner { seed, index } => Ok(seed.content_key(*index, epoch)),
-            Keys::Reader { link, head } => kunai_core::verify::unwrap_content_key(head, link, epoch).map_err(|e| match e {
-                kunai_core::Error::Decrypt(_) => kunai_core::Error::Decrypt(
-                    "the link key does not open this pin: the owner replaced its share link (a revocation), or the key is wrong. \
-                     Ask the owner for the current link",
-                ),
-                e => e,
-            }),
-        }
-    }
-}
-
 /// The seed, if one is set up (`KUNAI_SEED` or the key file), and the
 /// index of `pin` under it when this seed owns the pin.
 pub fn owner(pin: &PinId) -> Option<(Seed, u64)> {
     let seed = crate::load_seed(false).ok()?;
     let index = crate::index_of(&seed, pin).ok()?;
     Some((seed, index))
-}
-
-/// A link key from `KUNAI_LINK_KEY`, else from the URL fragment.
-pub fn link_key(url: &Url) -> Result<Option<[u8; 32]>> {
-    match std::env::var("KUNAI_LINK_KEY") {
-        Ok(k) if !k.trim().is_empty() => {
-            Ok(Some(kunai_core::util::key_from_b64url(k.trim()).context("KUNAI_LINK_KEY is not a 43-character link key")?))
-        }
-        _ => Ok(url.key),
-    }
 }
 
 #[cfg(test)]
@@ -307,16 +279,25 @@ mod tests {
     fn urls() {
         let pin = kunai_core::keys::Seed::from_bytes([1; 32]).pin_key(0).pin_id();
         let u = parse_url(&format!("kunai://kunai.io/{pin}")).unwrap();
-        assert_eq!((u.base.as_str(), u.pin, u.key), ("https://kunai.io", pin, None));
+        assert_eq!((u.base.as_str(), u.name), ("https://kunai.io", Name::Pin(pin)));
         let u = parse_url(&format!("kunai://127.0.0.1:8080/{pin}/")).unwrap();
         assert_eq!(u.base, "http://127.0.0.1:8080");
         let u = parse_url(&format!("http://example.test:81/p/{pin}")).unwrap();
         assert_eq!(u.base, "http://example.test:81");
-        let k = kunai_core::util::b64url(&[7; 32]);
-        let u = parse_url(&format!("kunai://kunai.io/{pin}#k={k}")).unwrap();
-        assert_eq!(u.key, Some([7; 32]));
+        let token = Token::from_bytes([7; 32]);
+        let t = token.text();
+        for u in [format!("kunai://kunai.io/s/{t}"), format!("https://kunai.io/s/{t}/")] {
+            let u = parse_url(&u).unwrap();
+            assert_eq!((u.base.as_str(), &u.name), ("https://kunai.io", &Name::Share(token.clone())));
+            assert!(!format!("{u:?}").contains(&t));
+        }
         assert!(parse_url(&format!("kunai://kunai.io/{pin}/files/a")).is_err());
         assert!(parse_url("kunai://kunai.io/notapin").is_err());
         assert!(parse_url(&format!("ftp://kunai.io/{pin}")).is_err());
+        // What names a token wrongly is refused without repeating it.
+        for bad in [format!("kunai://kunai.io/s/{t}/v/1"), format!("kunai://kunai.io/{pin}#k={t}"), format!("kunai://kunai.io/s/{t}x"), format!("kunai://kunai.io/{t}")] {
+            let e = format!("{:#}", parse_url(&bad).unwrap_err());
+            assert!(!e.contains(&t), "{e}");
+        }
     }
 }

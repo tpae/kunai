@@ -1,9 +1,10 @@
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use kunai_cli::*;
+use kunai_core::build::findings;
+use kunai_core::fetch::{Source, Which};
 use kunai_core::lang::{guess, meta_for};
-use kunai_core::fetch::Source;
-use kunai_core::links::Target;
+use kunai_core::records::Finding;
 use std::io::Read;
 
 #[derive(Parser)]
@@ -22,22 +23,16 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Publish a file (or - for stdin), or a directory as a repository, as a
-    /// new pin. Private by default; prints the share link.
+    /// new pin. Prints the pin's address, which only you can open.
     Publish {
         /// A file, `-` for stdin, or a directory. A directory skips `.git` and
         /// honours `.gitignore` files.
         file: String,
-        /// Publish as a public pin.
-        #[arg(long)]
-        public: bool,
         #[arg(long)]
         title: Option<String>,
         /// Language: markdown, text, rust, python, ... Guessed when omitted.
         #[arg(long)]
         lang: Option<String>,
-        /// Publish a public pin even if it looks like it contains a secret.
-        #[arg(long)]
-        allow_secrets: bool,
         /// Link the new pin to your account on this instance, so your
         /// account's plan applies to it (see `kunai account`). Off by default.
         #[arg(long)]
@@ -57,8 +52,6 @@ enum Cmd {
         title: Option<String>,
         #[arg(long)]
         lang: Option<String>,
-        #[arg(long)]
-        allow_secrets: bool,
         /// Accept a head older than one this machine verified before (after the
         /// instance was restored from a backup). Says which sequence is accepted
         /// and which is abandoned; later versions are lost on that instance.
@@ -109,19 +102,6 @@ enum Cmd {
         #[arg(long)]
         accept_rollback: bool,
     },
-    /// Print the current share link of a pin you own. Changes nothing: a
-    /// private pin's link is worked out from your key.
-    Link { link: String },
-    /// Revoke a private pin's share links and print the new one. A pin can be
-    /// revoked at most 744 times (the head record size cap).
-    Revoke {
-        link: String,
-        /// Accept a head older than one this machine verified before (after the
-        /// instance was restored from a backup). Says which sequence is accepted
-        /// and which is abandoned; later versions are lost on that instance.
-        #[arg(long)]
-        accept_rollback: bool,
-    },
     /// Remove one version (--version N) or the whole pin from the instance.
     Unpin {
         link: String,
@@ -145,8 +125,6 @@ enum Cmd {
     Claim { link: String },
     /// Unlink one of your pins from your account; it goes back to the instance's default plan.
     Unclaim { link: String },
-    /// Create a short alias for a pin (works only on that instance).
-    Alias { link: String },
     /// Manage the key file.
     Key {
         #[command(subcommand)]
@@ -188,38 +166,29 @@ fn fresh(accept: bool) -> Fresh {
     Fresh::new(SeenSeqs::default_store(), accept)
 }
 
-fn check_secrets(text: &[u8], public: bool, allow: bool) -> Result<()> {
-    if !public {
-        return Ok(());
+/// Say what the scan found. The pin is published anyway: nobody else can
+/// open it, and what was found is kept in the owner's note, so that making
+/// a share link asks again.
+fn warn(found: &[Finding], name: &str) {
+    for f in found {
+        let path = if f.path.is_empty() { name } else { &f.path };
+        eprintln!("warning: {path}:{} looks like a {}", f.line, f.kind);
     }
-    let hits = kunai_core::scan::scan(&String::from_utf8_lossy(text));
-    if hits.is_empty() {
-        return Ok(());
+    if !found.is_empty() {
+        eprintln!("only you can open this pin, so it is published; a share link that reaches this needs --allow-secrets");
     }
-    for h in &hits {
-        eprintln!("warning: line {} looks like a {}", h.line, h.kind);
-    }
-    if allow {
-        return Ok(());
-    }
-    bail!("this public pin looks like it contains a secret; publish privately, remove it, or pass --allow-secrets")
 }
 
-fn check_repo_secrets(files: &std::collections::BTreeMap<String, repo::FileNode>, public: bool, allow: bool) -> Result<()> {
-    if !public {
-        return Ok(());
-    }
-    let hits = dir::scan_files(files);
-    if hits.is_empty() {
-        return Ok(());
-    }
-    for (p, line, kind) in &hits {
-        eprintln!("warning: {p}:{line} looks like a {kind}");
-    }
-    if allow {
-        return Ok(());
-    }
-    bail!("this public repository looks like it contains a secret; publish privately, remove it, or pass --allow-secrets")
+fn scan_text(text: &[u8]) -> Vec<Finding> {
+    let f = findings("", &kunai_core::scan::scan(&String::from_utf8_lossy(text)));
+    warn(&f, "line");
+    f
+}
+
+fn scan_repo(files: &std::collections::BTreeMap<String, repo::FileNode>) -> Vec<Finding> {
+    let f: Vec<Finding> = dir::scan_files(files).into_iter().map(|(path, line, kind)| Finding { n: 0, path, line: line as u64, kind }).collect();
+    warn(&f, "");
+    f
 }
 
 /// Upload progress on stderr, when it is a terminal.
@@ -247,7 +216,7 @@ fn report_upload(p: &repo::TreePublished) {
 fn get_repo(json: bool, inst: &Instance, rv: &dir::RepoVersion, path: &str, output: Option<&std::path::Path>) -> Result<()> {
     if let Some(o) = output {
         if let dir::At::File(c) = dir::resolve(inst, rv, path)? {
-            let bytes = dir::read_file(inst, rv, &c)?;
+            let bytes = dir::read_file(inst, &c)?;
             std::fs::write(o, &bytes)?;
             let v = serde_json::json!({ "path": path, "bytes": bytes.len(), "version": rv.cid.to_string() });
             return print(json, &v, |_| eprintln!("wrote {} ({} bytes, verified)", o.display(), bytes.len()));
@@ -259,7 +228,7 @@ fn get_repo(json: bool, inst: &Instance, rv: &dir::RepoVersion, path: &str, outp
     }
     match dir::resolve(inst, rv, path)? {
         dir::At::File(c) => {
-            let bytes = dir::read_file(inst, rv, &c)?;
+            let bytes = dir::read_file(inst, &c)?;
             if json {
                 let v = serde_json::json!({ "path": path, "kind": dir::kind_name(&c), "size": c.entry.size, "text": String::from_utf8(bytes).ok() });
                 return print(true, &v, |_| {});
@@ -268,7 +237,7 @@ fn get_repo(json: bool, inst: &Instance, rv: &dir::RepoVersion, path: &str, outp
             Ok(())
         }
         dir::At::Dir(node) => {
-            let children = dir::list(inst, rv, &node)?;
+            let children = dir::list(inst, &node)?;
             let v: Vec<serde_json::Value> = children
                 .iter()
                 .map(|c| serde_json::json!({ "name": c.entry.name, "kind": dir::kind_name(c), "size": c.entry.size, "cid": c.cid.to_string() }))
@@ -284,22 +253,18 @@ fn get_repo(json: bool, inst: &Instance, rv: &dir::RepoVersion, path: &str, outp
 }
 
 #[allow(clippy::too_many_arguments)]
-fn diff_cmd(json: bool, inst: &Instance, pin: &kunai_core::pinid::PinId, l: &kunai_core::links::Link, from: Option<u64>, to: Option<u64>, path: &str, name_only: bool) -> Result<()> {
-    let to_t = match to {
-        Some(n) => Target::Number(*pin, n),
-        None => l.target.clone(),
-    };
-    let new = dir::open_version(inst, pin, &to_t, l.key)?;
+fn diff_cmd(json: bool, inst: &Instance, r: &Reader, from: Option<u64>, to: Option<u64>, path: &str, name_only: bool) -> Result<()> {
+    let new = dir::open_version(inst, &to.map_or(r.clone(), |n| r.at(Which::Number(n))))?;
     let from_n = match from {
         Some(n) => n,
         None if new.record.n > 1 => new.record.n - 1,
         None => bail!("version 1 has no previous version; pass --from"),
     };
-    let old = dir::open_version(inst, pin, &Target::Number(*pin, from_n), l.key)?;
+    let old = dir::open_version(inst, &r.at(Which::Number(from_n)))?;
     if !new.record.is_tree() || !old.record.is_tree() {
         // Single-file pins: a line diff of the two texts.
-        let a = get(inst, &inst.base, &kunai_core::links::Link { target: Target::Number(*pin, from_n), ..l.clone() })?;
-        let b = get(inst, &inst.base, &kunai_core::links::Link { target: Target::Number(*pin, new.record.n), ..l.clone() })?;
+        let a = get(inst, &inst.base, &r.at(Which::Number(from_n)))?;
+        let b = get(inst, &inst.base, &r.at(Which::Number(new.record.n)))?;
         let h = dir::hunks(&a.text, &b.text);
         return print(json, &h, |h| {
             println!("--- v{from_n}\n+++ v{}", new.record.n);
@@ -311,27 +276,25 @@ fn diff_cmd(json: bool, inst: &Instance, pin: &kunai_core::pinid::PinId, l: &kun
     let a = dir::resolve(inst, &old, path);
     let b = dir::resolve(inst, &new, path);
     let mut changes = vec![];
-    dir::with_access(&new, |access| {
-        let mut src = |c: &kunai_core::cids::Cid| inst.block(c);
-        match (a, b) {
-            (Ok(dir::At::Dir(x)), Ok(dir::At::Dir(y))) => dir::diff_dirs(access, &mut src, &x, &y, path, &mut changes)?,
-            (Ok(dir::At::File(x)), Ok(dir::At::File(y))) => {
-                if x.entry.git != y.entry.git || x.entry.exec != y.entry.exec {
-                    changes.push(dir::Change::Modified(path.to_string(), x, y));
-                }
+    let mut src = |c: &kunai_core::cids::Cid| inst.block(c);
+    match (a, b) {
+        (Ok(dir::At::Dir(x)), Ok(dir::At::Dir(y))) => dir::diff_dirs(&mut src, &x, &y, path, &mut changes)?,
+        (Ok(dir::At::File(x)), Ok(dir::At::File(y))) => {
+            // A file of several chunks at the top of a link has no git ID.
+            if x.entry.git != y.entry.git || x.entry.exec != y.entry.exec || x.cid != y.cid {
+                changes.push(dir::Change::Modified(path.to_string(), x, y));
             }
-            (Ok(dir::At::File(x)), Err(_)) => changes.push(dir::Change::Deleted(path.to_string(), x)),
-            (Err(_), Ok(dir::At::File(y))) => changes.push(dir::Change::Added(path.to_string(), y)),
-            (Err(e), Err(_)) => return Err(e),
-            _ => bail!("{path} is a directory in one version and a file in the other"),
         }
-        Ok(())
-    })?;
-    let text = |rv: &dir::RepoVersion, c: &kunai_core::tree::Child| -> Result<Option<String>> {
+        (Ok(dir::At::File(x)), Err(_)) => changes.push(dir::Change::Deleted(path.to_string(), x)),
+        (Err(_), Ok(dir::At::File(y))) => changes.push(dir::Change::Added(path.to_string(), y)),
+        (Err(e), Err(_)) => return Err(e),
+        _ => bail!("{path} is a directory in one version and a file in the other"),
+    }
+    let text = |c: &kunai_core::tree::Child| -> Result<Option<String>> {
         if c.entry.kind != kunai_core::tree::Kind::File {
             return Ok(None);
         }
-        let b = dir::read_file(inst, rv, c)?;
+        let b = dir::read_file(inst, c)?;
         Ok(kunai_core::tree::is_text(c.entry.kind, &b).then(|| String::from_utf8(b).unwrap_or_default()))
     };
     let mut out = vec![];
@@ -339,9 +302,9 @@ fn diff_cmd(json: bool, inst: &Instance, pin: &kunai_core::pinid::PinId, l: &kun
         let mut v = serde_json::json!({ "change": ch.letter().to_string(), "path": ch.path() });
         if !name_only {
             let (a, b) = match ch {
-                dir::Change::Added(_, y) => (Some(String::new()), text(&new, y)?),
-                dir::Change::Deleted(_, x) => (text(&old, x)?, Some(String::new())),
-                dir::Change::Modified(_, x, y) => (text(&old, x)?, text(&new, y)?),
+                dir::Change::Added(_, y) => (Some(String::new()), text(y)?),
+                dir::Change::Deleted(_, x) => (text(x)?, Some(String::new())),
+                dir::Change::Modified(_, x, y) => (text(x)?, text(y)?),
             };
             v["hunks"] = match (a, b) {
                 (Some(a), Some(b)) => serde_json::json!(dir::hunks(&a, &b)),
@@ -374,7 +337,7 @@ fn diff_cmd(json: bool, inst: &Instance, pin: &kunai_core::pinid::PinId, l: &kun
 fn claim_cmd(instance: &str, json: bool, link: &str, op: &str) -> Result<()> {
     let (l, inst) = parse_link(link, instance)?;
     let seed = load_seed(false)?;
-    let pin = pin_of(&l.target, &inst)?;
+    let pin = own_pin(&inst, &l)?;
     let v = repo::claim(&inst, &seed, &pin, op)?;
     print(json, &v, |v| {
         if v["linked"] == true {
@@ -408,39 +371,83 @@ fn print_usage(base: &str, u: &serde_json::Value) {
         lim("live_bytes_per_account", true)
     );
     if u["read_only"] == true {
-        println!("  over     {}: no new versions until under the limit (reads, unpins and revokes still work)", u["over"]);
+        println!("  over     {}: no new versions until under the limit (reads, unpins and share links still work)", u["over"]);
     }
+}
+
+#[derive(serde::Serialize)]
+struct Report {
+    source: String,
+    pin: String,
+    signer: String,
+    version: String,
+    n: u64,
+    latest: u64,
+    content: String,
+    /// How far the content was read and checked.
+    checked: String,
+    history: Vec<HistoryEntry>,
+}
+
+/// Verify one version from the pin ID down and open what the reader covers:
+/// a single file whole, a repository's or folder's top directory.
+fn verify_report(src: &dyn Source, r: &Reader, source: String) -> Result<Report> {
+    let rv = dir::open_version(src, r)?;
+    let checked = if rv.record.is_tree() {
+        match dir::resolve(src, &rv, "")? {
+            dir::At::Dir(_) if rv.access.whole_pin() => "the root directory opens and matches the signed commit; files are checked when read",
+            dir::At::Dir(_) => "a folder of the signed version, opened with the link's key; names above it were not checked",
+            dir::At::File(c) => {
+                dir::read_file(src, &c)?;
+                "a file of the signed version, read and checked with the link's key; names above it were not checked"
+            }
+        }
+    } else {
+        get(src, "", r)?;
+        "read, hash and commit checked"
+    };
+    Ok(Report {
+        source,
+        pin: rv.pin.to_string(),
+        signer: rv.pin.to_string(),
+        version: rv.cid.to_string(),
+        n: rv.record.n,
+        latest: rv.latest_n,
+        content: rv.record.body_cid().to_string(),
+        checked: checked.into(),
+        history: history(src, r)?,
+    })
 }
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let json = cli.json;
     match cli.cmd {
-        Cmd::Publish { file, public, title, lang, allow_secrets, account, no_ignore } if std::path::Path::new(&file).is_dir() => {
+        Cmd::Publish { file, title, lang, account, no_ignore } if std::path::Path::new(&file).is_dir() => {
             let _ = lang;
             let (files, notes) = dir::read_dir(std::path::Path::new(&file), !no_ignore)?;
             for n in &notes {
                 eprintln!("{n}");
             }
-            check_repo_secrets(&files, public, allow_secrets)?;
+            let found = scan_repo(&files);
             let seed = load_seed(true)?;
             let inst = Instance::new(&cli.instance).with_fresh(fresh(false));
-            let p = repo::publish_tree_new(&inst, &seed, !public, title, account, &|seal| repo::build_files(&files, seal), &progress)?;
+            let p = repo::publish_tree_new(&inst, &seed, title, account, &|root| Ok(repo::TreeDraft { findings: found.clone(), ..repo::build_files(&files, root)? }), &progress)?;
             report_upload(&p);
-            print(json, &p, |p| println!("{}", p.published.link))
+            print(json, &p, |p| println!("{}", p.published.address))
         }
-        Cmd::Publish { file, public, title, lang, allow_secrets, account, .. } => {
+        Cmd::Publish { file, title, lang, account, .. } => {
             let text = read_input(&file)?;
-            check_secrets(&text, public, allow_secrets)?;
+            let found = scan_text(&text);
             let lang = lang.unwrap_or_else(|| guess(&String::from_utf8_lossy(&text)).to_string());
             let seed = load_seed(true)?;
             let inst = Instance::new(&cli.instance).with_fresh(fresh(false));
-            let p = publish_new(&inst, &seed, &text, meta_for(&lang, title), !public)?;
+            let p = publish_new(&inst, &seed, &text, meta_for(&lang, title), &found)?;
             if account {
                 let pin = kunai_core::pinid::PinId::parse(&p.pin)?;
                 repo::claim(&inst, &seed, &pin, "claim")?;
             }
-            print(json, &p, |p| println!("{}", p.link))
+            print(json, &p, |p| println!("{}", p.address))
         }
         Cmd::Account => {
             let seed = load_seed(false)?;
@@ -450,7 +457,7 @@ fn main() -> Result<()> {
         }
         Cmd::Claim { link } => claim_cmd(&cli.instance, json, &link, "claim"),
         Cmd::Unclaim { link } => claim_cmd(&cli.instance, json, &link, "unclaim"),
-        Cmd::Update { link, file, title, lang: _, allow_secrets, accept_rollback, no_ignore } if std::path::Path::new(&file).is_dir() => {
+        Cmd::Update { link, file, title, lang: _, accept_rollback, no_ignore } if std::path::Path::new(&file).is_dir() => {
             let (files, notes) = dir::read_dir(std::path::Path::new(&file), !no_ignore)?;
             for n in &notes {
                 eprintln!("{n}");
@@ -458,56 +465,48 @@ fn main() -> Result<()> {
             let (l, inst) = parse_link(&link, &cli.instance)?;
             let inst = inst.with_fresh(fresh(accept_rollback));
             let seed = load_seed(false)?;
-            let pin = pin_of(&l.target, &inst)?;
-            let index = index_of(&seed, &pin)?;
+            let pin = own_pin(&inst, &l)?;
+            let found = scan_repo(&files);
             let p = repo::update_tree(
                 &inst,
                 &seed,
                 &pin,
                 title,
-                &|seal, state| {
-                    if !state.private {
-                        check_repo_secrets(&files, true, allow_secrets)?;
-                    }
-                    let keys = |e: u64| Ok(seed.content_key(index, e));
-                    let access = if state.private {
-                        kunai_core::tree::Access::Private { pin: *pin.public(), keys: &keys }
-                    } else {
-                        kunai_core::tree::Access::Public
-                    };
-                    let old = state.record.tree.map(|r| (r, state.record.enc.as_ref().map(|e| e.epoch)));
+                &|root, state| {
                     let mut src = |c: &kunai_core::cids::Cid| inst.block(c);
-                    dir::build_update(&access, &mut src, old, &files, seal)
+                    Ok(repo::TreeDraft { findings: found.clone(), ..dir::build_update(&mut src, state.record.tree, &files, root)? })
                 },
                 &progress,
             )?;
             report_upload(&p);
-            print(json, &p, |p| println!("{}", if p.published.private { &p.published.permanent } else { &p.published.latest }))
+            print(json, &p, |p| println!("{}", p.published.permanent))
         }
-        Cmd::Update { link, file, title, lang, allow_secrets, accept_rollback, .. } => {
+        Cmd::Update { link, file, title, lang, accept_rollback, .. } => {
             let text = read_input(&file)?;
             let (l, inst) = parse_link(&link, &cli.instance)?;
             let inst = inst.with_fresh(fresh(accept_rollback));
             let seed = load_seed(false)?;
-            let pin = pin_of(&l.target, &inst)?;
-            let state = kunai_core::fetch::latest(&inst, &pin, now())?.0;
-            check_secrets(&text, !state.private, allow_secrets)?;
+            let pin = own_pin(&inst, &l)?;
+            let found = scan_text(&text);
             let meta = (title.is_some() || lang.is_some()).then(|| meta_for(lang.as_deref().unwrap_or_else(|| guess(&String::from_utf8_lossy(&text))), title));
-            let p = update(&inst, &seed, &pin, &text, meta)?;
-            print(json, &p, |p| println!("{}", if p.private { &p.permanent } else { &p.latest }))
+            let p = update(&inst, &seed, &pin, &text, meta, &found)?;
+            print(json, &p, |p| println!("{}", p.permanent))
         }
         Cmd::Get { link, output, accept_rollback } => {
             let (l, inst) = parse_link(&link, &cli.instance)?;
             let inst = inst.with_fresh(fresh(accept_rollback));
-            let pin = pin_of(&l.target, &inst)?;
-            let rv = dir::open_version(&inst, &pin, &l.target, l.key)?;
+            let r = open(&inst, &l)?;
+            let rv = dir::open_version(&inst, &r)?;
+            if !rv.access.whole_pin() {
+                eprintln!("this link covers one path of a pin: it is checked to belong to the signed version; names above it are not shown and were not checked");
+            }
             if rv.record.is_tree() {
                 return get_repo(json, &inst, &rv, l.path.as_deref().unwrap_or(""), output.as_deref());
             }
             if l.path.is_some() {
                 bail!("version {} is a single file; it has no paths", rv.record.n);
             }
-            let g = get(&inst, &inst.base, &l)?;
+            let g = get(&inst, &inst.base, &r)?;
             if let Some(o) = output {
                 std::fs::write(&o, &g.text)?;
                 return print(json, &g, |_| eprintln!("wrote {} (verified)", o.display()));
@@ -517,16 +516,16 @@ fn main() -> Result<()> {
         Cmd::Diff { link, from, to, path, name_only, accept_rollback } => {
             let (l, inst) = parse_link(&link, &cli.instance)?;
             let inst = inst.with_fresh(fresh(accept_rollback));
-            let pin = pin_of(&l.target, &inst)?;
+            let r = open(&inst, &l)?;
             let path = path.or(l.path.clone()).unwrap_or_default();
-            diff_cmd(json, &inst, &pin, &l, from, to, &path, name_only)
+            diff_cmd(json, &inst, &r, from, to, &path, name_only)
         }
         Cmd::History { link, path, accept_rollback } => {
             let (l, inst) = parse_link(&link, &cli.instance)?;
             let inst = inst.with_fresh(fresh(accept_rollback));
-            let pin = pin_of(&l.target, &inst)?;
-            if let Some(path) = path.or(l.path.clone()) {
-                let h = dir::path_history(&inst, &pin, l.key, &path)?;
+            let r = open(&inst, &l)?;
+            if let Some(path) = path.or(l.path.clone()).or((!r.access.whole_pin()).then(String::new)) {
+                let h = dir::path_history(&inst, &r, &path)?;
                 return print(json, &h, |h| {
                     for e in h.iter().rev() {
                         println!(
@@ -540,7 +539,7 @@ fn main() -> Result<()> {
                     }
                 });
             }
-            let h = history(&inst, &pin, l.key.as_ref())?;
+            let h = history(&inst, &r)?;
             print(json, &h, |h| {
                 for e in h {
                     println!(
@@ -554,28 +553,10 @@ fn main() -> Result<()> {
                 }
             })
         }
-        Cmd::Link { link } => {
-            let (l, inst) = parse_link(&link, &cli.instance)?;
-            let inst = inst.with_fresh(fresh(false));
-            let pin = pin_of(&l.target, &inst)?;
-            print(json, &share_link(&inst, &load_seed(false)?, &pin)?, |s| println!("{}", s.link))
-        }
-        Cmd::Revoke { link, accept_rollback } => {
-            let (l, inst) = parse_link(&link, &cli.instance)?;
-            let inst = inst.with_fresh(fresh(accept_rollback));
-            let seed = load_seed(false)?;
-            let pin = pin_of(&l.target, &inst)?;
-            let r = revoke(&inst, &seed, &pin)?;
-            if !json {
-                eprintln!("Old share links no longer open this pin. Anyone who used them may have kept the text,");
-                eprintln!("and anyone who also kept the old head record can still read versions from before now.");
-            }
-            print(json, &r, |r| println!("{}", r.link))
-        }
         Cmd::Unpin { link, version } => {
             let (l, inst) = parse_link(&link, &cli.instance)?;
             let seed = load_seed(false)?;
-            let pin = pin_of(&l.target, &inst)?;
+            let pin = own_pin(&inst, &l)?;
             let v = unpin(&inst, &seed, &pin, version)?;
             print(json, &v, |_| {
                 println!("removed {} from {}", version.map(|n| format!("version {n} of {pin}")).unwrap_or_else(|| pin.to_string()), inst.base);
@@ -584,48 +565,22 @@ fn main() -> Result<()> {
         }
         Cmd::Verify { link, gateway, accept_rollback } => {
             let (l, inst) = parse_link(&link, &cli.instance)?;
-            let (src, name): (Box<dyn kunai_core::fetch::Source>, String) = match &gateway {
+            let (src, name): (Box<dyn Source>, String) = match &gateway {
                 Some(g) => (Box::new(Gateway::new(g)), g.clone()),
                 None => (Box::new(Instance::new(&inst.base)), inst.base.clone()),
             };
             let src = Checked::accepting(src.as_ref(), SeenSeqs::default_store(), accept_rollback);
-            let pin = pin_of(&l.target, &src)?;
-            let g = get(&src, &inst.base, &l)?;
-            let h = history(&src, &pin, l.key.as_ref())?;
-            #[derive(serde::Serialize)]
-            struct Report {
-                source: String,
-                pin: String,
-                signer: String,
-                version: String,
-                n: u64,
-                latest: u64,
-                content: String,
-                history: Vec<HistoryEntry>,
-                decrypted: bool,
-            }
-            let rep = Report { source: name, pin: g.pin.clone(), signer: g.signer.clone(), version: g.version.clone(), n: g.n, latest: g.latest, content: g.content.clone(), history: h, decrypted: l.key.is_some() };
+            let r = open::open_with(&inst, &l, &src)?;
+            let rep = verify_report(&src, &r, name)?;
             print(json, &rep, |r| {
                 println!("verified via {}", r.source);
                 println!("  signer   {}", r.signer);
                 println!("  version  v{} of {}  {}", r.n, r.latest, r.version);
-                println!("  content  {} (hash checked)", r.content);
+                println!("  content  {} ({})", r.content, r.checked);
                 println!("  history  {} versions, each signed and linked", r.history.len());
                 println!("  latest   the source's word: signatures cannot show that no newer version exists;");
                 println!("           this machine refuses a head older than one it has verified before");
             })
-        }
-        Cmd::Alias { link } => {
-            let (l, inst) = parse_link(&link, &cli.instance)?;
-            let pin = pin_of(&l.target, &inst)?;
-            let url = inst.alias(&pin)?;
-            let shown = match (l.key, l.key_in_fragment) {
-                (Some(k), true) => format!("{url}#k={}", kunai_core::util::b64url(&k)),
-                (Some(k), false) => format!("{url}?k={}", kunai_core::util::b64url(&k)),
-                _ => url,
-            };
-            let _ = Target::Latest(pin);
-            print(json, &serde_json::json!({ "alias": shown }), |_| println!("{shown}"))
         }
         Cmd::Key { cmd } => match cmd {
             KeyCmd::Init => {

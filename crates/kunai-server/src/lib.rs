@@ -1,14 +1,14 @@
 //! kunai-server: the HTTP API, pages, storage, Kubo client, IPNS
 //! republisher and rate limits.
 //!
-//! The server never holds a seed, a pin signing key, a content key or a
-//! link key at rest. Writes are authenticated by the signed records alone.
-//! A link key reaches it only inside a `?k=` request, is used in memory for
-//! that request, and is never logged or stored.
+//! The server never receives a seed or a signing key. Writes are
+//! authenticated by the signed records alone. What it stores is ciphertext,
+//! and it holds nothing that opens it. A share link's token reaches it only
+//! in a request to that link's address, opens what the link covers in memory
+//! for that request, and is never logged or stored.
 
 pub mod admin;
 pub mod api;
-pub mod browse;
 pub mod car;
 pub mod config;
 pub mod db;

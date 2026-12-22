@@ -5,15 +5,17 @@
 
 use crate::car::{self, CarSource, Job, Spool, Transfer};
 use crate::now;
+use crate::open::Reader;
 use crate::repo::{FileNode, Summary, TreeDraft};
 use anyhow::{Context, Result, anyhow, bail};
+use kunai_core::access::Access;
 use kunai_core::cids::Cid;
 use kunai_core::fetch::{self, Source};
 use kunai_core::git::{self, Oid};
-use kunai_core::links::Target;
+use kunai_core::keys::NodeKey;
 use kunai_core::pinid::PinId;
-use kunai_core::records::{HeadRecord, VersionRecord};
-use kunai_core::tree::{self, Access, Child, Kind, Node, Sealing};
+use kunai_core::records::VersionRecord;
+use kunai_core::tree::{self, Child, Kind, Node};
 use kunai_core::verify;
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
@@ -128,25 +130,27 @@ fn tree_of(files: &BTreeMap<String, FileNode>) -> Result<DirNode<'_>> {
     Ok(root)
 }
 
-fn file_kind(n: &FileNode, private: bool) -> (Kind, bool, &[u8]) {
+fn file_kind(n: &FileNode) -> (Kind, bool, &[u8]) {
     match n {
-        FileNode::File { data, exec } => (if data.len() > tree::chunk_size(private) { Kind::Chunked } else { Kind::File }, *exec, data),
+        FileNode::File { data, exec } => (if data.len() > tree::CHUNK { Kind::Chunked } else { Kind::File }, *exec, data),
         FileNode::Symlink(t) => (Kind::Symlink, false, t),
     }
 }
 
 /// Git IDs of every local directory, bottom-up, with no blocks built.
-fn summarize(d: &mut DirNode, private: bool) -> Result<(Oid, u64)> {
+fn summarize(d: &mut DirNode) -> Result<(Oid, u64)> {
+    // Only names, kinds, sizes and git IDs count here.
     let dummy = kunai_core::cids::raw_cid(b"");
+    let key = NodeKey::new([0; 32], 0, [0; 32]);
     let mut children = vec![];
     for (n, (f, id)) in &d.files {
-        let (kind, exec, bytes) = file_kind(f, private);
+        let (kind, exec, bytes) = file_kind(f);
         let git = id.to_vec();
-        children.push(Child { entry: tree::Entry { name: n.clone(), kind, size: bytes.len() as u64, exec, git, epoch: None }, cid: dummy });
+        children.push(Child { entry: tree::Entry { name: n.clone(), kind, size: bytes.len() as u64, exec, git, epoch: 0 }, cid: dummy, key: key.clone() });
     }
     for (n, sub) in d.dirs.iter_mut() {
-        let (oid, size) = summarize(sub, private)?;
-        children.push(Child { entry: tree::Entry { name: n.clone(), kind: Kind::Dir, size, exec: false, git: oid.to_vec(), epoch: None }, cid: dummy });
+        let (oid, size) = summarize(sub)?;
+        children.push(Child { entry: tree::Entry { name: n.clone(), kind: Kind::Dir, size, exec: false, git: oid.to_vec(), epoch: 0 }, cid: dummy, key: key.clone() });
     }
     children.sort_by(|a, b| a.entry.name.as_bytes().cmp(b.entry.name.as_bytes()));
     let s = tree::dir_summary(&children)?;
@@ -158,53 +162,42 @@ fn summarize(d: &mut DirNode, private: bool) -> Result<(Oid, u64)> {
 /// or directory whose git ID, size (and mode) match the current entry of
 /// the same name keeps that entry and its blocks, unread; only directories
 /// that differ are opened, one block each (and their parts). So an update
-/// reads, builds and uploads in proportion to what changed, and unchanged
-/// blocks of a private pin keep the epoch they were sealed under.
-pub fn build_update(
-    access: &Access,
-    src: &mut tree::Fetch,
-    old_root: Option<(Cid, Option<u64>)>,
-    files: &BTreeMap<String, FileNode>,
-    seal: Option<&Sealing>,
-) -> Result<TreeDraft> {
-    let private = seal.is_some();
+/// reads, builds and uploads in proportion to what changed.
+pub fn build_update(src: &mut tree::Fetch, old_root: Option<Cid>, files: &BTreeMap<String, FileNode>, root_key: &NodeKey) -> Result<TreeDraft> {
     let mut local = tree_of(files)?;
-    summarize(&mut local, private)?;
-    let old = match old_root {
-        Some((cid, epoch)) => Some(tree::load_node(access, src, &cid, epoch)?),
-        None => None,
-    };
+    summarize(&mut local)?;
+    let old = old_root.map(|cid| tree::load_node(src, &cid, root_key)).transpose()?;
     let mut blocks = HashMap::new();
     let mut summary = Summary::default();
     for f in files.values() {
-        let (_, _, b) = file_kind(f, private);
+        let (_, _, b) = file_kind(f);
         summary.files += 1;
         summary.bytes += b.len() as u64;
         if matches!(f, FileNode::File { .. }) {
             summary.largest = summary.largest.max(b.len() as u64);
         }
     }
-    let root = build_against("", &local, old.as_ref(), access, src, seal, &mut blocks)?;
-    Ok(TreeDraft { root, blocks, summary })
+    let root = build_against("", &local, old.as_ref(), src, root_key, &mut blocks)?;
+    Ok(TreeDraft { root, blocks, summary, findings: vec![] })
 }
 
 fn build_against(
     name: &str,
     d: &DirNode,
     old: Option<&Node>,
-    access: &Access,
     src: &mut tree::Fetch,
-    seal: Option<&Sealing>,
+    key: &NodeKey,
     out: &mut HashMap<Cid, Vec<u8>>,
 ) -> Result<Child> {
-    let private = seal.is_some();
     let old_children: HashMap<String, Child> = match old {
-        Some(n) => tree::list_dir(access, src, n)?.into_iter().map(|c| (c.entry.name.clone(), c)).collect(),
+        Some(n) => tree::list_dir(src, n)?.into_iter().map(|c| (c.entry.name.clone(), c)).collect(),
         None => HashMap::new(),
     };
+    // A name keeps the epoch it has.
+    let key_of = |n: &str| key.child(n, old_children.get(n).map_or(0, |o| o.entry.epoch));
     let mut children = vec![];
     for (n, (f, id)) in &d.files {
-        let (kind, exec, bytes) = file_kind(f, private);
+        let (kind, exec, bytes) = file_kind(f);
         if let Some(o) = old_children.get(n)
             && o.entry.kind == kind
             && o.entry.exec == exec
@@ -215,8 +208,8 @@ fn build_against(
             continue;
         }
         let (c, b) = match f {
-            FileNode::File { data, exec } => tree::build_file(n, data, *exec, seal)?,
-            FileNode::Symlink(t) => tree::build_symlink(n, t, seal)?,
+            FileNode::File { data, exec } => tree::build_file(n, data, *exec, &key_of(n))?,
+            FileNode::Symlink(t) => tree::build_symlink(n, t, &key_of(n))?,
         };
         out.extend(b);
         children.push(c);
@@ -232,85 +225,47 @@ fn build_against(
             continue;
         }
         let sub_old = match o {
-            Some(o) => Some(tree::load_node(access, src, &o.cid, o.entry.epoch)?),
+            Some(o) => Some(tree::load_node(src, &o.cid, &o.key)?),
             None => None,
         };
-        children.push(build_against(n, sub, sub_old.as_ref(), access, src, seal, out)?);
+        children.push(build_against(n, sub, sub_old.as_ref(), src, &key_of(n), out)?);
     }
-    // An old root that is unchanged keeps its own block and epoch, except
-    // that a private root is always sealed under the version's epoch.
-    let (c, b) = tree::build_dir(name, children, seal)?;
+    let (c, b) = tree::build_dir(name, children, key)?;
     out.extend(b);
     Ok(c)
 }
 
 // ---------------------------------------------------------------- reading a version
 
-/// One verified repository version (record and head checked, chain walked
-/// to it), ready to read with the link's key.
+/// One verified version (record and head checked, chain walked to it),
+/// ready to read with what opens it.
 pub struct RepoVersion {
     pub pin: PinId,
     pub cid: Cid,
     pub record: VersionRecord,
-    pub head: HeadRecord,
     pub latest_n: u64,
-    pub key: Option<[u8; 32]>,
+    pub access: Access,
 }
 
 impl RepoVersion {
-    pub fn root(&self) -> Result<Cid> {
-        self.record.tree.ok_or_else(|| anyhow!("version {} is a single file, not a repository", self.record.n))
-    }
-    pub fn epoch(&self) -> Option<u64> {
-        self.record.enc.as_ref().map(|e| e.epoch)
+    /// Whether this reads a repository from its root, where the version's
+    /// commit can be checked and a whole-version stream is worth having.
+    pub fn whole(&self) -> bool {
+        self.record.is_tree() && self.access.whole_pin()
     }
 }
 
-/// Run `f` with the access to read this version's blocks.
-pub fn with_access<T>(rv: &RepoVersion, f: impl FnOnce(&Access) -> Result<T>) -> Result<T> {
-    let (head, key) = (&rv.head, rv.key);
-    let keys = move |e: u64| -> kunai_core::Result<[u8; 32]> {
-        match key {
-            Some(k) => verify::unwrap_content_key(head, &k, e),
-            None => Err(kunai_core::Error::Decrypt("this pin is private and the link has no key")),
-        }
-    };
-    if rv.record.is_private() && key.is_none() {
-        bail!("this pin is private and the link has no key");
-    }
-    let access = if rv.record.is_private() { Access::Private { pin: *rv.pin.public(), keys: &keys } } else { Access::Public };
-    f(&access)
-}
-
-/// Verify the chain to the version a link names.
-pub fn open_version(src: &dyn Source, pin: &PinId, target: &Target, key: Option<[u8; 32]>) -> Result<RepoVersion> {
-    let (state, head, latest) = fetch::latest(src, pin, now())?;
-    let (cid, record) = match target {
-        Target::Version(c) => {
-            let bytes = src.block(c)?;
-            (*c, verify::verify_version(pin, c, &bytes)?)
-        }
-        Target::Number(_, n) => {
-            if *n == 0 || *n > state.latest_n {
-                bail!("version {n} does not exist");
-            }
-            fetch::walk(src, pin, (state.version, latest), Some(*n))?.pop().unwrap()
-        }
-        _ => (state.version, latest),
-    };
-    Ok(RepoVersion { pin: *pin, cid, record, head, latest_n: state.latest_n, key })
+/// Verify the chain to the version a reader names.
+pub fn open_version(src: &dyn Source, r: &Reader) -> Result<RepoVersion> {
+    let at = fetch::at(src, &r.pin, r.which, now())?;
+    Ok(RepoVersion { pin: r.pin, cid: at.cid, record: at.version, latest_n: at.state.latest_n, access: r.access.clone() })
 }
 
 /// Check the version's commit ID against its root tree's git ID (and the
 /// previous version's commit, when that record is available).
 pub fn check_commit(src: &dyn Source, rv: &RepoVersion, root_oid: &Oid) -> Result<()> {
-    let parent = fetch::parent_commit(src, &rv.pin, &rv.record, &rv.head, rv.key.as_ref())?;
-    let (head, key) = (&rv.head, rv.key);
-    let meta = verify::version_meta(&rv.record, &|e| match key {
-        Some(k) => verify::unwrap_content_key(head, &k, e),
-        None => Err(kunai_core::Error::Decrypt("this pin is private and the link has no key")),
-    })?;
-    if let Some(parent) = parent {
+    let meta = rv.access.meta(&rv.record)?.expect("the whole pin is covered");
+    if let Some(parent) = fetch::parent_commit(src, &rv.pin, &rv.record, &rv.access)? {
         verify::check_tree_git(&rv.record, &meta, root_oid, parent.as_ref())?;
     }
     Ok(())
@@ -322,19 +277,22 @@ pub enum At {
     File(Child),
 }
 
-/// Resolve a path from the signed root, checking every directory on it
-/// and the version's commit.
+/// Resolve a path from the top of what the reader covers. For a whole
+/// repository every directory from the signed root and the version's commit
+/// are checked; for a link to one path, that the path is in the signed
+/// version, and everything below it.
 pub fn resolve(src: &dyn Source, rv: &RepoVersion, path: &str) -> Result<At> {
-    let root = rv.root()?;
-    let r = with_access(rv, |access| {
-        let mut fetch = |c: &Cid| src.block(c);
-        Ok(tree::resolve(access, &mut fetch, &root, rv.epoch(), path)?)
-    })?;
-    check_commit(src, rv, &r.root_oid)?;
-    Ok(match (r.dir, r.child) {
-        (Some(d), _) => At::Dir(d),
-        (None, Some(c)) => At::File(c),
-        (None, None) => unreachable!("resolve names the root as a directory"),
+    let mut fetch = |c: &Cid| src.block(c);
+    let f = rv
+        .access
+        .find(&mut fetch, &rv.record, path)?
+        .ok_or_else(|| anyhow!("version {} does not have what this link covers", rv.record.n))?;
+    if rv.whole() {
+        check_commit(src, rv, &f.top.entry.oid())?;
+    }
+    Ok(match f.dir {
+        Some(d) => At::Dir(d),
+        None => At::File(f.child),
     })
 }
 
@@ -368,23 +326,21 @@ pub fn write_tree(src: &dyn Source, car: Option<&CarSource>, rv: &RepoVersion, p
     let mut w = Written::default();
     let mode = car::transfer()?;
     let spool = match car {
-        Some(c) if mode != Transfer::PerBlock && tree::segments(path)?.is_empty() => {
+        Some(c) if mode != Transfer::PerBlock && rv.whole() && tree::segments(path)?.is_empty() => {
             let near = tmp.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-            Some(Spool::start(c, vec![Job { version: rv.cid, body: rv.root()?, have: None }], near, mode == Transfer::Stream)?)
+            Some(Spool::start(c, vec![Job { version: rv.cid, body: rv.record.body_cid(), have: None }], near, mode == Transfer::Stream)?)
         }
         _ => None,
     };
-    let res = with_access(rv, |access| {
-        let mut fetch = |c: &Cid| {
-            if let Some(s) = &spool
-                && let Some(b) = s.block(c).map_err(|e| kunai_core::Error::Invalid(format!("{e:#}")))?
-            {
-                return Ok(b);
-            }
-            src.block(c)
-        };
-        write_node(access, &mut fetch, &node, &tmp, &mut w)
-    });
+    let mut fetch = |c: &Cid| {
+        if let Some(s) = &spool
+            && let Some(b) = s.block(c).map_err(|e| kunai_core::Error::Invalid(format!("{e:#}")))?
+        {
+            return Ok(b);
+        }
+        src.block(c)
+    };
+    let res = write_node(&mut fetch, &node, &tmp, &mut w);
     if let Err(e) = res {
         let _ = std::fs::remove_dir_all(&tmp);
         return Err(e);
@@ -393,25 +349,25 @@ pub fn write_tree(src: &dyn Source, car: Option<&CarSource>, rv: &RepoVersion, p
     Ok(w)
 }
 
-fn write_node(access: &Access, src: &mut tree::Fetch, node: &Node, dir: &Path, w: &mut Written) -> Result<()> {
+fn write_node(src: &mut tree::Fetch, node: &Node, dir: &Path, w: &mut Written) -> Result<()> {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
-    for c in tree::list_dir(access, src, node)? {
+    for c in tree::list_dir(src, node)? {
         let p = dir.join(&c.entry.name);
         match c.entry.kind {
             Kind::Dir => {
-                let sub = tree::load_node(access, src, &c.cid, c.entry.epoch)?;
-                let (oid, size) = tree::node_summary(access, src, &sub)?;
+                let sub = tree::load_node(src, &c.cid, &c.key)?;
+                let (oid, size) = tree::node_summary(src, &sub)?;
                 if oid != c.entry.oid() || size != c.entry.size {
                     bail!("directory {} does not match its entry's git ID or size", p.display());
                 }
                 std::fs::create_dir(&p)?;
                 w.dirs += 1;
-                write_node(access, src, &sub, &p, w)?;
+                write_node(src, &sub, &p, w)?;
             }
             Kind::File | Kind::Chunked => {
                 let mut f = std::fs::File::create_new(&p)?;
-                tree::read_file_with(access, src, &c, &mut |b| {
+                tree::read_file_with(src, &c, &mut |b| {
                     f.write_all(b).map_err(|e| kunai_core::Error::Invalid(format!("writing {}: {e}", p.display())))
                 })?;
                 if c.entry.exec {
@@ -421,7 +377,7 @@ fn write_node(access: &Access, src: &mut tree::Fetch, node: &Node, dir: &Path, w
                 w.bytes += c.entry.size;
             }
             Kind::Symlink => {
-                let t = tree::read_file(access, src, &c)?;
+                let t = tree::read_file(src, &c)?;
                 std::os::unix::fs::symlink(std::ffi::OsStr::from_bytes(&t), &p)?;
                 w.symlinks += 1;
             }
@@ -432,19 +388,13 @@ fn write_node(access: &Access, src: &mut tree::Fetch, node: &Node, dir: &Path, w
 }
 
 /// The bytes of one file, verified.
-pub fn read_file(src: &dyn Source, rv: &RepoVersion, c: &Child) -> Result<Vec<u8>> {
-    with_access(rv, |access| {
-        let mut fetch = |x: &Cid| src.block(x);
-        Ok(tree::read_file(access, &mut fetch, c)?)
-    })
+pub fn read_file(src: &dyn Source, c: &Child) -> Result<Vec<u8>> {
+    Ok(tree::read_file(&mut |x: &Cid| src.block(x), c)?)
 }
 
 /// The entries of a directory, verified.
-pub fn list(src: &dyn Source, rv: &RepoVersion, node: &Node) -> Result<Vec<Child>> {
-    with_access(rv, |access| {
-        let mut fetch = |x: &Cid| src.block(x);
-        Ok(tree::list_dir(access, &mut fetch, node)?)
-    })
+pub fn list(src: &dyn Source, node: &Node) -> Result<Vec<Child>> {
+    Ok(tree::list_dir(&mut |x: &Cid| src.block(x), node)?)
 }
 
 pub fn kind_name(c: &Child) -> &'static str {
@@ -475,15 +425,16 @@ pub struct PathEntry {
 }
 
 /// What one path was in every version, oldest first. Each version costs
-/// the blocks on that path, whatever the size of the repository.
-pub fn path_history(src: &dyn Source, pin: &PinId, key: Option<[u8; 32]>, path: &str) -> Result<Vec<PathEntry>> {
-    let (state, head, latest) = fetch::latest(src, pin, now())?;
-    let mut chain = fetch::walk(src, pin, (state.version, latest), None)?;
+/// the blocks on that path, whatever the size of the repository. For a link
+/// to one path, `path` is below what it covers.
+pub fn path_history(src: &dyn Source, r: &Reader, path: &str) -> Result<Vec<PathEntry>> {
+    let last = open_version(src, r)?;
+    let mut chain = fetch::walk(src, &r.pin, (last.cid, last.record), None)?;
     chain.reverse();
     let mut out = vec![];
     let mut prev: Option<(Kind, Vec<u8>, bool)> = None;
     for (cid, record) in chain {
-        let rv = RepoVersion { pin: *pin, cid, record, head: head.clone(), latest_n: state.latest_n, key };
+        let rv = RepoVersion { pin: r.pin, cid, record, latest_n: last.latest_n, access: r.access.clone() };
         let base = |change, c: Option<&Child>| PathEntry {
             n: rv.record.n,
             version: cid.to_string(),
@@ -500,17 +451,7 @@ pub fn path_history(src: &dyn Source, pin: &PinId, key: Option<[u8; 32]>, path: 
             out.push(base("removed", None));
             continue;
         }
-        let found = with_access(&rv, |access| {
-            let mut fetch = |c: &Cid| src.block(c);
-            match tree::resolve(access, &mut fetch, &root, rv.epoch(), path) {
-                Ok(r) => Ok(Some(r.child.unwrap_or_else(|| Child {
-                    entry: tree::Entry { name: String::new(), kind: Kind::Dir, size: 0, exec: false, git: r.root_oid.to_vec(), epoch: None },
-                    cid: root,
-                }))),
-                Err(kunai_core::Error::Invalid(m)) if m.starts_with("no such path") => Ok(None),
-                Err(e) => Err(e.into()),
-            }
-        })?;
+        let found = find(src, &rv, path)?;
         let now_key = found.as_ref().map(|c| (c.entry.kind, c.entry.git.clone(), c.entry.exec));
         let change = match (&prev, &now_key) {
             (None, None) => "absent",
@@ -523,6 +464,23 @@ pub fn path_history(src: &dyn Source, pin: &PinId, key: Option<[u8; 32]>, path: 
         prev = now_key;
     }
     Ok(out)
+}
+
+/// What `path` is in one version, or `None`.
+fn find(src: &dyn Source, rv: &RepoVersion, path: &str) -> Result<Option<Child>> {
+    let mut fetch = |c: &Cid| src.block(c);
+    let Some(top) = rv.access.top(&mut fetch, &rv.record)? else { return Ok(None) };
+    if tree::segments(path)?.is_empty() {
+        return Ok(Some(top));
+    }
+    if top.entry.kind != Kind::Dir {
+        return Ok(None);
+    }
+    match tree::resolve(&mut fetch, &top.cid, &top.key, path) {
+        Ok(r) => Ok(r.child),
+        Err(kunai_core::Error::Invalid(m)) if m.starts_with("no such path") => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 // ---------------------------------------------------------------- diff
@@ -555,21 +513,21 @@ fn join(prefix: &str, name: &str) -> String {
 
 /// Files that differ between two directories of one pin, by path. Subtrees
 /// with the same block are skipped unread, so the cost follows the change.
-pub fn diff_dirs(access: &Access, src: &mut tree::Fetch, old: &Node, new: &Node, prefix: &str, out: &mut Vec<Change>) -> Result<()> {
+pub fn diff_dirs(src: &mut tree::Fetch, old: &Node, new: &Node, prefix: &str, out: &mut Vec<Change>) -> Result<()> {
     if old.cid == new.cid {
         return Ok(());
     }
-    let a: BTreeMap<String, Child> = tree::list_dir(access, src, old)?.into_iter().map(|c| (c.entry.name.clone(), c)).collect();
-    let b: BTreeMap<String, Child> = tree::list_dir(access, src, new)?.into_iter().map(|c| (c.entry.name.clone(), c)).collect();
+    let a: BTreeMap<String, Child> = tree::list_dir(src, old)?.into_iter().map(|c| (c.entry.name.clone(), c)).collect();
+    let b: BTreeMap<String, Child> = tree::list_dir(src, new)?.into_iter().map(|c| (c.entry.name.clone(), c)).collect();
     let names: std::collections::BTreeSet<&String> = a.keys().chain(b.keys()).collect();
     for n in names {
         let p = join(prefix, n);
         match (a.get(n), b.get(n)) {
             (Some(x), Some(y)) if x.cid == y.cid && x.entry.exec == y.entry.exec => {}
             (Some(x), Some(y)) if x.entry.kind == Kind::Dir && y.entry.kind == Kind::Dir => {
-                let nx = tree::load_node(access, src, &x.cid, x.entry.epoch)?;
-                let ny = tree::load_node(access, src, &y.cid, y.entry.epoch)?;
-                diff_dirs(access, src, &nx, &ny, &p, out)?;
+                let nx = tree::load_node(src, &x.cid, &x.key)?;
+                let ny = tree::load_node(src, &y.cid, &y.key)?;
+                diff_dirs(src, &nx, &ny, &p, out)?;
             }
             (Some(x), Some(y)) if x.entry.kind != Kind::Dir && y.entry.kind != Kind::Dir => {
                 if x.entry.git != y.entry.git || x.entry.exec != y.entry.exec || x.entry.kind != y.entry.kind {
@@ -578,10 +536,10 @@ pub fn diff_dirs(access: &Access, src: &mut tree::Fetch, old: &Node, new: &Node,
             }
             (x, y) => {
                 if let Some(x) = x {
-                    side(access, src, x, &p, out, true)?;
+                    side(src, x, &p, out, true)?;
                 }
                 if let Some(y) = y {
-                    side(access, src, y, &p, out, false)?;
+                    side(src, y, &p, out, false)?;
                 }
             }
         }
@@ -590,11 +548,11 @@ pub fn diff_dirs(access: &Access, src: &mut tree::Fetch, old: &Node, new: &Node,
 }
 
 /// Every file under an added or deleted entry.
-fn side(access: &Access, src: &mut tree::Fetch, c: &Child, p: &str, out: &mut Vec<Change>, deleted: bool) -> Result<()> {
+fn side(src: &mut tree::Fetch, c: &Child, p: &str, out: &mut Vec<Change>, deleted: bool) -> Result<()> {
     if c.entry.kind == Kind::Dir {
-        let n = tree::load_node(access, src, &c.cid, c.entry.epoch)?;
-        for ch in tree::list_dir(access, src, &n)? {
-            side(access, src, &ch, &join(p, &ch.entry.name), out, deleted)?;
+        let n = tree::load_node(src, &c.cid, &c.key)?;
+        for ch in tree::list_dir(src, &n)? {
+            side(src, &ch, &join(p, &ch.entry.name), out, deleted)?;
         }
     } else if deleted {
         out.push(Change::Deleted(p.to_string(), c.clone()));

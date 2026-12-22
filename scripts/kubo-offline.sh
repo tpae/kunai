@@ -9,7 +9,7 @@ RPC_PORT=${KUNAI_KUBO_RPC_PORT:-5001}
 GW_PORT=${KUNAI_KUBO_GW_PORT:-8088}
 case "${1:-start}" in
   start)
-    docker rm -f "$NAME" >/dev/null 2>&1 || true
+    docker rm -fv "$NAME" >/dev/null 2>&1 || true
     docker run -d --name "$NAME" -p 127.0.0.1:$RPC_PORT:5001 -p 127.0.0.1:$GW_PORT:8080 "$IMAGE" daemon --offline >/dev/null
     for _ in $(seq 1 60); do
       if curl -sf -X POST "http://127.0.0.1:$RPC_PORT/api/v0/version" >/dev/null; then
@@ -22,6 +22,6 @@ case "${1:-start}" in
     echo "kubo did not start" >&2
     exit 1
     ;;
-  stop) docker rm -f "$NAME" >/dev/null 2>&1 || true ;;
+  stop) docker rm -fv "$NAME" >/dev/null 2>&1 || true ;;
   *) echo "usage: $0 start|stop" >&2; exit 2 ;;
 esac

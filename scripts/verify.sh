@@ -239,8 +239,8 @@ s3() {
 # Session 4: Kubo off the request path, collections, constant staging cost,
 # secrets in pushes.
 s4() {
-  step "S4 1+2: writes answer with Kubo down, paused and slow; a kill at every step; publishes racing collections;"
-  step "    the ceiling, a forced collection, denied blocks inside repositories; the index of the version before"
+  step "S4 1+2: writes answer with Kubo down, paused and slow; a kill at every step; Kubo holds no content"
+  step "    a foreign collection is repaired; a denied block leaves Kubo"
   scripts/kubo-offline.sh start
   k -p kunai-server --test kubo_queue
   t -p kunai-server --lib

@@ -372,3 +372,45 @@ fn a_queue_goes_on_past_what_does_not_fit() {
     assert_eq!((l.len(), l[0].row.name.as_str()), (full as usize, "renamed"));
     assert_eq!(w.rows(&s)[full as usize + 1].n, 2);
 }
+
+/// Every file of the account pin, opened, with its path and its name.
+fn opened(w: &World, s: &Seed) -> Vec<(String, Vec<u8>)> {
+    let v = w.state.as_ref().unwrap().record.clone();
+    let owner = Access::Owner { seed: s.clone(), index: w.open(s).index() };
+    let (mut todo, mut out) = (vec![String::new()], vec![]);
+    while let Some(path) = todo.pop() {
+        let f = owner.find(&mut w.src(), &v, &path).unwrap().unwrap();
+        match f.dir {
+            Some(d) => todo.extend(d.children.iter().map(|c| if path.is_empty() { c.entry.name.clone() } else { format!("{path}/{}", c.entry.name) })),
+            None => out.push((path, tree::open_text(&f.child.key, &w.blocks[&f.child.cid]).unwrap())),
+        }
+    }
+    out
+}
+
+/// The account pin names pins by public key and number. Neither the seed nor
+/// a key made from it is in any of its files, as bytes or written out.
+#[test]
+fn no_secret_is_in_it() {
+    use kunai_core::keys;
+    let s = seed();
+    let i = u32::MAX as u64;
+    let mut secrets = vec![*s.as_bytes(), keys::hkdf32(s.as_bytes(), "kunai/v2/profile")];
+    for n in [0, 1, 2, i] {
+        secrets.extend([keys::hkdf32(s.as_bytes(), &keys::info_pin(n)), *s.root_key(n, 0).secret(), s.owner_key(n)]);
+    }
+    assert_eq!(keys::PinKey::from_secret(secrets[1]).pin_id(), s.profile_key().pin_id(), "these are the keys in use");
+    assert_eq!(keys::PinKey::from_secret(secrets[2]).pin_id(), s.pin_key(0).pin_id());
+    let mut words: Vec<Vec<u8>> = secrets.iter().flat_map(|k| [k.to_vec(), k.iter().map(|b| format!("{b:02x}")).collect::<String>().into_bytes()]).collect();
+    words.push(s.to_text().trim().as_bytes().to_vec());
+    let found = |bio: &str| {
+        let mut w = World::default();
+        w.write(&s, &[put(0, "a", 1, T), put(1, "b", 1, T), put(2, "c", 1, T), Op::Star { i: 0, on: true, at: T }, Op::Save { link: link(9), name: "theirs".into(), at: T }]);
+        w.write(&s, &[Op::Gone { i: 1 }, Op::Profile { name: "Ana".into(), bio: bio.into(), avatar: Some(PNG.to_vec().into()), at: T }]);
+        let files = opened(&w, &s);
+        assert_eq!(files.len(), 5, "favorites, saved, one file of pins, the profile and its picture");
+        files.iter().filter(|(p, b)| words.iter().any(|x| b.windows(x.len()).any(|y| y == x) || p.as_bytes().windows(x.len()).any(|y| y == x))).count()
+    };
+    assert_eq!(found("Hi."), 0);
+    assert_eq!(found(s.to_text().trim()), 1, "one put there by hand is noticed");
+}

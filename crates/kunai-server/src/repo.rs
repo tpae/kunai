@@ -20,10 +20,10 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures::{StreamExt, TryStreamExt};
 use kunai_core::cids::{self, Cid};
-use kunai_core::git::{BlobHasher, blob_id};
 use kunai_core::pinid::PinId;
 use kunai_core::records::{Claim, Command, Signed, from_cbor_strict};
-use kunai_core::tree::{self, Access, ChunkList, FANOUT, Kind, PUBLIC_CHUNK, TreeBlock, decode_block};
+use kunai_core::SEAL_OVERHEAD;
+use kunai_core::tree::{self, ChunkList, FANOUT, decode_block};
 use kunai_core::wire::{COMMAND_HEADER, ClaimBody, CommandBody, HaveBody, MAX_CAR_BLOCKS, MAX_CAR_BYTES, StageBody, batch_target};
 use kunai_core::MAX_BLOCK;
 use rusqlite::params;
@@ -67,13 +67,13 @@ pub struct Adds {
     pub live: u64,
 }
 
-fn over(limit: &str, plan: &str, msg: String, allowed: u64, value: u64) -> ApiError {
+pub fn over(limit: &str, plan: &str, msg: String, allowed: u64, value: u64) -> ApiError {
     let mut e = ApiError::new(StatusCode::FORBIDDEN, "plan_limit", msg);
     e.extra = Some(json!({ "limit": limit, "plan": plan, "allowed": allowed, "value": value }));
     e
 }
 
-const READ_ONLY: &str = "The pin is read-only for new versions until it is under the limit; reading, unpinning and revoking still work. \
+const READ_ONLY: &str = "The pin is read-only for new versions until it is under the limit; reading, unpinning and unsharing still work. \
                          Unpin versions it no longer needs, or ask the operator for a larger plan.";
 
 /// Refuse a publish that would take the pin over a limit of its plan. A
@@ -218,7 +218,7 @@ pub fn signed_command(s: &AppState, bytes: &[u8], op: &str) -> ApiResult<(PinId,
     Ok((signer, cmd))
 }
 
-fn check_origin(s: &AppState, origin: &str, what: &str) -> ApiResult<()> {
+pub fn check_origin(s: &AppState, origin: &str, what: &str) -> ApiResult<()> {
     let here = kunai_core::util::origin(&s.cfg.public_url).map_err(ApiError::internal)?;
     if kunai_core::util::origin(origin).ok().as_deref() != Some(origin) || origin != here {
         return Err(ApiError::bad(format!(
@@ -358,7 +358,9 @@ async fn store_staged(s: &AppState, ip: &str, pin: &str, blocks: &[(Cid, Bytes)]
     }
     let keys: Vec<String> = blocks.iter().map(|b| format!("cid:{}", b.0)).collect();
     let _locks = s.locks.lock_all(keys).await;
+    crate::grants::step("stage.received");
     s.store.put_blocks(new.iter().map(|b| (b.0, b.1.clone())).collect()).await?;
+    crate::grants::step("stage.stored");
     let expires = now() + s.cfg.staged_ttl_secs;
     let mut c = s.db.conn();
     let tx = c.transaction()?;
@@ -375,6 +377,7 @@ async fn store_staged(s: &AppState, ip: &str, pin: &str, blocks: &[(Cid, Bytes)]
         }
     }
     tx.commit()?;
+    crate::grants::step("stage.committed");
     Ok(Stored { blocks: new.len(), bytes, expires })
 }
 
@@ -437,22 +440,14 @@ impl Upload {
     }
 }
 
-/// Undoes the stream's compression in bounded steps, so a small piece that
-/// expands to a large one is never in memory at once.
-enum Unpack {
-    Identity,
-    Zstd(zstd::stream::raw::Decoder<'static>, Vec<u8>),
-}
-
 async fn receive_car(s: &AppState, headers: &HeaderMap, addr: Option<Extension<ConnectInfo<SocketAddr>>>, body: &mut Upload) -> ApiResult<Response> {
-    use zstd::stream::raw::{InBuffer, Operation, OutBuffer};
     let ip = ip_of(s, headers, addr);
     limit_ip(s, &ip)?;
-    let mut unpack = match headers.get("content-encoding").map(|v| v.to_str().unwrap_or("?")) {
-        None | Some("identity") => Unpack::Identity,
-        Some("zstd") => Unpack::Zstd(zstd::stream::raw::Decoder::new().map_err(ApiError::internal)?, vec![0; 128 << 10]),
-        Some(e) => return Err(ApiError::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, "encoding", format!("content encoding {e:?} is not supported; use zstd or none"))),
-    };
+    // Every block is ciphertext, which does not shrink (D112).
+    if let Some(e) = headers.get("content-encoding").filter(|v| *v != "identity") {
+        let e = e.to_str().unwrap_or("?");
+        return Err(ApiError::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, "encoding", format!("content encoding {e:?} is not supported; send the stream as it is")));
+    }
     let cmd = headers.get(COMMAND_HEADER).and_then(|v| v.to_str().ok()).ok_or_else(|| ApiError::bad(format!("a staged stream carries its signed command in the {COMMAND_HEADER} header")))?;
     let (pin, cmd) = signed_command(s, &kunai_core::util::from_b64url(cmd)?, "stage")?;
     limit_pin(s, &pin)?;
@@ -467,82 +462,45 @@ async fn receive_car(s: &AppState, headers: &HeaderMap, addr: Option<Extension<C
     let mut total = 0usize;
     let (mut group, mut group_bytes) = (Vec::with_capacity(GROUP_BLOCKS), 0usize);
     let mut sum = Stored::default();
-    // zstd holds back output that did not fit, so it is asked again with
-    // no input until it has none left.
-    let mut frame_open = false;
-    loop {
-        let piece = body.next().await?;
-        let last = piece.is_none();
-        let piece = piece.unwrap_or_default();
-        let mut used = 0;
-        loop {
-            let more = match &mut unpack {
-                Unpack::Identity => {
-                    d.feed(&piece);
-                    total += piece.len();
-                    false
+    while let Some(piece) = body.next().await? {
+        d.feed(&piece);
+        total += piece.len();
+        if total > MAX_CAR_BYTES + MAX_CAR_BLOCKS * 96 {
+            return Err(ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "too_large", format!("a staged stream holds at most {}", human(MAX_CAR_BYTES as u64))));
+        }
+        if list.is_none() {
+            if let Some(roots) = d.roots()? {
+                if roots.len() > MAX_CAR_BLOCKS {
+                    return Err(ApiError::bad(format!("a staged stream holds at most {MAX_CAR_BLOCKS} blocks")));
                 }
-                Unpack::Zstd(z, out) => {
-                    let mut o = OutBuffer::around(&mut out[..]);
-                    let mut i = InBuffer::around(&piece[used..]);
-                    let had = i.src.len();
-                    if had > 0 {
-                        let hint = z.run(&mut i, &mut o).map_err(|e| ApiError::bad(format!("zstd: {e}")))?;
-                        used += i.pos();
-                        frame_open = hint != 0;
-                    } else if frame_open {
-                        let hint = z.run(&mut i, &mut o).map_err(|e| ApiError::bad(format!("zstd: {e}")))?;
-                        frame_open = hint != 0;
-                    }
-                    let n = o.pos();
-                    d.feed(&out[..n]);
-                    total += n;
-                    used < piece.len() || n == out.len()
+                if cmd.target != Some(batch_target(roots)) {
+                    return Err(ApiError::bad("the staging command does not sign the CIDs in the stream's header"));
                 }
-            };
-            if total > MAX_CAR_BYTES + MAX_CAR_BLOCKS * 96 {
-                return Err(ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "too_large", format!("a staged stream holds at most {}", human(MAX_CAR_BYTES as u64))));
-            }
-            if list.is_none() {
-                if let Some(roots) = d.roots()? {
-                    if roots.len() > MAX_CAR_BLOCKS {
-                        return Err(ApiError::bad(format!("a staged stream holds at most {MAX_CAR_BLOCKS} blocks")));
-                    }
-                    if cmd.target != Some(batch_target(roots)) {
-                        return Err(ApiError::bad("the staging command does not sign the CIDs in the stream's header"));
-                    }
-                    let roots = roots.to_vec();
-                    fresh = fresh_for(s, &pin_s, roots.iter())?;
-                    list = Some(roots);
-                }
-            }
-            if let Some(list) = &list {
-                while let Some((cid, b)) = d.next_block()? {
-                    if list.get(at) != Some(&cid) {
-                        return Err(ApiError::bad(format!("block {cid} is not the next one in the stream's header")));
-                    }
-                    at += 1;
-                    group_bytes += b.len();
-                    group.push((cid, Bytes::from(b)));
-                    if group.len() == GROUP_BLOCKS || group_bytes >= GROUP_BYTES {
-                        add(&mut sum, store_staged(s, &ip, &pin_s, &group, &fresh).await?);
-                        // A CID listed twice is stored once.
-                        for (c, _) in group.drain(..) {
-                            fresh.remove(&c);
-                        }
-                        group_bytes = 0;
-                    }
-                }
-            }
-            if !more {
-                break;
+                let roots = roots.to_vec();
+                fresh = fresh_for(s, &pin_s, roots.iter())?;
+                list = Some(roots);
             }
         }
-        if last {
-            break;
+        if let Some(list) = &list {
+            while let Some((cid, b)) = d.next_block()? {
+                if list.get(at) != Some(&cid) {
+                    return Err(ApiError::bad(format!("block {cid} is not the next one in the stream's header")));
+                }
+                at += 1;
+                group_bytes += b.len();
+                group.push((cid, Bytes::from(b)));
+                if group.len() == GROUP_BLOCKS || group_bytes >= GROUP_BYTES {
+                    add(&mut sum, store_staged(s, &ip, &pin_s, &group, &fresh).await?);
+                    // A CID listed twice is stored once.
+                    for (c, _) in group.drain(..) {
+                        fresh.remove(&c);
+                    }
+                    group_bytes = 0;
+                }
+            }
         }
     }
-    let whole = d.finish().is_ok() && !frame_open && list.as_ref().is_some_and(|l| l.len() == at);
+    let whole = d.finish().is_ok() && list.as_ref().is_some_and(|l| l.len() == at);
     if !group.is_empty() {
         add(&mut sum, store_staged(s, &ip, &pin_s, &group, &fresh).await?);
     }
@@ -629,9 +587,8 @@ pub struct NewBlock {
     pub links: Vec<Cid>,
 }
 
-/// The result of checking a tree version.
+/// What checking tree versions found, for [`hold_tree`].
 pub struct Walk {
-    pub root: Stats,
     pub new: Vec<NewBlock>,
     /// Stats worked out by this walk, saved at commit.
     pub stats: Vec<(Cid, Stats)>,
@@ -645,10 +602,9 @@ struct Seen {
 struct Walker<'a> {
     s: &'a AppState,
     pin: String,
-    private: bool,
     seen: HashMap<Cid, Seen>,
-    /// Tree blocks read, by CID.
-    trees: HashMap<Cid, Vec<u8>>,
+    /// The links of the tree blocks read, by CID.
+    trees: HashMap<Cid, Vec<Cid>>,
     /// Stats worked out here.
     memo: HashMap<Cid, Stats>,
     /// Blocks visited.
@@ -692,21 +648,21 @@ impl Walker<'_> {
     }
 
     fn known(&self, cid: &Cid) -> ApiResult<bool> {
-        Ok(self.memo.contains_key(cid) || db::stats(&self.s.db.conn(), &cid.to_string(), self.private)?.is_some())
+        Ok(self.memo.contains_key(cid) || db::stats(&self.s.db.conn(), &cid.to_string())?.is_some())
     }
 
     /// Look up the next queued blocks in one go and read, concurrently, the
     /// ones the walk will open. Only a head start: what is missing or
     /// refused is left for the walk to find in its turn. Returns how many
     /// queued blocks it covered.
-    async fn read_ahead(&mut self, queue: &VecDeque<(Cid, bool)>, done: &HashSet<Cid>) -> ApiResult<usize> {
+    async fn read_ahead(&mut self, queue: &VecDeque<Cid>, done: &HashSet<Cid>) -> ApiResult<usize> {
         self.ahead.clear();
         let mut want = vec![];
         let mut covered = 0;
         {
             let c = self.s.db.conn();
             let mut bytes = 0u64;
-            for (cid, force) in queue.iter().take(AHEAD_BLOCKS) {
+            for cid in queue.iter().take(AHEAD_BLOCKS) {
                 if bytes >= AHEAD_BYTES {
                     break;
                 }
@@ -726,8 +682,10 @@ impl Walker<'_> {
                 if done.contains(cid) {
                     continue;
                 }
-                let tree = cid.codec() == cids::DAG_CBOR;
-                if *force || (seen.new && tree) || !(self.memo.contains_key(cid) || db::stats(&c, &k, self.private)?.is_some()) {
+                if cid.codec() == cids::RAW {
+                    continue; // counted by its size, not read
+                }
+                if seen.new || !(self.memo.contains_key(cid) || db::stats(&c, &k)?.is_some()) {
                     bytes += seen.size.unwrap_or(MAX_BLOCK as u64);
                     want.push(*cid);
                 }
@@ -759,15 +717,16 @@ impl Walker<'_> {
         }
     }
 
-    fn blob(&self, bytes: &[u8]) -> Stats {
-        let n = bytes.len() as u64;
-        Stats { kind: "blob".into(), files: 1, bytes: n, largest: n, git: (!self.private).then(|| blob_id(bytes).to_vec()) }
+    /// A file or symlink block, by its sealed size.
+    fn blob(sealed: u64) -> Stats {
+        let n = sealed.saturating_sub(SEAL_OVERHEAD as u64);
+        Stats { kind: "blob".into(), files: 1, bytes: n, largest: n }
     }
 
     /// Visit every block the pin does not already hold with known stats,
     /// reading what must be read. Blocks held and checked are not opened.
     async fn collect(&mut self, root: &Cid) -> ApiResult<()> {
-        let mut queue: VecDeque<(Cid, bool)> = VecDeque::from([(*root, false)]);
+        let mut queue: VecDeque<Cid> = VecDeque::from([*root]);
         let mut done = std::mem::take(&mut self.done);
         let mut until_ahead = 0usize;
         while !queue.is_empty() {
@@ -775,119 +734,88 @@ impl Walker<'_> {
                 until_ahead = self.read_ahead(&queue, &done).await?.max(1);
             }
             until_ahead -= 1;
-            let Some((cid, force)) = queue.pop_front() else {
+            let Some(cid) = queue.pop_front() else {
                 break;
             };
             let is_new = self.admit(&cid)?.new;
-            if done.contains(&cid) && !(force && cid.codec() == cids::DAG_CBOR && !self.trees.contains_key(&cid)) {
+            if done.contains(&cid) {
                 continue;
             }
             let known = self.known(&cid)?;
-            let need = force || !known || (is_new && cid.codec() == cids::DAG_CBOR);
             done.insert(cid);
-            if !need {
-                // A raw block new to this pin whose stats another walk
-                // already worked out: held without being read.
+            // A file block is counted by its size alone. A tree block held
+            // and checked is not opened again.
+            if cid.codec() == cids::RAW {
+                let size = match self.seen[&cid].size {
+                    Some(z) => z,
+                    None => self.read(&cid).await?.len() as u64,
+                };
+                if size < SEAL_OVERHEAD as u64 {
+                    return Err(ApiError::bad(format!("block {cid} is too short to be sealed")));
+                }
+                if !known {
+                    self.memo.insert(cid, Self::blob(size));
+                }
                 if is_new {
-                    let size = self.seen[&cid].size.unwrap_or_default();
                     self.new.push(NewBlock { cid, size, links: vec![] });
                 }
                 continue;
             }
-            let bytes = self.read(&cid).await?;
-            if cid.codec() == cids::RAW {
-                if !known {
-                    let st = self.blob(&bytes);
-                    self.memo.insert(cid, st);
-                }
-                if is_new {
-                    self.new.push(NewBlock { cid, size: bytes.len() as u64, links: vec![] });
-                }
+            if known && !is_new {
                 continue;
             }
+            let bytes = self.read(&cid).await?;
             if let Ok(list) = decode_block::<ChunkList>(&bytes) {
-                self.chunk_list(&cid, &list, known, is_new, &mut done).await?;
+                self.chunk_list(&cid, &list, &mut done).await?;
                 if is_new {
                     self.new.push(NewBlock { cid, size: bytes.len() as u64, links: list.chunks });
                 }
                 continue;
             }
-            let block: TreeBlock = decode_block(&bytes)
+            let block = tree::tree_block(&cid, &bytes)
                 .map_err(|e| ApiError::bad(format!("block {cid} is neither a tree block nor a chunk list: {e}")))?;
-            // A directory split into parts: its parts are read even when
-            // held, since the directory's git ID covers all its entries.
-            let index = !self.private
-                && block.entries.as_ref().and_then(|e| e.first()).is_some_and(|e| e.kind == Kind::Part);
-            for l in &block.links {
-                queue.push_back((*l, index));
-            }
+            queue.extend(block.links.iter().copied());
             if is_new {
                 self.new.push(NewBlock { cid, size: bytes.len() as u64, links: block.links.clone() });
             }
-            self.trees.insert(cid, bytes);
+            self.trees.insert(cid, block.links);
         }
         self.done = done;
         Ok(())
     }
 
-    /// Check a chunk list's shape and work out its stats (reading its
-    /// leaves in order) unless they are known.
-    async fn chunk_list(&mut self, cid: &Cid, list: &ChunkList, known: bool, _is_new: bool, done: &mut HashSet<Cid>) -> ApiResult<()> {
+    /// Check a chunk list's shape: full sealed chunks but the last, which
+    /// add up to the size it names. No chunk is read for this.
+    async fn chunk_list(&mut self, cid: &Cid, list: &ChunkList, done: &mut HashSet<Cid>) -> ApiResult<()> {
         let n = list.chunks.len();
-        if n == 0 || list.chunks.iter().any(|c| c.codec() != cids::RAW) {
+        if !(2..=FANOUT).contains(&n) || list.chunks.iter().any(|c| c.codec() != cids::RAW) {
             return Err(ApiError::bad(format!(
-                "chunk list {cid}: this instance takes chunk lists of 1 to {FANOUT} file chunks (files up to 16 GiB)"
+                "chunk list {cid}: this instance takes chunk lists of 2 to {FANOUT} file chunks (files up to 16 GiB)"
             )));
         }
-        let chunk = if self.private { MAX_BLOCK as u64 } else { PUBLIC_CHUNK as u64 };
-        let mut sizes = Vec::with_capacity(n);
-        for leaf in &list.chunks {
-            let seen = self.admit(leaf)?;
-            sizes.push(seen.size);
-        }
-        // Sizes unknown here (blocks migrated from schema 2) are read.
+        let (chunk, seal) = (MAX_BLOCK as u64, SEAL_OVERHEAD as u64);
         let mut total = 0u64;
         for (i, leaf) in list.chunks.iter().enumerate() {
-            let size = match sizes[i] {
+            let (new, size) = {
+                let seen = self.admit(leaf)?;
+                (seen.new, seen.size)
+            };
+            let size = match size {
                 Some(z) => z,
                 None => self.read(leaf).await?.len() as u64,
             };
-            if (i + 1 < n && size != chunk) || size == 0 || size > chunk {
-                return Err(ApiError::bad(format!("chunk list {cid}: every chunk but the last holds {chunk} bytes")));
+            if (i + 1 < n && size != chunk) || size <= seal || size > chunk {
+                return Err(ApiError::bad(format!("chunk list {cid}: every chunk but the last is a sealed block of {chunk} bytes")));
             }
-            total += size;
-        }
-        if !known {
-            let mut h = (!self.private).then(|| BlobHasher::new(total));
-            for leaf in &list.chunks {
-                let leaf_known = self.known(leaf)?;
-                if h.is_none() && leaf_known {
-                    continue;
-                }
-                let b = self.read(leaf).await?;
-                if let Some(h) = h.as_mut() {
-                    h.update(&b);
-                }
-                if !leaf_known {
-                    let st = self.blob(&b);
-                    self.memo.insert(*leaf, st);
-                }
-            }
-            let git = match h {
-                Some(h) => Some(h.finish()?.to_vec()),
-                None => None,
-            };
-            self.memo.insert(*cid, Stats { kind: "chunks".into(), files: 1, bytes: total, largest: total, git });
-        }
-        for leaf in &list.chunks {
-            if self.seen[leaf].new && done.insert(*leaf) {
-                let size = match self.seen[leaf].size {
-                    Some(z) => z,
-                    None => self.read(leaf).await?.len() as u64,
-                };
+            total += size - seal;
+            if new && done.insert(*leaf) {
                 self.new.push(NewBlock { cid: *leaf, size, links: vec![] });
             }
         }
+        if total != list.size {
+            return Err(ApiError::bad(format!("chunk list {cid}: its chunks do not add up to its size")));
+        }
+        self.memo.insert(*cid, Stats { kind: "chunks".into(), files: 1, bytes: total, largest: total });
         Ok(())
     }
 
@@ -896,93 +824,31 @@ impl Walker<'_> {
         if let Some(st) = self.memo.get(cid) {
             return Ok(st.clone());
         }
-        if let Some(st) = db::stats(&self.s.db.conn(), &cid.to_string(), self.private)? {
+        if let Some(st) = db::stats(&self.s.db.conn(), &cid.to_string())? {
             return Ok(st);
         }
-        let st = match self.trees.get(cid).cloned() {
-            Some(bytes) if self.private => self.private_tree(cid, &bytes)?,
-            Some(bytes) => self.public_tree(cid, &bytes)?,
-            None => return Err(ApiError::internal(format!("tree walk: no stats for {cid}"))),
-        };
-        self.memo.insert(*cid, st.clone());
-        Ok(st)
-    }
-
-    /// A public tree block: every entry checked against what its link
-    /// holds, parts flattened, the directory's git ID computed.
-    fn public_tree(&mut self, cid: &Cid, bytes: &[u8]) -> ApiResult<Stats> {
-        let node = tree::open_node(&Access::Public, cid, bytes, None)?;
-        let trees = &self.trees;
-        let mut fetch = |c: &Cid| -> kunai_core::Result<Vec<u8>> {
-            trees.get(c).cloned().ok_or_else(|| kunai_core::Error::Record(format!("part {c} was not read")))
-        };
-        let children = tree::list_dir(&Access::Public, &mut fetch, &node)?;
-        let (oid, size) = tree::dir_summary(&children)?;
-        let mut st = Stats { kind: "tree".into(), files: 0, bytes: size, largest: 0, git: Some(oid.to_vec()) };
-        for c in &children {
-            let e = &c.entry;
-            let want = match e.kind {
-                Kind::File | Kind::Symlink => "blob",
-                Kind::Chunked => "chunks",
-                Kind::Dir => "tree",
-                Kind::Gitlink => {
-                    return Err(ApiError::bad("gitlink entries are reserved and not accepted yet"));
-                }
-                Kind::Part => return Err(ApiError::bad("a part inside a directory listing")),
-            };
-            let cs = self.stat(&c.cid)?;
-            if cs.kind != want || cs.bytes != e.size || cs.git.as_deref() != Some(e.git.as_slice()) {
-                return Err(ApiError::bad(format!(
-                    "entry {:?} in {cid} does not match the block it links to (kind, size or git ID)",
-                    e.name
-                )));
-            }
-            if e.kind == Kind::Dir {
-                st.files += cs.files;
-                st.largest = st.largest.max(cs.largest);
-            } else {
-                st.files += 1;
-                st.largest = st.largest.max(e.size);
-            }
-        }
-        Ok(st)
-    }
-
-    /// A private tree block: its shape and the sizes below it (its entries
-    /// are sealed).
-    fn private_tree(&mut self, cid: &Cid, bytes: &[u8]) -> ApiResult<Stats> {
-        let block: TreeBlock = decode_block(bytes)?;
-        if block.entries.is_some() || block.sealed.is_none() {
-            return Err(ApiError::bad(format!("tree block {cid}: a private pin's tree blocks have sealed entries only")));
-        }
-        let mut st = Stats { kind: "tree".into(), files: 0, bytes: 0, largest: 0, git: None };
-        for l in &block.links {
+        let links = self.trees.get(cid).cloned().ok_or_else(|| ApiError::internal(format!("tree walk: no stats for {cid}")))?;
+        let mut st = Stats { kind: "tree".into(), files: 0, bytes: 0, largest: 0 };
+        for l in &links {
             let cs = self.stat(l)?;
             st.files += cs.files;
             st.bytes += cs.bytes;
             st.largest = st.largest.max(cs.largest);
         }
+        self.memo.insert(*cid, st.clone());
         Ok(st)
     }
 }
 
-/// Check a tree version's blocks from its root: every block is held by
-/// the pin or staged by it, every new block is well formed, and, for a
-/// public pin, every entry matches what it links to. Returns the root's
-/// stats (whose git ID the caller checks against the version's commit).
-pub async fn check_tree(s: &AppState, pin: &str, private: bool, root: &Cid) -> ApiResult<Walk> {
-    let (mut roots, walk) = check_trees(s, pin, private, &[*root]).await?;
-    Ok(Walk { root: roots.remove(0), ..walk })
-}
-
-/// [`check_tree`] for the versions of a batch, whose blocks are all staged
-/// or held already. A block several of them share is checked once. Returns
-/// each root's stats; the walk's `root` is the last one's.
-pub async fn check_trees(s: &AppState, pin: &str, private: bool, roots: &[Cid]) -> ApiResult<(Vec<Stats>, Walk)> {
+/// Check the tree versions of a publish from their roots: every block is
+/// held by the pin or staged by it, and every new block is well formed. The
+/// entries are sealed, so names, git IDs and the commit are the readers' to
+/// check. A block several versions share is checked once. Returns each
+/// root's stats.
+pub async fn check_trees(s: &AppState, pin: &str, roots: &[Cid]) -> ApiResult<(Vec<Stats>, Walk)> {
     let mut w = Walker {
         s,
         pin: pin.to_string(),
-        private,
         seen: HashMap::new(),
         trees: HashMap::new(),
         memo: HashMap::new(),
@@ -1002,16 +868,15 @@ pub async fn check_trees(s: &AppState, pin: &str, private: bool, roots: &[Cid]) 
         }
         out.push(st);
     }
-    let last = out.last().cloned().ok_or_else(|| ApiError::bad("no versions"))?;
     let stats = w.memo.into_iter().collect();
-    Ok((out, Walk { root: last, new: w.new, stats }))
+    Ok((out, Walk { new: w.new, stats }))
 }
 
 /// Hold a checked tree in the index (inside the publish transaction):
 /// rows for its new blocks, a count on every link of a new block, one
 /// count on the root for each version that has it, the staged rows used, and the stats
 /// worked out. Touches only new blocks and their links.
-pub fn hold_tree(tx: &rusqlite::Transaction, pin: &str, private: bool, roots: &[Cid], walk: &Walk) -> rusqlite::Result<()> {
+pub fn hold_tree(tx: &rusqlite::Transaction, pin: &str, roots: &[Cid], walk: &Walk) -> rusqlite::Result<()> {
     for b in &walk.new {
         db::hold(tx, pin, &b.cid.to_string(), Some(b.size), true, 0)?;
     }
@@ -1025,7 +890,7 @@ pub fn hold_tree(tx: &rusqlite::Transaction, pin: &str, private: bool, roots: &[
         db::hold(tx, pin, &root.to_string(), None, true, 1)?;
     }
     for (cid, st) in &walk.stats {
-        db::put_stats(tx, &cid.to_string(), private, st)?;
+        db::put_stats(tx, &cid.to_string(), st)?;
     }
     Ok(())
 }

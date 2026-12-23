@@ -11,15 +11,21 @@ use hkdf::Hkdf;
 use sha2::Sha256;
 
 pub fn info_pin(index: u64) -> String {
-    format!("kunai/v1/pin/{index}")
+    format!("kunai/v2/pin/{index}")
 }
 pub fn info_enc(index: u64, epoch: u64) -> String {
-    format!("kunai/v1/enc/{index}/{epoch}")
+    format!("kunai/v2/enc/{index}/{epoch}")
 }
-pub fn info_link(index: u64, generation: u64) -> String {
-    format!("kunai/v1/link/{index}/{generation}")
+pub fn info_own(index: u64) -> String {
+    format!("kunai/v2/own/{index}")
 }
-pub const INFO_PROFILE: &str = "kunai/v1/profile";
+pub fn info_node(epoch: u64, name: &str) -> String {
+    format!("kunai/v2/node/{epoch}/{name}")
+}
+pub const INFO_SEAL: &str = "kunai/v2/seal";
+pub const INFO_TAG: &str = "kunai/v2/tag";
+pub const INFO_META: &str = "kunai/v2/meta";
+pub const INFO_PROFILE: &str = "kunai/v2/profile";
 
 /// HKDF-SHA256 with no salt and 32 bytes of output.
 pub fn hkdf32(ikm: &[u8], info: &str) -> [u8; 32] {
@@ -78,15 +84,65 @@ impl Seed {
     pub fn pin_key(&self, index: u64) -> PinKey {
         PinKey::from_secret(hkdf32(&self.0, &info_pin(index)))
     }
-    pub fn content_key(&self, index: u64, epoch: u64) -> [u8; 32] {
-        hkdf32(&self.0, &info_enc(index, epoch))
+    /// The root node key of pin `index` in `epoch`: it opens everything of
+    /// the pin that was sealed in that epoch.
+    pub fn root_key(&self, index: u64, epoch: u64) -> NodeKey {
+        NodeKey::new(self.pin_key(index).public(), epoch, hkdf32(&self.0, &info_enc(index, epoch)))
     }
-    pub fn link_key(&self, index: u64, generation: u64) -> [u8; 32] {
-        hkdf32(&self.0, &info_link(index, generation))
+    /// The key of notes only the pin's owner reads.
+    pub fn owner_key(&self, index: u64) -> [u8; 32] {
+        hkdf32(&self.0, &info_own(index))
     }
-    /// Reserved for author signatures. Unused in v1.
+    /// The account key. Also reserved for author signatures.
     pub fn profile_key(&self) -> PinKey {
         PinKey::from_secret(hkdf32(&self.0, INFO_PROFILE))
+    }
+}
+
+/// First bytes of a node's tag key: what a tree block says about a child in
+/// the clear.
+pub type Tag = [u8; 8];
+
+/// The key of one directory or file of a pin. It gives the keys of
+/// everything below it and says nothing about what is above or beside it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct NodeKey {
+    /// The pin's public key, bound into everything sealed under this key.
+    pub pin: [u8; 32],
+    /// This node's own epoch: `enc.epoch` for the root, `entry.epoch` below.
+    pub epoch: u64,
+    key: [u8; 32],
+}
+
+impl std::fmt::Debug for NodeKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NodeKey(..)")
+    }
+}
+
+impl NodeKey {
+    pub fn new(pin: [u8; 32], epoch: u64, key: [u8; 32]) -> Self {
+        NodeKey { pin, epoch, key }
+    }
+    /// The key itself, for wrapping it in a grant.
+    pub fn secret(&self) -> &[u8; 32] {
+        &self.key
+    }
+    /// The key of the child `name`, whose entry has `epoch`.
+    pub fn child(&self, name: &str, epoch: u64) -> NodeKey {
+        NodeKey { pin: self.pin, epoch, key: hkdf32(&self.key, &info_node(epoch, name)) }
+    }
+    /// What this node's blocks are sealed under.
+    pub fn seal_key(&self) -> [u8; 32] {
+        hkdf32(&self.key, INFO_SEAL)
+    }
+    /// This node's tag in its directory's block.
+    pub fn tag(&self) -> Tag {
+        hkdf32(&self.key, INFO_TAG)[..8].try_into().unwrap()
+    }
+    /// What a version's metadata is sealed under. Only of use on a root key.
+    pub fn meta_key(&self) -> [u8; 32] {
+        hkdf32(&self.key, INFO_META)
     }
 }
 

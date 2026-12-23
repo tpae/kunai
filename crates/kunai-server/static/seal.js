@@ -40,7 +40,7 @@ function stream(id, origin, now) {
 
 const DO = {
   scan: (path, file) => using(path, file, (bytes) => K.scan_file(path, bytes)),
-  open: (seed, index, priv) => { folder = new K.Folder(seed, index, priv); },
+  open: (seed, index) => { folder = new K.Folder(seed, index); },
   add: (path, file) => using(path, file, (bytes) => { folder.add(path, bytes); return waiting(); }),
   finish: () => { folder.finish(); return waiting(); },
   pack: (max) => { const [id, bytes] = folder.pack(max); return { id, bytes, waiting: waiting() }; },

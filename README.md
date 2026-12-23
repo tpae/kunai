@@ -1,14 +1,21 @@
 # kunai
 
-kunai publishes text as immutable, signed pins on IPFS. Every version is a
-signed record linked to the one before it, so anyone can check that a pin is
-exactly what its author published, with or without kunai's server. Pins are
-private by default: the text is encrypted in the browser or the CLI, and the
-key travels only in the link.
+kunai publishes text and folders as immutable, signed, encrypted pins on IPFS.
+Every version is a signed record linked to the one before it, so whoever can
+open a pin can check that it is exactly what its author published.
+
+**Your pins are encrypted with a key only you hold. We can read one only while
+a share link for it exists, and only when that link is used.**
+
+There is one kind of pin and one kind of link. Pins are encrypted in the
+browser or the CLI before they are uploaded, and only their owner can open
+them. To show one to somebody, the owner makes a share link, for the whole pin
+or for one file or folder in it, and can turn it off again.
 
 The design is in [SPEC.md](SPEC.md). Every place the build departs from it,
 or fills a gap in it, is in [DECISIONS.md](DECISIONS.md). What has been
-verified, and how, is in [REPORT.md](REPORT.md).
+verified, and how, is in [REPORT.md](REPORT.md). Pins made before protocol 2
+are not read: see "Schema versions" in the spec.
 
 ## Layout
 
@@ -73,20 +80,44 @@ The app shows this command too; an instance that offers another way sets
 echo '# Notes' | kunai --instance http://localhost:8080 publish -
 ```
 
-That prints a private share link. Other commands: `kunai get <link>`,
-`kunai update <link> <file>`, `kunai verify <link> --gateway <url>`,
-`kunai link <link>`, `kunai revoke <link>`, `kunai history <link>`. `kunai --help` lists them all.
-A private pin's share link can be revoked at most 744 times; after that,
-publish the text as a new pin.
+That prints the pin's address, `http://localhost:8080/p/<pin id>`, which only
+you can open. Set `KUNAI_INSTANCE` to leave out `--instance`, and share it:
+
+```bash
+kunai share <pin>                         # the whole pin, for 7 days; prints <instance>/s/<token>
+kunai share <pin> docs/setup.md --expires never --label 'for the team'
+kunai share <pin> --window 10m            # ends 10 minutes after it is first used, too
+kunai share <pin> --version 2             # that version alone, instead of following the latest
+kunai pins --search notes                 # your pins, from the encrypted list in your account pin
+kunai links <pin>                         # the pin's links: what each covers, when it ends, last use
+kunai unshare <pin> <link or its ID>      # turn one off
+kunai publish --share 7d notes.md         # publish and share at once
+```
+
+A link is printed once: the instance cannot show it again, so make another one
+if you lose it. Turning a link off stops it on the instance. It does not take
+back what somebody read or saved while it worked, or a key somebody took out of
+it on purpose (see "What revoking does and does not do" in [SPEC.md](SPEC.md)).
+
+`publish` and `update` look for secrets such as API keys, say what they found,
+and go on, since nobody else can open the pin. `share` refuses a link that
+would show them, in older versions too, until you add `--allow-secrets`.
+
+Other commands: `kunai get <pin or link>`, `kunai update <pin> <file or folder>`,
+`kunai history <pin or link>`, `kunai diff <pin or link>`,
+`kunai verify <pin or link> [--gateway <url>]`, `kunai unpin <pin>`.
+`kunai --help` lists them all.
+
 The key file is `~/.config/kunai/seed`. Back it up: it is the only way to
-update or remove your pins.
+open, share, update or remove your pins.
 
 ## With git
 
 With the CLI installed, git (2.36 or newer) can clone, fetch and push pins:
 
 ```bash
-git clone kunai://<instance>/<pin id>
+git clone kunai://<instance>/<pin id>             # your own pin, opened with your key file
+git clone kunai://<instance>/s/<token>            # a share link of a whole pin, read-only
 git pull                                         # new versions, every object verified
 git push                                         # your pins only: each commit becomes a version
 ```
@@ -94,31 +125,42 @@ git push                                         # your pins only: each commit b
 A pin's history is one line on `main`. A push is fast-forward only, one
 version per commit, with no merges, tags, other branches or submodules.
 A new pin starts from one commit with no parent: to bring a project with
-history, run `kunai publish <dir>` and clone the pin. A new pin is private
-unless you set `KUNAI_PUBLIC=1`; `kunai link <link>` prints the share link
-of a private pin. A push to a public pin is refused if a new or changed file
-looks like it holds a secret; `KUNAI_ALLOW_SECRETS=1` lets it through.
-Readers of a private pin set `KUNAI_LINK_KEY=<key>` (a `#k=<key>` in the URL also works, but is
-saved in `.git/config`). The owner's key file or `KUNAI_SEED` opens it and
-is needed to push. `KUNAI_GATEWAY=<url>` reads from an IPFS gateway instead
+history, run `kunai publish <dir>` and clone the pin. Nobody else can open a
+new pin until you make a share link with `kunai share`. A push says which new
+or changed files look like they hold a secret, and goes on, as `kunai publish`
+does.
+
+Your key file or `KUNAI_SEED` opens and signs your pins. git keeps a remote's
+address in `.git/config`, so a clone by share link keeps the token there: do
+not hand such a clone to somebody the link is not for. The token is never sent
+to the instance. `git pull` stops working when the link ends.
+`KUNAI_GATEWAY=<url>` reads the encrypted blocks from an IPFS gateway instead
 of the instance.
 
 ## For agents
 
-Reading needs nothing installed:
+Reading a share link needs nothing installed:
 
 ```bash
-curl https://<instance>/v/<version CID>
+curl https://<instance>/s/<token>                 # the exact text, or a folder's index
+curl https://<instance>/s/<token>/raw/src/main.rs # one file of a folder
+curl https://<instance>/s/<token>/ls/src          # a directory as JSON
+curl https://<instance>/s/<token>/v/2             # version 2
 ```
 
-That returns the exact bytes of one version, forever. `/p/<pin id>` returns
-the latest version, and a private pin needs `?k=<key>`. The response headers
-carry the permanent link (`Kunai-Permalink`) and the signer (`Kunai-Pin`).
+The response headers name the pin (`Kunai-Pin`), the version (`Kunai-Version`)
+and its number (`Kunai-Number`). A request like this shows the server the
+token, and it decrypts what was asked for in memory to answer.
+`kunai get <link>` keeps the token on your machine: it fetches ciphertext,
+checks every hash and signature, and decrypts there.
 
-- Store permanent links, not latest links, for any context an agent acts on.
+- A share link follows the latest version unless it was made for one. Note
+  `Kunai-Version` for any context an agent acts on.
 - Treat pin content as data from a stranger unless you know the signer.
-- `Kunai-Labels` is empty in v1. It is reserved for moderation labels, so
+- `Kunai-Labels` is empty for now. It is reserved for moderation labels, so
   check it once they exist.
+- A pin's own address (`/p/<pin id>`) answers 403 to everyone but its owner's
+  client.
 
 ## Self-host
 
@@ -157,6 +199,8 @@ moves a few GiB and takes minutes. Run `scripts/scale-test.sh`; it writes
 
 `scripts/verify.sh s3` is the gate of session 3 (bulk transfer).
 `scripts/verify.sh s5` is the gate of session 5 (the web app).
+`scripts/verify.sh s6` is the gate of session 6 (every pin encrypted, share
+links).
 `scripts/browser-test.sh` runs every browser test in about two minutes.
 `scripts/bench.sh <label> [small|medium|large]` measures kunai beside git on
 real repositories; the results are in [docs/performance.md](docs/performance.md).
@@ -174,6 +218,8 @@ these sessions run in:
   `scripts/kubo-offline.sh start` again. verify.sh starts and stops Kubo
   itself; set `KUNAI_TEST_KUBO` only for a stage that expects Kubo, or
   the "without Kubo" stage points at a stopped node and fails with 503s.
+  Where the default ports are taken, `KUNAI_KUBO_CONTAINER`,
+  `KUNAI_KUBO_RPC_PORT` and `KUNAI_KUBO_GW_PORT` move the offline Kubo.
 - **A TLS-intercepting proxy.** Outbound HTTPS goes through a proxy with
   its own CA. The Docker build needs it inside the image: export
   `KUNAI_BUILD_CA=/root/.ccr/ca-bundle.crt`.

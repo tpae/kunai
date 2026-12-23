@@ -1,24 +1,26 @@
 //! kunai-server: the HTTP API, pages, storage, Kubo client, IPNS
 //! republisher and rate limits.
 //!
-//! The server never holds a seed, a pin signing key, a content key or a
-//! link key at rest. Writes are authenticated by the signed records alone.
-//! A link key reaches it only inside a `?k=` request, is used in memory for
-//! that request, and is never logged or stored.
+//! The server never receives a seed or a signing key. Writes are
+//! authenticated by the signed records alone. What it stores is ciphertext,
+//! and it holds nothing that opens it. A share link's token reaches it only
+//! in a request to that link's address, opens what the link covers in memory
+//! for that request, and is never logged or stored.
 
 pub mod admin;
 pub mod api;
-pub mod browse;
 pub mod car;
 pub mod config;
 pub mod db;
 pub mod error;
 pub mod gc;
+pub mod grants;
 pub mod headers;
 pub mod keychain;
 pub mod kubo;
 pub mod kubo_queue;
 pub mod limits;
+pub mod link;
 pub mod locks;
 pub mod official;
 pub mod pages;
@@ -53,6 +55,7 @@ pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> anyhow
 
     let cfg = state.cfg.clone();
     gc::spawn(&state);
+    grants::spawn(&state);
     kubo_queue::spawn(&state);
     let total = Duration::from_secs(cfg.request_timeout_secs);
     let app = router(state).layer(axum::middleware::from_fn(move |req: axum::extract::Request, next: axum::middleware::Next| async move {

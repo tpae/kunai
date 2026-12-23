@@ -196,30 +196,6 @@ pub async fn expire_staged(s: &AppState) -> Result<usize> {
     Ok(n)
 }
 
-/// Fill in sizes unknown since the schema-3 migration, from the block
-/// store, and recompute those pins' usage. Runs once at startup; rows are
-/// few (one per version and head of each single-file pin).
-pub async fn backfill_sizes(s: &AppState) -> Result<usize> {
-    let rows: Vec<(String, String)> = {
-        let c = s.db.conn();
-        let mut st = c.prepare("SELECT pin, cid FROM held WHERE size IS NULL")?;
-        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
-    };
-    if rows.is_empty() {
-        return Ok(0);
-    }
-    for (pin, cid) in &rows {
-        let size = s.store.get_block(cid).await?.map(|b| b.len() as i64).unwrap_or(0);
-        s.db.conn().execute("UPDATE held SET size = ?3 WHERE pin = ?1 AND cid = ?2", params![pin, cid, size])?;
-    }
-    s.db.conn().execute_batch(
-        "DELETE FROM usage;
-         INSERT INTO usage (pin, blocks, bytes) SELECT pin, count(*), coalesce(sum(size), 0) FROM held GROUP BY pin;",
-    )?;
-    tracing::info!("filled in the sizes of {} migrated blocks", rows.len());
-    Ok(rows.len())
-}
-
 /// Run queued releases, deletions and staged-block expiry in the
 /// background: woken after every unpin, and every minute.
 pub fn spawn(s: &AppState) {

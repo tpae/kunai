@@ -3,12 +3,15 @@
 //! an About page. They carry a badge and are listed for signed-out visitors.
 //!
 //! The file is the only source of the badge. Nothing in a pin, in its title
-//! or in a request can ask for one. The pins themselves are ordinary public
-//! pins, signed by a key the operator holds; the server holds no key.
+//! or in a request can ask for one. The pins themselves are ordinary pins,
+//! signed by a key the operator holds, which the server never has. The file
+//! names a share link with no end for each, and visitors read them by it.
 
 use crate::config::Config;
 use crate::state::AppState;
 use anyhow::{Context, Result, bail};
+use kunai_core::grant::Token;
+use kunai_core::links::{self, Target};
 use serde::Deserialize;
 
 #[derive(Deserialize, Clone, Debug)]
@@ -21,8 +24,29 @@ pub struct Official {
     /// The name in the list.
     pub name: String,
     pub pin: String,
+    /// A share link for the whole pin, on this instance, with no end.
+    pub link: String,
     #[serde(default = "author")]
     pub author: String,
+}
+
+impl Official {
+    fn token(&self) -> Option<Token> {
+        match links::parse(&self.link).ok()?.target {
+            Target::Share(t, None) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// `/s/<token>` on this instance.
+    pub fn href(&self) -> String {
+        format!("/s/{}", self.token().expect("checked when the file was read").text())
+    }
+
+    /// Whether the link still opens the pin.
+    pub fn works(&self, s: &AppState) -> bool {
+        self.token().is_some_and(|t| crate::grants::is_live(s, &t.lookup(), &self.pin))
+    }
 }
 
 fn author() -> String {
@@ -53,6 +77,9 @@ impl Officials {
             let id = kunai_core::pinid::PinId::parse(&x.pin).with_context(|| format!("{p}: {:?}", x.name))?;
             if id.to_string() != x.pin {
                 bail!("{p}: {:?}: write the pin ID as {id}", x.name);
+            }
+            if x.token().is_none() {
+                bail!("{p}: {:?}: link is a share link, https://<this instance>/s/<token>: make one with kunai share <pin> --expires never", x.name);
             }
             if let Some(s) = &x.slug {
                 if !GUIDES.iter().any(|(g, ..)| g == s) {
@@ -150,13 +177,21 @@ mod tests {
         let p = p.to_str().unwrap();
         let pin = "k51qzi5uqu5dgutdk6i1ynyzgkqngpha5xpgia3a5qqp4jsh0u4csozksxel2r";
         let write = |t: &str| std::fs::write(p, t).unwrap();
-        write(&format!("[[pin]]\nslug = \"cli\"\nname = \"cli.md\"\npin = \"{pin}\"\n"));
+        let token = "A".repeat(43);
+        let link = format!("link = \"https://pins.example/s/{token}\"\n");
+        write(&format!("[[pin]]\nslug = \"cli\"\nname = \"cli.md\"\npin = \"{pin}\"\n{link}"));
         let o = Officials::load(Some(p)).unwrap();
         assert!(o.of(pin).is_some_and(|x| x.author == "Kunai") && o.by_slug("cli").is_some() && o.by_slug("about").is_none());
-        write("[[pin]]\nname = \"x\"\npin = \"nope\"\n");
-        assert!(Officials::load(Some(p)).is_err());
-        write(&format!("[[pin]]\nslug = \"api\"\nname = \"x\"\npin = \"{pin}\"\n"));
-        assert!(Officials::load(Some(p)).is_err());
+        assert_eq!(o.by_slug("cli").unwrap().href(), format!("/s/{token}"));
+        let refused = |t: String, why: &str| {
+            write(&t);
+            let e = format!("{:#}", Officials::load(Some(p)).err().expect("refused"));
+            assert!(e.contains(why), "{e}");
+        };
+        refused(format!("[[pin]]\nname = \"x\"\npin = \"nope\"\n{link}"), "pin id");
+        refused(format!("[[pin]]\nslug = \"api\"\nname = \"x\"\npin = \"{pin}\"\n{link}"), "api");
+        refused(format!("[[pin]]\nname = \"x\"\npin = \"{pin}\"\n"), "link");
+        refused(format!("[[pin]]\nname = \"x\"\npin = \"{pin}\"\nlink = \"https://pins.example/p/{pin}\"\n"), "kunai share");
         assert!(Officials::load(None).unwrap().pins.is_empty());
     }
 
@@ -172,6 +207,7 @@ mod tests {
         }
         assert!(fill(GUIDES[1].2, &cfg, &plans).contains(&format!("$ {}\n", cfg.install_command)));
         assert!(fill(GUIDES[2].2, &cfg, &plans).contains("abuse@pins.example"));
-        assert!(fill(GUIDES[0].2, &cfg, &plans).contains("git clone kunai://pins.example/"));
+        assert!(fill(GUIDES[0].2, &cfg, &plans).contains("kunai --instance https://pins.example share <pin>"));
+        assert!(fill(GUIDES[1].2, &cfg, &plans).contains("git clone kunai://pins.example/"));
     }
 }

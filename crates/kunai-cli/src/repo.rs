@@ -12,12 +12,15 @@ use anyhow::{Result, anyhow, bail};
 use kunai_core::build::{self, prepare_publish_tree};
 use kunai_core::cids::Cid;
 use kunai_core::fetch::{self, Source};
-use kunai_core::keys::Seed;
+use kunai_core::keys::{NodeKey, Seed};
+use kunai_core::records::Finding;
+use kunai_core::rekey;
 use kunai_core::pinid::PinId;
-use kunai_core::tree::{Child, ChunkList, Sealing, TreeBlock, decode_block};
+use kunai_core::tree::{Child, ChunkList, TreeBlock, decode_block};
 use kunai_core::verify::PinState;
 use kunai_core::wire::MAX_HAVE;
 use serde_json::Value;
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -29,6 +32,8 @@ pub struct TreeDraft {
     pub root: Child,
     pub blocks: HashMap<Cid, Vec<u8>>,
     pub summary: Summary,
+    /// What the secret scan found, for the owner's note.
+    pub findings: Vec<Finding>,
 }
 
 /// Files, bytes and the largest file of a version, for the plan check.
@@ -69,7 +74,7 @@ pub const BATCH_BYTES: usize = 15 << 20;
 /// a refusal, and what a client holds in memory for each one.
 pub const STREAM_BYTES: usize = 64 << 20;
 
-fn links_of(cid: &Cid, bytes: &[u8]) -> Vec<Cid> {
+pub(crate) fn links_of(cid: &Cid, bytes: &[u8]) -> Vec<Cid> {
     if cid.codec() != kunai_core::cids::DAG_CBOR {
         return vec![];
     }
@@ -160,14 +165,11 @@ pub fn stage_batch(to: &dyn Signed, seed: &Seed, index: u64, blocks: &[(Cid, Vec
 
 /// Send blocks as one CAR stream. `Ok(false)`: the instance would not take
 /// a stream now, and single batches may still go through.
-fn stage_stream(to: &dyn Signed, seed: &Seed, index: u64, cids: &[Cid], blocks: &HashMap<Cid, Vec<u8>>, compress: bool) -> Result<bool> {
-    let body = bytes::Bytes::from(car::encode(cids, blocks, compress)?);
+fn stage_stream(to: &dyn Signed, seed: &Seed, index: u64, cids: &[Cid], blocks: &HashMap<Cid, Vec<u8>>) -> Result<bool> {
+    let body = bytes::Bytes::from(car::encode(cids, blocks)?);
     let r = to.post("/api/v1/stage/car", &mut || {
         let cmd = build::sign_command(&seed.pin_key(index), to.base(), "stage", Some(kunai_core::wire::batch_target(cids)), now())?;
-        let mut headers = vec![("Content-Type", kunai_core::car::MEDIA_TYPE.to_string()), (kunai_core::wire::COMMAND_HEADER, kunai_core::util::b64url(&kunai_core::records::to_cbor(&cmd)))];
-        if compress {
-            headers.push(("Content-Encoding", "zstd".into()));
-        }
+        let headers = vec![("Content-Type", kunai_core::car::MEDIA_TYPE.to_string()), (kunai_core::wire::COMMAND_HEADER, kunai_core::util::b64url(&kunai_core::records::to_cbor(&cmd)))];
         Ok(Body { bytes: body.clone(), headers })
     });
     match r {
@@ -198,9 +200,7 @@ fn runs(need: &[Cid], blocks: &HashMap<Cid, Vec<u8>>, count: usize, size: usize)
 
 /// Stage `need`, `PARALLEL` requests at a time: as CAR streams when the
 /// instance takes them (it says so in `usage`) and there is more than one
-/// batch to send, else in batches. `compress` is for public pins:
-/// ciphertext does not shrink.
-#[allow(clippy::too_many_arguments)]
+/// batch to send, else in batches.
 pub fn stage_all(
     to: &dyn Signed,
     seed: &Seed,
@@ -208,7 +208,6 @@ pub fn stage_all(
     need: &[Cid],
     blocks: &HashMap<Cid, Vec<u8>>,
     usage: &Value,
-    compress: bool,
     progress: Progress,
 ) -> Result<(usize, u64)> {
     let mode = car::transfer()?;
@@ -245,7 +244,7 @@ pub fn stage_all(
                     }
                     let Some((run, stream)) = queue.lock().unwrap().pop() else { return };
                     let r = if stream {
-                        stage_stream(to, seed, index, &run, blocks, compress).and_then(|taken| {
+                        stage_stream(to, seed, index, &run, blocks).and_then(|taken| {
                             if !taken {
                                 if mode == Transfer::Stream {
                                     bail!("KUNAI_TRANSFER=stream: {} refused a stream", to.base());
@@ -348,8 +347,19 @@ pub struct TreePublished {
     pub summary: Summary,
 }
 
+/// Stage what pin `index` lacks of a version, after checking its plan.
+pub(crate) fn upload(inst: &Instance, seed: &Seed, index: u64, draft: &TreeDraft, progress: Progress) -> Result<Sent> {
+    let (need, mut sent) = missing(inst, seed, index, &draft.root.cid, &draft.blocks)?;
+    let adding: u64 = need.iter().map(|c| draft.blocks[c].len() as u64).sum();
+    let usage = inst.usage(seed, Some(index))?;
+    precheck(&usage, &draft.summary, adding)?;
+    let (n, bytes) = stage_all(inst, seed, index, &need, &draft.blocks, &usage, progress)?;
+    sent.blocks = n;
+    sent.bytes = bytes;
+    Ok(sent)
+}
+
 /// Upload and publish one version of pin `index`.
-#[allow(clippy::too_many_arguments)]
 fn send(
     inst: &Instance,
     seed: &Seed,
@@ -357,33 +367,25 @@ fn send(
     prev: Option<&PinState>,
     draft: &TreeDraft,
     title: Option<String>,
-    private: bool,
     progress: Progress,
 ) -> std::result::Result<(build::Prepared, Sent), PublishError> {
     let o = |e: anyhow::Error| PublishError::Other(e);
-    let (need, mut sent) = missing(inst, seed, index, &draft.root.cid, &draft.blocks).map_err(o)?;
-    let adding: u64 = need.iter().map(|c| draft.blocks[c].len() as u64).sum();
-    let usage = inst.usage(seed, Some(index)).map_err(o)?;
-    precheck(&usage, &draft.summary, adding).map_err(o)?;
-    let (n, bytes) = stage_all(inst, seed, index, &need, &draft.blocks, &usage, !private, progress).map_err(o)?;
-    sent.blocks = n;
-    sent.bytes = bytes;
-    let p = prepare_publish_tree(seed, index, prev, &draft.root, title, private, now()).map_err(|e| o(e.into()))?;
+    let sent = upload(inst, seed, index, draft, progress).map_err(o)?;
+    let p = prepare_publish_tree(seed, index, prev, &draft.root, title, &draft.findings, now()).map_err(|e| o(e.into()))?;
     inst.publish(&p)?;
     Ok((p, sent))
 }
 
 /// Publish a new repository pin under the next free index of this seed.
-/// `build` makes the version, given the sealing of a private pin. With
+/// `build` makes the version, given the pin's root key. With
 /// `account`, the pin is linked to the seed's account before the upload,
 /// so the account's plan applies from the first version.
 pub fn publish_tree_new(
     inst: &Instance,
     seed: &Seed,
-    private: bool,
     title: Option<String>,
     account: bool,
-    build: &dyn Fn(Option<&Sealing>) -> Result<TreeDraft>,
+    build: &dyn Fn(&NodeKey) -> Result<TreeDraft>,
     progress: Progress,
 ) -> Result<TreePublished> {
     let mut st = local_state();
@@ -392,18 +394,18 @@ pub fn publish_tree_new(
         st.next_index += 1;
         let pin = seed.pin_key(index).pin_id();
         if inst.pin_exists(&pin)? {
+            st.skip(inst, seed);
             continue;
         }
-        let seal = private.then(|| build::sealing(seed, index, 0));
-        let draft = build(seal.as_ref())?;
+        let draft = build(&build::root_key(seed, index, None))?;
         if account {
             inst.claim(seed, index, "claim")?;
         }
-        match send(inst, seed, index, None, &draft, title.clone(), private, progress) {
+        match send(inst, seed, index, None, &draft, title.clone(), progress) {
             Ok((p, sent)) => {
                 save_local_state(&st)?;
                 inst.record_seq(&p.pin, p.seq);
-                return Ok(TreePublished { published: published(inst, &p, private), sent, summary: draft.summary });
+                return Ok(TreePublished { published: published(inst, &p), sent, summary: draft.summary });
             }
             Err(PublishError::Conflict(_)) => continue,
             Err(PublishError::Other(e)) => return Err(e),
@@ -412,25 +414,29 @@ pub fn publish_tree_new(
     bail!("could not find a free pin index")
 }
 
-/// Publish a new version of a repository pin. `build` gets the sealing
-/// (private pins) and the verified current state.
+/// Publish a new version of a repository pin. `build` gets the pin's root
+/// key and the verified current state.
 pub fn update_tree(
     inst: &Instance,
     seed: &Seed,
     pin: &PinId,
     title: Option<String>,
-    build: &dyn Fn(Option<&Sealing>, &PinState) -> Result<TreeDraft>,
+    build: &dyn Fn(&NodeKey, &PinState) -> Result<TreeDraft>,
     progress: Progress,
 ) -> Result<TreePublished> {
     for _ in 0..3 {
         let index = crate::index_of(seed, pin)?;
         let (state, _, _) = fetch::latest(inst, pin, now())?;
-        let seal = state.generation.map(|g| build::sealing(seed, index, g));
-        let draft = build(seal.as_ref(), &state)?;
-        match send(inst, seed, index, Some(&state), &draft, title.clone(), state.private, progress) {
+        let draft = build(&build::root_key(seed, index, Some(&state)), &state)?;
+        // Without a new title the pin keeps the one it has.
+        let title = match &title {
+            Some(t) => Some(t.clone()),
+            None => kunai_core::verify::open_meta(&state.record, &seed.root_key(index, state.record.enc.epoch))?.title,
+        };
+        match send(inst, seed, index, Some(&state), &draft, title, progress) {
             Ok((p, sent)) => {
                 inst.record_seq(pin, p.seq);
-                return Ok(TreePublished { published: published(inst, &p, state.private), sent, summary: draft.summary });
+                return Ok(TreePublished { published: published(inst, &p), sent, summary: draft.summary });
             }
             Err(PublishError::Conflict(_)) => continue,
             Err(PublishError::Other(e)) => return Err(e),
@@ -461,7 +467,7 @@ pub enum FileNode {
 /// Build a whole version from paths (`a/b/c.txt`, `/`-separated) to
 /// files. Every block of the version is returned; `missing` then finds
 /// the ones the pin lacks.
-pub fn build_files(files: &std::collections::BTreeMap<String, FileNode>, seal: Option<&Sealing>) -> Result<TreeDraft> {
+pub fn build_files(files: &std::collections::BTreeMap<String, FileNode>, root_key: &NodeKey) -> Result<TreeDraft> {
     use kunai_core::tree;
     let mut summary = Summary::default();
     let mut list = vec![];
@@ -478,9 +484,12 @@ pub fn build_files(files: &std::collections::BTreeMap<String, FileNode>, seal: O
             FileNode::Symlink(t) => summary.bytes += t.len() as u64,
         }
     }
-    let built = crate::par::map(&list, |(_, n, f)| match f {
-        FileNode::File { data, exec } => tree::build_file(n, data, *exec, seal),
-        FileNode::Symlink(t) => tree::build_symlink(n, t, seal),
+    let built = crate::par::map(&list, |(p, n, f)| {
+        let key = tree::path_key(root_key, p)?;
+        match f {
+            FileNode::File { data, exec } => tree::build_file(n, data, *exec, &key),
+            FileNode::Symlink(t) => tree::build_symlink(n, t, &key),
+        }
     });
     let mut blocks = HashMap::new();
     let mut entries = vec![];
@@ -489,27 +498,24 @@ pub fn build_files(files: &std::collections::BTreeMap<String, FileNode>, seal: O
         blocks.extend(bl);
         entries.push((path, c));
     }
-    let root = tree::build_root(entries, seal, &mut |(c, b)| {
+    let root = tree::build_root(entries, root_key, &mut |(c, b)| {
         blocks.insert(c, b);
     })?;
-    Ok(TreeDraft { root, blocks, summary })
+    Ok(TreeDraft { root, blocks, summary, findings: vec![] })
 }
 
 /// The root directory of a version as a child entry, for `tree::apply`.
-pub fn root_child(access: &kunai_core::tree::Access, src: &mut kunai_core::tree::Fetch, root: &Cid, epoch: Option<u64>) -> Result<Child> {
+pub fn root_child(src: &mut kunai_core::tree::Fetch, root: &Cid, key: &NodeKey) -> Result<Child> {
     use kunai_core::tree;
-    let node = tree::load_node(access, src, root, epoch)?;
-    let (oid, size) = tree::node_summary(access, src, &node)?;
-    Ok(Child {
-        entry: tree::Entry { name: String::new(), kind: tree::Kind::Dir, size, exec: false, git: oid.to_vec(), epoch },
-        cid: *root,
-    })
+    let node = tree::load_node(src, root, key)?;
+    let (oid, size) = tree::node_summary(src, &node)?;
+    Ok(kunai_core::access::root_child(*root, key.clone(), size, oid))
 }
 
 /// Publish a new version from the latest one and a list of changes
 /// (`None` deletes a path). Only the changed files and the directories
 /// above them are built, uploaded and checked; unchanged subtrees keep
-/// their blocks (and, in a private pin, the epoch they were sealed under).
+/// their blocks.
 pub fn apply_changes(
     inst: &Instance,
     seed: &Seed,
@@ -518,15 +524,26 @@ pub fn apply_changes(
     changes: &[(String, Option<FileNode>)],
     progress: Progress,
 ) -> Result<TreePublished> {
-    use kunai_core::tree::{self, Access, Change};
-    let index = crate::index_of(seed, pin)?;
-    let build = |seal: Option<&Sealing>, state: &PinState| -> Result<TreeDraft> {
+    use kunai_core::tree::{self, Change};
+    let findings: Vec<Finding> = changes
+        .iter()
+        .filter_map(|(p, f)| match f {
+            Some(FileNode::File { data, .. }) => Some(build::findings(p, &crate::dir::scan_file(data))),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let build = |root_key: &NodeKey, state: &PinState| -> Result<TreeDraft> {
         let root = state.record.tree.ok_or_else(|| anyhow!("the latest version is not a repository"))?;
-        let epoch = state.record.enc.as_ref().map(|e| e.epoch);
-        let keys = |e: u64| Ok(seed.content_key(index, e));
-        let access = if state.private { Access::Private { pin: *pin.public(), keys: &keys } } else { Access::Public };
-        let mut src = |c: &Cid| inst.block(c);
-        let old = root_child(&access, &mut src, &root, epoch)?;
+        // Read once: for the keys, and again to rebuild.
+        let mut kept: HashMap<Cid, Vec<u8>> = HashMap::new();
+        let mut src = |c: &Cid| match kept.entry(*c) {
+            Entry::Occupied(e) => Ok(e.get().clone()),
+            Entry::Vacant(e) => inst.block(c).map(|b| e.insert(b).clone()),
+        };
+        let old = root_child(&mut src, &root, root_key)?;
+        let floors = rekey::floors(seed, crate::index_of(seed, pin)?, Some(state));
+        let mut keys = tree::PathKeys::new(&old).starting_at(floors.clone());
         let mut blocks = HashMap::new();
         let mut list = vec![];
         let mut largest = 0;
@@ -536,21 +553,21 @@ pub fn apply_changes(
                 None => list.push(Change::Delete(path.clone())),
                 Some(FileNode::File { data, exec }) => {
                     largest = largest.max(data.len() as u64);
-                    let (c, b) = tree::build_file(&name, data, *exec, seal)?;
+                    let (c, b) = tree::build_file(&name, data, *exec, &keys.key(&mut src, path)?)?;
                     blocks.extend(b);
                     list.push(Change::Put(path.clone(), c));
                 }
                 Some(FileNode::Symlink(t)) => {
-                    let (c, b) = tree::build_symlink(&name, t, seal)?;
+                    let (c, b) = tree::build_symlink(&name, t, &keys.key(&mut src, path)?)?;
                     blocks.extend(b);
                     list.push(Change::Put(path.clone(), c));
                 }
             }
         }
-        let (new_root, b) = tree::apply(&access, seal, &mut src, &old, list)?;
+        let (new_root, b) = tree::apply_with(&mut src, &old, &floors, list)?;
         blocks.extend(b);
         let summary = Summary { files: 0, bytes: new_root.entry.size, largest };
-        Ok(TreeDraft { root: new_root, blocks, summary })
+        Ok(TreeDraft { root: new_root, blocks, summary, findings: findings.clone() })
     };
     update_tree(inst, seed, pin, title, &build, progress)
 }

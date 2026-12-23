@@ -13,6 +13,9 @@ async function memory(dir) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'kunai-chrome-'));
   const chrome = spawn(chromium.executablePath(), ['--headless', '--no-sandbox', '--disable-background-networking', '--disable-component-update', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: 'ignore', env: { ...process.env, LC_ALL: 'C.UTF-8' } });
   const nap = (ms) => new Promise((r) => setTimeout(r, ms));
+  // This browser's processes: memory in kB, then the command. `ps`, not
+  // /proc: it is there on Linux and on a Mac.
+  const processes = () => execFileSync('ps', ['-axww', '-o', 'rss=,command='], { encoding: 'latin1', maxBuffer: 1 << 26 }).split('\n').filter((x) => x.includes(profile));
   try {
     const port = path.join(profile, 'DevToolsActivePort');
     for (let i = 0; i < 100 && !fs.existsSync(port); i++) await nap(100);
@@ -25,9 +28,7 @@ async function memory(dir) {
     await page.evaluate(() => setTimeout(() => document.querySelector('#publish').click(), 1500));
     await one.close(); // lets go; the browser and its page go on
     // The largest page process of this browser, as the system sees it.
-    // `ps`, not /proc: it is there on Linux and on a Mac.
-    const rss = () => Math.max(0, ...execFileSync('ps', ['-axww', '-o', 'rss=,command='], { encoding: 'latin1', maxBuffer: 1 << 26 }).split('\n')
-      .filter((x) => x.includes('--type=renderer') && x.includes(profile)).map((x) => parseInt(x, 10) / 1024));
+    const rss = () => Math.max(0, ...processes().filter((x) => x.includes('--type=renderer')).map((x) => parseInt(x, 10) / 1024));
     await nap(1000);
     const idle = rss();
     assert(idle > 20, `the page's process was not found (${idle})`);
@@ -35,12 +36,14 @@ async function memory(dir) {
     for (let i = 0; i < SECONDS * 10; i++) { peak = Math.max(peak, rss()); await nap(100); }
     const two = await chromium.connectOverCDP(at);
     const done = two.contexts()[0].pages().find((x) => x.url().startsWith(base));
-    await done.waitForSelector('#share-link[data-status="live"]', { timeout: 30000 });
+    await done.waitForSelector('.landing', { timeout: 30000 });
     await two.close();
     return peak - idle;
   } finally {
     chrome.kill();
     await new Promise((r) => { if (chrome.exitCode !== null || chrome.signalCode) r(); else chrome.once('exit', r); });
+    // Its helper processes go a little later, and still write until then.
+    for (let i = 0; i < 100 && processes().length; i++) await nap(100);
     fs.rmSync(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
 }

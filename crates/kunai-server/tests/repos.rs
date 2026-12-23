@@ -7,9 +7,11 @@ use kunai_cli::repo::{self, FileNode, TreeDraft};
 use kunai_core::cids::Cid;
 use kunai_core::fetch::{self, Source};
 use kunai_core::keys::Seed;
+use kunai_core::access::Access;
+use kunai_core::keys::NodeKey;
 use kunai_core::links;
 use kunai_core::pinid::PinId;
-use kunai_core::tree::{self, Access};
+use kunai_core::tree;
 use kunai_server::{AppState, Config};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::OnceLock;
@@ -109,37 +111,43 @@ fn sample(dirs: usize, subs: usize, per: usize, tag: &str) -> BTreeMap<String, F
     m
 }
 
-fn draft(files: &BTreeMap<String, FileNode>, seal: Option<&tree::Sealing>) -> TreeDraft {
-    repo::build_files(files, seal).unwrap()
+fn draft(files: &BTreeMap<String, FileNode>, root: &NodeKey) -> TreeDraft {
+    repo::build_files(files, root).unwrap()
 }
 
-fn publish_new(inst: &Instance, seed: &Seed, files: &BTreeMap<String, FileNode>, private: bool, account: bool) -> anyhow::Result<repo::TreePublished> {
-    repo::publish_tree_new(inst, seed, private, Some("repo".into()), account, &|seal| Ok(draft(files, seal)), &no_progress)
+/// The root key of a pin this seed made.
+fn key(seed: &Seed, pin: &PinId) -> NodeKey {
+    seed.root_key(kunai_cli::index_of(seed, pin).unwrap(), 0)
+}
+
+/// The key of a path under `k`, all of one epoch.
+fn below(k: &NodeKey, path: &str) -> NodeKey {
+    path.split('/').fold(k.clone(), |k, name| k.child(name, 0))
+}
+
+/// A share link to the whole pin, without the instance's address.
+fn share(inst: &Instance, seed: &Seed, pin: &PinId) -> String {
+    let l = kunai_cli::share::create(inst, seed, pin, &Default::default()).unwrap().link;
+    l[inst.base.len()..].to_string()
+}
+
+fn publish_new(inst: &Instance, seed: &Seed, files: &BTreeMap<String, FileNode>, account: bool) -> anyhow::Result<repo::TreePublished> {
+    repo::publish_tree_new(inst, seed, Some("repo".into()), account, &|k| Ok(draft(files, k)), &no_progress)
 }
 
 fn update(inst: &Instance, seed: &Seed, pin: &PinId, files: &BTreeMap<String, FileNode>) -> anyhow::Result<repo::TreePublished> {
-    repo::update_tree(inst, seed, pin, Some("repo".into()), &|seal, _| Ok(draft(files, seal)), &no_progress)
+    repo::update_tree(inst, seed, pin, Some("repo".into()), &|k, _| Ok(draft(files, k)), &no_progress)
 }
 
 /// Read one file of the latest (or `n`th) version through the instance's
-/// block API, verifying every block from the signed root.
-fn read(inst: &Instance, pin: &PinId, key: Option<&[u8; 32]>, n: Option<u64>, path: &str) -> anyhow::Result<Vec<u8>> {
-    let (state, head, latest) = fetch::latest(inst, pin, kunai_cli::now())?;
-    let v = match n {
-        None => latest,
-        Some(n) => fetch::walk(inst, pin, (state.version, latest), Some(n))?.pop().unwrap().1,
-    };
-    let root = v.tree.ok_or_else(|| anyhow::anyhow!("not a repository"))?;
+/// block API with the owner's key, verifying every block from the signed root.
+fn read(inst: &Instance, seed: &Seed, pin: &PinId, n: Option<u64>, path: &str) -> anyhow::Result<Vec<u8>> {
+    let which = n.map_or(fetch::Which::Latest, fetch::Which::Number);
+    let at = fetch::at(inst, pin, which, kunai_cli::now())?;
+    let access = Access::Owner { seed: seed.clone(), index: kunai_cli::index_of(seed, pin)? };
     let mut src = |c: &Cid| inst.block(c);
-    let keys = |e: u64| kunai_core::verify::unwrap_content_key(&head, key.unwrap(), e);
-    let access = match key {
-        None => Access::Public,
-        Some(_) => Access::Private { pin: *pin.public(), keys: &keys },
-    };
-    let epoch = v.enc.as_ref().map(|e| e.epoch);
-    let r = tree::resolve(&access, &mut src, &root, epoch, path)?;
-    let child = r.child.ok_or_else(|| anyhow::anyhow!("{path} not found"))?;
-    Ok(tree::read_file(&access, &mut src, &child)?)
+    let f = access.find(&mut src, &at.version, path)?.unwrap();
+    Ok(tree::read_file(&mut src, &f.child)?)
 }
 
 fn stored(srv: &Srv, cid: &str) -> bool {
@@ -181,13 +189,14 @@ fn versions_cost_what_changed() {
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
     let mut files = sample(8, 5, 10, "v1"); // 400 small files
-    let d1 = draft(&files, None);
-    let p1 = publish_new(&inst, &seed, &files, false, false).unwrap();
+    let p1 = publish_new(&inst, &seed, &files, false).unwrap();
     let pin = PinId::parse(&p1.published.pin).unwrap();
+    let k = key(&seed, &pin);
+    let d1 = draft(&files, &k);
     assert_eq!(p1.sent.blocks, d1.blocks.len(), "a new pin uploads everything");
     assert_eq!(p1.summary.files, 403);
-    assert_eq!(read(&inst, &pin, None, None, "d3/s2/f7.txt").unwrap(), b"v1 file 3/2/7\n");
-    assert_eq!(read(&inst, &pin, None, None, "assets/big.bin").unwrap().len(), 2 * (1 << 20) + 12345);
+    assert_eq!(read(&inst, &seed, &pin, None, "d3/s2/f7.txt").unwrap(), b"v1 file 3/2/7\n");
+    assert_eq!(read(&inst, &seed, &pin, None, "assets/big.bin").unwrap().len(), 2 * (1 << 20) + 12345);
     let info = inst.pin_info(&pin).unwrap();
     assert_eq!(info["versions"][0]["tree"], true);
     assert_eq!(info["versions"][0]["files"], 403);
@@ -195,7 +204,7 @@ fn versions_cost_what_changed() {
     // Version 2: one file changes. Four blocks are new: the file, its two
     // directories and the root.
     files.insert("d3/s2/f7.txt".into(), FileNode::File { data: b"changed, in this test alone\n".to_vec(), exec: false });
-    let d2 = draft(&files, None);
+    let d2 = draft(&files, &k);
     let (r0, w0, _) = counters(&srv);
     let rows0 = q(&srv, "SELECT count(*) FROM held WHERE pin = ?1", &pin.to_string());
     let head1 = inst.pin_info(&pin).unwrap()["head"].as_str().unwrap().to_string();
@@ -218,13 +227,13 @@ fn versions_cost_what_changed() {
     assert!(r1 - r0 <= 14, "the publish read {} blocks", r1 - r0);
     let rows1 = q(&srv, "SELECT count(*) FROM held WHERE pin = ?1", &pin.to_string());
     assert_eq!(rows1 - rows0, 4 + 1, "rows: four blocks and a version record (the new head replaces the old)");
-    assert_eq!(read(&inst, &pin, None, None, "d3/s2/f7.txt").unwrap(), b"changed, in this test alone\n");
-    assert_eq!(read(&inst, &pin, None, Some(1), "d3/s2/f7.txt").unwrap(), b"v1 file 3/2/7\n");
+    assert_eq!(read(&inst, &seed, &pin, None, "d3/s2/f7.txt").unwrap(), b"changed, in this test alone\n");
+    assert_eq!(read(&inst, &seed, &pin, Some(1), "d3/s2/f7.txt").unwrap(), b"v1 file 3/2/7\n");
 
     // Version 3: the same file changes again, so version 2's copy of it
     // and of the trees above it is used by no other version.
     files.insert("d3/s2/f7.txt".into(), FileNode::File { data: b"third\n".to_vec(), exec: false });
-    let d3 = draft(&files, None);
+    let d3 = draft(&files, &k);
     update(&inst, &seed, &pin, &files).unwrap();
 
     // Unpin version 2 (the middle one): only blocks no other version uses go.
@@ -248,9 +257,9 @@ fn versions_cost_what_changed() {
     for c in all_cids(&d1).union(&all_cids(&d3)) {
         assert!(stored(&srv, c), "{c} is still used");
     }
-    assert_eq!(read(&inst, &pin, None, Some(1), "d3/s2/f7.txt").unwrap(), b"v1 file 3/2/7\n");
-    assert!(read(&inst, &pin, None, Some(2), "d3/s2/f7.txt").is_err(), "version 2 is gone");
-    assert_eq!(read(&inst, &pin, None, None, "d3/s2/f7.txt").unwrap(), b"third\n");
+    assert_eq!(read(&inst, &seed, &pin, Some(1), "d3/s2/f7.txt").unwrap(), b"v1 file 3/2/7\n");
+    assert!(read(&inst, &seed, &pin, Some(2), "d3/s2/f7.txt").is_err(), "version 2 is gone");
+    assert_eq!(read(&inst, &seed, &pin, None, "d3/s2/f7.txt").unwrap(), b"third\n");
     if let Some(k) = kubo() {
         collect(&srv);
         rt().block_on(async {
@@ -281,47 +290,53 @@ fn versions_cost_what_changed() {
     }
 }
 
-/// Two pins hold the same repository. Each uploads it in full (the
-/// instance does not say what other pins hold), a pin cannot publish
-/// blocks it did not upload, and one pin's unpin leaves the other whole.
+/// Two pins of the same files share no block: each has its own keys, so
+/// nothing on the server says they hold the same thing. A pin cannot
+/// publish blocks it did not upload, and one pin's unpin leaves the other
+/// whole.
 #[test]
-fn shared_blocks_at_repository_scale() {
+fn the_same_files_in_two_pins() {
     let srv = start(|_| {});
     let inst = Instance::new(&srv.base);
     let (a, b) = (Seed::generate(), Seed::generate());
     let files = sample(4, 4, 8, "shared");
-    let d = draft(&files, None);
-    let pa = publish_new(&inst, &a, &files, false, false).unwrap();
-    let pb = publish_new(&inst, &b, &files, false, false).unwrap();
-    assert_eq!(pb.sent.blocks, d.blocks.len(), "the second pin uploads everything too");
+    let pa = publish_new(&inst, &a, &files, false).unwrap();
+    let pb = publish_new(&inst, &b, &files, false).unwrap();
     let (pin_a, pin_b) = (PinId::parse(&pa.published.pin).unwrap(), PinId::parse(&pb.published.pin).unwrap());
-    let shared = q(&srv, "SELECT count(*) FROM held WHERE pin = ?1 AND cid IN (SELECT cid FROM held WHERE pin != ?1)", &pin_a.to_string());
-    assert!(shared as usize >= d.blocks.len(), "every block is held by both pins");
+    let (da, d) = (draft(&files, &key(&a, &pin_a)), draft(&files, &key(&b, &pin_b)));
+    assert_eq!(pb.sent.blocks, d.blocks.len(), "the second pin uploads everything too");
+    assert!(all_cids(&da).is_disjoint(&all_cids(&d)));
+    assert_eq!(q(&srv, "SELECT count(*) FROM held WHERE pin = ?1 AND cid IN (SELECT cid FROM held WHERE pin != ?1)", &pin_a.to_string()), 0);
     assert_eq!(q(&srv, "SELECT count(*) FROM held WHERE size IS NULL AND pin != ?1", ""), 0, "every held block has its size");
     assert_eq!(q(&srv, "SELECT count(*) FROM staged WHERE pin != ?1", ""), 0, "publishing used up the staged blocks");
 
     // A third pin names the same root without uploading: refused, and the
     // error says nothing about who holds the blocks.
     let c = Seed::generate();
-    let p = kunai_core::build::prepare_publish_tree(&c, 0, None, &d.root, None, false, kunai_cli::now()).unwrap();
+    let mut root = d.root.clone();
+    root.key = c.root_key(0, 0);
+    let p = kunai_core::build::prepare_publish_tree(&c, 0, None, &root, None, &[], kunai_cli::now()).unwrap();
     let e = format!("{:?}", inst.publish(&p).unwrap_err());
     assert!(e.contains("not staged for this pin"), "{e}");
     let (held, staged) = inst.have(&c, 0, &d.blocks.keys().copied().collect::<Vec<_>>()).unwrap();
     assert!(held.is_empty() && staged.is_empty(), "have answers for this pin only");
 
-    // Unpin A entirely: B is untouched.
+    // Unpin A entirely: A's blocks go, B is untouched.
     kunai_cli::unpin(&inst, &a, &pin_a, None).unwrap();
     gc(&srv);
+    for c in all_cids(&da) {
+        assert!(!stored(&srv, &c), "{c} was A's");
+    }
     for c in all_cids(&d) {
         assert!(stored(&srv, &c), "{c} is still B's");
     }
-    assert_eq!(read(&inst, &pin_b, None, None, "d2/s3/f5.txt").unwrap(), b"shared file 2/3/5\n");
-    assert_eq!(read(&inst, &pin_b, None, None, "assets/big.bin").unwrap().len(), 2 * (1 << 20) + 12345);
+    assert_eq!(read(&inst, &b, &pin_b, None, "d2/s3/f5.txt").unwrap(), b"shared file 2/3/5\n");
+    assert_eq!(read(&inst, &b, &pin_b, None, "assets/big.bin").unwrap().len(), 2 * (1 << 20) + 12345);
     // Versions of one pin share subtrees: unpinning version 1 of B after
     // an update keeps everything version 2 still uses.
     let mut f2 = files.clone();
     f2.remove("d1/s1/f1.txt");
-    let d2 = draft(&f2, None);
+    let d2 = draft(&f2, &key(&b, &pin_b));
     update(&inst, &b, &pin_b, &f2).unwrap();
     kunai_cli::unpin(&inst, &b, &pin_b, Some(1)).unwrap();
     gc(&srv);
@@ -331,9 +346,7 @@ fn shared_blocks_at_repository_scale() {
     let gone: Vec<_> = all_cids(&d).difference(&all_cids(&d2)).cloned().collect();
     assert_eq!(gone.len(), 4, "file, two directories, root");
     for c in &gone {
-        let rows = db(&srv).conn().query_row("SELECT count(*) FROM held WHERE cid = ?1", [c], |r| r.get::<_, i64>(0)).unwrap();
-        let q = db(&srv).conn().query_row("SELECT (SELECT count(*) FROM staged WHERE cid = ?1) * 100 + (SELECT count(*) FROM gc_blocks WHERE cid = ?1)", [c], |r| r.get::<_, i64>(0)).unwrap();
-        assert!(!stored(&srv, c), "{c}: held rows {rows}, queue {q}");
+        assert!(!stored(&srv, c), "{c} was only version 1's");
     }
 }
 
@@ -372,22 +385,22 @@ fn plans_limits_and_downgrade() {
 
     // Too many files for the default plan: the CLI refuses before uploading.
     let files = sample(2, 2, 20, "plan"); // 83 files
-    let e = publish_new(&inst, &seed, &files, false, false).unwrap_err().to_string();
+    let e = publish_new(&inst, &seed, &files, false).unwrap_err().to_string();
     assert!(e.contains("small plan's files_per_version limit") && e.contains("83 files") && e.contains("allows 60"), "{e}");
     // The server refuses it too, if a client skips the check.
-    let d = draft(&files, None);
     let idx = 900;
+    let d = draft(&files, &seed.root_key(idx, 0));
     let blocks: Vec<(Cid, Vec<u8>)> = d.blocks.iter().map(|(c, b)| (*c, b.clone())).collect();
     for chunk in blocks.chunks(32) {
         inst.stage(&seed, idx, chunk).unwrap();
     }
-    let p = kunai_core::build::prepare_publish_tree(&seed, idx, None, &d.root, None, false, kunai_cli::now()).unwrap();
+    let p = kunai_core::build::prepare_publish_tree(&seed, idx, None, &d.root, None, &[], kunai_cli::now()).unwrap();
     let e = format!("{:?}", inst.publish(&p).unwrap_err());
     assert!(e.contains("403") && e.contains("83 files") && e.contains("small plan allows 60 files per version"), "{e}");
 
     // Linked to an account on the big plan, the same repository goes in.
     rt().block_on(kunai_server::admin::plan_set(srv.cfg.clone(), &account, "big")).unwrap();
-    let p = publish_new(&inst, &seed, &files, false, true).unwrap();
+    let p = publish_new(&inst, &seed, &files, true).unwrap();
     let pin = PinId::parse(&p.published.pin).unwrap();
     let u = repo::account(&inst, &seed).unwrap();
     assert_eq!((u["kind"].as_str(), u["plan"].as_str(), u["usage"]["pins"].as_u64()), (Some("account"), Some("big"), Some(1)), "{u}");
@@ -404,16 +417,16 @@ fn plans_limits_and_downgrade() {
     let e = update(&inst, &seed, &pin, &f2).unwrap_err().to_string();
     assert!(e.contains("small plan allows 1 MiB per pin") && e.contains("live_bytes_per_pin"), "{e}");
     // Skipping the client's check: the server refuses with the same reason.
-    let d2 = draft(&f2, None);
+    let d2 = draft(&f2, &key(&seed, &pin));
     let (st, _, _) = fetch::latest(&inst, &pin, kunai_cli::now()).unwrap();
     let i = kunai_cli::index_of(&seed, &pin).unwrap();
     let (need, _) = repo::missing(&inst, &seed, i, &d2.root.cid, &d2.blocks).unwrap();
-    repo::stage_all(&inst, &seed, i, &need, &d2.blocks, &inst.usage(&seed, Some(i)).unwrap(), true, &no_progress).unwrap();
-    let p = kunai_core::build::prepare_publish_tree(&seed, i, Some(&st), &d2.root, None, false, kunai_cli::now()).unwrap();
+    repo::stage_all(&inst, &seed, i, &need, &d2.blocks, &inst.usage(&seed, Some(i)).unwrap(), &no_progress).unwrap();
+    let p = kunai_core::build::prepare_publish_tree(&seed, i, Some(&st), &d2.root, None, &[], kunai_cli::now()).unwrap();
     let e = format!("{:?}", inst.publish(&p).unwrap_err());
-    assert!(e.contains("read-only") && e.contains("reading, unpinning and revoking still work"), "{e}");
+    assert!(e.contains("read-only") && e.contains("reading, unpinning and unsharing still work"), "{e}");
     // Nothing was deleted, reads work, unpinning works.
-    assert_eq!(read(&inst, &pin, None, None, "d1/s1/f3.txt").unwrap(), b"plan file 1/1/3\n");
+    assert_eq!(read(&inst, &seed, &pin, None, "d1/s1/f3.txt").unwrap(), b"plan file 1/1/3\n");
     // Unpinning the pin's only version brings it under the limit... but
     // the pin would then have no live version; instead move it back up.
     rt().block_on(kunai_server::admin::plan_set(srv.cfg.clone(), &account, "big")).unwrap();
@@ -444,7 +457,7 @@ fn staging_rules() {
     });
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
-    let (c1, b1) = tree::build_file("a.txt", b"hello\n", false, None).unwrap();
+    let (c1, b1) = tree::build_file("a.txt", b"hello\n", false, &NodeKey::new([2; 32], 0, [1; 32])).unwrap();
     let blocks: Vec<(Cid, Vec<u8>)> = b1.clone();
 
     // Signed for another instance: refused.
@@ -473,9 +486,9 @@ fn staging_rules() {
     assert!(staged.is_empty());
 
     // The plan's upload budget: 1 MiB at once.
-    let (_, big) = tree::build_file("big", &vec![7u8; 900 << 10], false, None).unwrap();
+    let (_, big) = tree::build_file("big", &vec![7u8; 900 << 10], false, &NodeKey::new([2; 32], 0, [1; 32])).unwrap();
     inst.stage(&seed, 1, &big).unwrap();
-    let (_, big2) = tree::build_file("big", &vec![8u8; 900 << 10], false, None).unwrap();
+    let (_, big2) = tree::build_file("big", &vec![8u8; 900 << 10], false, &NodeKey::new([2; 32], 0, [1; 32])).unwrap();
     let e = inst.stage(&seed, 1, &big2).unwrap_err().to_string();
     assert!(e.contains("upload budget on the tight plan"), "{e}");
     // The refusal says how long the budget takes to refill: hours, here.
@@ -486,32 +499,29 @@ fn staging_rules() {
     assert!(wait > 700 * 3600 && wait < 800 * 3600, "{wait}");
 }
 
-/// A private repository round-trips, survives a revocation, and no file
+/// A repository round-trips for its owner and for nobody else, and no file
 /// name reaches the server's index or block store in the clear.
 #[test]
-fn private_repository() {
+fn names_are_never_stored_in_the_clear() {
     let srv = start(|_| {});
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
     let mut files = sample(3, 2, 5, "secret");
     files.insert("zebra-unicorn-name.md".into(), FileNode::File { data: b"private notes\n".to_vec(), exec: false });
-    let p = publish_new(&inst, &seed, &files, true, false).unwrap();
+    let p = publish_new(&inst, &seed, &files, false).unwrap();
     let pin = PinId::parse(&p.published.pin).unwrap();
-    let key = links::parse(&p.published.link).unwrap().key.unwrap();
-    assert_eq!(read(&inst, &pin, Some(&key), None, "zebra-unicorn-name.md").unwrap(), b"private notes\n");
-    assert!(read(&inst, &pin, None, None, "zebra-unicorn-name.md").is_err(), "no key, no read");
+    assert_eq!(read(&inst, &seed, &pin, None, "zebra-unicorn-name.md").unwrap(), b"private notes\n");
+    let at = fetch::at(&inst, &pin, fetch::Which::Latest, kunai_cli::now()).unwrap();
+    let other = Access::Owner { seed: Seed::generate(), index: kunai_cli::index_of(&seed, &pin).unwrap() };
+    assert!(other.find(&mut |c: &Cid| inst.block(c), &at.version, "zebra-unicorn-name.md").is_err(), "another seed opens nothing");
     let usage = inst.usage(&seed, Some(kunai_cli::index_of(&seed, &pin).unwrap())).unwrap();
     assert!(usage["usage"]["bytes"].as_u64().unwrap() > 2 << 20);
 
-    // Revoke, then update: new blocks under the new epoch, old ones kept.
-    let rv = kunai_cli::revoke(&inst, &seed, &pin).unwrap();
-    let key2 = links::parse(&rv.link).unwrap().key.unwrap();
-    let change = vec![("d0/s0/f0.txt".to_string(), Some(FileNode::File { data: b"after revoke\n".to_vec(), exec: false }))];
+    let change = vec![("d0/s0/f0.txt".to_string(), Some(FileNode::File { data: b"after\n".to_vec(), exec: false }))];
     let p2 = repo::apply_changes(&inst, &seed, &pin, None, &change, &no_progress).unwrap();
-    assert_eq!(p2.sent.blocks, 4, "unchanged blocks keep their old epoch and are not re-uploaded");
-    assert_eq!(read(&inst, &pin, Some(&key2), None, "d0/s0/f0.txt").unwrap(), b"after revoke\n");
-    assert_eq!(read(&inst, &pin, Some(&key2), None, "d2/s1/f4.txt").unwrap(), b"secret file 2/1/4\n");
-    assert!(read(&inst, &pin, Some(&key), None, "d0/s0/f0.txt").is_err(), "the old link key stops working");
+    assert_eq!(p2.sent.blocks, 4, "unchanged blocks are not uploaded again");
+    assert_eq!(read(&inst, &seed, &pin, None, "d0/s0/f0.txt").unwrap(), b"after\n");
+    assert_eq!(read(&inst, &seed, &pin, None, "d2/s1/f4.txt").unwrap(), b"secret file 2/1/4\n");
 
     // No name or path in the clear anywhere on the server's disk.
     let mut hits = vec![];
@@ -546,13 +556,13 @@ fn reindex_backup_and_deny_handle_trees() {
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
     let mut files = sample(3, 3, 6, "ops");
-    let root1 = draft(&files, None).root.cid;
-    let p = publish_new(&inst, &seed, &files, false, false).unwrap();
+    let p = publish_new(&inst, &seed, &files, false).unwrap();
     let pin = PinId::parse(&p.published.pin).unwrap();
+    let k = key(&seed, &pin);
     files.insert("d1/s1/f1.txt".into(), FileNode::File { data: b"two\n".to_vec(), exec: false });
     update(&inst, &seed, &pin, &files).unwrap();
     files.insert("d2/s2/f2.txt".into(), FileNode::File { data: b"three\n".to_vec(), exec: false });
-    let root3 = draft(&files, None).root.cid;
+    let d3 = draft(&files, &k);
     update(&inst, &seed, &pin, &files).unwrap();
     kunai_cli::unpin(&inst, &seed, &pin, Some(2)).unwrap();
     gc(&srv);
@@ -571,8 +581,8 @@ fn reindex_backup_and_deny_handle_trees() {
     rt().block_on(kunai_server::admin::reindex(srv.cfg.clone())).unwrap();
     assert_eq!(before, held(), "held blocks rebuilt with the same counts");
     assert_eq!(usage_before, q(&srv, "SELECT bytes FROM usage WHERE pin = ?1", &pin.to_string()));
-    assert_eq!(read(&inst, &pin, None, Some(1), "d1/s1/f1.txt").unwrap(), b"ops file 1/1/1\n");
-    assert!(read(&inst, &pin, None, Some(2), "d1/s1/f1.txt").is_err(), "version 2 stays removed");
+    assert_eq!(read(&inst, &seed, &pin, Some(1), "d1/s1/f1.txt").unwrap(), b"ops file 1/1/1\n");
+    assert!(read(&inst, &seed, &pin, Some(2), "d1/s1/f1.txt").is_err(), "version 2 stays removed");
 
     // Backup and restore into a fresh data directory.
     let bk = tempfile::tempdir().unwrap();
@@ -580,28 +590,28 @@ fn reindex_backup_and_deny_handle_trees() {
     let d2 = tempfile::tempdir().unwrap();
     let mut cfg2 = srv.cfg.clone();
     cfg2.data = d2.path().to_str().unwrap().to_string();
-    rt().block_on(kunai_server::admin::restore(cfg2.clone(), bk.path().to_str().unwrap(), false)).unwrap();
+    rt().block_on(kunai_server::admin::restore(cfg2.clone(), bk.path().to_str().unwrap(), false, false)).unwrap();
     let c2 = cfg2.clone();
     let srv2 = start(move |c| c.data = c2.data.clone());
     let inst2 = Instance::new(&srv2.base);
-    assert_eq!(read(&inst2, &pin, None, None, "d2/s2/f2.txt").unwrap(), b"three\n");
-    assert_eq!(read(&inst2, &pin, None, Some(1), "assets/big.bin").unwrap().len(), 2 * (1 << 20) + 12345);
+    assert_eq!(read(&inst2, &seed, &pin, None, "d2/s2/f2.txt").unwrap(), b"three\n");
+    assert_eq!(read(&inst2, &seed, &pin, Some(1), "assets/big.bin").unwrap().len(), 2 * (1 << 20) + 12345);
 
     // Deny version 3: the blocks only it uses stop being served; blocks
     // version 1 shares are still served for version 1.
+    let v1 = fetch::at(&inst, &pin, fetch::Which::Number(1), kunai_cli::now()).unwrap();
     let v3 = inst.pin_info(&pin).unwrap()["version"].as_str().unwrap().to_string();
     rt().block_on(kunai_server::admin::deny(srv.cfg.clone(), &v3, "test")).unwrap();
-    let path = |root: &Cid, p: &str| -> anyhow::Result<Vec<u8>> {
-        let mut src = |c: &Cid| inst.block(c);
-        let r = tree::resolve(&Access::Public, &mut src, root, None, p)?;
-        Ok(tree::read_file(&Access::Public, &mut src, &r.child.unwrap())?)
-    };
-    assert!(path(&root3, "d0/s0/f0.txt").is_err(), "the denied version's root is not served");
-    let only3 = draft(&files, None).blocks.get(&kunai_core::cids::raw_cid(b"three\n")).is_some();
-    assert!(only3);
-    let r = reqwest::blocking::Client::new().get(format!("{}/api/v1/blocks/{}", srv.base, kunai_core::cids::raw_cid(b"three\n"))).send().unwrap();
+    assert!(inst.block(&d3.root.cid).is_err(), "the denied version's root is not served");
+    let (three, _) = tree::build_file("f2.txt", b"three\n", false, &below(&k, "d2/s2/f2.txt")).unwrap();
+    assert!(d3.blocks.contains_key(&three.cid));
+    let r = reqwest::blocking::Client::new().get(format!("{}/api/v1/blocks/{}", srv.base, three.cid)).send().unwrap();
     assert_eq!(r.status(), 451, "a file only the denied version uses is not served");
-    assert_eq!(path(&root1, "d0/s0/f0.txt").unwrap(), b"ops file 0/0/0\n", "version 1's blocks are still served");
+    // The pin's address stops with its latest version; version 1's record
+    // and blocks are still served to who asks for them.
+    let access = Access::Owner { seed: seed.clone(), index: kunai_cli::index_of(&seed, &pin).unwrap() };
+    let f = access.find(&mut |c: &Cid| inst.block(c), &v1.version, "d0/s0/f0.txt").unwrap().unwrap();
+    assert_eq!(tree::read_file(&mut |c: &Cid| inst.block(c), &f.child).unwrap(), b"ops file 0/0/0\n", "version 1's blocks are still served");
 }
 
 /// Read a tar stream: (path, type flag, bytes or link target).
@@ -633,9 +643,9 @@ fn untar(b: &[u8]) -> Vec<(String, u8, Vec<u8>)> {
     out
 }
 
-/// Paths under a repository version: listings, pages, raw files with
-/// safe content types and byte ranges, JSON, bundles; private repositories
-/// are never read by the server; nothing on a path is publicly cacheable.
+/// Paths under a share link: listings, pages, raw files with safe content
+/// types and byte ranges, JSON, bundles; no answer may be kept; the pin's
+/// own address reads nothing.
 #[test]
 fn serving_repository_paths() {
     let srv = start(|_| {});
@@ -649,8 +659,10 @@ fn serving_repository_paths() {
     add(&mut files, "web/logo.svg", b"<svg xmlns=\"http://www.w3.org/2000/svg\" onload=\"alert(1)\"/>\n");
     add(&mut files, "web/blob.dat", b"\x00\x01\x02binary\n");
     add(&mut files, &deep, b"deep\n");
-    let p = publish_new(&inst, &seed, &files, false, false).unwrap();
+    let p = publish_new(&inst, &seed, &files, false).unwrap();
     let pin = p.published.pin.clone();
+    let id = PinId::parse(&pin).unwrap();
+    let l = share(&inst, &seed, &id);
     let vcid = inst.pin_info(&PinId::parse(&pin).unwrap()).unwrap()["version"].as_str().unwrap().to_string();
     let c = reqwest::blocking::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
     let get = |path: &str, html: bool, range: Option<&str>| {
@@ -665,25 +677,24 @@ fn serving_repository_paths() {
     };
     let hd = |r: &reqwest::blocking::Response, k: &str| r.headers().get(k).map(|v| v.to_str().unwrap().to_string()).unwrap_or_default();
     let not_public = |r: &reqwest::blocking::Response| {
-        let cc = hd(r, "cache-control");
-        assert!(!cc.contains("public") && !cc.contains("immutable"), "{cc}");
+        assert_eq!((hd(r, "cache-control").as_str(), hd(r, "referrer-policy").as_str()), ("no-store", "no-referrer"));
     };
 
     // The root: a page for browsers, a plain-text index otherwise.
-    let r = get(&format!("/p/{pin}"), true, None);
+    let r = get(&format!("{l}"), true, None);
     assert_eq!(r.status(), 200);
     assert_eq!(hd(&r, "vary"), "Accept");
     not_public(&r);
     let page = r.text().unwrap();
     assert!(page.contains("id=\"listing\"") && page.contains(r#"data-kind="dir" data-name="d0""#) && page.contains(r#"data-kind="symlink" data-name="latest""#), "root listing");
-    let r = get(&format!("/p/{pin}"), false, None);
+    let r = get(&format!("{l}"), false, None);
     assert!(hd(&r, "content-type").starts_with("text/plain"));
     let idx = r.text().unwrap();
     assert!(idx.contains("dir\t") && idx.contains("\td0/\n") && idx.contains("symlink\t12\tlatest\n"), "{idx}");
-    assert_eq!(get(&format!("/p/{pin}/raw"), true, None).text().unwrap(), idx, "raw on a directory is the index");
+    assert_eq!(get(&format!("{l}/raw"), true, None).text().unwrap(), idx, "raw on a directory is the index");
 
     // A text file, under every version form.
-    for base in [format!("/p/{pin}"), format!("/p/{pin}/v/1"), format!("/v/{vcid}")] {
+    for base in [l.clone(), format!("{l}/v/1")] {
         let r = get(&format!("{base}/raw/d1/s0/f2.txt"), false, None);
         assert_eq!(r.status(), 200, "{base}");
         assert_eq!(hd(&r, "content-type"), "text/plain; charset=utf-8");
@@ -694,59 +705,59 @@ fn serving_repository_paths() {
         assert_eq!(r.text().unwrap(), "srv file 1/0/2\n", "negotiated: bytes without text/html");
     }
     // Names are percent-encoded in URLs; Markdown renders on the page.
-    let r = get(&format!("/p/{pin}/files/docs/a%20b%20%C3%A9.md"), true, None);
+    let r = get(&format!("{l}/files/docs/a%20b%20%C3%A9.md"), true, None);
     assert_eq!(r.status(), 200);
     assert!(r.text().unwrap().contains("<em>there</em>"));
-    assert_eq!(get(&format!("/p/{pin}/raw/{}", links::encode_path(&deep)), false, None).text().unwrap(), "deep\n");
+    assert_eq!(get(&format!("{l}/raw/{}", links::encode_path(&deep)), false, None).text().unwrap(), "deep\n");
 
     // User bytes are never served as something a browser renders or runs.
     for (path, ctype) in [("web/page.html", "text/plain; charset=utf-8"), ("web/logo.svg", "text/plain; charset=utf-8"), ("web/blob.dat", "application/octet-stream")] {
         for html in [false, true] {
-            let r = get(&format!("/p/{pin}/raw/{path}"), html, None);
+            let r = get(&format!("{l}/raw/{path}"), html, None);
             assert_eq!(hd(&r, "content-type"), ctype, "{path}");
             assert_eq!(hd(&r, "x-content-type-options"), "nosniff");
             assert!(hd(&r, "content-security-policy").contains("default-src 'none'"));
         }
     }
-    assert!(hd(&get(&format!("/p/{pin}/raw/web/blob.dat"), false, None), "content-disposition").starts_with("attachment; filename=\"blob.dat\""));
-    let page = get(&format!("/p/{pin}/files/web/page.html"), true, None).text().unwrap();
+    assert!(hd(&get(&format!("{l}/raw/web/blob.dat"), false, None), "content-disposition").starts_with("attachment; filename=\"blob.dat\""));
+    let page = get(&format!("{l}/files/web/page.html"), true, None).text().unwrap();
     assert!(!page.contains("<script>alert") && page.contains("&lt;script&gt;"), "text is escaped on the page");
-    assert!(get(&format!("/p/{pin}/files/web/blob.dat"), true, None).text().unwrap().contains("id=\"binary\""));
+    assert!(get(&format!("{l}/files/web/blob.dat"), true, None).text().unwrap().contains("id=\"binary\""));
 
     // A large binary file: streamed whole, or by range across a chunk boundary.
     let big = match &files["assets/big.bin"] {
         FileNode::File { data, .. } => data.clone(),
         _ => unreachable!(),
     };
-    let r = get(&format!("/p/{pin}/raw/assets/big.bin"), false, None);
+    let r = get(&format!("{l}/raw/assets/big.bin"), false, None);
     assert_eq!(hd(&r, "content-type"), "application/octet-stream");
     assert!(hd(&r, "content-disposition").starts_with("attachment"));
     assert_eq!(hd(&r, "accept-ranges"), "bytes");
     assert_eq!(r.bytes().unwrap().as_ref(), &big[..]);
-    let r = get(&format!("/p/{pin}/raw/assets/big.bin"), false, Some("bytes=1048570-1048585"));
+    let r = get(&format!("{l}/raw/assets/big.bin"), false, Some("bytes=1048570-1048585"));
     assert_eq!(r.status(), 206);
     assert_eq!(hd(&r, "content-range"), format!("bytes 1048570-1048585/{}", big.len()));
     assert_eq!(r.bytes().unwrap().as_ref(), &big[1048570..1048586]);
-    let r = get(&format!("/p/{pin}/raw/assets/big.bin"), false, Some("bytes=-10"));
+    let r = get(&format!("{l}/raw/assets/big.bin"), false, Some("bytes=-10"));
     assert_eq!(r.bytes().unwrap().as_ref(), &big[big.len() - 10..]);
-    let r = get(&format!("/p/{pin}/raw/d0/s0/f0.txt"), false, Some("bytes=4-7"));
+    let r = get(&format!("{l}/raw/d0/s0/f0.txt"), false, Some("bytes=4-7"));
     assert_eq!((r.status().as_u16(), r.text().unwrap()), (206, "file".to_string()));
-    let r = get(&format!("/p/{pin}/raw/assets/big.bin"), false, Some(&format!("bytes={}-", big.len())));
+    let r = get(&format!("{l}/raw/assets/big.bin"), false, Some(&format!("bytes={}-", big.len())));
     assert_eq!(r.status(), 416);
     assert_eq!(hd(&r, "content-range"), format!("bytes */{}", big.len()));
 
     // JSON listing of one directory, and of one file.
-    let j: serde_json::Value = get(&format!("/v/{vcid}/ls/d0"), false, None).json().unwrap();
+    let j: serde_json::Value = get(&format!("{l}/v/1/ls/d0"), false, None).json().unwrap();
     assert_eq!(j["kind"], "dir");
     let names: Vec<&str> = j["entries"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap()).collect();
     assert_eq!(names, ["s0", "s1"]);
-    let j: serde_json::Value = get(&format!("/p/{pin}/ls/bin/run.sh"), false, None).json().unwrap();
+    let j: serde_json::Value = get(&format!("{l}/ls/bin/run.sh"), false, None).json().unwrap();
     assert_eq!((j["kind"].as_str(), j["entry"]["size"].as_u64()), (Some("exec"), Some(18)));
-    let j: serde_json::Value = get(&format!("/p/{pin}/ls"), false, None).json().unwrap();
+    let j: serde_json::Value = get(&format!("{l}/ls"), false, None).json().unwrap();
     assert!(j["entries"].as_array().unwrap().iter().any(|e| e["name"] == "latest" && e["kind"] == "symlink"));
 
     // Bundle: every file, mode and symlink, under one directory.
-    let r = get(&format!("/p/{pin}/v/1/bundle"), false, None);
+    let r = get(&format!("{l}/v/1/bundle"), false, None);
     assert_eq!(hd(&r, "content-type"), "application/x-tar");
     assert!(hd(&r, "content-disposition").starts_with("attachment"));
     not_public(&r);
@@ -760,34 +771,33 @@ fn serving_repository_paths() {
     assert_eq!(entries.iter().filter(|e| e.1 == b'0').count(), files.len() - 1, "every file but the symlink");
 
     // Errors: a missing path, a path below a file, paths of a single file.
-    assert_eq!(get(&format!("/p/{pin}/raw/nope.txt"), false, None).status(), 404);
-    assert_eq!(get(&format!("/p/{pin}/raw/bin/run.sh/x"), false, None).status(), 404);
-    let single = kunai_cli::publish_new(&inst, &seed, b"one file", kunai_core::lang::meta_for("text", None), false).unwrap();
-    assert_eq!(get(&format!("/p/{}/raw/x", single.pin), false, None).status(), 404);
-    assert_eq!(get(&format!("/p/{}/bundle", single.pin), false, None).status(), 404);
+    assert_eq!(get(&format!("{l}/raw/nope.txt"), false, None).status(), 404);
+    assert_eq!(get(&format!("{l}/raw/bin/run.sh/x"), false, None).status(), 404);
+    let single = kunai_cli::publish_new(&inst, &seed, b"one file", kunai_core::lang::meta_for("text", None), &[]).unwrap();
+    let one = share(&inst, &seed, &PinId::parse(&single.pin).unwrap());
+    assert_eq!(get(&format!("{one}/raw/x"), false, None).status(), 404);
+    assert_eq!(get(&format!("{one}/bundle"), false, None).status(), 404);
 
     // A denied file stops being served on every path route.
-    let target = kunai_core::cids::raw_cid(b"# Notes\n\nHello *there*.\n").to_string();
+    let (notes, _) = tree::build_file("a b é.md", b"# Notes\n\nHello *there*.\n", false, &below(&key(&seed, &id), "docs/a b é.md")).unwrap();
+    let target = notes.cid.to_string();
     rt().block_on(kunai_server::admin::deny(srv.cfg.clone(), &target, "test")).unwrap();
-    assert_eq!(get(&format!("/p/{pin}/raw/docs/a%20b%20%C3%A9.md"), false, None).status(), 451);
-    assert_eq!(get(&format!("/p/{pin}/bundle"), false, None).status(), 200, "the stream starts before the denied block");
+    assert_eq!(get(&format!("{l}/raw/docs/a%20b%20%C3%A9.md"), false, None).status(), 451);
+    assert_eq!(get(&format!("{l}/bundle"), false, None).status(), 200, "the stream starts before the denied block");
 
-    // A private repository: the server reads none of it, key or not.
-    let pp = publish_new(&inst, &seed, &files, true, false).unwrap();
-    let ppin = pp.published.pin.clone();
-    let key = pp.published.browser_link.clone().unwrap().split_once("#k=").unwrap().1.to_string();
-    for path in [format!("/p/{ppin}/raw/d0/s0/f0.txt?k={key}"), format!("/p/{ppin}/ls?k={key}"), format!("/p/{ppin}/bundle?k={key}"), format!("/p/{ppin}/raw")] {
-        let r = get(&path, false, None);
-        assert_eq!(r.status(), 403, "{path}");
-        assert!(r.text().unwrap().contains("private"));
+    // The pin's own address reads nothing, whatever is asked under it.
+    for path in ["", "/raw/d0/s0/f0.txt", "/ls", "/bundle", "/raw", "/v/1/files/d0"] {
+        for base in [format!("/p/{pin}"), format!("/v/{vcid}")] {
+            for html in [false, true] {
+                let r = get(&format!("{base}{path}"), html, None);
+                assert_eq!(r.status(), 403, "{base}{path}");
+                not_public(&r);
+                // The pin's ID is random: it can contain "s0".
+                let body = r.text().unwrap().replace(&pin, "");
+                assert!(body.contains("private") && !body.contains("s0") && !body.contains("f0.txt"), "{body}");
+            }
+        }
     }
-    let r = get(&format!("/p/{ppin}/files/d0?k={key}"), true, None);
-    assert_eq!(r.status(), 200);
-    assert_eq!(hd(&r, "cache-control"), "no-store");
-    let page = r.text().unwrap();
-    // The pin's ID is on the page and is random: it can contain "s0".
-    let names = page.replace(&ppin.to_string(), "");
-    assert!(page.contains("id=\"locked\"") && !names.contains("s0") && !names.contains("f0.txt"), "no names of a private repository");
 }
 
 /// The `kunai` binary, built on first use.
@@ -813,6 +823,14 @@ fn cli(cfg: &std::path::Path, base: &str, args: &[&str]) -> Result<String, Strin
         .unwrap();
     let (o, e) = (String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string());
     if out.status.success() { Ok(o) } else { Err(e) }
+}
+
+/// What a successful run says on standard error.
+fn cli_err(cfg: &std::path::Path, base: &str, args: &[&str]) -> String {
+    let out = std::process::Command::new(kunai_bin()).args(["--instance", base]).args(args).env("KUNAI_CONFIG_DIR", cfg).output().unwrap();
+    let e = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(out.status.success(), "{e}");
+    e
 }
 
 fn json(s: &str) -> serde_json::Value {
@@ -880,8 +898,8 @@ fn cli_publishes_directories() {
     let s = src.to_str().unwrap();
 
     // Publish: .git, ignored files and empty directories are left out.
-    let p = json(&cli(cfg.path(), &b, &["--json", "publish", s, "--public", "--title", "proj"]).unwrap());
-    let link = p["link"].as_str().unwrap().to_string();
+    let p = json(&cli(cfg.path(), &b, &["--json", "publish", s, "--title", "proj"]).unwrap());
+    let link = p["address"].as_str().unwrap().to_string();
     assert_eq!(p["summary"]["files"], 9, "{p}");
     let listing = cli(cfg.path(), &b, &["get", &link]).unwrap();
     assert!(listing.contains("dir\t") && listing.contains("src/") && !listing.contains("target") && !listing.contains("debug.log"), "{listing}");
@@ -921,27 +939,26 @@ fn cli_publishes_directories() {
     let d = cli(cfg.path(), &b, &["diff", &link, "--from", "1", "--to", "2", "--path", "assets", "--name-only"]).unwrap();
     assert_eq!(d, "", "nothing changed under assets/");
 
-    // Secrets: every text file of a public repository is scanned.
+    // Secrets: every text file is scanned. Nobody else can open the pin, so
+    // it is published with a warning that names the place.
     w("config/deep/settings.txt", b"aws = AKIAI44QH8DHBF3KP2XY\n");
-    let e = cli(cfg.path(), &b, &["update", &link, s]).unwrap_err();
-    assert!(e.contains("config/deep/settings.txt:1") && e.contains("secret"), "{e}");
-    let e = cli(cfg.path(), &b, &["publish", s, "--public"]).unwrap_err();
-    assert!(e.contains("secret"), "{e}");
-    cli(cfg.path(), &b, &["publish", s]).expect("a private repository is not scanned");
+    let found = cli_err(cfg.path(), &b, &["publish", s]);
+    assert!(found.contains("config/deep/settings.txt:1") && found.contains("--allow-secrets"), "{found}");
+    assert!(!found.contains("AKIAI44QH8DHBF3KP2XY"), "a warning never repeats the secret");
     std::fs::remove_dir_all(src.join("config")).unwrap();
 
-    // --no-ignore publishes ignored files (never .git).
-    let p = json(&cli(cfg.path(), &b, &["--json", "publish", s, "--public", "--no-ignore"]).unwrap());
+    // --include-all publishes ignored files and build output (never .git).
+    let p = json(&cli(cfg.path(), &b, &["--json", "publish", s, "--include-all"]).unwrap());
     assert_eq!(p["summary"]["files"], 12, "debug.log, target/out.bin and sub/local.txt too: {p}");
 
-    // A private repository round-trips with its key.
+    // Only the owner's key opens it.
     let p = json(&cli(cfg.path(), &b, &["--json", "publish", s]).unwrap());
-    let plink = p["link"].as_str().unwrap().to_string();
+    let plink = p["address"].as_str().unwrap().to_string();
     let pout = work.path().join("private-copy");
     cli(cfg.path(), &b, &["get", &plink, "-o", pout.to_str().unwrap()]).unwrap();
     assert_eq!(snapshot(&pout).len(), 9);
-    let nokey = plink.split('?').next().unwrap();
-    assert!(cli(cfg.path(), &b, &["get", nokey]).unwrap_err().contains("key"));
+    let nobody = tempfile::tempdir().unwrap();
+    assert!(cli(nobody.path(), &b, &["get", &plink]).unwrap_err().contains("this pin is private"));
     w("README.md", b"# Project\n\nChanged.\n");
     let u = json(&cli(cfg.path(), &b, &["--json", "update", &plink, s]).unwrap());
     assert_eq!(u["sent"]["blocks"], 2, "the file and the root: {u}");
@@ -952,13 +969,13 @@ fn cli_publishes_directories() {
     let inst = Instance::new(&b);
     let pin = PinId::parse(link.rsplit('/').next().unwrap()).unwrap();
     let index = kunai_cli::index_of(&seed, &pin).unwrap();
-    let (files, _) = kunai_cli::dir::read_dir(&src, true).unwrap();
+    let (files, _) = kunai_cli::dir::read_dir(&src, kunai_cli::dir::Keep::Source).unwrap();
     let state = kunai_core::fetch::latest(&inst, &pin, kunai_cli::now()).unwrap().0;
     let mut fetch = |c: &Cid| inst.block(c);
-    let draft = kunai_cli::dir::build_update(&Access::Public, &mut fetch, state.record.tree.map(|r| (r, None)), &files, None).unwrap();
+    let draft = kunai_cli::dir::build_update(&mut fetch, state.record.tree, &Default::default(), &files, &seed.root_key(index, 0)).unwrap();
     let (need, _) = repo::missing(&inst, &seed, index, &draft.root.cid, &draft.blocks).unwrap();
-    assert_eq!(need.len(), 4, "README.md (changed for the private pin above), src/new.rs, src/ and the root");
-    repo::stage_all(&inst, &seed, index, &need[..2], &draft.blocks, &serde_json::Value::Null, true, &no_progress).unwrap();
+    assert_eq!(need.len(), 4, "README.md (changed for the pin above), src/new.rs, src/ and the root");
+    repo::stage_all(&inst, &seed, index, &need[..2], &draft.blocks, &serde_json::Value::Null, &no_progress).unwrap();
     let u = json(&cli(cfg.path(), &b, &["--json", "update", &link, s]).unwrap());
     assert_eq!((u["sent"]["blocks"].as_u64(), u["sent"]["skipped"].as_u64().unwrap() >= 2), (Some(2), true), "{u}");
 }
@@ -1032,7 +1049,7 @@ fn unclaim_cannot_park_storage_outside_the_account() {
     let account = seed.profile_key().pin_id().to_string();
     rt().block_on(kunai_server::admin::plan_set(srv.cfg.clone(), &account, "paid")).unwrap();
 
-    let p = publish_new(&inst, &seed, &five_mb(1), false, true).unwrap();
+    let p = publish_new(&inst, &seed, &five_mb(1), true).unwrap();
     let pin = PinId::parse(&p.published.pin).unwrap();
     let e = repo::claim(&inst, &seed, &pin, "unclaim").unwrap_err().to_string();
     assert!(e.contains("403"), "{e}");
@@ -1043,14 +1060,14 @@ fn unclaim_cannot_park_storage_outside_the_account() {
     assert_eq!(u["usage"]["pins"].as_u64(), Some(1), "{u}");
     assert!(u["usage"]["bytes"].as_u64().unwrap() > 4_900_000, "{u}");
     // So the second round is refused by the account's cap, not parked.
-    let e = publish_new(&inst, &seed, &five_mb(2), false, true).unwrap_err().to_string();
+    let e = publish_new(&inst, &seed, &five_mb(2), true).unwrap_err().to_string();
     assert!(e.contains("live_bytes_per_account"), "{e}");
 
     // A pin that fits the default plan may be unlinked.
     let small = sample(1, 1, 3, "small");
     let mut small: BTreeMap<_, _> = small.into_iter().filter(|(k, _)| !k.starts_with("assets/")).collect();
     small.insert("x.txt".into(), FileNode::File { data: b"x\n".to_vec(), exec: false });
-    let p2 = publish_new(&inst, &seed, &small, false, true).unwrap();
+    let p2 = publish_new(&inst, &seed, &small, true).unwrap();
     let pin2 = PinId::parse(&p2.published.pin).unwrap();
     let r = repo::claim(&inst, &seed, &pin2, "unclaim").unwrap();
     assert_eq!((r["linked"].as_bool(), r["plan"].as_str()), (Some(false), Some("free")), "{r}");
@@ -1059,7 +1076,7 @@ fn unclaim_cannot_park_storage_outside_the_account() {
     // unlinked either, though it is under the per-pin bytes.
     let mut one = BTreeMap::new();
     one.insert("big.bin".to_string(), FileNode::File { data: vec![9u8; 1_500_000], exec: false });
-    let p3 = publish_new(&inst, &seed, &one, false, true).unwrap();
+    let p3 = publish_new(&inst, &seed, &one, true).unwrap();
     let pin3 = PinId::parse(&p3.published.pin).unwrap();
     let e = repo::claim(&inst, &seed, &pin3, "unclaim").unwrap_err().to_string();
     assert!(e.contains("file_size") && e.contains("keep it linked"), "{e}");
@@ -1083,9 +1100,9 @@ fn claims_check_the_receiving_account() {
         rt().block_on(kunai_server::admin::plan_set(srv.cfg.clone(), &acct, "paid")).unwrap();
     }
     // B holds 5 MB already.
-    publish_new(&inst, &b, &five_mb(3), false, true).unwrap();
+    publish_new(&inst, &b, &five_mb(3), true).unwrap();
     // A's 5 MB pin, linked to A.
-    let pa = publish_new(&inst, &a, &five_mb(4), false, true).unwrap();
+    let pa = publish_new(&inst, &a, &five_mb(4), true).unwrap();
     let pin_a = PinId::parse(&pa.published.pin).unwrap();
     let ia = kunai_cli::index_of(&a, &pin_a).unwrap();
 
@@ -1110,7 +1127,7 @@ fn claims_check_the_receiving_account() {
         m.insert("d.bin".to_string(), FileNode::File { data: (0..900_000u32).map(|i| (i.wrapping_mul(374761393) >> 9) as u8).collect(), exec: false });
         m
     };
-    let pu = publish_new(&inst, &a, &small, false, false).unwrap(); // 3.6 MB on the free plan
+    let pu = publish_new(&inst, &a, &small, false).unwrap(); // 3.6 MB on the free plan
     let pin_u = PinId::parse(&pu.published.pin).unwrap();
     let iu = kunai_cli::index_of(&a, &pin_u).unwrap();
     let (st, v) = post_claim(&srv.base, claim_body(&a, iu, &a, &srv.base, "claim"));
@@ -1143,7 +1160,7 @@ fn unpublished_claims_do_not_count_as_pins() {
     let u = repo::account(&inst, &seed).unwrap();
     assert_eq!((u["kind"].as_str(), u["usage"]["pins"].as_u64()), (Some("account"), Some(0)), "{u}");
     // Once published, it counts.
-    let p = publish_new(&inst, &seed, &sample(1, 1, 2, "u"), false, true).unwrap();
+    let p = publish_new(&inst, &seed, &sample(1, 1, 2, "u"), true).unwrap();
     let pin = PinId::parse(&p.published.pin).unwrap();
     let u = repo::account(&inst, &seed).unwrap();
     assert_eq!(u["usage"]["pins"].as_u64(), Some(1), "{u}");
@@ -1210,7 +1227,7 @@ fn pending_deletes_survive_a_restart() {
     let inst = Instance::new(&base);
     let seed = Seed::generate();
     let mut files = sample(2, 2, 3, &format!("restart {port} {:?}", std::time::SystemTime::now()));
-    let pin = PinId::parse(&publish_new(&inst, &seed, &files, false, false).unwrap().published.pin).unwrap();
+    let pin = PinId::parse(&publish_new(&inst, &seed, &files, false).unwrap().published.pin).unwrap();
     let mut heads = vec![];
     for i in 0..2 {
         heads.push(inst.pin_info(&pin).unwrap()["head"].as_str().unwrap().to_string());
@@ -1240,6 +1257,6 @@ fn pending_deletes_survive_a_restart() {
     }
     assert!(!left(), "a replaced head is still stored after the restart");
     assert_eq!(listed(), Vec::<String>::new());
-    assert_eq!(read(&inst, &pin, None, None, "d0/s0/f0.txt").unwrap(), b"change 1\n");
+    assert_eq!(read(&inst, &seed, &pin, None, "d0/s0/f0.txt").unwrap(), b"change 1\n");
     drop(server);
 }

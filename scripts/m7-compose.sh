@@ -6,7 +6,9 @@
 #   - only kunai's HTTP port and the swarm port are published;
 #   - kunai runs as a non-root user and survives a restart;
 #   - a backup taken from the running stack restores after the data volume is lost;
-#   - no key appears in the logs.
+#     without its share links, unless the operator keeps them;
+#   - a share link's token never appears in the logs, not even one pasted into
+#     a wrong address.
 # Needs the image: scripts/docker-build.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -17,6 +19,7 @@ WORK=$(mktemp -d)
 PORT=${KUNAI_COMPOSE_PORT:-18080}
 P=kunai-m7-test
 export KUNAI_CONFIG_DIR=$WORK/cli KUNAI_INSTANCE=http://127.0.0.1:$PORT
+unset KUNAI_SEED
 sed "s|^KUNAI_PUBLIC_URL=.*|KUNAI_PUBLIC_URL=http://127.0.0.1:$PORT|" deploy/env.example > "$WORK/.env"
 echo "KUNAI_KUBO_OFFLINE=true" >> "$WORK/.env"
 # Test override: no IPFS network here, so Kubo runs offline, and the ports
@@ -35,6 +38,7 @@ DC=(docker compose -p $P -f deploy/compose.yaml -f "$WORK/override.yaml")
 cleanup() { "${DC[@]}" down -v >/dev/null 2>&1 || true; rm -rf "$WORK"; }
 trap cleanup EXIT
 pass() { echo "ok   $*"; }
+code() { curl -s -o /dev/null -w '%{http_code}' "$1"; }
 fail() { echo "FAIL $*"; "${DC[@]}" logs --tail 30 >&2 || true; exit 1; }
 kubo_done() { for _ in $(seq 300); do curl -s "$KUNAI_INSTANCE/healthz" | grep -q '"depth":0' && return; sleep 0.2; done; echo "FAIL Kubo's queue did not empty"; exit 1; }
 up() { "${DC[@]}" up -d --no-build --wait --wait-timeout 120 >/dev/null 2>&1 || fail "stack did not become healthy"; }
@@ -43,12 +47,13 @@ up
 pass "stack up; both services healthy (Kubo: ipfs id; kunai: kunai-server healthcheck)"
 curl -sf "$KUNAI_INSTANCE/healthz" | grep -q '"kubo":"ok"' && pass "kunai reaches Kubo at 127.0.0.1:5001 in the shared namespace" || fail healthz
 
-# Publish through the stack.
-LINK=$(printf 'compose private\n' | $BIN/kunai publish -)
-PUB=$(printf 'compose public\n' | $BIN/kunai --json publish --public -)
-PUBLINK=$(echo "$PUB" | sed -n 's/.*"latest": "\(.*\)".*/\1/p')
-CONTENT=$(echo "$PUB" | sed -n 's/.*"content": "\(.*\)".*/\1/p')
-[ "$(curl -s "$LINK")" = "compose private" ] && [ "$(curl -s "$PUBLINK")" = "compose public" ] && pass "publish and read through the stack" || fail publish
+# Publish and share through the stack.
+JSON=$(printf 'compose one\n' | $BIN/kunai --json publish --share never - 2>/dev/null)
+field() { sed -n "s/.*\"$1\": \"\([^\"]*\)\".*/\1/p" <<<"$JSON" | head -1; }
+ADDR=$(field address); LINK=$(field link); CONTENT=$(field content)
+OTHER=$(printf 'compose two\n' | $BIN/kunai publish -)
+[ "$($BIN/kunai get "$ADDR")" = "compose one" ] && [ "$($BIN/kunai get "$OTHER")" = "compose two" ] && pass "publish and read through the stack" || fail publish
+[ "$(curl -s "$LINK")" = "compose one" ] && [ "$(code "$ADDR")" = 403 ] && [ "$(code "$OTHER")" = 403 ] && pass "curl reads through a share link and nothing without one" || fail "share link"
 kubo_done
 "${DC[@]}" exec -T kubo ipfs pin ls --type=direct "$CONTENT" >/dev/null && pass "content pinned in the stack's Kubo" || fail "not pinned"
 
@@ -69,7 +74,7 @@ printf 'services:\n  kunai:\n    env_file: !override %s\n' "$WORK/.env" > "$WORK
 
 # Restart keeps data.
 "${DC[@]}" restart >/dev/null 2>&1; up
-[ "$(curl -s "$LINK")" = "compose private" ] && pass "data survives a restart" || fail restart
+[ "$(curl -s "$LINK")" = "compose one" ] && pass "data and share links survive a restart" || fail restart
 
 # Backup from the running stack, lose the data volume, restore.
 "${DC[@]}" exec -T kunai kunai-server backup /data/backup | grep -q 'blocks copied' || fail backup
@@ -78,18 +83,24 @@ chmod -R a+rX "$WORK/backup"
 "${DC[@]}" stop kunai >/dev/null 2>&1
 "${DC[@]}" rm -f kunai >/dev/null 2>&1
 docker volume rm ${P}_kunai >/dev/null
-"${DC[@]}" run --rm --no-deps -v "$WORK/backup:/backup:ro" kunai restore /backup >/dev/null 2>&1 || fail restore
+"${DC[@]}" run --rm --no-deps -v "$WORK/backup:/backup:ro" kunai restore /backup > "$WORK/restore" 2>&1 || fail restore
+grep -q 'dropped 1 share links' "$WORK/restore" || fail "restore does not say what it dropped: $(cat "$WORK/restore")"
 "${DC[@]}" run --rm --no-deps kunai resync-kubo >/dev/null 2>&1 || fail resync
 up
-[ "$(curl -s "$LINK")" = "compose private" ] && [ "$(curl -s "$PUBLINK")" = "compose public" ] && pass "backup restored after losing the data volume" || fail "after restore"
-printf 'after restore\n' | $BIN/kunai update "$PUBLINK" - >/dev/null && [ "$(curl -s "$PUBLINK")" = "after restore" ] && pass "publishing continues on the restored instance" || fail "update after restore"
+[ "$($BIN/kunai get "$ADDR")" = "compose one" ] && [ "$($BIN/kunai get "$OTHER")" = "compose two" ] && pass "backup restored after losing the data volume" || fail "after restore"
+[ "$(code "$LINK")" = 404 ] && pass "share links are not restored" || fail "a share link after restore: $(code "$LINK")"
+printf 'after restore\n' | $BIN/kunai update "$OTHER" - >/dev/null && LINK2=$($BIN/kunai share "$OTHER" 2>/dev/null) && [ "$(curl -s "$LINK2")" = "after restore" ] && pass "publishing and sharing continue on the restored instance" || fail "update after restore"
+"${DC[@]}" stop kunai >/dev/null 2>&1
+"${DC[@]}" run --rm --no-deps -v "$WORK/backup:/backup:ro" kunai restore /backup --force --keep-grants >/dev/null 2>&1 || fail "restore --keep-grants"
+"${DC[@]}" run --rm --no-deps kunai resync-kubo >/dev/null 2>&1 || fail resync
+up
+[ "$(curl -s "$LINK")" = "compose one" ] && pass "restore --keep-grants brings them back" || fail "a kept link: $(code "$LINK")"
 
-# No key in any log.
-KEY=${LINK#*\?k=}
-# Into a file first: `logs | grep -q` can fail when grep finds a match and stops
-# reading, which with pipefail would hide a key that is there.
+# No token in any log. (Restarting makes no new container, so these logs start
+# after the volume was lost: use the links once more.)
+code "$KUNAI_INSTANCE/p/${LINK##*/s/}" >/dev/null; code "$KUNAI_INSTANCE/${LINK##*/s/}" >/dev/null; code "$LINK2" >/dev/null
 "${DC[@]}" logs > "$WORK/logs" 2>&1
 [ -s "$WORK/logs" ] || fail "no logs"
-grep -q -- "$KEY" "$WORK/logs" && fail "the link key is in the logs"
-grep -q 'GET /p/.*?…' "$WORK/logs" && pass "logs show the query as ?… and never the key" || fail "no request log lines"
+for l in "$LINK" "$LINK2"; do grep -qF -- "${l##*/s/}" "$WORK/logs" && fail "a share link's token is in the logs"; done
+grep -q 'GET /s/{' "$WORK/logs" && pass "the logs have the route of a share link and never its token" || fail "no request log lines"
 echo "milestone 7 compose: all checks passed"

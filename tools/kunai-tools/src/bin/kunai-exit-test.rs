@@ -1,22 +1,21 @@
 //! The exit test: kunai's content survives without kunai.
 //!
-//! `publish` writes a private pin's blocks and IPNS records straight into a
-//! Kubo node (no kunai server): version 1, version 2, a revoke, version 3.
-//! `fetch` then reads everything back through an IPFS gateway, verifies
-//! every hash and signature with kunai-core, and decrypts locally.
+//! `publish` writes a pin's blocks and IPNS records straight into a Kubo
+//! node (no kunai server), three versions. `fetch` then reads everything
+//! back through an IPFS gateway, verifies every hash and signature with
+//! kunai-core, and decrypts locally with the owner's seed. (A share link
+//! needs the instance that keeps its grant; the owner needs nothing.)
 //! `interop` checks CID parity and record acceptance against Kubo's RPC.
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand};
-use kunai_core::build::{Draft, prepare_publish, prepare_revoke};
+use kunai_core::access::Access;
+use kunai_core::build::{Draft, prepare_publish};
 use kunai_core::cids;
-use kunai_core::fetch::{self, Source};
+use kunai_core::fetch::{self, Source, Which};
 use kunai_core::keys::Seed;
 use kunai_core::lang::meta_for;
-use kunai_core::links::Target;
 use kunai_core::pinid::PinId;
-use kunai_core::records::Signed;
-use kunai_core::util::{b64url, key_from_b64url};
 use kunai_core::verify;
 use kunai_core::wire::PublishBody;
 use kunai_tools::{Gateway, Kubo};
@@ -31,11 +30,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Publish a private pin (v1, v2, revoke, v3) directly to a Kubo node.
+    /// Publish a pin of three versions directly to a Kubo node.
     Publish {
         #[arg(long, default_value = "http://127.0.0.1:5001")]
         kubo: String,
-        /// Write the pin ID, link keys and CIDs here.
+        /// Write the pin ID, its throwaway seed and the CIDs here.
         #[arg(long, default_value = "exit-test.json")]
         out: String,
         /// Pass allow-offline to routing/put (Kubo running with --offline).
@@ -66,22 +65,12 @@ struct State {
     texts: Vec<String>,
     version_cids: Vec<String>,
     content_cids: Vec<String>,
-    old_link_key: String,
-    new_link_key: String,
-    old_head_cid: String,
-    #[serde(default)]
-    old_head_hex: String,
+    /// Made for this run and used for nothing else.
+    seed: String,
 }
 
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()
-}
-
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
-fn unhex(s: &str) -> Vec<u8> {
-    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
 }
 
 fn publish(kubo: &str, out: &str, offline: bool) -> Result<()> {
@@ -92,10 +81,10 @@ fn publish(kubo: &str, out: &str, offline: bool) -> Result<()> {
     let t = now();
     let texts = [
         "# Exit test\n\nVersion 1, published straight to IPFS.\n",
-        "# Exit test\n\nVersion 2, still under the first share link.\n",
-        "# Exit test\n\nVersion 3, published after the old link was revoked.\n",
+        "# Exit test\n\nVersion 2, straight to IPFS too.\n",
+        "# Exit test\n\nVersion 3, the latest.\n",
     ];
-    let draft = |s: &'static str| Draft { text: s.as_bytes(), meta: meta_for("markdown", Some("Exit test".into())), private: true };
+    let draft = |s: &'static str| Draft { text: s.as_bytes(), meta: meta_for("markdown", Some("Exit test".into())), findings: vec![] };
 
     let p1 = prepare_publish(&seed, idx, None, &draft(texts[0]), t)?;
     k.put_body(&p1.body, &pin, offline)?;
@@ -103,16 +92,7 @@ fn publish(kubo: &str, out: &str, offline: bool) -> Result<()> {
     let p2 = prepare_publish(&seed, idx, Some(&s1), &draft(texts[1]), t + 1)?;
     k.put_body(&p2.body, &pin, offline)?;
     let s2 = state_of(&pin, &p2.body)?;
-    let old_head_hex = hex(&p2.body.head);
-    let r = prepare_revoke(&seed, idx, &s2, t + 2)?;
-    k.put_body(&r.body, &pin, offline)?;
-    // The old head record is no longer the latest; kunai would unpin it.
-    k.post("pin/rm", &[("arg", &p2.head_cid.to_string())]).ok();
-    let mut s3 = s2.clone();
-    s3.seq = r.seq;
-    s3.head_record = r.head_cid;
-    s3.generation = r.generation;
-    let p3 = prepare_publish(&seed, idx, Some(&s3), &draft(texts[2]), t + 3)?;
+    let p3 = prepare_publish(&seed, idx, Some(&s2), &draft(texts[2]), t + 2)?;
     k.put_body(&p3.body, &pin, offline)?;
 
     let state = State {
@@ -120,29 +100,24 @@ fn publish(kubo: &str, out: &str, offline: bool) -> Result<()> {
         texts: texts.iter().map(|s| s.to_string()).collect(),
         version_cids: [&p1, &p2, &p3].iter().map(|p| p.version_cid.to_string()).collect(),
         content_cids: [&p1, &p2, &p3].iter().map(|p| p.content_cid.to_string()).collect(),
-        old_link_key: b64url(&p1.link_key.unwrap()),
-        new_link_key: b64url(&r.link_key.unwrap()),
-        old_head_cid: p2.head_cid.to_string(),
-        old_head_hex,
+        seed: seed.to_text(),
     };
     std::fs::write(out, serde_json::to_string_pretty(&state)?)?;
     println!("published {pin}");
-    println!("  3 versions and 1 revoke; every CID Kubo returned matched kunai-core");
+    println!("  3 versions; every CID Kubo returned matched kunai-core");
     println!("  state written to {out}");
     Ok(())
 }
 
 fn state_of(pin: &PinId, b: &PublishBody) -> Result<verify::PinState> {
-    let v = b.version.as_ref().context("no version")?;
-    Ok(verify::verify_state(pin, &b.ipns, &b.head, v, now())?.0)
+    Ok(verify::verify_state(pin, &b.ipns, &b.head, &b.version, now())?.0)
 }
 
 fn fetch_check(gateway: &str, state: &str, wait: u64) -> Result<()> {
     let s: State = serde_json::from_str(&std::fs::read_to_string(state)?)?;
     let gw = Gateway::new(&gateway, wait);
     let pin = PinId::parse(&s.pin)?;
-    let new_key = key_from_b64url(&s.new_link_key)?;
-    let old_key = key_from_b64url(&s.old_link_key)?;
+    let owner = Access::Owner { seed: Seed::from_text(&s.seed)?, index: 0 };
     let t = now();
     let mut ok = 0;
     let mut check = |name: &str, r: Result<()>| -> Result<()> {
@@ -165,23 +140,23 @@ fn fetch_check(gateway: &str, state: &str, wait: u64) -> Result<()> {
         ensure!(st.version.to_string() == s.version_cids[2], "latest version CID differs");
         Ok(())
     })())?;
-    check("latest version decrypts with the new link key", (|| {
-        let r = fetch::read(&gw, &Target::Latest(pin), Some(&new_key), t)?;
+    check("the owner decrypts the latest version", (|| {
+        let r = fetch::read(&gw, &pin, Which::Latest, &owner, t)?;
         ensure!(r.text == s.texts[2].as_bytes(), "text differs");
         Ok(())
     })())?;
-    check("every version before the revoke decrypts with the new link key", (|| {
+    check("the owner decrypts every version before it", (|| {
         for n in 1..=2u64 {
-            let r = fetch::read(&gw, &Target::Number(pin, n), Some(&new_key), t)?;
+            let r = fetch::read(&gw, &pin, Which::Number(n), &owner, t)?;
             ensure!(r.text == s.texts[n as usize - 1].as_bytes(), "v{n} text differs");
             ensure!(r.version_cid.to_string() == s.version_cids[n as usize - 1], "v{n} CID changed");
             ensure!(r.version.body_cid().to_string() == s.content_cids[n as usize - 1], "v{n} content CID changed");
         }
         Ok(())
     })())?;
-    check("permanent version link verifies and decrypts", (|| {
+    check("a version by its own CID verifies and decrypts", (|| {
         let c = cids::parse(&s.version_cids[0])?;
-        let r = fetch::read(&gw, &Target::Version(c), Some(&new_key), t)?;
+        let r = fetch::read(&gw, &pin, Which::Version(c), &owner, t)?;
         ensure!(r.n == 1 && r.text == s.texts[0].as_bytes(), "v1 differs");
         Ok(())
     })())?;
@@ -191,20 +166,18 @@ fn fetch_check(gateway: &str, state: &str, wait: u64) -> Result<()> {
         ensure!(h.iter().map(|(_, v)| v.n).collect::<Vec<_>>() == vec![3, 2, 1], "bad history");
         Ok(())
     })())?;
-    check("the old link key fails against the current head", (|| {
-        match fetch::read(&gw, &Target::Latest(pin), Some(&old_key), t) {
-            Err(kunai_core::Error::Decrypt(_)) => Ok(()),
-            other => bail!("expected a decryption failure, got {other:?}"),
+    check("another seed opens none of it", (|| {
+        let other = Access::Owner { seed: Seed::generate(), index: 0 };
+        for w in [Which::Latest, Which::Number(1)] {
+            ensure!(fetch::read(&gw, &pin, w, &other, t).is_err(), "opened with another seed");
         }
+        Ok(())
     })())?;
-    check("version 3 is unreadable with the old head record and the old key", (|| {
-        let old_head = kunai_core::records::HeadRecord::decode_verified(&cids::parse(&s.old_head_cid)?, &unhex(&s.old_head_hex))?;
-        let c = cids::parse(&s.version_cids[2])?;
-        let v3 = verify::verify_version(&pin, &c, &gw.block(&c)?)?;
-        let content = gw.block(&v3.body_cid())?;
-        ensure!(verify::open_version(&old_head, &old_key, &v3, &content).is_err(), "v3 opened with old material");
-        let ck0 = verify::unwrap_content_key(&old_head, &old_key, 0)?;
-        ensure!(verify::open_with_content_key(&v3, &ck0, &content).is_err(), "v3 opened with epoch 0 key");
+    check("no block holds the text or the title in the clear", (|| {
+        let clear = |b: &[u8]| ["Exit test", "straight to IPFS", "markdown"].iter().any(|w| b.windows(w.len()).any(|x| x == w.as_bytes()));
+        for c in s.version_cids.iter().chain(&s.content_cids) {
+            ensure!(!clear(&gw.block(&cids::parse(c)?)?), "{c} has readable text");
+        }
         Ok(())
     })())?;
     println!("{ok} checks passed against {gateway} with no kunai server");
@@ -222,10 +195,10 @@ fn interop(kubo: &str) -> Result<()> {
         ensure!(k.block_put("raw", &b)? == cids::raw_cid(&b).to_string(), "raw CID mismatch at {size} bytes");
         n += 1;
     }
-    // Records from both a public and a private pin.
-    for (idx, private) in [(0u64, false), (1, true)] {
+    // Records from two pins.
+    for idx in [0u64, 1] {
         let pin = seed.pin_key(idx).pin_id();
-        let d = Draft { text: b"interop\n", meta: meta_for("rust", Some("t".into())), private };
+        let d = Draft { text: b"interop\n", meta: meta_for("rust", Some("t".into())), findings: vec![] };
         let p = prepare_publish(&seed, idx, None, &d, t)?;
         k.put_body(&p.body, &pin, true)?;
         n += 3;

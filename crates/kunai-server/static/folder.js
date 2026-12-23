@@ -219,16 +219,15 @@ export async function chooser(list, ui) {
     try {
       if (!job) {
         const at = await kunai.takeIndex();
-        const priv = !ui.isPublic();
-        job = { at, priv, title, files: some, total: total(some), seal: sealer(), i: 0, waiting: { bytes: 0, blocks: 0 }, whole: false, pause: 0, ends: [], pushed: 0, packed: 0, streams: [], sent: 0, flying: new Set(), stop: new AbortController(), drawn: -1 };
-        job.seal.ask('open', at.seed, at.index, priv).catch(() => {}); // a failure shows at the first file
+        job = { at, title, files: some, total: total(some), seal: sealer(), i: 0, waiting: { bytes: 0, blocks: 0 }, whole: false, pause: 0, ends: [], pushed: 0, packed: 0, streams: [], sent: 0, flying: new Set(), stop: new AbortController(), drawn: -1 };
+        job.seal.ask('open', at.seed, at.index).catch(() => {}); // a failure shows at the first file
       }
       job.stop = new AbortController();
       job.failed = null;
       progress();
       const p = await run(job);
       state = 'done';
-      await ui.landed(p, null);
+      await ui.landed(p);
       job.seal.close();
       job = null;
     } catch (e) {
@@ -283,7 +282,7 @@ export async function chooser(list, ui) {
     while (j.waiting.blocks) await pack(j);
     await Promise.all([...j.flying]);
     if (j.failed) throw j.failed;
-    return kunai.publishFolder((title, now) => j.seal.ask('publish', title, now), j.at, j.title, j.priv, { onRetry: (n) => ui.say('failed', 'Not up yet', `Everything has arrived. Trying again to publish it (${n})…`, [], 'unpublished') });
+    return kunai.publishFolder((title, now) => j.seal.ask('publish', title, now), j.at, j.title, j.total, { onRetry: (n) => ui.say('failed', 'Not up yet', `Everything has arrived. Trying again to publish it (${n})…`, [], 'unpublished') });
   }
 
   async function pack(j) {
@@ -368,7 +367,7 @@ export async function chooser(list, ui) {
     }
     $('.upload strong', box).textContent = `Uploading ${now} of ${j.files.length}`;
     $('.upload .how', box).textContent = j.pause > Date.now() + 1500 ? 'The server asked for a short pause. The upload goes on by itself. Keep this tab open.'
-      : j.priv ? 'Each file is locked on this device, then sent. Keep this tab open.' : 'Each file gets its fingerprint on this device, then is sent. Keep this tab open.';
+      : 'Each file is locked on this device, then sent. Keep this tab open.';
     $('.upload .bytes', box).textContent = `${size(bytes)} of ${size(j.total)}`;
     $('.upload .pct', box).textContent = `${pct}%`;
     $('.track', box).setAttribute('aria-valuenow', pct);

@@ -3,7 +3,7 @@
 //! The app shows code in the text's own greys: keywords bold, comments
 //! italic, strings a shade lighter. That needs three classes, not a grammar
 //! per language, so the same code runs on the server and in the browser (for
-//! private pins, which only the browser can read) and gives the same page.
+//! an owner's pins, which only the browser can read) and gives the same page.
 //! It is a display aid: a line it misreads is still shown whole and escaped.
 
 /// What a piece of a line is.

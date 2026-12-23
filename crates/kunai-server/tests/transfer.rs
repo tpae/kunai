@@ -11,9 +11,10 @@ use kunai_core::build;
 use kunai_core::car::{self, Decoder};
 use kunai_core::cids::{self, Cid};
 use kunai_core::fetch::{self, Source};
-use kunai_core::keys::Seed;
+use kunai_core::access::Access;
+use kunai_core::keys::{NodeKey, Seed};
 use kunai_core::pinid::PinId;
-use kunai_core::tree::{self, Access};
+use kunai_core::tree;
 use kunai_core::verify::PinState;
 use kunai_core::wire;
 use kunai_server::{AppState, Config};
@@ -101,17 +102,22 @@ fn sample(dirs: usize, per: usize, tag: &str) -> BTreeMap<String, FileNode> {
     m
 }
 
-fn draft(files: &BTreeMap<String, FileNode>) -> TreeDraft {
-    repo::build_files(files, None).unwrap()
+fn draft(files: &BTreeMap<String, FileNode>, root: &NodeKey) -> TreeDraft {
+    repo::build_files(files, root).unwrap()
 }
 
-fn publish(inst: &Instance, seed: &Seed, files: &BTreeMap<String, FileNode>, private: bool) -> PinId {
-    let p = repo::publish_tree_new(inst, seed, private, Some("repo".into()), false, &|seal| repo::build_files(files, seal), &no_progress).unwrap();
+/// The root key of a pin this seed made.
+fn key(seed: &Seed, pin: &PinId) -> NodeKey {
+    seed.root_key(kunai_cli::index_of(seed, pin).unwrap(), 0)
+}
+
+fn publish(inst: &Instance, seed: &Seed, files: &BTreeMap<String, FileNode>) -> PinId {
+    let p = repo::publish_tree_new(inst, seed, Some("repo".into()), false, &|k| repo::build_files(files, k), &no_progress).unwrap();
     PinId::parse(&p.published.pin).unwrap()
 }
 
 fn update(inst: &Instance, seed: &Seed, pin: &PinId, files: &BTreeMap<String, FileNode>) {
-    repo::update_tree(inst, seed, pin, Some("repo".into()), &|seal, _| repo::build_files(files, seal), &no_progress).unwrap();
+    repo::update_tree(inst, seed, pin, Some("repo".into()), &|k, _| repo::build_files(files, k), &no_progress).unwrap();
 }
 
 fn state(inst: &Instance, pin: &PinId) -> PinState {
@@ -171,20 +177,20 @@ fn a_version_is_one_stream() {
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
     let mut files = sample(6, 12, "v1");
-    let d1 = draft(&files);
-    let pin = publish(&inst, &seed, &files, false);
+    let pin = publish(&inst, &seed, &files);
+    let k = key(&seed, &pin);
+    let d1 = draft(&files, &k);
     files.insert("d2/sub/f3.txt".into(), file("changed\n"));
     files.remove("d1/sub/f1.txt");
-    let d2 = draft(&files);
+    let d2 = draft(&files, &k);
     update(&inst, &seed, &pin, &files);
     let (v1, _) = version(&inst, &pin, 1);
     let (v2, root2) = version(&inst, &pin, 2);
 
-    let r = get(&format!("{}/v/{v2}/car", srv.base), "");
+    let r = get(&format!("{}/api/v1/car/{v2}", srv.base), "");
     assert_eq!(r.status(), 200);
     assert!(r.headers()["content-type"].to_str().unwrap().starts_with(car::MEDIA_TYPE));
     assert!(r.headers().get("content-encoding").is_none());
-    assert_eq!(r.headers()["vary"], "Accept-Encoding");
     assert_eq!(r.headers()["cache-control"], "private, no-cache");
     let plain = r.bytes().unwrap();
     let (roots, blocks) = decode(&plain);
@@ -200,24 +206,14 @@ fn a_version_is_one_stream() {
         linked.extend(car::links(c, b).unwrap().into_vec());
     }
 
-    // The same stream by pin, by number, and compressed.
-    for path in [format!("p/{pin}/car"), format!("p/{pin}/v/2/car")] {
-        assert_eq!(set(&decode(&get(&format!("{}/{path}", srv.base), "").bytes().unwrap()).1), want);
-    }
-    let r = get(&format!("{}/v/{v2}/car", srv.base), "gzip, zstd");
-    assert_eq!(r.headers()["content-encoding"], "zstd");
-    let z = r.bytes().unwrap();
-    assert!(z.len() < plain.len());
-    assert_eq!(set(&decode(&zstd::decode_all(&z[..]).unwrap()).1), want);
-    let r = get(&format!("{}/v/{v2}/car", srv.base), "gzip, zstd;q=0");
-    assert_eq!(r.headers()["content-encoding"], "gzip");
-    let mut g = vec![];
-    flate2::read::GzDecoder::new(&r.bytes().unwrap()[..]).read_to_end(&mut g).unwrap();
-    assert_eq!(set(&decode(&g).1), want);
+    // It is ciphertext, so it is never compressed, whatever is accepted.
+    let r = get(&format!("{}/api/v1/car/{v2}", srv.base), "gzip, zstd");
+    assert!(r.headers().get("content-encoding").is_none());
+    assert_eq!(set(&decode(&r.bytes().unwrap()).1), want);
 
     // Only what version 1 lacks, and the reads follow the difference.
     let before = srv.state.store.1.get().0;
-    let r = get(&format!("{}/v/{v2}/car?have={v1}", srv.base), "");
+    let r = get(&format!("{}/api/v1/car/{v2}?have={v1}", srv.base), "");
     assert_eq!(r.headers()["cache-control"], "no-store");
     let (_, diff) = decode(&r.bytes().unwrap());
     let new: HashSet<Cid> = d2.blocks.keys().filter(|c| !d1.blocks.contains_key(c)).copied().chain([v2]).collect();
@@ -226,8 +222,8 @@ fn a_version_is_one_stream() {
     assert!(reads <= 2 * new.len() as u64 + 4, "{reads} reads for {} blocks", new.len());
     // Backwards works as well, and a version against itself is its record.
     let back: HashSet<Cid> = d1.blocks.keys().filter(|c| !d2.blocks.contains_key(c)).copied().chain([v1]).collect();
-    assert_eq!(set(&decode(&get(&format!("{}/v/{v1}/car?have={v2}", srv.base), "").bytes().unwrap()).1), back);
-    assert_eq!(decode(&get(&format!("{}/v/{v2}/car?have={v2}", srv.base), "").bytes().unwrap()).1.len(), 1);
+    assert_eq!(set(&decode(&get(&format!("{}/api/v1/car/{v1}?have={v2}", srv.base), "").bytes().unwrap()).1), back);
+    assert_eq!(decode(&get(&format!("{}/api/v1/car/{v2}?have={v2}", srv.base), "").bytes().unwrap()).1.len(), 1);
 
     // A chunked file that changed in one place comes with all its chunks:
     // a client that keeps files rather than blocks can rebuild it.
@@ -236,8 +232,8 @@ fn a_version_is_one_stream() {
     files.insert("assets/big.bin".into(), file(big));
     update(&inst, &seed, &pin, &files);
     let (v3, _) = version(&inst, &pin, 3);
-    let (_, diff) = decode(&get(&format!("{}/v/{v3}/car?have={v2}", srv.base), "").bytes().unwrap());
-    let d3 = draft(&files);
+    let (_, diff) = decode(&get(&format!("{}/api/v1/car/{v3}?have={v2}", srv.base), "").bytes().unwrap());
+    let d3 = draft(&files, &k);
     let lists: Vec<Vec<Cid>> = d3.blocks.iter().filter_map(|(c, b)| match car::links(c, b).unwrap() {
         car::Links::Chunks(l) => Some(l),
         _ => None,
@@ -254,27 +250,28 @@ fn streams_follow_the_rules_of_other_routes() {
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
     let mut files = sample(2, 3, "rules");
-    let pin = publish(&inst, &seed, &files, false);
+    let pin = publish(&inst, &seed, &files);
     files.insert("bad.txt".into(), file("take this down\n"));
     update(&inst, &seed, &pin, &files);
-    let other = publish(&inst, &seed, &sample(1, 1, "other"), false);
+    let k = key(&seed, &pin);
+    let other = publish(&inst, &seed, &sample(1, 1, "other"));
     let ((v1, _), (v2, _), (w1, _)) = (version(&inst, &pin, 1), version(&inst, &pin, 2), version(&inst, &other, 1));
     let status = |path: String| get(&format!("{}/{path}", srv.base), "").status().as_u16();
 
-    // Other spellings are answered as on the version's raw route.
+    // Other spellings are answered as on the block route.
     for id in [v2.to_string().to_uppercase(), format!("{v2}%20"), "nonsense".into()] {
-        assert_eq!(status(format!("v/{id}/car")), status(format!("v/{id}/raw")), "{id}");
-        assert_ne!(status(format!("v/{id}/car")), 200);
-        assert!((400..500).contains(&status(format!("v/{v2}/car?have={id}"))), "{id}");
+        assert_eq!(status(format!("api/v1/car/{id}")), status(format!("api/v1/blocks/{id}")), "{id}");
+        assert_ne!(status(format!("api/v1/car/{id}")), 200);
+        assert!((400..500).contains(&status(format!("api/v1/car/{v2}?have={id}"))), "{id}");
     }
-    assert_eq!(status(format!("v/{v2}/car?have={w1}")), 404, "a version of another pin");
-    assert_eq!(status(format!("v/{v2}/car?have={}", draft(&files).root.cid)), 404, "a block that is no version");
+    assert_eq!(status(format!("api/v1/car/{v2}?have={w1}")), 404, "a version of another pin");
+    assert_eq!(status(format!("api/v1/car/{v2}?have={}", draft(&files, &k).root.cid)), 404, "a block that is no version");
 
     // One denied block is left out of the stream; the rest is sent.
-    let (bad, _) = tree::build_file("bad.txt", b"take this down\n", false, None).unwrap();
+    let (bad, _) = tree::build_file("bad.txt", b"take this down\n", false, &k.child("bad.txt", 0)).unwrap();
     rt().block_on(kunai_server::admin::deny(srv.cfg.clone(), &bad.cid.to_string(), "test")).unwrap();
-    let (_, blocks) = decode(&get(&format!("{}/v/{v2}/car", srv.base), "").bytes().unwrap());
-    let mut want: HashSet<Cid> = draft(&files).blocks.keys().copied().chain([v2]).collect();
+    let (_, blocks) = decode(&get(&format!("{}/api/v1/car/{v2}", srv.base), "").bytes().unwrap());
+    let mut want: HashSet<Cid> = draft(&files, &k).blocks.keys().copied().chain([v2]).collect();
     assert!(want.remove(&bad.cid));
     assert_eq!(set(&blocks), want);
     // And the client is told why when it asks for it alone.
@@ -282,29 +279,27 @@ fn streams_follow_the_rules_of_other_routes() {
 
     // A removed version has no stream, and as `have` it leaves nothing out.
     kunai_cli::unpin(&inst, &seed, &pin, Some(1)).unwrap();
-    assert_eq!(status(format!("v/{v1}/car")), 410);
-    assert_eq!(set(&decode(&get(&format!("{}/v/{v2}/car?have={v1}", srv.base), "").bytes().unwrap()).1), want);
+    assert_eq!(status(format!("api/v1/car/{v1}")), 410);
+    assert_eq!(set(&decode(&get(&format!("{}/api/v1/car/{v2}?have={v1}", srv.base), "").bytes().unwrap()).1), want);
     // A denied version and a denied pin have none.
     rt().block_on(kunai_server::admin::deny(srv.cfg.clone(), &w1.to_string(), "test")).unwrap();
-    assert_eq!(status(format!("v/{w1}/car")), 451);
+    assert_eq!(status(format!("api/v1/car/{w1}")), 451);
     rt().block_on(kunai_server::admin::deny(srv.cfg.clone(), &pin.to_string(), "test")).unwrap();
-    for p in [format!("v/{v2}/car"), format!("p/{pin}/car"), format!("p/{pin}/v/2/car")] {
-        assert_eq!(status(p), 451);
-    }
+    assert_eq!(status(format!("api/v1/car/{v2}")), 451);
 }
 
-/// A private pin's stream is ciphertext: no file name or text is in it,
+/// A stream is ciphertext: no file name or text is in it,
 /// the server takes no key, and the owner decrypts what arrives.
 #[test]
-fn private_streams_are_ciphertext() {
+fn streams_are_ciphertext() {
     let srv = start(|_| {});
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
     let mut files = sample(2, 3, "hidden words");
     files.insert("private-directory/private-file.txt".into(), FileNode::File { data: b"hidden words\n".to_vec(), exec: false });
-    let pin = publish(&inst, &seed, &files, true);
+    let pin = publish(&inst, &seed, &files);
     let (v, root) = version(&inst, &pin, 1);
-    let r = get(&format!("{}/v/{v}/car", srv.base), "zstd");
+    let r = get(&format!("{}/api/v1/car/{v}", srv.base), "zstd");
     assert!(r.headers().get("content-encoding").is_none(), "ciphertext is not compressed again");
     let b = r.bytes().unwrap();
     // Long words only: two megabytes of ciphertext hold any given three
@@ -316,13 +311,11 @@ fn private_streams_are_ciphertext() {
     let dir = tempfile::tempdir().unwrap();
     let spool = Spool::start(&inst.car(), vec![Job { version: v, body: root, have: None }], dir.path(), true).unwrap();
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "nothing named is left on disk");
-    let (_, head, record) = fetch::latest(&inst, &pin, kunai_cli::now()).unwrap();
-    let link = seed.link_key(kunai_cli::index_of(&seed, &pin).unwrap(), head.generation.unwrap());
-    let keys = |e: u64| kunai_core::verify::unwrap_content_key(&head, &link, e);
-    let access = Access::Private { pin: *pin.public(), keys: &keys };
+    let record = fetch::latest(&inst, &pin, kunai_cli::now()).unwrap().2;
+    let access = Access::Owner { seed: seed.clone(), index: kunai_cli::index_of(&seed, &pin).unwrap() };
     let mut src = |c: &Cid| Ok(spool.block(c).unwrap().expect("the stream brings every block"));
-    let r = tree::resolve(&access, &mut src, &root, record.enc.as_ref().map(|e| e.epoch), "assets/big.bin").unwrap();
-    assert_eq!(tree::read_file(&access, &mut src, &r.child.unwrap()).unwrap(), noise(2 * (1 << 20) + 12345, 0));
+    let f = access.find(&mut src, &record, "assets/big.bin").unwrap().unwrap();
+    assert_eq!(tree::read_file(&mut src, &f.child).unwrap(), noise(2 * (1 << 20) + 12345, 0));
 }
 
 /// No more than `max_streams` at once, and a quarter per address; what is
@@ -333,9 +326,9 @@ fn streams_are_limited() {
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
     let files = sample(2, 3, "busy");
-    let pin = publish(&inst, &seed, &files, false);
+    let pin = publish(&inst, &seed, &files);
     let (v, root) = version(&inst, &pin, 1);
-    let url = format!("{}/v/{v}/car", srv.base);
+    let url = format!("{}/api/v1/car/{v}", srv.base);
     let held = srv.state.streams.open("127.0.0.1").map_err(|_| ()).unwrap();
     let r = get(&url, "");
     assert!(r.headers().contains_key("retry-after"));
@@ -350,7 +343,7 @@ fn streams_are_limited() {
     let others: Vec<_> = (0..4).map(|i| srv.state.streams.open(&format!("10.0.0.{i}")).map_err(|_| ()).unwrap()).collect();
     assert_eq!(get(&url, "").status(), 503, "full");
     drop(others);
-    assert_eq!(get(&url, "").bytes().map(|b| decode(&b).1.len()).unwrap(), draft(&files).blocks.len() + 1);
+    assert_eq!(get(&url, "").bytes().map(|b| decode(&b).1.len()).unwrap(), draft(&files, &key(&seed, &pin)).blocks.len() + 1);
     // A finished stream frees its place, and so does one the client left.
     let mut left = get(&url, "");
     left.read_exact(&mut [0u8; 100]).unwrap();
@@ -385,12 +378,13 @@ fn fake(status: &'static str, ctype: &'static str, body: Vec<u8>, promised: usiz
 #[test]
 fn a_bad_stream_brings_nothing_bad() {
     let files = sample(2, 3, "bad");
-    let d = draft(&files);
     let seed = Seed::generate();
-    let p = build::prepare_publish_tree(&seed, 0, None, &d.root, None, false, kunai_cli::now()).unwrap();
+    let k = seed.root_key(0, 0);
+    let d = draft(&files, &k);
+    let p = build::prepare_publish_tree(&seed, 0, None, &d.root, None, &[], kunai_cli::now()).unwrap();
     let (v, root) = (p.version_cid, d.root.cid);
-    let record = p.body.version.clone().unwrap();
-    let (readme, rb) = tree::build_file("README.md", b"# bad\n", false, None).unwrap();
+    let record = p.body.version.clone();
+    let (readme, rb) = tree::build_file("README.md", b"# bad\n", false, &k.child("README.md", 0)).unwrap();
     let good = |cut: Option<usize>, last: &[u8]| {
         let mut b = car::header(&[v]);
         car::put_block(&mut b, &v, &record);
@@ -409,9 +403,11 @@ fn a_bad_stream_brings_nothing_bad() {
     let b = good(None, &rb[0].1);
     let n = b.len();
     let (got, r, failed) = run(&fake("200 OK", ct, b, n), &readme.cid);
-    assert_eq!((got.as_deref(), r.is_some(), failed), (Some(&b"# bad\n"[..]), true, None));
+    assert_eq!((got.as_deref(), r.is_some(), failed), (Some(&rb[0].1[..]), true, None));
     // One byte wrong: the block is not kept, whatever came before it is.
-    let b = good(None, b"# baD\n");
+    let mut spoiled = rb[0].1.clone();
+    *spoiled.last_mut().unwrap() ^= 1;
+    let b = good(None, &spoiled);
     let (got, r, failed) = run(&fake("200 OK", ct, b, n), &readme.cid);
     assert!(got.is_none() && r.is_some() && failed.is_some(), "{failed:?}");
     // Cut inside a block, by a server that promised more.
@@ -421,7 +417,7 @@ fn a_bad_stream_brings_nothing_bad() {
     let (got, _, failed) = run(&fake("200 OK", ct, good(Some(3), &rb[0].1), n - 3), &readme.cid);
     assert!(got.is_none() && failed.is_some(), "{failed:?}");
     // A sound block nothing links to.
-    let (stray, sb) = tree::build_file("stray", b"stray\n", false, None).unwrap();
+    let (stray, sb) = tree::build_file("stray", b"stray\n", false, &k.child("stray", 0)).unwrap();
     let mut b = good(None, &rb[0].1);
     car::put_block(&mut b, &stray.cid, &sb[0].1);
     let n2 = b.len();
@@ -444,21 +440,19 @@ fn kubo_gateway_streams() {
     let srv = start(|_| {});
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
-    for private in [false, true] {
-        let mut files = sample(3, 4, "gateway");
-        let pin = publish(&inst, &seed, &files, private);
-        files.insert("new.txt".into(), file("new\n"));
-        update(&inst, &seed, &pin, &files);
-        kubo_done(&srv.base);
-        let (v, root) = version(&inst, &pin, 2);
-        let want = set(&decode(&get(&format!("{}/v/{v}/car", srv.base), "").bytes().unwrap()).1);
-        let dir = tempfile::tempdir().unwrap();
-        let s = Spool::start(&CarSource::gateway(&gw, http()), vec![Job { version: v, body: root, have: None }], dir.path(), true).unwrap();
-        for c in want.iter().filter(|c| **c != v) {
-            assert!(s.block(c).unwrap().is_some(), "{c} is not in the gateway's stream");
-        }
-        assert_eq!(s.received().blocks, want.len() - 1, "and nothing else");
+    let mut files = sample(3, 4, "gateway");
+    let pin = publish(&inst, &seed, &files);
+    files.insert("new.txt".into(), file("new\n"));
+    update(&inst, &seed, &pin, &files);
+    kubo_done(&srv.base);
+    let (v, root) = version(&inst, &pin, 2);
+    let want = set(&decode(&get(&format!("{}/api/v1/car/{v}", srv.base), "").bytes().unwrap()).1);
+    let dir = tempfile::tempdir().unwrap();
+    let s = Spool::start(&CarSource::gateway(&gw, http()), vec![Job { version: v, body: root, have: None }], dir.path(), true).unwrap();
+    for c in want.iter().filter(|c| **c != v) {
+        assert!(s.block(c).unwrap().is_some(), "{c} is not in the gateway's stream");
     }
+    assert_eq!(s.received().blocks, want.len() - 1, "and nothing else");
 }
 
 /// The CLI gets the same directory whichever way the blocks come.
@@ -467,19 +461,19 @@ fn get_is_the_same_by_stream_and_by_block() {
     let srv = start(|_| {});
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
-    for private in [false, true] {
+    for shared in [false, true] {
         let files = sample(2, 5, "same");
-        let pin = publish(&inst, &seed, &files, private);
-        let index = kunai_cli::index_of(&seed, &pin).unwrap();
-        let mut link = format!("{}/p/{pin}", srv.base);
-        if private {
-            let head = fetch::latest(&inst, &pin, kunai_cli::now()).unwrap().1;
-            link = format!("{link}?k={}", kunai_core::util::b64url(&seed.link_key(index, head.generation.unwrap())));
-        }
+        let pin = publish(&inst, &seed, &files);
+        // The owner's own address, and a share link.
+        let link = if shared { kunai_cli::share::create(&inst, &seed, &pin, &Default::default()).unwrap().link } else { format!("{}/p/{pin}", srv.base) };
         let mut out: Vec<BTreeMap<String, Vec<u8>>> = vec![];
         for mode in ["stream", "per-block"] {
             let t = tempfile::tempdir().unwrap();
             let dest = t.path().join("out");
+            std::fs::create_dir_all(t.path().join("cfg")).unwrap();
+            if !shared {
+                std::fs::write(t.path().join("cfg/seed"), seed.to_text()).unwrap();
+            }
             let o = std::process::Command::new(kunai_bin())
                 .args(["get", &link, "-o", dest.to_str().unwrap()])
                 .env("KUNAI_TRANSFER", mode)
@@ -565,30 +559,30 @@ fn blocks_are_staged_from_one_stream() {
     let seed = Seed::generate();
     let u = upload(1500, 300, 1);
     let cmd = command(&seed, 0, &srv.base, "stage", &u.cids);
-    let r = post_car(&srv, &cmd, ccar::encode(&u.cids, &u.blocks, false).unwrap(), None);
+    let r = post_car(&srv, &cmd, ccar::encode(&u.cids, &u.blocks).unwrap(), None);
     assert_eq!(r.status(), 200);
     let v: serde_json::Value = r.json().unwrap();
     assert_eq!((v["staged"].as_u64(), v["bytes"].as_u64()), (Some(1500), Some(1500 * 304)));
     assert_eq!(staged(&inst, &seed, &u.cids), 1500);
-    // Again, compressed: nothing is stored twice.
-    let v: serde_json::Value = post_car(&srv, &cmd, ccar::encode(&u.cids, &u.blocks, true).unwrap(), Some("zstd")).json().unwrap();
+    // Again: nothing is stored twice.
+    let v: serde_json::Value = post_car(&srv, &cmd, ccar::encode(&u.cids, &u.blocks).unwrap(), None).json().unwrap();
     assert_eq!(v["staged"], 0);
 
     // The client's way: one request for a repository that takes many batches.
     let files = sample(20, 20, "bulk");
-    let d = draft(&files);
+    let d = draft(&files, &seed.root_key(0, 0));
     let (need, _) = repo::missing(&inst, &seed, 0, &d.root.cid, &d.blocks).unwrap();
     assert!(need.len() > 4 * wire::MAX_STAGE_BLOCKS);
     let usage = inst.usage(&seed, Some(0)).unwrap();
     let count = Count { inst: &inst, paths: Default::default() };
-    repo::stage_all(&count, &seed, 0, &need, &d.blocks, &usage, true, &no_progress).unwrap();
+    repo::stage_all(&count, &seed, 0, &need, &d.blocks, &usage, &no_progress).unwrap();
     assert_eq!(*count.paths.lock().unwrap(), ["/api/v1/stage/car"]);
-    let p = build::prepare_publish_tree(&seed, 0, None, &d.root, None, false, kunai_cli::now()).unwrap();
+    let p = build::prepare_publish_tree(&seed, 0, None, &d.root, None, &[], kunai_cli::now()).unwrap();
     inst.publish(&p).unwrap();
     // An instance that offers no streams gets batches.
     let u = upload(200, 100, 5);
     let count = Count { inst: &inst, paths: Default::default() };
-    repo::stage_all(&count, &seed, 0, &u.cids, &u.blocks, &serde_json::json!({}), true, &no_progress).unwrap();
+    repo::stage_all(&count, &seed, 0, &u.cids, &u.blocks, &serde_json::json!({}), &no_progress).unwrap();
     assert_eq!(*count.paths.lock().unwrap(), ["/api/v1/stage"; 4]);
     assert_eq!(staged(&inst, &seed, &u.cids), 200);
 }
@@ -621,7 +615,7 @@ fn staged_streams_are_checked() {
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
     let u = upload(20, 100, 1);
-    let good = ccar::encode(&u.cids, &u.blocks, false).unwrap();
+    let good = ccar::encode(&u.cids, &u.blocks).unwrap();
     let cmd = command(&seed, 0, &srv.base, "stage", &u.cids);
     let refused = |cmd: &str, body: Vec<u8>, enc: Option<&str>, want: u16| {
         let r = post_car(&srv, cmd, body, enc);
@@ -651,29 +645,17 @@ fn staged_streams_are_checked() {
     bad[n - 1] ^= 1;
     refused(&cmd, bad, None, 400);
     assert!(staged(&inst, &seed, &u.cids[19..]) == 0, "the wrong block was not stored");
+    // Ciphertext does not shrink, so no coding is taken.
     refused(&cmd, good.clone(), Some("br"), 415);
-    refused(&cmd, good.clone(), Some("zstd"), 400);
+    refused(&cmd, good.clone(), Some("zstd"), 415);
     // Cut short: the client is told, and what arrived whole is kept.
-    let mut z = ccar::encode(&u.cids, &u.blocks, true).unwrap();
-    z.truncate(z.len() - 1);
-    refused(&cmd, z, Some("zstd"), 400);
     refused(&cmd, good[..n - 50].to_vec(), None, 400);
     assert_eq!(staged(&inst, &seed, &u.cids), 19);
     assert_eq!(post_car(&srv, &cmd, good, None).json::<serde_json::Value>().unwrap()["staged"], 1);
 
-    // Zeroes that expand past the cap are stopped on the way.
-    let mut e = zstd::stream::write::Encoder::new(vec![], 1).unwrap();
-    e.write_all(&car::header(&u.cids)).unwrap();
-    for _ in 0..200 {
-        e.write_all(&vec![0u8; 1 << 20]).unwrap();
-    }
-    let bomb = e.finish().unwrap();
-    assert!(bomb.len() < 1 << 20);
-    refused(&cmd, bomb, Some("zstd"), 400);
-
     // The pin's upload budget counts a stream's blocks as it does a batch's.
     let big = upload(4, 1 << 20 >> 1, 77);
-    let r = |u: &Upload| post_car(&srv, &command(&seed, 0, &srv.base, "stage", &u.cids), ccar::encode(&u.cids, &u.blocks, false).unwrap(), None);
+    let r = |u: &Upload| post_car(&srv, &command(&seed, 0, &srv.base, "stage", &u.cids), ccar::encode(&u.cids, &u.blocks).unwrap(), None);
     assert_eq!(r(&big).status(), 200);
     let more = r(&upload(4, 1 << 20 >> 1, 1234));
     assert!(more.headers().contains_key("retry-after"));
@@ -691,9 +673,9 @@ fn batch(inst: &Instance, seed: &Seed, index: u64, st: &PinState, drafts: &[Tree
     let usage = inst.usage(seed, Some(index)).unwrap();
     for d in drafts {
         let (need, _) = repo::missing(inst, seed, index, &d.root.cid, &d.blocks).unwrap();
-        repo::stage_all(inst, seed, index, &need, &d.blocks, &usage, true, &no_progress).unwrap();
+        repo::stage_all(inst, seed, index, &need, &d.blocks, &usage, &no_progress).unwrap();
     }
-    build::prepare_batch(st, drafts.len(), &mut |i, prev| build::prepare_publish_tree(seed, index, Some(prev), &drafts[i].root, None, false, kunai_cli::now())).unwrap()
+    build::prepare_batch(st, drafts.len(), &mut |i, prev| build::prepare_publish_tree(seed, index, Some(prev), &drafts[i].root, None, &[], kunai_cli::now())).unwrap()
 }
 
 fn post_batch(srv: &Srv, b: &wire::BatchBody) -> (u16, String) {
@@ -707,13 +689,14 @@ fn versions_are_published_as_a_batch() {
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
     let mut files = sample(3, 4, "batch");
-    let pin = publish(&inst, &seed, &files, false);
+    let pin = publish(&inst, &seed, &files);
     let index = kunai_cli::index_of(&seed, &pin).unwrap();
     let st = state(&inst, &pin);
+    let k = key(&seed, &pin);
     let mut drafts = vec![];
     for i in 0..4 {
         files.insert(format!("d1/sub/f{i}.txt"), file(format!("edit {i}\n")));
-        drafts.push(draft(&files));
+        drafts.push(draft(&files, &k));
     }
     let b = batch(&inst, &seed, index, &st, &drafts);
     assert_eq!(b.body.versions.len(), 4);
@@ -741,9 +724,9 @@ fn versions_are_published_as_a_batch() {
     // A version whose blocks were not uploaded spoils the batch too.
     let mut f2 = files.clone();
     f2.insert("never/sent.txt".into(), file("never sent\n"));
-    let unsent = draft(&f2);
+    let unsent = draft(&f2, &k);
     let half = build::prepare_batch(&st, 2, &mut |i, prev| {
-        build::prepare_publish_tree(&seed, index, Some(prev), if i == 0 { &drafts[0].root } else { &unsent.root }, None, false, kunai_cli::now())
+        build::prepare_publish_tree(&seed, index, Some(prev), if i == 0 { &drafts[0].root } else { &unsent.root }, None, &[], kunai_cli::now())
     })
     .unwrap();
     let (s, _) = post_batch(&srv, &half.body);
@@ -760,7 +743,7 @@ fn versions_are_published_as_a_batch() {
     for (i, d) in drafts.iter().enumerate() {
         let (v, root) = version(&inst, &pin, i as u64 + 2);
         assert_eq!((v, root), (b.versions[i].1, d.root.cid));
-        let (_, blocks) = decode(&get(&format!("{}/v/{v}/car", srv.base), "").bytes().unwrap());
+        let (_, blocks) = decode(&get(&format!("{}/api/v1/car/{v}", srv.base), "").bytes().unwrap());
         assert_eq!(set(&blocks), d.blocks.keys().copied().chain([v]).collect());
     }
     // The same request again is answered as done, like a single publish.
@@ -769,21 +752,22 @@ fn versions_are_published_as_a_batch() {
     // Removing one of them frees what only it used.
     kunai_cli::unpin(&inst, &seed, &pin, Some(3)).unwrap();
     let (v5, _) = version(&inst, &pin, 5);
-    assert_eq!(decode(&get(&format!("{}/v/{v5}/car", srv.base), "").bytes().unwrap()).1.len(), drafts[3].blocks.len() + 1);
+    assert_eq!(decode(&get(&format!("{}/api/v1/car/{v5}", srv.base), "").bytes().unwrap()).1.len(), drafts[3].blocks.len() + 1);
     // Made on a head that has moved: a conflict.
-    let old = build::prepare_batch(&st, 2, &mut |i, prev| build::prepare_publish_tree(&seed, index, Some(prev), &drafts[1 + i].root, None, false, kunai_cli::now())).unwrap();
+    let old = build::prepare_batch(&st, 2, &mut |i, prev| build::prepare_publish_tree(&seed, index, Some(prev), &drafts[1 + i].root, None, &[], kunai_cli::now())).unwrap();
     assert_eq!(post_batch(&srv, &old.body).0, 409);
 
     // The cap, and no import: a batch cannot start a pin.
     let st = state(&inst, &pin);
-    let six: Vec<TreeDraft> = (0..6).map(|i| draft(&sample(1, 1, &format!("six {i}")))).collect();
+    let six: Vec<TreeDraft> = (0..6).map(|i| draft(&sample(1, 1, &format!("six {i}")), &k)).collect();
     let b = batch(&inst, &seed, index, &st, &six);
     assert_eq!(post_batch(&srv, &b.body).0, 400);
     let fresh = index + 1000;
-    let first = build::prepare_publish_tree(&seed, fresh, None, &six[0].root, None, false, kunai_cli::now()).unwrap();
+    let root = draft(&sample(1, 1, "first"), &seed.root_key(fresh, 0)).root;
+    let first = build::prepare_publish_tree(&seed, fresh, None, &root, None, &[], kunai_cli::now()).unwrap();
     let body = wire::BatchBody {
         schema: kunai_core::SCHEMA,
-        versions: vec![wire::BatchVersion { content: None, version: first.body.version.clone().unwrap() }],
+        versions: vec![wire::BatchVersion { content: None, version: first.body.version.clone() }],
         head: first.body.head.clone(),
         ipns: first.body.ipns.clone(),
     };

@@ -1,7 +1,7 @@
 // A new pin, a new version of one, and the moment after. Keys, sealing and
 // signing happen in this browser; the server gets sealed blocks.
 import * as kunai from './kunai.js';
-import { $, $$, el, icon, copy, flash, size, human, count, limits, planName, wireView, KIND_ICON } from './ui.js';
+import { $, $$, el, icon, copy, size, human, count, limits, planName, wireView, secretsIn, KIND_ICON } from './ui.js';
 import { addPasskey, saveKeyFile } from './account.js';
 
 const EXT = {
@@ -77,14 +77,13 @@ export async function editorPage() {
   let named = false; // the person chose the name
   let base = null; // the version a new one replaces: { pin, n, text }
   let folder = null; // the folder chooser, while there is one
-  let retry = null; // a pin whose upload failed: its link is out already
+  let retry = null; // a pin whose upload failed
   let busy = false;
   let reading = false; // files on their way into the page
   let blocked = false; // whether nothing could be pinned before that
   const add = $('#add-files');
   let hits = [];
   let dismissed = '';
-  let copied = null; // the first attempt's copying of the link
   let diff = []; // a new version against the one it replaces
 
   const target = new URLSearchParams(location.hash.slice(1)).get('new-version');
@@ -219,7 +218,6 @@ export async function editorPage() {
 
   // --- Labels, what kind of thing this is -----------------------------------------------
 
-  const isPublic = () => $('#public').getAttribute('aria-pressed') === 'true';
   // Text too long to be pinned as text only needs a label: its start is enough.
   const sample = () => (text.value.length > TEXT_MAX ? text.value.slice(0, 1 << 16) : text.value);
   const lang = () => K.lang_for(name.value.trim(), sample());
@@ -292,15 +290,7 @@ export async function editorPage() {
     describe();
   });
 
-  // --- Who can open it, write and preview -------------------------------------------------
-
-  function setPublic(on) {
-    $('#public').setAttribute('aria-pressed', String(on));
-    $('#private').setAttribute('aria-pressed', String(!on));
-    $('#who-hint').textContent = on ? 'Anyone can open it.' : 'Only people you send the link to can open it.';
-  }
-  $('#public').addEventListener('click', () => setPublic(true));
-  $('#private').addEventListener('click', () => setPublic(false));
+  // --- Write and preview ------------------------------------------------------------------
 
   async function preview(on) {
     $('#write').setAttribute('aria-pressed', String(!on));
@@ -378,7 +368,6 @@ export async function editorPage() {
       quiet,
       button,
       plans,
-      isPublic,
       label,
       publish,
       landed,
@@ -458,7 +447,7 @@ export async function editorPage() {
   function setBusy(on, words) {
     busy = on;
     for (const x of [text, name]) x.readOnly = on;
-    if (!base) for (const x of [$('#public'), $('#private'), add]) x.disabled = on;
+    if (!base) for (const x of [add]) x.disabled = on;
     if ($('#remove-folder')) $('#remove-folder').hidden = on;
     if (words) label(words);
   }
@@ -485,13 +474,11 @@ export async function editorPage() {
     try {
       const p = retry ? await kunai.retryNew(retry, { onRetry })
         : base ? await kunai.publishVersion(base.pin, text.value, lang(), name.value.trim(), { onRetry })
-          // The link is known before the upload, and copied while the
-          // press on the button still counts as asking for it.
-          : await kunai.publishNew(text.value, lang(), name.value.trim(), !isPublic(), { onRetry, onPrepared: (q) => { copied = copy(q.links.share); } });
-      await landed(p, copied);
+          : await kunai.publishNew(text.value, lang(), name.value.trim(), { onRetry });
+      await landed(p);
     } catch (e) {
       retry = e.prepared || retry;
-      say('failed', 'Not pinned', `${e.message}. The link does not work yet.`, [], 'failed');
+      say('failed', 'Not pinned', `${e.message}.`, [], 'failed');
       publish.disabled = false;
       setBusy(false, 'Try again');
     }
@@ -507,33 +494,73 @@ export async function editorPage() {
 
   // --- Just pinned ------------------------------------------------------------------------------------
 
-  async function landed(p, copying) {
-    const good = copying ? await copying : await copy(p.links.share);
+  async function landed(p) {
     const o = await kunai.ownership();
     document.dispatchEvent(new Event('pins-changed'));
     quiet();
-    const link = p.links.share;
-    const again = el('button', { type: 'button', id: 'copy-landed' }, icon(good ? 'check' : 'copy', 16), el('span', {}, good ? 'Copied' : 'Copy'));
-    again.addEventListener('click', async () => {
-      const ok = await copy(link);
-      $('span', again).textContent = ok ? 'Copied' : 'Copy failed';
-      again.replaceChild(icon(ok ? 'check' : 'copy', 16), $('svg', again));
-    });
-    const title = base ? 'Pinned. The link stays the same.' : good ? 'Pinned. Your link is copied.' : 'Pinned. Here is your link.';
+    const title = base ? `Pinned as v${p.n}. Links you have shared show it now.` : 'Pinned. Only you can open it.';
     const h = el('h1', { tabindex: '-1' }, title);
     const mark = icon('mk', 92);
     mark.classList.add('mark');
-    $('#landed').replaceChildren(el('div', { class: 'landing' }, mark, h,
+    $('#landed').replaceChildren(el('div', { class: 'landing', 'data-pin': p.pin, 'data-version': p.version }, mark, h,
       el('p', { class: 'landed-name' }, p.title || ''),
-      el('div', { class: 'landed-link' }, icon(p.private ? 'lock' : 'globe', 18), el('a', { id: 'share-link', href: link, 'data-status': 'live', 'data-version': p.version }, link.replace(/^https?:\/\//, '')), again),
+      shareIt(p),
       el('div', { class: 'then' }, el('a', { class: 'again', href: '/' }, icon('plus', 20), el('span', {}, 'New pin')),
-        el('a', { id: 'open-link', href: link }, el('span', {}, 'Open the pin'), icon('go', 16))),
+        el('a', { id: 'open-pin', href: `/p/${p.pin}` }, el('span', {}, 'Open the pin'), icon('go', 16))),
       o.state === 'device' ? keepIt() : null));
     $('#compose').hidden = true;
     $('#compose-versions').hidden = true;
     $('#landed').hidden = false;
     setBusy(false);
     h.focus();
+  }
+
+  /// The one main button. No link exists until it is pressed. The version is
+  /// opened beforehand, so that the link is there, and copied, at the press.
+  function shareIt(p) {
+    let version = null;
+    let anyway = false;
+    const opening = kunai.ownerAccess(p.index).then((a) => kunai.openVersion(a, p.version)).then((x) => { version = x.version; });
+    opening.catch(() => {}); // said at the press
+    const words = el('span', {}, 'Copy share link');
+    const b = el('button', { type: 'button', class: 'big', id: 'copy-share' }, icon('link', 20), words);
+    const under = el('p', { class: 'small', id: 'share-words', role: 'status' }, 'Makes a link that ends in 7 days. Whoever has it can read this pin until then.');
+    const box = el('div', { class: 'share-it', id: 'share-it' }, b, under);
+    b.addEventListener('click', async () => {
+      b.disabled = true;
+      try {
+        if (!version) await opening;
+        const found = version.findings('');
+        if (found.length && !anyway) {
+          anyway = true;
+          box.prepend(secretsIn(found));
+          words.textContent = 'Share anyway';
+          b.disabled = false;
+          return;
+        }
+        const l = kunai.share(version, '', { expires: 7 * 86400 });
+        const copied = copy(l.link);
+        await l.made;
+        madeLink(box, l.link, await copied);
+      } catch (e) {
+        under.textContent = `No link was made: ${e.message}`;
+        b.disabled = false;
+      }
+    });
+    return box;
+  }
+
+  function madeLink(box, link, good) {
+    const again = el('button', { type: 'button', id: 'copy-landed' }, icon(good ? 'check' : 'copy', 16), el('span', {}, good ? 'Copied' : 'Copy'));
+    again.addEventListener('click', async () => {
+      const done = await copy(link);
+      $('span', again).textContent = done ? 'Copied' : 'Copy failed';
+      again.replaceChild(icon(done ? 'check' : 'copy', 16), $('svg', again));
+    });
+    box.replaceChildren(el('div', { class: 'landed-link' }, icon('link', 18), el('a', { id: 'share-link', href: link, 'data-status': 'live' }, link.replace(/^https?:\/\//, '')), again),
+      el('p', { class: 'small', id: 'share-words', role: 'status' }, `${good ? 'Copied. ' : ''}It ends in 7 days, or when you revoke it on the pin's page. This is the only time it is shown.`));
+    $('.landing h1').textContent = 'Pinned, and your link is ready';
+    again.focus();
   }
 
   /// Until there is a passkey or a key file, this browser holds the only key.
@@ -560,22 +587,19 @@ export async function editorPage() {
     publish.disabled = true;
     try {
       if ((await kunai.ownedIndex(target)) === null) throw new Error('This pin was not made with the key in this browser.');
-      const s = await kunai.fetchState(target);
       const o = await kunai.openOwn(target);
-      base = { pin: target, n: s.v.n, text: o.text };
+      base = { pin: target, n: o.n, text: o.text };
       text.value = o.text;
       name.value = o.meta.title || '';
       named = true;
       base.name = name.value;
-      setPublic(!s.h.private);
       $('#compose-title').textContent = o.meta.title || 'Untitled pin';
       document.title = `New version of ${o.meta.title || 'a pin'} · kunai`;
-      $('#from-v').textContent = `v${s.v.n}`;
-      $('#to-v').textContent = `v${s.v.n + 1}`;
+      $('#from-v').textContent = `v${o.n}`;
+      $('#to-v').textContent = `v${o.n + 1}`;
       $('#compose-versions').hidden = false;
-      // A pin is private or public for good, and one text stays one text.
+      // One text stays one text.
       for (const x of [add, $('#terminal-tip')]) x.hidden = true;
-      for (const x of [$('#public'), $('#private')]) x.disabled = true;
       publish.disabled = false;
       describe();
       check();

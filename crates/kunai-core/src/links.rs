@@ -1,20 +1,22 @@
-//! Link forms:
+//! Addresses.
+//!
+//! A share link, the only one that opens a pin for someone else:
+//! * `<base>/s/<token>`, and `<base>/s/<token>/v/<n>` for one version.
+//!
+//! A pin's own addresses, which only its owner can open:
 //! * latest           `<base>/p/<pin id>`
 //! * version number   `<base>/p/<pin id>/v/<n>`
-//! * permanent        `<base>/v/<version CID>`
-//! * short            `<base>/s/<alias>`
+//! * one version      `<base>/v/<version CID>`
 //!
-//! Private pins carry the link key as `?k=` (server decrypts) or `#k=`
-//! (browser only). A trailing `/raw` forces raw text.
-//!
-//! A path inside a repository version follows the version part:
-//! `<version link>/files/<path>` (page, or bytes when the client does not
-//! ask for HTML) and `<version link>/raw/<path>` (bytes). Each name of the
-//! path is percent-encoded (everything but `A-Z a-z 0-9 - . _ ~`).
+//! After any of them, `/files/<path>` and `/raw/<path>` name a path inside
+//! the version and a trailing `/raw` asks for bytes. Each name of the path is
+//! percent-encoded (everything but `A-Z a-z 0-9 - . _ ~`). In the app a path
+//! inside the owner's own pin sits behind the `#` instead (`#/src/main.rs`),
+//! so that it is not sent.
 
 use crate::cids::{self, Cid};
 use crate::pinid::PinId;
-use crate::util::{b64url, key_from_b64url};
+use crate::grant::Token;
 use crate::{Error, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,14 +24,13 @@ pub enum Target {
     Latest(PinId),
     Number(PinId, u64),
     Version(Cid),
-    Alias(String),
+    /// A share link, and the version number after it.
+    Share(Token, Option<u64>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Link {
     pub target: Target,
-    pub key: Option<[u8; 32]>,
-    pub key_in_fragment: bool,
     /// `scheme://host[:port]` when the link was a full URL.
     pub base: Option<String>,
     pub raw: bool,
@@ -62,36 +63,25 @@ fn decode_name(s: &str) -> Result<String> {
     while i < b.len() {
         if b[i] == b'%' {
             let h = s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok());
-            out.push(h.ok_or_else(|| Error::Link(format!("bad escape in {s:?}")))?);
+            out.push(h.ok_or_else(|| Error::Link("bad percent escape".into()))?);
             i += 3;
         } else {
             out.push(b[i]);
             i += 1;
         }
     }
-    String::from_utf8(out).map_err(|_| Error::Link(format!("bad name {s:?}")))
-}
-
-fn key_param(s: &str) -> Result<Option<[u8; 32]>> {
-    for part in s.split('&') {
-        if let Some(v) = part.strip_prefix("k=") {
-            return key_from_b64url(v).map(Some);
-        }
-    }
-    Ok(None)
+    String::from_utf8(out).map_err(|_| Error::Link("a name that is not UTF-8".into()))
 }
 
 pub fn parse(input: &str) -> Result<Link> {
     let s = input.trim();
-    let bad = |m: &str| Error::Link(format!("{m}: {s}"));
-    let (s, fragment) = match s.split_once('#') {
-        Some((a, f)) => (a, Some(f)),
-        None => (s, None),
-    };
-    let (s, query) = match s.split_once('?') {
-        Some((a, q)) => (a, Some(q)),
-        None => (s, None),
-    };
+    // A link can hold a token, so errors never repeat it.
+    let bad = |m: &str| Error::Link(m.to_string());
+    let (s, fragment) = s.split_once('#').map_or((s, None), |(a, f)| (a, Some(f)));
+    let (s, query) = s.split_once('?').map_or((s, None), |(a, q)| (a, Some(q)));
+    if [fragment, query].into_iter().flatten().any(|x| x.split('&').any(|p| p.starts_with("k="))) {
+        return Err(bad("links with ?k= or #k= were made by an older kunai and no longer work; ask the owner for a share link"));
+    }
     let (base, path) = if let Some(rest) = s.strip_prefix("https://").or_else(|| s.strip_prefix("http://")) {
         let scheme_len = s.len() - rest.len();
         let host_end = rest.find('/').unwrap_or(rest.len());
@@ -100,71 +90,61 @@ pub fn parse(input: &str) -> Result<Link> {
         (None, s)
     } else if s.starts_with("kunai.io/") {
         (Some("https://kunai.io".to_string()), &s["kunai.io".len()..])
-    } else if s.starts_with('k') {
-        let t = Target::Latest(PinId::parse(s)?);
-        return finish(t, None, false, query, fragment);
-    } else if s.starts_with('b') {
-        let t = Target::Version(cids::parse(s)?);
-        return finish(t, None, false, query, fragment);
+    } else if s.starts_with('k') && !s.contains('/') {
+        return Ok(Link { target: Target::Latest(PinId::parse(s)?), base: None, raw: false, path: None });
+    } else if s.starts_with('b') && !s.contains('/') {
+        return Ok(Link { target: Target::Version(cids::parse(s)?), base: None, raw: false, path: None });
     } else {
-        return Err(bad("not a kunai link"));
+        return Err(bad("not a kunai link or pin ID"));
     };
     let mut segs: Vec<&str> = path.split('/').filter(|x| !x.is_empty()).collect();
-    // The version part is `p/<id>`, `p/<id>/v/<n>`, `v/<cid>` or `s/<alias>`.
+    // The version part is `p/<id>`, `v/<cid>` or `s/<token>`, with `v/<n>`
+    // after the first and the last.
     let head = match segs.as_slice() {
-        ["p", _, "v", _, ..] => 4,
+        ["p" | "s", _, "v", _, ..] => 4,
         ["p", _, ..] | ["v", _, ..] | ["s", _, ..] => 2,
         _ => return Err(bad("unknown link form")),
     };
-    let rest = segs.split_off(head.min(segs.len()));
-    let (raw, file_path) = match rest.as_slice() {
+    let rest = segs.split_off(head);
+    let names = |names: &[&str]| -> Result<String> {
+        let names = names.iter().map(|n| decode_name(n)).collect::<Result<Vec<_>>>()?;
+        for n in &names {
+            crate::tree::check_name(n).map_err(|_| bad("bad path in link"))?;
+        }
+        Ok(names.join("/"))
+    };
+    let (raw, mut path) = match rest.as_slice() {
         [] => (false, None),
         ["raw"] => (true, None),
-        ["raw" | "files", names @ ..] => {
-            let names = names.iter().map(|n| decode_name(n)).collect::<Result<Vec<_>>>()?;
-            for n in &names {
-                crate::tree::check_name(n).map_err(|_| bad("bad path in link"))?;
-            }
-            (rest[0] == "raw", Some(names.join("/")))
-        }
+        ["raw" | "files", n @ ..] => (rest[0] == "raw", Some(names(n)?)),
         _ => return Err(bad("unknown link form")),
     };
+    if let (None, Some(f)) = (&path, fragment.and_then(|f| f.strip_prefix('/'))) {
+        path = Some(names(&f.split('/').filter(|x| !x.is_empty()).collect::<Vec<_>>())?);
+    }
+    let number = |n: &str| n.parse::<u64>().map_err(|_| bad("bad version number"));
     let target = match segs.as_slice() {
         ["p", id] => Target::Latest(PinId::parse(id)?),
-        ["p", id, "v", n] => {
-            let n: u64 = n.parse().map_err(|_| bad("bad version number"))?;
-            Target::Number(PinId::parse(id)?, n)
-        }
+        ["p", id, "v", n] => Target::Number(PinId::parse(id)?, number(n)?),
         ["v", cid] => Target::Version(cids::parse(cid)?),
-        ["s", alias] => Target::Alias(alias.to_string()),
+        ["s", t] => Target::Share(Token::parse(t)?, None),
+        ["s", t, "v", n] => Target::Share(Token::parse(t)?, Some(number(n)?)),
         _ => return Err(bad("unknown link form")),
     };
-    let mut l = finish(target, base, raw, query, fragment)?;
-    l.path = file_path;
-    Ok(l)
+    Ok(Link { target, base, raw, path })
 }
 
-fn finish(target: Target, base: Option<String>, raw: bool, query: Option<&str>, fragment: Option<&str>) -> Result<Link> {
-    let qk = query.map(key_param).transpose()?.flatten();
-    let fk = fragment.map(key_param).transpose()?.flatten();
-    Ok(Link { target, key: qk.or(fk), key_in_fragment: qk.is_none() && fk.is_some(), base, raw, path: None })
-}
-
+/// The path of an address. A share link's holds its token.
 pub fn path_of(t: &Target) -> String {
     match t {
         Target::Latest(p) => format!("/p/{p}"),
         Target::Number(p, n) => format!("/p/{p}/v/{n}"),
         Target::Version(c) => format!("/v/{c}"),
-        Target::Alias(a) => format!("/s/{a}"),
+        Target::Share(t, None) => format!("/s/{}", t.text()),
+        Target::Share(t, Some(n)) => format!("/s/{}/v/{n}", t.text()),
     }
 }
 
-/// Format a link. `fragment` selects the browser-only `#k=` form.
-pub fn format(base: &str, t: &Target, key: Option<&[u8; 32]>, fragment: bool) -> String {
-    let mut s = format!("{}{}", base.trim_end_matches('/'), path_of(t));
-    if let Some(k) = key {
-        s.push_str(if fragment { "#k=" } else { "?k=" });
-        s.push_str(&b64url(k));
-    }
-    s
+pub fn format(base: &str, t: &Target) -> String {
+    format!("{}{}", base.trim_end_matches('/'), path_of(t))
 }

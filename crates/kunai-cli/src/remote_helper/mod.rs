@@ -34,18 +34,7 @@ pub fn run(url: &str, input: &mut dyn BufRead, output: &mut dyn Write) -> Result
         Ok(g) if !g.is_empty() => Box::new(remote::GatewayBlocks::new(&g)),
         _ => Box::new(remote::InstanceBlocks::new(&u.base)),
     };
-    let link = remote::link_key(&u)?;
-    let owner = remote::owner(&u.pin);
-    let mut s = fetch::Session {
-        url: u,
-        blocks,
-        fresh: Some(remote::fresh()),
-        owner,
-        link,
-        progress: false,
-        listed: None,
-        stats: Default::default(),
-    };
+    let mut s = fetch::Session::open(&u, blocks, Some(remote::fresh()))?;
     let mut opts = Options::default();
     let mut line = String::new();
     loop {

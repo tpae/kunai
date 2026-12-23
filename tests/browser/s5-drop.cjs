@@ -1,7 +1,7 @@
 // Files and folders dropped on the page from outside the browser: real drag
 // events, sent as the system sends them, not a file input filled in.
 // Usage: node s5-drop.cjs <base-url>
-const { base, person, go, cli, folder, accessible, run, assert, fs, path } = require('./lib.cjs');
+const { base, person, go, landed, cli, folder, accessible, run, assert, fs, path } = require('./lib.cjs');
 
 run('s5-drop', async (browser, ok) => {
   const { page, ctx } = await person(browser);
@@ -36,8 +36,7 @@ run('s5-drop', async (browser, ok) => {
   assert.strictEqual(await page.inputValue('#fname'), 'demo');
   assert.strictEqual(await chosen(), '3 files selected');
   await page.click('#publish');
-  await page.waitForSelector('#share-link[data-status="live"]');
-  const link = await page.getAttribute('#share-link', 'href');
+  const { link } = await landed(page);
   const out = path.join(fs.mkdtempSync(path.join(path.dirname(loose), 'out-')), 'copy');
   cli(['get', link, '-o', out]);
   assert.strictEqual(fs.readFileSync(path.join(out, 'src/deep/x.txt'), 'utf8'), 'deep\n');

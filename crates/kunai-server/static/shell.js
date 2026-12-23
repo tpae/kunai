@@ -1,7 +1,9 @@
 // The parts every page has: the sidebar, the search over the page, the details
 // panel, the shortcuts, the theme, and who is signed in here.
 import * as kunai from './kunai.js';
-import { $, $$, el, icon, short, planName, mac, phone, KIND_ICON } from './ui.js';
+import * as book from './book.js';
+import { panel } from './panel.js';
+import { $, $$, el, short, planName, mac, phone } from './ui.js';
 
 const root = document.documentElement;
 
@@ -47,7 +49,7 @@ export function openSheet(which) {
     root.dataset.sheet = which;
     d.setAttribute('role', 'dialog');
     d.setAttribute('aria-modal', 'true');
-    d.setAttribute('aria-label', which === 'versions' ? 'Versions' : 'More');
+    d.setAttribute('aria-label', { versions: 'Versions', links: 'Share links', more: 'More' }[which]);
     d.tabIndex = -1;
     d.focus();
     document.dispatchEvent(new Event('details-open'));
@@ -97,59 +99,60 @@ function switchTheme() {
 
 // --- Your pins -----------------------------------------------------------------------
 
-/// Newest first, as they were last pinned.
-export async function myPins() {
-  const pins = await kunai.localPins();
-  return pins.sort((a, b) => (b.updated || b.created || 0) - (a.updated || a.created || 0) || b.index - a.index);
-}
-
-export const pinName = (p) => p.title || (p.kind === 'folder' ? 'Untitled folder' : 'Untitled pin');
-export const pinIcon = (p) => KIND_ICON[p.kind] || 'doc';
-
-/// Which of `pins` the words name. Runs here, on names this browser already
-/// has: a search is never sent anywhere.
-export function matching(pins, words) {
-  const all = words.toLowerCase().split(/\s+/).filter(Boolean);
-  return pins.filter((p) => all.every((w) => pinName(p).toLowerCase().includes(w)));
-}
-
-const RECENT = 12;
-const FOUND = 50;
-let listed = [];
-
-function rows(pins) {
-  const here = document.body.dataset.page === 'pin' && $('#pin') ? $('#pin').dataset.pin : null;
-  return pins.map((p) => el('li', {},
-    el('a', { href: `/p/${p.pin}`, 'aria-current': p.pin === here ? 'page' : null, title: pinName(p) },
-      icon(pinIcon(p), 18), el('span', { class: 'name' }, pinName(p)), p.private ? null : icon('globe', 14, 'Public'))));
-}
+let side = null;
+let find = null;
 
 export async function refreshPins() {
-  listed = await myPins();
-  $('#mine-list').replaceChildren(...rows(listed.slice(0, RECENT)));
-  $('#mine-empty').hidden = listed.length > 0;
-  $('#to-mine .count').textContent = listed.length ? String(listed.length) : '';
-  if ($('#find').open) showFound();
+  side.show();
+  await book.reach(20);
+  side.show();
 }
 
 // --- Search --------------------------------------------------------------------------
 
-function showFound() {
-  const some = matching(listed, $('#q').value);
-  $('#found').replaceChildren(...rows(some.slice(0, FOUND)));
-  $('#found-none').textContent = some.length ? '' : listed.length ? 'No pin has that name.' : 'Nothing pinned yet. Your pins will show up here.';
-}
-
-/// Up and down go through the field and the pins under it.
+/// Up and down go through the field and the rows under it.
 function walk(ev) {
   if (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp') return;
-  const stops = [$('#q'), ...$$('#found a')];
-  const to = stops[stops.indexOf(document.activeElement) + (ev.key === 'ArrowDown' ? 1 : -1)];
+  const stops = [$('#q'), ...$$('#find li a')];
+  const at = document.activeElement;
+  const li = at.closest('li');
+  const to = stops[stops.indexOf(li ? $('a', li) : at) + (ev.key === 'ArrowDown' ? 1 : -1)];
   ev.preventDefault();
   if (to) to.focus();
 }
 
 // --- Who is here ---------------------------------------------------------------------
+
+let face = null; // the picture as a URL of this page, and which one it is
+
+/// The profile's picture in every place for it, and its name beside the
+/// key. A picture is only ever an <img> of bytes that are one.
+export async function showWho() {
+  const p = book.seen()?.profile;
+  const which = p?.avatar ? `${p.avatar} ${p.at}` : null;
+  if (which !== (face && face.which)) {
+    const got = which && await book.avatar();
+    if (face) URL.revokeObjectURL(face.url);
+    face = got ? { which, url: URL.createObjectURL(new Blob([got.bytes], { type: got.type })) } : null;
+  }
+  for (const d of $$('.macc .disc, .account .disc, #me-picture')) {
+    const old = $('img', d);
+    if (old && old.src === face?.url) continue;
+    if (old) old.remove();
+    if (face) d.append(el('img', { alt: '', src: face.url }));
+  }
+  const seed = await kunai.getSeed();
+  if (seed) $('.account .key').textContent = p?.name || short(kunai.K.account_id(seed));
+}
+
+/// Say it while the list of pins is being put together again.
+function showPhase() {
+  for (const n of $$('.rebuilding')) {
+    const { trouble } = book.state;
+    n.hidden = book.state.phase !== 'rebuilding' && !trouble;
+    n.textContent = trouble ? `The last change to this list is only on this device: ${trouble}. It goes to your account when it can.` : `Your list of pins is missing here. Looking for your pins${book.state.found ? `: ${book.state.found} found` : ''}…`;
+  }
+}
 
 export async function refreshAccount() {
   const o = await kunai.ownership();
@@ -160,15 +163,14 @@ export async function refreshAccount() {
   await refreshPins();
   if (o.state === 'none') { $('#account').removeAttribute('aria-label'); return; }
   await kunai.ready;
-  const key = kunai.K.account_id(await kunai.getSeed());
-  $('.account .key').textContent = short(key);
-  $('#account').setAttribute('aria-label', `Account ${short(key)}`);
+  await showWho();
+  $('#account').setAttribute('aria-label', `Account ${$('.account .key').textContent}`);
   try {
     const u = await kunai.usage();
     const words = u.percent === null ? planName(u.account.plan) : `${planName(u.account.plan)}, ${u.percent}%`;
     $('.account .words').textContent = words;
     $('.account .meter span').style.width = `${u.percent || 0}%`;
-    $('#account').setAttribute('aria-label', `Account ${short(key)}, ${words}`);
+    $('#account').setAttribute('aria-label', `Account ${$('.account .key').textContent}, ${words}`);
   } catch (e) {
     // The panel works without it: the account page says why.
     $('.account .words').textContent = planName();
@@ -196,8 +198,8 @@ function search() {
   if (d.open) { d.close(); return; }
   if (root.dataset.sheet) openSheet(null);
   $('#q').value = '';
-  showFound();
   d.showModal();
+  find.show();
   $('#q').focus();
 }
 
@@ -224,10 +226,19 @@ const DO = {
   theme: switchTheme,
   'sheet-close': () => openSheet(null),
   'sheet-versions': () => openSheet('versions'),
+  'sheet-links': () => openSheet('links'),
   'sheet-more': () => openSheet('more'),
 };
 
 export async function shell() {
+  side = panel({
+    scroller: $('.side .lists'), list: $('#mine-list'), count: $('#to-mine .count'), empty: $('#mine-empty'),
+    favorites: $('#favorites'), saved: $('#saved'), height: 42,
+  });
+  find = panel({
+    scroller: $('#find .results'), search: $('#q'), list: $('#found'), empty: $('#found-empty'), none: $('#found-none'),
+    saved: $('#found-saved'), height: 46,
+  });
   for (const k of $$('kbd[data-key]')) k.textContent = LABELS[k.dataset.key];
   for (const a of $$('[data-do="new"]')) a.setAttribute('aria-keyshortcuts', 'Alt+N');
   $('#open-search').setAttribute('aria-keyshortcuts', mac ? 'Meta+K' : 'Control+K');
@@ -245,11 +256,11 @@ export async function shell() {
     if (DO[b.dataset.do]) DO[b.dataset.do]();
   });
   document.addEventListener('keydown', keys);
-  $('#q').addEventListener('input', showFound);
-  $('#q').addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && ev.target.value.trim()) $('#found a')?.click(); });
+  $('#q').addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && ev.target.value.trim()) find.first()?.click(); });
   $('#find').addEventListener('keydown', walk);
   // A press beside the box lands on the dialog itself.
   $('#find').addEventListener('click', (ev) => { if (ev.target === ev.currentTarget || ev.target.closest('a')) ev.currentTarget.close(); });
+  document.addEventListener('book-changed', () => { showPhase(); refreshPins().then(showWho).catch(console.error); });
   document.addEventListener('pins-changed', () => refreshAccount().catch(console.error));
   // Another tab may have made a pin or signed in.
   window.addEventListener('pageshow', (ev) => { if (ev.persisted) refreshAccount().catch(console.error); });

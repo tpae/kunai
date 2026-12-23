@@ -1,5 +1,5 @@
 //! Pin text to sanitized HTML in the browser, exactly as the server renders
-//! it. Used for private pins, which only the browser can read, and for the
+//! it. Used for an owner's pins, which only the browser can read, and for the
 //! preview of a new pin.
 
 use wasm_bindgen::prelude::*;

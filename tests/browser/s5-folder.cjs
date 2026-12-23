@@ -2,7 +2,7 @@
 // folders that open with the CLI and git, what is left out, limits before
 // the upload, cancel, and a folder near the free plan's limit.
 // Usage: node s5-folder.cjs <base-url>
-const { base, person, go, ready, idOf, verdict, cli, cliFor, folder, run, assert, fs, os, path, execFileSync } = require('./lib.cjs');
+const { base, person, go, landed, verdict, cli, folder, run, assert, fs, os, path, execFileSync } = require('./lib.cjs');
 const crypto = require('crypto');
 
 const FILES = {
@@ -19,8 +19,7 @@ async function pick(page, dir) {
 const count = async (page) => (await page.textContent('.folderbar .count')).trim();
 async function pinIt(page) {
   await page.click('#publish');
-  await page.waitForSelector('#share-link[data-status="live"]', { timeout: 60000 });
-  return page.getAttribute('#share-link', 'href');
+  return landed(page, true, 60000);
 }
 
 run('s5-folder', async (browser, ok) => {
@@ -33,43 +32,42 @@ run('s5-folder', async (browser, ok) => {
   const left = await page.$$eval('#folder .picks li[data-skip]', (ls) => ls.map((l) => l.textContent));
   for (const n of ['.git', 'node_modules', 'build', 'debug.log', '.env', '.DS_Store']) assert(left.some((l) => l.includes(n)), `${n} not listed as left out: ${left}`);
   ok(`the chooser takes ${Object.keys(FILES).length} files and shows what is left out, and why`);
-  await page.click('#public');
-  const link = await pinIt(page);
-  const root = async (l) => (await (await fetch(`${base}/api/v1/pins/${idOf(l)}`)).json()).versions[0].content_cid;
-  // The CLI also pins what the chooser leaves out by name (.env, .DS_Store,
-  // node_modules). Without those, nobody has to tick anything.
-  const plain = folder('demo', { ...FILES, '.git/HEAD': LEFT['.git/HEAD'], 'build/out.o': 'o\n', 'debug.log': 'log\n' });
-  const byCli = async (d) => root(JSON.parse(cli(['publish', d, '--public', '--title', 'demo', '--allow-secrets'])).latest);
-  assert.strictEqual(await root(link), await byCli(plain));
-  ok(`the browser and the CLI give the same folder the same root tree: ${await root(link)}`);
+  const mine = await pinIt(page);
+  // Every pin has keys of its own, so the same folder has other blocks in
+  // another pin: what is compared is the git tree, which both pin whole.
+  const root = async (l) => {
+    await go(page, l);
+    assert.strictEqual((await verdict(page)).state, 'verified');
+    return (await page.textContent('#verified-steps')).match(/git tree ID ([0-9a-f]{12})/)[1];
+  };
+  const byCli = async (...more) => root(JSON.parse(cli(['publish', dir, '--title', 'demo', '--share', '1h', '--allow-secrets', ...more])).share.link);
+  const tree = await root(mine.link);
+  assert.strictEqual(tree, await byCli());
+  ok(`the browser and the CLI take the same files of a folder by default, as the same git tree: ${tree}…`);
   await pick(page, dir);
-  for (const n of ['.env', '.DS_Store', 'node_modules']) await page.locator('#folder li[data-skip]', { hasText: n }).locator('.tick').click();
-  await page.click('#public');
-  assert.strictEqual(await root(await pinIt(page)), await byCli(dir));
-  ok('with what the CLI also takes ticked back in, the trees are the same again');
-  await go(page, link);
-  assert.strictEqual((await verdict(page)).state, 'verified');
+  for (const n of ['.env', '.DS_Store', 'node_modules', 'build', 'debug.log']) await page.click(`#folder li[data-skip] .tick[aria-label="Include ${n}"]`);
+  assert.strictEqual(await root((await pinIt(page)).link), await byCli('--include-all'));
+  ok('with everything ticked back in, it is the tree of kunai publish --include-all');
 
-  // --- Private: opens with the CLI and with git
+  // --- Opens with the CLI and with git
   await pick(page, dir);
+  const from = u.requests.length;
   const priv = await pinIt(page);
-  assert(priv.includes('#k='));
   const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'kunai-out-')), 'copy');
-  cli(['get', priv, '-o', out]);
+  cli(['get', priv.link, '-o', out]);
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'kunai-clone-'));
   const env = { PATH: `${process.env.GIT_REMOTE_KUNAI_DIR}:${process.env.PATH}`, HOME: work, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', KUNAI_CONFIG_DIR: path.join(work, 'k') };
-  execFileSync('git', ['clone', '-q', `kunai://${base.replace('http://', '')}/${idOf(priv)}#${priv.split('#')[1]}`, 'c'], { cwd: work, env });
+  execFileSync('git', ['clone', '-q', priv.link.replace(/^http/, 'kunai::http'), 'c'], { cwd: work, env });
   for (const at of [out, path.join(work, 'c')]) {
     for (const [p, data] of Object.entries(FILES)) assert(Buffer.from(data).equals(fs.readFileSync(path.join(at, p))), `${p} differs in ${at}`);
     for (const p of Object.keys(LEFT)) if (!(p.startsWith('.git/') && at.endsWith('c'))) assert(!fs.existsSync(path.join(at, p)), `${p} was uploaded`);
   }
   execFileSync('git', ['fsck', '--full', '--strict'], { cwd: path.join(work, 'c'), env, stdio: 'pipe' });
-  ok('a private folder from the browser opens with kunai get and clones with git, byte for byte');
-  const sent = Buffer.concat(u.requests);
-  for (const s of ['main.rs', 'README.md', 'app.toml', 'node_modules', 'fn main()']) {
-    // The public upload above names its files; look only at what came after.
-    assert(!Buffer.concat(u.requests.slice(u.requests.findIndex((r) => r.includes(idOf(priv))) - 12)).includes(s) || !sent.length, `${s} was sent in the clear`);
-  }
+  ok('a folder from the browser opens with kunai get and clones with git, byte for byte');
+  const sent = Buffer.concat(u.requests.slice(from));
+  assert(sent.length > 1_000_000);
+  for (const s of ['main.rs', 'README.md', 'app.toml', 'node_modules', 'fn main()', 'demo']) assert(!sent.includes(s), `${s} was sent in the clear`);
+  ok('no name of a file or folder and no text of theirs was in any request');
 
   // --- Ticks: left-out things on request, `.git` never
   await pick(page, dir);
@@ -119,8 +117,7 @@ run('s5-folder', async (browser, ok) => {
   assert(staged - seen <= 1, 'uploading went on after Cancel');
   ok('Cancel stops the upload');
   await page.waitForFunction(() => !document.querySelector('#publish').disabled);
-  const nearLink = await pinIt(page);
-  await go(page, '/');
+  const { link: nearLink } = await pinIt(page);
   ok('and pressing the button again uploads the folder: 96 MiB in 1,500 files');
   await go(page, nearLink);
   assert.strictEqual((await verdict(page)).state, 'verified');
@@ -130,6 +127,6 @@ run('s5-folder', async (browser, ok) => {
   assert.strictEqual(execFileSync('sh', ['-c', `find ${got} -type f | wc -l`], { encoding: 'utf8' }).trim(), '1500');
   ok('all of it opens with kunai get');
 
-  for (const x of [dir, plain, leaky, near, got, out, work]) fs.rmSync(x, { recursive: true, force: true });
+  for (const x of [dir, leaky, near, got, out, work]) fs.rmSync(x, { recursive: true, force: true });
   u.clean();
 });

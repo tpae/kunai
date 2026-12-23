@@ -4,8 +4,10 @@
 #   1. kunai-core's test vectors (independent Python reference).
 #   2. kunai-core builds for wasm32.
 #   3. CID parity, canonical DAG-CBOR and IPNS acceptance against Kubo.
-#   4. A private pin published straight to Kubo (v1, v2, revoke, v3), then
-#      fetched, verified and decrypted through Kubo's gateway.
+#   4. A pin of three versions published straight to Kubo, then fetched,
+#      verified and decrypted with its owner's seed through Kubo's gateway.
+#      Another seed opens none of it, and no block holds readable text.
+# KUNAI_KUBO_CONTAINER, KUNAI_KUBO_RPC_PORT and KUNAI_KUBO_GW_PORT move Kubo.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo test -p kunai-core --quiet
@@ -13,10 +15,11 @@ cargo build -p kunai-core --target wasm32-unknown-unknown --quiet
 cargo build -p kunai-tools --bin kunai-exit-test --quiet
 scripts/kubo-offline.sh start
 trap 'scripts/kubo-offline.sh stop' EXIT
+RPC=http://127.0.0.1:${KUNAI_KUBO_RPC_PORT:-5001}
 T=target/debug/kunai-exit-test
 STATE=$(mktemp)
-$T interop --kubo http://127.0.0.1:5001
-$T publish --kubo http://127.0.0.1:5001 --offline --out "$STATE"
-$T fetch --gateway http://127.0.0.1:8088 --state "$STATE"
+$T interop --kubo "$RPC"
+$T publish --kubo "$RPC" --offline --out "$STATE"
+$T fetch --gateway "http://127.0.0.1:${KUNAI_KUBO_GW_PORT:-8088}" --state "$STATE"
 rm -f "$STATE"
 echo "milestone 1 offline: all checks passed"

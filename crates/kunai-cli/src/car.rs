@@ -86,11 +86,11 @@ impl CarSource {
                 .header("Accept", "application/vnd.ipld.car; version=1; order=dfs; dups=n")
         } else {
             let q = j.have.map(|h| format!("?have={h}")).unwrap_or_default();
-            self.http.get(format!("{}/v/{}/car{q}", self.base, j.version)).header("Accept", car::MEDIA_TYPE)
+            self.http.get(format!("{}/api/v1/car/{}{q}", self.base, j.version)).header("Accept", car::MEDIA_TYPE)
         };
         // The client's timeout is per read here, so a stream may take as
         // long as it needs while bytes keep coming.
-        let r = rq.header("Accept-Encoding", "zstd").send()?;
+        let r = rq.header("Accept-Encoding", "identity").send()?;
         let is_car = r.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|t| t.starts_with(car::MEDIA_TYPE));
         Ok((r.status().is_success() && is_car).then_some(r))
     }
@@ -115,7 +115,7 @@ pub struct Received {
     pub streams: usize,
     pub blocks: usize,
     pub bytes: u64,
-    /// Bytes on the wire (compressed, with framing).
+    /// Bytes on the wire (with framing).
     pub wire: u64,
 }
 
@@ -250,12 +250,10 @@ impl Drop for Spool {
 fn receive(shared: &Shared, job: &Job, r: Response, gateway: bool) -> Result<()> {
     let coding = r.headers().get("content-encoding").and_then(|v| v.to_str().ok()).unwrap_or("identity").to_string();
     let wire = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let r = Counted { r, n: wire.clone() };
-    let mut r: Box<dyn Read> = match coding.as_str() {
-        "identity" | "" => Box::new(r),
-        "zstd" => Box::new(zstd::stream::read::Decoder::new(r)?),
-        c => bail!("unknown content encoding {c:?}"),
-    };
+    let mut r = Counted { r, n: wire.clone() };
+    if !matches!(coding.as_str(), "identity" | "") {
+        bail!("unknown content encoding {coding:?}");
+    }
     let mut d = Decoder::new(64 << 10);
     let mut expected: HashSet<Cid> = HashSet::from([if gateway { job.body } else { job.version }]);
     let mut taken: HashSet<Cid> = HashSet::new();
@@ -316,26 +314,13 @@ fn receive(shared: &Shared, job: &Job, r: Response, gateway: bool) -> Result<()>
 
 /// A CAR stream of `cids` for `POST /api/v1/stage/car`, whose header names
 /// every block in it, in order: what the signed command covers.
-pub fn encode(cids: &[Cid], blocks: &HashMap<Cid, Vec<u8>>, compress: bool) -> Result<Vec<u8>> {
-    use std::io::Write;
+pub fn encode(cids: &[Cid], blocks: &HashMap<Cid, Vec<u8>>) -> Result<Vec<u8>> {
     let head = car::header(cids);
-    let mut section = Vec::new();
-    let mut each = |out: &mut dyn Write| -> Result<()> {
-        out.write_all(&head)?;
-        for c in cids {
-            section.clear();
-            car::put_block(&mut section, c, blocks.get(c).ok_or_else(|| anyhow!("block {c} is not here"))?);
-            out.write_all(&section)?;
-        }
-        Ok(())
-    };
     let size: usize = cids.iter().filter_map(|c| blocks.get(c)).map(|b| b.len() + 40).sum::<usize>() + head.len();
-    if !compress {
-        let mut out = Vec::with_capacity(size);
-        each(&mut out)?;
-        return Ok(out);
+    let mut out = Vec::with_capacity(size);
+    out.extend_from_slice(&head);
+    for c in cids {
+        car::put_block(&mut out, c, blocks.get(c).ok_or_else(|| anyhow!("block {c} is not here"))?);
     }
-    let mut z = zstd::stream::write::Encoder::new(Vec::with_capacity(size / 3), 1)?;
-    each(&mut z)?;
-    Ok(z.finish()?)
+    Ok(out)
 }

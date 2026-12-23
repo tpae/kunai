@@ -8,18 +8,18 @@
 //! 20 versions each change 10 files. Each version must upload only the
 //! changed blocks and the trees above them, and the server must write in
 //! proportion to that. Then a middle version is unpinned, the index is
-//! rebuilt, backed up and restored, and a private copy round-trips and
-//! survives a revocation. The same repository is refused on the free plan.
+//! rebuilt, backed up and restored, and a share link gives the whole
+//! repository until it is revoked. The same repository is refused on the free plan.
 
 use kunai_cli::Instance;
 use kunai_cli::dir;
 use kunai_cli::repo::{self, FileNode};
 use kunai_core::cids::{Cid, DAG_CBOR};
-use kunai_core::fetch::Source;
 use kunai_core::keys::Seed;
-use kunai_core::links::Target;
+use kunai_cli::open::{self, Reader};
+use kunai_core::fetch::{Source, Which};
 use kunai_core::pinid::PinId;
-use kunai_core::tree::{Access, ChunkList, TreeBlock, decode_block};
+use kunai_core::tree::{ChunkList, TreeBlock, decode_block};
 use kunai_server::{AppState, Config};
 use serde_json::json;
 use std::collections::{BTreeMap, HashSet};
@@ -238,7 +238,7 @@ fn scale_repository() {
     let t = Instant::now();
     let bytes = generate(&src);
     report["generate_secs"] = json!(t.elapsed().as_secs_f64());
-    let (files, _) = dir::read_dir(&src, true).unwrap();
+    let (files, _) = dir::read_dir(&src, dir::Keep::Source).unwrap();
     assert_eq!(files.len(), 10_000);
     report["files"] = json!(files.len());
     report["mib"] = json!(mib(bytes));
@@ -252,7 +252,7 @@ fn scale_repository() {
 
     // Version 1, on the pro plan through the account.
     let t = Instant::now();
-    let p = repo::publish_tree_new(&inst, &seed, false, Some("scale".into()), true, &|seal| repo::build_files(&files, seal), &no_progress).unwrap();
+    let p = repo::publish_tree_new(&inst, &seed, Some("scale".into()), true, &|k| repo::build_files(&files, k), &no_progress).unwrap();
     let publish_secs = t.elapsed().as_secs_f64();
     let pin = PinId::parse(&p.published.pin).unwrap();
     let index = kunai_cli::index_of(&seed, &pin).unwrap();
@@ -273,7 +273,7 @@ fn scale_repository() {
     for v in 2..=21u64 {
         let changed = change(&src, v, &mut rng);
         let t0 = Instant::now();
-        let (files, _) = dir::read_dir(&src, true).unwrap();
+        let (files, _) = dir::read_dir(&src, dir::Keep::Source).unwrap();
         let read_secs = t0.elapsed().as_secs_f64();
         kubo_done(&srv.state);
         let (r0, w0, _) = srv.state.store.1.get();
@@ -285,10 +285,9 @@ fn scale_repository() {
             &seed,
             &pin,
             None,
-            &|seal, state| {
+            &|root, state| {
                 let mut fetch = |c: &Cid| inst.block(c);
-                let old = state.record.tree.map(|r| (r, None));
-                let d = dir::build_update(&Access::Public, &mut fetch, old, &files, seal)?;
+                let d = dir::build_update(&mut fetch, state.record.tree, &Default::default(), &files, root)?;
                 Ok(d)
             },
             &no_progress,
@@ -338,9 +337,9 @@ fn scale_repository() {
     });
 
     // Every version is readable and verified, including the first.
-    let rv = dir::open_version(&inst, &pin, &Target::Number(pin, 1), None).unwrap();
+    let rv = dir::open_version(&inst, &Reader::owner(&seed, &pin, Which::Number(1)).unwrap()).unwrap();
     let dir::At::File(c) = dir::resolve(&inst, &rv, BIG).unwrap() else { panic!() };
-    assert_eq!(dir::read_file(&inst, &rv, &c).unwrap().len(), BIG_SIZE);
+    assert_eq!(dir::read_file(&inst, &c).unwrap().len(), BIG_SIZE);
 
     // Unpin version 11: exactly the blocks no other version uses go.
     let root_of = |n: u64| roots.iter().find(|r| r.0 == n).unwrap().1.unwrap();
@@ -401,13 +400,13 @@ fn scale_repository() {
     let mut cfg2 = srv.cfg.clone();
     cfg2.data = d2.path().to_str().unwrap().to_string();
     let t = Instant::now();
-    rt().block_on(kunai_server::admin::restore(cfg2.clone(), bk.path().to_str().unwrap(), false)).unwrap();
+    rt().block_on(kunai_server::admin::restore(cfg2.clone(), bk.path().to_str().unwrap(), false, false)).unwrap();
     let restore_secs = t.elapsed().as_secs_f64();
     let c2 = cfg2.clone();
     let srv2 = start(move |c| c.data = c2.data.clone());
     let inst2 = Instance::new(&srv2.base);
     let out2 = work.path().join("restored-copy");
-    let rv = dir::open_version(&inst2, &pin, &Target::Latest(pin), None).unwrap();
+    let rv = dir::open_version(&inst2, &Reader::owner(&seed, &pin, Which::Latest).unwrap()).unwrap();
     let t = Instant::now();
     let w = dir::write_tree(&inst2, Some(&inst2.car()), &rv, "", &out2).unwrap();
     let get_secs = t.elapsed().as_secs_f64();
@@ -420,53 +419,27 @@ fn scale_repository() {
     report["get_secs"] = json!(get_secs);
     drop(srv2);
 
-    // A private copy round-trips, and survives a revocation: after it, the
-    // next version uploads only the change and opens with the new key only.
-    let (files, _) = dir::read_dir(&src, true).unwrap();
+    // A share link gives all of it, read and checked on this machine, and
+    // through the server; revoked, it gives nothing.
+    let made = kunai_cli::share::create(&inst, &seed, &pin, &Default::default()).unwrap();
+    let link = kunai_core::links::parse(&made.link).unwrap();
     let t = Instant::now();
-    let pp = repo::publish_tree_new(&inst, &seed, true, Some("private scale".into()), true, &|seal| repo::build_files(&files, seal), &no_progress).unwrap();
-    let private_secs = t.elapsed().as_secs_f64();
-    let ppin = PinId::parse(&pp.published.pin).unwrap();
-    let key1 = kunai_core::links::parse(&pp.published.link).unwrap().key.unwrap();
-    let out = work.path().join("private-copy");
-    let rv = dir::open_version(&inst, &ppin, &Target::Latest(ppin), Some(key1)).unwrap();
+    let rv = dir::open_version(&inst, &open::open(&inst, &link).unwrap()).unwrap();
+    let out = work.path().join("shared-copy");
     dir::write_tree(&inst, Some(&inst.car()), &rv, "", &out).unwrap();
+    let shared_secs = t.elapsed().as_secs_f64();
     assert_eq!(std::fs::read(out.join(BIG)).unwrap(), std::fs::read(src.join(BIG)).unwrap());
     assert_eq!(std::fs::read_link(out.join("pkg05/up")).unwrap(), Path::new("../pkg04"));
-    {
-        // The index keeps no git ID of private content.
-        let d = kunai_server::db::Db::open(&format!("{data}/kunai.db")).unwrap();
-        let n: i64 = d.conn().query_row("SELECT count(*) FROM tree_stats WHERE private = 1 AND git IS NOT NULL", [], |r| r.get(0)).unwrap();
-        assert_eq!(n, 0);
-    }
-    let rev = kunai_cli::revoke(&inst, &seed, &ppin).unwrap();
-    let key2 = kunai_core::links::parse(&rev.link).unwrap().key.unwrap();
-    let changed = change(&src, 22, &mut rng);
-    let (files, _) = dir::read_dir(&src, true).unwrap();
-    let pindex = kunai_cli::index_of(&seed, &ppin).unwrap();
-    let up = repo::update_tree(
-        &inst,
-        &seed,
-        &ppin,
-        None,
-        &|seal, state| {
-            let keys = |e: u64| Ok(seed.content_key(pindex, e));
-            let access = Access::Private { pin: *ppin.public(), keys: &keys };
-            let mut fetch = |c: &Cid| inst.block(c);
-            let old = state.record.tree.map(|r| (r, state.record.enc.as_ref().map(|e| e.epoch)));
-            Ok(dir::build_update(&access, &mut fetch, old, &files, seal)?)
-        },
-        &no_progress,
-    )
-    .unwrap();
-    assert!(up.sent.blocks <= changed.len() * 5 + 1, "after a revocation only the change is uploaded: {}", up.sent.blocks);
-    let rv = dir::open_version(&inst, &ppin, &Target::Latest(ppin), Some(key2)).unwrap();
-    let out3 = work.path().join("private-after-revoke");
-    dir::write_tree(&inst, Some(&inst.car()), &rv, "", &out3).unwrap();
-    assert_eq!(std::fs::read(out3.join(&changed[0])).unwrap(), std::fs::read(src.join(&changed[0])).unwrap());
-    let old_key = dir::open_version(&inst, &ppin, &Target::Latest(ppin), Some(key1)).unwrap();
-    assert!(dir::resolve(&inst, &old_key, &changed[0]).is_err(), "the old key does not open the new version");
-    report["private"] = json!({ "publish_secs": private_secs, "after_revoke_blocks": up.sent.blocks });
+    let t = Instant::now();
+    let http = reqwest::blocking::Client::builder().timeout(None).build().unwrap();
+    let tar = http.get(format!("{}/bundle", made.link)).send().unwrap().bytes().unwrap();
+    let bundle_secs = t.elapsed().as_secs_f64();
+    assert!(tar.len() as u64 > 190 << 20, "{} bytes", tar.len());
+    kunai_cli::share::revoke(&inst, &seed, &pin, &kunai_core::cids::parse(&made.id).unwrap()).unwrap();
+    assert!(open::open(&inst, &link).is_err());
+    assert_eq!(http.get(format!("{}/bundle", made.link)).send().unwrap().status(), 404);
+    println!("by share link: get -o {shared_secs:.1}s, bundle {bundle_secs:.1}s");
+    report["share_link"] = json!({ "get_secs": shared_secs, "bundle_secs": bundle_secs });
     let _ = index;
 
     report["final"] = json!({
@@ -485,19 +458,19 @@ fn free_plan_refuses_the_scale_repository() {
     let work = tempfile::tempdir().unwrap();
     let src = work.path().join("repo");
     generate(&src);
-    let (files, _) = dir::read_dir(&src, true).unwrap();
+    let (files, _) = dir::read_dir(&src, dir::Keep::Source).unwrap();
     let srv = start(|_| {});
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
-    let e = repo::publish_tree_new(&inst, &seed, false, None, false, &|seal| repo::build_files(&files, seal), &no_progress).unwrap_err().to_string();
+    let e = repo::publish_tree_new(&inst, &seed, None, false, &|k| repo::build_files(&files, k), &no_progress).unwrap_err().to_string();
     assert!(e.contains("free plan's file_size limit") && e.contains("50 MiB") && e.contains("allows 25 MiB"), "{e}");
     let without_big: BTreeMap<String, FileNode> = files.iter().filter(|(k, _)| k.as_str() != BIG).map(|(k, v)| (k.clone(), v.clone())).collect();
-    let e = repo::publish_tree_new(&inst, &seed, false, None, false, &|seal| repo::build_files(&without_big, seal), &no_progress).unwrap_err().to_string();
+    let e = repo::publish_tree_new(&inst, &seed, None, false, &|k| repo::build_files(&without_big, k), &no_progress).unwrap_err().to_string();
     assert!(e.contains("free plan's bytes_per_version limit") && e.contains("allows 100 MiB"), "{e}");
     // Past the client: staging more than bytes_per_version is refused.
-    let draft = repo::build_files(&files, None).unwrap();
+    let draft = repo::build_files(&files, &seed.root_key(0, 0)).unwrap();
     let need: Vec<Cid> = draft.blocks.keys().copied().collect();
-    let e = repo::stage_all(&inst, &seed, 0, &need, &draft.blocks, &inst.usage(&seed, Some(0)).unwrap(), true, &no_progress).unwrap_err();
+    let e = repo::stage_all(&inst, &seed, 0, &need, &draft.blocks, &inst.usage(&seed, Some(0)).unwrap(), &no_progress).unwrap_err();
     let e = format!("{e:#}");
     assert!(e.contains("the free plan allows 100 MiB per version"), "{e}");
 }

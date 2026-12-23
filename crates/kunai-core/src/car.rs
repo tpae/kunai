@@ -158,7 +158,7 @@ impl Links {
 }
 
 /// The links of a block, for walking a graph whose blocks are checked
-/// elsewhere: links are in the clear in a private pin's blocks too. The
+/// elsewhere: links are in the clear. The
 /// encoding is not checked to be canonical, and a dag-cbor block that is
 /// neither a tree block nor a chunk list is an error.
 pub fn links(cid: &Cid, bytes: &[u8]) -> Result<Links> {
@@ -202,7 +202,7 @@ mod tests {
 
     #[test]
     fn round_trip_in_any_pieces() {
-        let list = to_cbor(&ChunkList { chunks: vec![raw_cid(b"a")] });
+        let list = to_cbor(&ChunkList { chunks: vec![raw_cid(b"a")], size: 1 });
         let blocks = vec![(cbor_cid(&list), list), (raw_cid(b"a"), b"a".to_vec()), (raw_cid(b""), vec![]), (raw_cid(&[7; 70_000]), vec![7; 70_000])];
         let s = stream(&blocks);
         for step in [1, 7, 4096, s.len()] {

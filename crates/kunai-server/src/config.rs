@@ -105,13 +105,27 @@ pub struct Config {
     #[arg(long, env = "KUNAI_CF_API", default_value = "https://api.cloudflare.com", hide = true)]
     pub cf_api: String,
     /// Writes allowed per IP: burst size, and tokens refilled per minute.
-    #[arg(long, env = "KUNAI_RATE_IP_BURST", default_value_t = 30.0)]
+    #[arg(long, env = "KUNAI_RATE_IP_BURST", default_value_t = 60.0)]
     pub rate_ip_burst: f64,
-    #[arg(long, env = "KUNAI_RATE_IP_PER_MIN", default_value_t = 30.0)]
+    #[arg(long, env = "KUNAI_RATE_IP_PER_MIN", default_value_t = 60.0)]
     pub rate_ip_per_min: f64,
-    /// Writes allowed per pin key.
+    /// Requests to share links per address: burst, and refill per minute.
+    #[arg(long, env = "KUNAI_RATE_LINK_BURST", default_value_t = 300.0)]
+    pub rate_link_burst: f64,
+    #[arg(long, env = "KUNAI_RATE_LINK_PER_MIN", default_value_t = 300.0)]
+    pub rate_link_per_min: f64,
+    /// Lookups of links that do not exist, per address. While an address has
+    /// used them up, every link answers it with 429.
+    #[arg(long, env = "KUNAI_RATE_LINK_MISS_BURST", default_value_t = 30.0)]
+    pub rate_link_miss_burst: f64,
+    #[arg(long, env = "KUNAI_RATE_LINK_MISS_PER_MIN", default_value_t = 10.0)]
+    pub rate_link_miss_per_min: f64,
+    /// Seconds between two sweeps that delete ended share links nobody asked
+    /// for since. (A request for an ended link deletes it at once.)
+    #[arg(long, env = "KUNAI_GRANT_SWEEP_SECS", default_value_t = 60)]
+    pub grant_sweep_secs: u64,
     /// Bytes per client address: burst, and refill per minute. Counted on
-    /// every publish and revoke body, next to the write counts.
+    /// every publish body, next to the write counts.
     #[arg(long, env = "KUNAI_RATE_IP_BYTES_BURST", default_value_t = 16_777_216.0)]
     pub rate_ip_bytes_burst: f64,
     #[arg(long, env = "KUNAI_RATE_IP_BYTES_PER_MIN", default_value_t = 4_194_304.0)]
@@ -125,6 +139,7 @@ pub struct Config {
     /// this full (percent). Existing pins can still be updated.
     #[arg(long, env = "KUNAI_DISK_HIGH_WATER_PCT", default_value_t = 90.0)]
     pub disk_high_water_pct: f64,
+    /// Writes allowed per pin key.
     #[arg(long, env = "KUNAI_RATE_PIN_BURST", default_value_t = 20.0)]
     pub rate_pin_burst: f64,
     #[arg(long, env = "KUNAI_RATE_PIN_PER_MIN", default_value_t = 12.0)]
@@ -197,6 +212,11 @@ impl Config {
             cf_api: "https://api.cloudflare.com".into(),
             rate_ip_burst: 1000.0,
             rate_ip_per_min: 1000.0,
+            rate_link_burst: 1e9,
+            rate_link_per_min: 1e9,
+            rate_link_miss_burst: 1e9,
+            rate_link_miss_per_min: 1e9,
+            grant_sweep_secs: 60,
             rate_ip_bytes_burst: 16_777_216.0,
             rate_ip_bytes_per_min: 4_194_304.0,
             rate_pin_bytes_burst: 8_388_608.0,

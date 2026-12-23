@@ -2,8 +2,8 @@
 //! instance, a public IPFS gateway or a local Kubo node. The caller supplies
 //! the transport; every byte is checked here before it is trusted.
 
+use crate::access::Access;
 use crate::cids::Cid;
-use crate::links::Target;
 use crate::pinid::PinId;
 use crate::records::{HeadRecord, Meta, VersionRecord};
 use crate::verify::{self, PinState};
@@ -50,27 +50,55 @@ pub fn walk<S: Source + ?Sized>(
 }
 
 /// The commit ID of the version before `version`: `Some(None)` for version
-/// 1, `None` when the previous record cannot be fetched (then the commit
-/// cannot be checked; everything else still is).
-pub fn parent_commit<S: Source + ?Sized>(
-    src: &S,
-    pin: &PinId,
-    version: &VersionRecord,
-    head: &HeadRecord,
-    key: Option<&[u8; 32]>,
-) -> Result<Option<Option<crate::git::Oid>>> {
+/// 1, `None` when the previous record cannot be fetched or was sealed under
+/// a root key this access does not have (then the commit cannot be checked;
+/// everything else still is).
+pub fn parent_commit<S: Source + ?Sized>(src: &S, pin: &PinId, version: &VersionRecord, access: &Access) -> Result<Option<Option<crate::git::Oid>>> {
     let Some(prev_cid) = version.prev else { return Ok(Some(None)) };
     let Ok(bytes) = src.block(&prev_cid) else { return Ok(None) };
     let prev = verify::verify_version(pin, &prev_cid, &bytes)?;
     verify::verify_link(version, &prev_cid, &prev)?;
-    let meta = verify::version_meta(&prev, &|e| match key {
-        Some(k) => verify::unwrap_content_key(head, k, e),
-        None => Err(Error::Decrypt("this pin is private and the link has no key")),
-    })?;
-    Ok(Some(Some(meta.git.id20()?)))
+    let Ok(root) = access.root_key(&prev) else { return Ok(None) };
+    Ok(Some(Some(verify::open_meta(&prev, &root)?.git.id20()?)))
 }
 
-/// One verified, decrypted version.
+/// Which version of a pin to read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Which {
+    Latest,
+    Number(u64),
+    Version(Cid),
+}
+
+/// One verified version of a pin.
+#[derive(Debug, Clone)]
+pub struct At {
+    pub state: PinState,
+    pub head: HeadRecord,
+    pub cid: Cid,
+    pub version: VersionRecord,
+}
+
+/// Resolve one version of a pin, verified from the pin ID down.
+pub fn at<S: Source + ?Sized>(src: &S, pin: &PinId, which: Which, now: u64) -> Result<At> {
+    let (state, head, latest) = latest(src, pin, now)?;
+    let (cid, version) = match which {
+        Which::Version(c) if c != state.version => {
+            let bytes = src.block(&c)?;
+            (c, verify::verify_version(pin, &c, &bytes)?)
+        }
+        Which::Number(n) => {
+            if n == 0 || n > state.latest_n {
+                return Err(Error::Invalid(format!("version {n} does not exist")));
+            }
+            walk(src, pin, (state.version, latest), Some(n))?.pop().unwrap()
+        }
+        _ => (state.version, latest),
+    };
+    Ok(At { state, head, cid, version })
+}
+
+/// One verified, decrypted single-file version.
 #[derive(Debug, Clone)]
 pub struct Read {
     pub pin: PinId,
@@ -83,51 +111,26 @@ pub struct Read {
     pub meta: Meta,
 }
 
-/// Resolve a link target to one verified version and its plaintext.
-/// Aliases are instance-local and must be resolved by the caller first.
-pub fn read<S: Source + ?Sized>(src: &S, target: &Target, key: Option<&[u8; 32]>, now: u64) -> Result<Read> {
-    let pin = match target {
-        Target::Latest(p) | Target::Number(p, _) => *p,
-        Target::Version(c) => {
-            let bytes = src.block(c)?;
-            verify::verify_version_any(c, &bytes)?.0
-        }
-        Target::Alias(_) => return Err(Error::Link("aliases resolve only on their instance".into())),
-    };
-    let (state, head, latest) = latest(src, &pin, now)?;
-    let (version_cid, version) = match target {
-        Target::Version(c) => {
-            let bytes = src.block(c)?;
-            (*c, verify::verify_version(&pin, c, &bytes)?)
-        }
-        Target::Number(_, n) => {
-            if *n == 0 || *n > state.latest_n {
-                return Err(Error::Invalid(format!("version {n} does not exist")));
-            }
-            walk(src, &pin, (state.version, latest), Some(*n))?.pop().unwrap()
-        }
-        _ => (state.version, latest),
-    };
+/// Read one verified version of a single-file pin and its plaintext.
+pub fn read<S: Source + ?Sized>(src: &S, pin: &PinId, which: Which, access: &Access, now: u64) -> Result<Read> {
+    let a = at(src, pin, which, now)?;
+    let version = a.version;
     if version.is_tree() {
         return Err(Error::Invalid(format!("version {} is a repository, not a single file", version.n)));
     }
+    let root = access.root_key(&version)?;
     let content = src.block(&version.content_cid()?)?;
-    let opened = if version.is_private() {
-        let k = key.ok_or(Error::Decrypt("this pin is private and the link has no key"))?;
-        verify::open_version(&head, k, &version, &content)?
-    } else {
-        verify::open_public(&version, &content)?
-    };
-    if let Some(parent) = parent_commit(src, &pin, &version, &head, key)? {
+    let opened = verify::open_version(&version, &root, &content)?;
+    if let Some(parent) = parent_commit(src, pin, &version, access)? {
         verify::check_single_file_git(&version, &opened.meta, &opened.text, parent.as_ref())?;
     }
     Ok(Read {
-        pin,
+        pin: *pin,
         n: version.n,
-        latest_n: state.latest_n,
-        version_cid,
+        latest_n: a.state.latest_n,
+        version_cid: a.cid,
         version,
-        head,
+        head: a.head,
         text: opened.text,
         meta: opened.meta,
     })

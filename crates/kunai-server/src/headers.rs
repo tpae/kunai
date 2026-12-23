@@ -1,7 +1,8 @@
-//! Response headers applied to everything, and request logging that never
-//! records query strings (where `?k=` keys travel).
+//! Response headers applied to everything, and the access log. A share
+//! link's address holds its token, so the log has the route's pattern and
+//! never a request's path (tested in tests/links.rs).
 
-use axum::extract::Request;
+use axum::extract::{MatchedPath, Request};
 use axum::http::{HeaderName, HeaderValue, header};
 use axum::middleware::Next;
 use axum::response::Response;
@@ -10,20 +11,24 @@ use std::time::Instant;
 pub const CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; \
 img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
+/// What the log calls a request: its route's pattern, never its path. A
+/// share link's address holds its token, and a token pasted into any other
+/// address would be there too. One that matches no route has no pattern.
+fn log_name(route: Option<&str>) -> &str {
+    route.unwrap_or("(no route)")
+}
+
 pub async fn security(req: Request, next: Next) -> Response {
     let method = req.method().clone();
-    // Path only. The query string may carry a link key and is never logged.
-    let path = req.uri().path().to_string();
     let had_query = req.uri().query().is_some();
-    // A link key in the query, on any route, makes the response uncacheable
-    // (handlers that read keys set no-store themselves; this covers the rest,
-    // such as a key pasted onto a block or asset URL).
-    let has_key = req.uri().query().is_some_and(|q| q.split('&').any(|p| p == "k" || p.starts_with("k=")));
+    let name = log_name(req.extensions().get::<MatchedPath>().map(|m| m.as_str())).to_string();
     // Only the canonical spelling of a URL may be cached publicly: purges
     // name that spelling only (DECISIONS D62). Handlers reject non-canonical
     // IDs; this covers the rest: any query string, and percent-encoded
-    // paths (decoded before routing, so `/p/%6B…` reaches the same handler).
-    let canonical = !had_query && !path.contains('%');
+    // paths (decoded before routing).
+    let canonical = !had_query && !req.uri().path().contains('%');
+    // Share links are for the people they were given to, not for search.
+    let link = ["/s/", "/api/v1/grants"].iter().any(|p| req.uri().path().starts_with(p));
     let started = Instant::now();
     let mut res = next.run(req).await;
     let h = res.headers_mut();
@@ -35,17 +40,15 @@ pub async fn security(req: Request, next: Next) -> Response {
     set(h, header::CONTENT_SECURITY_POLICY, CSP);
     set(h, header::X_FRAME_OPTIONS, "DENY");
     set(h, HeaderName::from_static("cross-origin-opener-policy"), "same-origin");
-    let public = h.get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()).is_some_and(|v| v.contains("public"));
-    if has_key || !h.contains_key(header::CACHE_CONTROL) || (public && !canonical) {
+    if link {
+        set(h, HeaderName::from_static("x-robots-tag"), "noindex");
         set(h, header::CACHE_CONTROL, "no-store");
     }
-    tracing::info!(
-        "{} {}{} {} {}ms",
-        method,
-        path,
-        if had_query { "?…" } else { "" },
-        res.status().as_u16(),
-        started.elapsed().as_millis()
-    );
+    let public = h.get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()).is_some_and(|v| v.contains("public"));
+    if !h.contains_key(header::CACHE_CONTROL) || (public && !canonical) {
+        set(h, header::CACHE_CONTROL, "no-store");
+    }
+    // Query strings are never logged.
+    tracing::info!("{method} {name}{} {} {}ms", if had_query { "?…" } else { "" }, res.status().as_u16(), started.elapsed().as_millis());
     res
 }

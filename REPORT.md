@@ -54,8 +54,8 @@ Rust tests are in `crates/*/tests`: `links` means
 
 | Requirement | Shown by |
 | --- | --- |
-| No public pins, no flag anywhere | `cli`: `no_flag_makes_a_pin_public`; `e2e`: `protocol_1_records…`; `m5-web` |
-| Old data is refused, never misread | `e2e`: `an_index_made_by_an_older_kunai…`, `a_backup_that_cannot_be_read_replaces_nothing`; `vectors`: `protocol_1_is_refused` |
+| No public pins, no flag anywhere | `cli`: `no_flag_makes_a_pin_public`; `e2e`: `protocol_1_records_are_refused`; `m5-web` |
+| Old data is refused, never misread | `e2e`: `an_index_made_by_an_older_kunai_is_refused`, `a_backup_that_cannot_be_read_replaces_nothing`; `vectors`: `protocol_1_is_refused_with_a_clear_message` |
 | No token or unwrapped key on disk, in a log, an error or a metric | `links`: `nothing_secret_is_stored_or_logged` searches the index, the block store and the log for the tokens and keys of a full run, as bytes and as text |
 | Link paths are not in the access log | the same test; the log has the route's pattern only |
 | No request lets the server read a pin without a grant | `git`: `the_helper_never_sends_a_token_or_a_key`; `m6-links` searches every request of the author's browser |
@@ -169,6 +169,8 @@ replaced `/dev/null` in this container. Both were put back; nothing was lost.
 ## Stubbed or incomplete
 
 - Re-keying a folder is described, not built.
+- The server refuses new pins when its disk is over 90% full. In this container that happens with
+  about 25 GB still free, so keep more than that free when you repeat the tests here.
 - An owner cannot see a link's address again after making it. They make another.
 - On a link's page, a removed newest version is not in the list of versions until a
   newer one exists. The signature panel says that it was removed.

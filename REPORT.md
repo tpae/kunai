@@ -29,9 +29,9 @@ does not replace your `kunai:local` image, and `KUNAI_KUBO_CONTAINER`, `KUNAI_KU
 `KUNAI_KUBO_GW_PORT` for the test Kubo.
 
 **Result:** `verify all: passed`, on commit `b68a435`, the last one with code (17 minutes, 478 checks, none
-skipped), on a Mac. Four earlier runs stopped at the first failure. Two were this session's: a gate that named a test
-milestone B had removed, and a test that expected every file in memory. The others were
-scripts that only ran on Linux or only on the default ports.
+skipped), on a Mac. Three earlier runs stopped at a failure, and the later gates, run one by one, showed more. Three were this
+session's: a gate that named a test milestone B had removed, a wrong argument in the new gate, and a test that
+expected every file in memory. The others were scripts that only ran on Linux or only on the default ports.
 
 ## What the research found
 

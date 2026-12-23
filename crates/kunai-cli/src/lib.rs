@@ -19,6 +19,7 @@ use serde_json::Value;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+pub mod account;
 pub mod car;
 pub mod dir;
 pub mod open;
@@ -72,6 +73,7 @@ pub fn load_seed(create: bool) -> Result<Seed> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && create => {
             let seed = Seed::generate();
             write_secret(&path, &seed.to_text())?;
+            account::remember_made(&seed);
             eprintln!("created a new key file at {} (back it up: it is the only way to update your pins)", path.display());
             Ok(seed)
         }
@@ -102,6 +104,21 @@ pub fn write_secret(path: &std::path::Path, text: &str) -> Result<()> {
 #[derive(Serialize, Deserialize, Default)]
 pub(crate) struct LocalState {
     next_index: u64,
+    #[serde(skip)]
+    asked: bool,
+}
+
+impl LocalState {
+    /// The number just tried is used, by another device or because this one
+    /// is new to the key: go on where the list of pins ends. The numbers
+    /// have no gaps, since a scan stops at one.
+    pub(crate) fn skip(&mut self, inst: &Instance, seed: &Seed) {
+        if !std::mem::replace(&mut self.asked, true)
+            && let Some(next) = account::next(inst, seed)
+        {
+            self.next_index = self.next_index.max(next);
+        }
+    }
 }
 
 pub(crate) fn local_state() -> LocalState {
@@ -266,7 +283,10 @@ impl<S: Source + ?Sized> Source for Checked<'_, S> {
 
 /// The derivation index of a pin this seed owns.
 pub fn index_of(seed: &Seed, pin: &PinId) -> Result<u64> {
-    let limit = local_state().next_index + 4096;
+    if let Some(g) = kunai_core::account::generation_of(seed, pin) {
+        return Ok(kunai_core::account::index(g)?);
+    }
+    let limit = local_state().next_index.max(account::known_next(seed)) + 4096;
     find_index(seed, pin, limit).ok_or_else(|| anyhow!("pin {pin} was not made with this key"))
 }
 
@@ -281,6 +301,7 @@ pub struct Instance {
     /// against the remembered sequences, and every head this machine
     /// publishes through it is remembered.
     fresh: Option<Fresh>,
+    patience: Patience,
 }
 
 #[derive(Debug)]
@@ -291,12 +312,19 @@ pub enum PublishError {
 
 impl Instance {
     pub fn new(base: &str) -> Self {
-        Instance { base: base.trim_end_matches('/').to_string(), http: http(), fresh: None }
+        Instance { base: base.trim_end_matches('/').to_string(), http: http(), fresh: None, patience: Patience::cli() }
     }
 
     /// Check reads against, and record writes in, `fresh`.
     pub fn with_fresh(mut self, fresh: Fresh) -> Self {
         self.fresh = Some(fresh);
+        self
+    }
+
+    /// Give up on a request rather than wait long: for what can be done
+    /// again later.
+    pub fn impatient(mut self) -> Self {
+        self.patience.max_wait = self.patience.max_wait.min(Duration::from_millis(600));
         self
     }
 
@@ -319,7 +347,8 @@ impl Instance {
 
     fn post_body(&self, path: &str, build: &mut dyn FnMut() -> Result<pace::Body>) -> std::result::Result<Value, PublishError> {
         let url = format!("{}{path}", self.base);
-        let r = Patience::cli()
+        let r = self
+            .patience
             .send(&mut || Ok(build()?.on(self.http.post(&url))))
             .map_err(PublishError::Other)?;
         let status = r.status();
@@ -387,9 +416,9 @@ impl Instance {
         Ok(g)
     }
 
-    fn get_paced(&self, path: &str) -> Result<reqwest::blocking::Response> {
+    pub(crate) fn get_paced(&self, path: &str) -> Result<reqwest::blocking::Response> {
         let url = format!("{}{path}", self.base);
-        Patience::cli().send(&mut || Ok(self.http.get(&url)))
+        self.patience.send(&mut || Ok(self.http.get(&url)))
     }
 
     fn get(&self, path: &str) -> kunai_core::Result<Vec<u8>> {
@@ -509,6 +538,7 @@ pub fn publish_new(inst: &Instance, seed: &Seed, text: &[u8], meta: Meta, findin
         st.next_index += 1;
         let pin = seed.pin_key(index).pin_id();
         if inst.pin_exists(&pin)? {
+            st.skip(inst, seed);
             continue;
         }
         let p = prepare_publish(seed, index, None, &Draft { text, meta: meta.clone(), findings: findings.to_vec() }, now())?;

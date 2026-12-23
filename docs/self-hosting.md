@@ -195,7 +195,7 @@ protect the server:
 
 | Variable | Default | What |
 | --- | --- | --- |
-| `KUNAI_RATE_IP_BURST` / `_PER_MIN` | 30 / 30 | Writes per client address (per /64 for IPv6) |
+| `KUNAI_RATE_IP_BURST` / `_PER_MIN` | 60 / 60 | Writes per client address (per /64 for IPv6). A change to a pin is followed by up to three to the account pin |
 | `KUNAI_RATE_PIN_BURST` / `_PER_MIN` | 20 / 12 | Writes per pin key |
 | `KUNAI_RATE_IP_BYTES_BURST` / `_PER_MIN` | 16 MiB / 4 MiB | Bytes written per client address |
 | `KUNAI_RATE_PIN_BYTES_BURST` / `_PER_MIN` | 8 MiB / 2 MiB | Bytes written per pin key |

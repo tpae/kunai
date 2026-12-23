@@ -170,6 +170,20 @@ enum Cmd {
         #[arg(long)]
         accept_rollback: bool,
     },
+    /// List your pins, the last changed first. The list is kept in your
+    /// account pin, where every device with this key finds it.
+    Pins {
+        /// Only pins with these words in their name. Runs on this machine.
+        #[arg(long, value_name = "WORDS", default_value = "")]
+        search: String,
+        /// Only the pins you starred.
+        #[arg(long)]
+        favorites: bool,
+        /// Look for every pin again, by asking the instance for each pin
+        /// this key can have.
+        #[arg(long)]
+        rebuild: bool,
+    },
     /// Your account on the instance: its plan, limits and what your linked pins store.
     Account,
     /// Link one of your pins to your account on its instance, so your plan applies to it.
@@ -486,6 +500,7 @@ fn claim_cmd(instance: &str, json: bool, link: &str, op: &str) -> Result<()> {
     let (l, inst) = parse_link(link, instance)?;
     let seed = load_seed(false)?;
     let pin = own_pin(&inst, &l)?;
+    account::not_account(&seed, &pin)?;
     let v = repo::claim(&inst, &seed, &pin, op)?;
     print(json, &v, |v| {
         if v["linked"] == true {
@@ -505,6 +520,9 @@ fn print_usage(base: &str, u: &serde_json::Value) {
     };
     println!("{} on {base}", u["id"].as_str().unwrap_or("?"));
     println!("  plan     {}", u["plan"].as_str().unwrap_or("?"));
+    if let Some(p) = u["account_pin"].as_str() {
+        println!("  list     kept in your account pin, {p}; `kunai pins` shows it");
+    }
     if u["kind"] == "account" {
         println!("  stored   {} in {} linked pins (limit {})", repo::human(u["usage"]["bytes"].as_u64().unwrap_or(0)), u["usage"]["pins"], lim("live_bytes_per_account", true));
     } else {
@@ -582,6 +600,7 @@ fn main() -> Result<()> {
             let seed = load_seed(true)?;
             let inst = Instance::new(&cli.instance).with_fresh(fresh(false));
             let p = repo::publish_tree_new(&inst, &seed, title, account, &|root| Ok(repo::TreeDraft { findings: found.clone(), ..repo::build_files(&files, root)? }), &progress)?;
+            account::pin_changed(&inst.base, &seed, &kunai_core::pinid::PinId::parse(&p.published.pin)?);
             report_upload(&p);
             let link = life.map(|l| share_new(&inst, &seed, &p.published, l, allow_secrets)).transpose()?;
             print_published(json, &p, &p.published.address, link)
@@ -598,14 +617,32 @@ fn main() -> Result<()> {
                 let pin = kunai_core::pinid::PinId::parse(&p.pin)?;
                 repo::claim(&inst, &seed, &pin, "claim")?;
             }
+            account::pin_changed(&inst.base, &seed, &kunai_core::pinid::PinId::parse(&p.pin)?);
             let link = life.map(|l| share_new(&inst, &seed, &p, l, allow_secrets)).transpose()?;
             print_published(json, &p, &p.address, link)
         }
         Cmd::Account => {
             let seed = load_seed(false)?;
             let inst = Instance::new(&cli.instance);
-            let u = repo::account(&inst, &seed)?;
+            let mut u = repo::account(&inst, &seed)?;
+            u["account_pin"] = account::pin(&inst, &seed).to_string().into();
             print(json, &u, |u| print_usage(&inst.base, u))
+        }
+        Cmd::Pins { search, favorites, rebuild } => {
+            let seed = load_seed(false)?;
+            let inst = Instance::new(&cli.instance).with_fresh(fresh(false));
+            let (mut book, late) = account::sync(&inst, &seed, if rebuild { account::Look::Always } else { account::Look::Lost })?;
+            if let Some(e) = late {
+                eprintln!("this list is ahead of the one in your account, which is not up to date yet: {e:#}");
+            }
+            let rows = account::list(&mut book, &inst.base, &search, favorites)?;
+            print(json, &rows, |rows| {
+                for r in rows {
+                    let name = if r.name.is_empty() { "-" } else { &r.name };
+                    let star = if r.favorite { "\t*" } else { "" };
+                    println!("{}\t{}\tv{}\t{}\t{}\t{name}{star}", r.pin, r.kind, r.n, repo::human(r.size), &kunai_core::util::rfc3339(r.updated)[..10]);
+                }
+            })
         }
         Cmd::Claim { link } => claim_cmd(&cli.instance, json, &link, "claim"),
         Cmd::Unclaim { link } => claim_cmd(&cli.instance, json, &link, "unclaim"),
@@ -618,6 +655,7 @@ fn main() -> Result<()> {
             let inst = inst.with_fresh(fresh(accept_rollback));
             let seed = load_seed(false)?;
             let pin = own_pin(&inst, &l)?;
+            account::not_account(&seed, &pin)?;
             let found = scan_repo(&files);
             let p = repo::update_tree(
                 &inst,
@@ -630,6 +668,7 @@ fn main() -> Result<()> {
                 },
                 &progress,
             )?;
+            account::pin_changed(&inst.base, &seed, &pin);
             report_upload(&p);
             print(json, &p, |p| println!("{}", p.published.permanent))
         }
@@ -639,9 +678,11 @@ fn main() -> Result<()> {
             let inst = inst.with_fresh(fresh(accept_rollback));
             let seed = load_seed(false)?;
             let pin = own_pin(&inst, &l)?;
+            account::not_account(&seed, &pin)?;
             let found = scan_text(&text);
             let meta = (title.is_some() || lang.is_some()).then(|| meta_for(lang.as_deref().unwrap_or_else(|| guess(&String::from_utf8_lossy(&text))), title));
             let p = update(&inst, &seed, &pin, &text, meta, &found)?;
+            account::pin_changed(&inst.base, &seed, &pin);
             print(json, &p, |p| println!("{}", p.permanent))
         }
         Cmd::Get { link, output, accept_rollback } => {
@@ -748,6 +789,7 @@ fn main() -> Result<()> {
             let seed = load_seed(false)?;
             let pin = own_pin(&inst, &l)?;
             let r = rekey::rekey(&inst, &seed, &pin, &path.or(l.path).unwrap_or_default(), &progress)?;
+            account::pin_changed(&inst.base, &seed, &pin);
             eprintln!(
                 "version {} seals {} under new keys: a key kept from before opens nothing in it or after it",
                 r.published.n,
@@ -770,7 +812,9 @@ fn main() -> Result<()> {
             let (l, inst) = parse_link(&link, &cli.instance)?;
             let seed = load_seed(false)?;
             let pin = own_pin(&inst, &l)?;
+            account::not_account(&seed, &pin)?;
             let v = unpin(&inst, &seed, &pin, version)?;
+            account::pin_changed(&inst.base, &seed, &pin);
             print(json, &v, |_| {
                 println!("removed {} from {}", version.map(|n| format!("version {n} of {pin}")).unwrap_or_else(|| pin.to_string()), inst.base);
                 eprintln!("Copies that other IPFS nodes already fetched are outside this instance's control.");

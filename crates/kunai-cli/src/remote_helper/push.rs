@@ -112,6 +112,7 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
              (the pin must be one this key made)"
         )
     };
+    crate::account::not_account(&seed, &pin)?;
     let progress = s.progress;
     let note = |m: &str| {
         if progress {
@@ -316,6 +317,7 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
     };
     let ids: Vec<Oid> = drafts.iter().map(|d| d.commit).collect();
     publish_all(s, &poster, &usage, state, &ids, &prepare)?;
+    crate::account::changed(&s.base, &seed, index);
     s.listed = None;
     keep_rewritten(&mut db, &rewritten, remote_head)?;
     Ok(answer)
@@ -442,6 +444,7 @@ fn push_single(
     };
     let ids: Vec<Oid> = texts.iter().map(|t| t.0).collect();
     publish_all(s, &poster, &usage, Some(state.clone()), &ids, &prepare)?;
+    crate::account::changed(&s.base, seed, index);
     s.listed = None;
     Ok(())
 }

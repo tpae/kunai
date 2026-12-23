@@ -1312,8 +1312,12 @@ fn a_push_of_several_commits_is_one_batch() {
     assert_eq!(head_seq(&inst, &pin), seq + 1);
     commit(9);
     git(&d, &me, &["push", "-q", "origin", "main"]);
-    // 4, 4 and the last one alone.
-    assert_eq!((requests(&srv, "POST /api/v1/publish/batch") - b0, requests(&srv, "POST /api/v1/publish HTTP") - s0), (3, 1));
+    // 4, 4 and the last one alone; and the list of pins after each push.
+    assert_eq!((requests(&srv, "POST /api/v1/publish/batch") - b0, requests(&srv, "POST /api/v1/publish HTTP") - s0), (3, 3));
+    let (mut book, late) = kunai_cli::account::sync(&inst, &seed, kunai_cli::account::Look::Lost).unwrap();
+    let rows = kunai_cli::account::list(&mut book, &srv.base, "", false).unwrap();
+    assert!(late.is_none());
+    assert_eq!((rows.len(), rows[0].n, rows[0].kind.as_str()), (1, 13, "folder"), "a push keeps the list in step");
     assert_eq!(head_seq(&inst, &pin), seq + 4);
     let (_b, e) = clone(&srv, &pin, &me);
     assert_eq!(log(&e), log(&d));
@@ -1527,7 +1531,8 @@ fn a_push_after_a_rekey_does_not_bring_an_old_key_back() {
     let me = Who::owner(&seed);
     let pin = publish(&inst, &seed, &sample(2, 3, "one"));
     change(&inst, &seed, &pin, "team/plan.txt", b"plan\n");
-    let owner = Access::Owner { seed: seed.clone(), index: 0 };
+    // Tests in one process share the counter of indices.
+    let owner = Access::Owner { seed: seed.clone(), index: kunai_cli::index_of(&seed, &pin).unwrap() };
     let key_of = |path: &str| {
         let v = at(&inst, &pin, Which::Latest, 0).unwrap().version;
         if path.is_empty() {

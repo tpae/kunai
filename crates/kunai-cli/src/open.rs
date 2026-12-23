@@ -78,6 +78,7 @@ pub fn open_with(inst: &Instance, link: &Link, src: &dyn Source) -> Result<Reade
     }
     let seed = load_seed(false).map_err(|_| anyhow!("{PRIVATE}"))?;
     let pin = crate::pin_of(&link.target, src)?;
+    crate::account::learn(inst, &seed, &pin);
     open_own(&seed, &pin, which_of(&link.target))
 }
 
@@ -90,5 +91,9 @@ pub fn own_pin(inst: &Instance, link: &Link) -> Result<PinId> {
     if matches!(link.target, Target::Share(..)) {
         bail!("this needs the pin's own address or ID, not a share link");
     }
-    crate::pin_of(&link.target, inst)
+    let pin = crate::pin_of(&link.target, inst)?;
+    if let Ok(seed) = load_seed(false) {
+        crate::account::learn(inst, &seed, &pin);
+    }
+    Ok(pin)
 }

@@ -105,9 +105,9 @@ pub struct Config {
     #[arg(long, env = "KUNAI_CF_API", default_value = "https://api.cloudflare.com", hide = true)]
     pub cf_api: String,
     /// Writes allowed per IP: burst size, and tokens refilled per minute.
-    #[arg(long, env = "KUNAI_RATE_IP_BURST", default_value_t = 30.0)]
+    #[arg(long, env = "KUNAI_RATE_IP_BURST", default_value_t = 60.0)]
     pub rate_ip_burst: f64,
-    #[arg(long, env = "KUNAI_RATE_IP_PER_MIN", default_value_t = 30.0)]
+    #[arg(long, env = "KUNAI_RATE_IP_PER_MIN", default_value_t = 60.0)]
     pub rate_ip_per_min: f64,
     /// Requests to share links per address: burst, and refill per minute.
     #[arg(long, env = "KUNAI_RATE_LINK_BURST", default_value_t = 300.0)]

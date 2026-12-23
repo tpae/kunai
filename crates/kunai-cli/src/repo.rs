@@ -394,6 +394,7 @@ pub fn publish_tree_new(
         st.next_index += 1;
         let pin = seed.pin_key(index).pin_id();
         if inst.pin_exists(&pin)? {
+            st.skip(inst, seed);
             continue;
         }
         let draft = build(&build::root_key(seed, index, None))?;
@@ -427,7 +428,12 @@ pub fn update_tree(
         let index = crate::index_of(seed, pin)?;
         let (state, _, _) = fetch::latest(inst, pin, now())?;
         let draft = build(&build::root_key(seed, index, Some(&state)), &state)?;
-        match send(inst, seed, index, Some(&state), &draft, title.clone(), progress) {
+        // Without a new title the pin keeps the one it has.
+        let title = match &title {
+            Some(t) => Some(t.clone()),
+            None => kunai_core::verify::open_meta(&state.record, &seed.root_key(index, state.record.enc.epoch))?.title,
+        };
+        match send(inst, seed, index, Some(&state), &draft, title, progress) {
             Ok((p, sent)) => {
                 inst.record_seq(pin, p.seq);
                 return Ok(TreePublished { published: published(inst, &p), sent, summary: draft.summary });

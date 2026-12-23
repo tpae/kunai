@@ -27,7 +27,9 @@ scripts/verify.sh all
 server at set points (`a_kill_at_any_step_of_a_rekey_leaves_a_pin_whole`) needs a
 debug build, which is what the gate uses.
 
-**Result:** the full run is not finished yet.
+**Result:** `verify all: passed`, on commit `470c41f`, the last one with code (28 minutes,
+455 checks, none skipped). An earlier run of the same code was cut off at 381 checks, none failed, when the
+container restarted; this one ran from the start.
 
 ## Each requirement, and what shows it
 

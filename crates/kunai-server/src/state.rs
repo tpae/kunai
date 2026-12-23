@@ -87,6 +87,8 @@ impl AppState {
             ip_upload: Bucket::new(cfg.rate_ip_upload_burst, cfg.rate_ip_upload_per_hour / 60.0),
             ip: Bucket::new(cfg.rate_ip_burst, cfg.rate_ip_per_min),
             pin: Bucket::new(cfg.rate_pin_burst, cfg.rate_pin_per_min),
+            link: Bucket::new(cfg.rate_link_burst, cfg.rate_link_per_min),
+            link_miss: Bucket::new(cfg.rate_link_miss_burst, cfg.rate_link_miss_per_min),
             ip_bytes: Bucket::new(cfg.rate_ip_bytes_burst, cfg.rate_ip_bytes_per_min),
             pin_bytes: Bucket::new(cfg.rate_pin_bytes_burst, cfg.rate_pin_bytes_per_min),
         };
@@ -107,7 +109,6 @@ impl AppState {
             requests: Default::default(),
             streams,
         }));
-        crate::gc::backfill_sizes(&s).await?;
         Ok(s)
     }
 
@@ -234,43 +235,21 @@ pub fn router(state: AppState) -> Router {
         .route("/about", get(pages::guide))
         .route("/static/{build}/{file}", get(pages::asset))
         .route("/static/{file}", get(pages::asset_unversioned))
-        .route("/p/{pin}", get(serve::latest))
-        .route("/p/{pin}/raw", get(serve::latest_raw))
-        .route("/p/{pin}/v/{n}", get(serve::number))
-        .route("/p/{pin}/v/{n}/raw", get(serve::number_raw))
-        .route("/v/{cid}", get(serve::permanent))
-        .route("/v/{cid}/raw", get(serve::permanent_raw))
-        .route("/s/{alias}", get(serve::alias))
-        .route("/p/{pin}/files", get(serve::pin_paths::files))
-        .route("/p/{pin}/files/{*path}", get(serve::pin_paths::files))
-        .route("/p/{pin}/raw/{*path}", get(serve::pin_paths::raw))
-        .route("/p/{pin}/ls", get(serve::pin_paths::ls))
-        .route("/p/{pin}/ls/{*path}", get(serve::pin_paths::ls))
-        .route("/p/{pin}/bundle", get(serve::pin_paths::bundle))
-        .route("/p/{pin}/car", get(serve::pin_paths::car))
-        .route("/p/{pin}/v/{n}/car", get(serve::pin_paths::car))
-        .route("/v/{cid}/car", get(serve::pin_paths::car))
-        .route("/p/{pin}/v/{n}/files", get(serve::pin_paths::files))
-        .route("/p/{pin}/v/{n}/files/{*path}", get(serve::pin_paths::files))
-        .route("/p/{pin}/v/{n}/raw/{*path}", get(serve::pin_paths::raw))
-        .route("/p/{pin}/v/{n}/ls", get(serve::pin_paths::ls))
-        .route("/p/{pin}/v/{n}/ls/{*path}", get(serve::pin_paths::ls))
-        .route("/p/{pin}/v/{n}/bundle", get(serve::pin_paths::bundle))
-        .route("/v/{cid}/files", get(serve::pin_paths::files))
-        .route("/v/{cid}/files/{*path}", get(serve::pin_paths::files))
-        .route("/v/{cid}/raw/{*path}", get(serve::pin_paths::raw))
-        .route("/v/{cid}/ls", get(serve::pin_paths::ls))
-        .route("/v/{cid}/ls/{*path}", get(serve::pin_paths::ls))
-        .route("/v/{cid}/bundle", get(serve::pin_paths::bundle))
+        .route("/p/{*rest}", get(serve::private))
+        .route("/v/{*rest}", get(serve::private))
+        .route("/s/{*rest}", get(crate::link::serve))
+        .route("/api/v1/grants", post(crate::grants::create))
+        .route("/api/v1/grants/list", post(crate::grants::list))
+        .route("/api/v1/grants/revoke", post(crate::grants::revoke))
+        .route("/api/v1/grants/{lookup}", get(crate::grants::lookup))
         .route("/api/v1/publish", post(api::publish))
-        .route("/api/v1/revoke", post(api::revoke))
         .route("/api/v1/unpin", post(api::unpin))
-        .route("/api/v1/alias", post(api::create_alias))
         .route("/api/v1/have", post(crate::repo::have))
         .route("/api/v1/claim", post(crate::repo::claim))
         .route("/api/v1/usage", post(crate::repo::usage))
         .route("/api/v1/pins/{pin}", get(api::pin_info))
         .route("/api/v1/blocks/{cid}", get(api::block))
+        .route("/api/v1/car/{cid}", get(api::car))
         .route("/api/v1/ipns/{pin}", get(api::ipns))
         .route("/api/v1/keychain", get(keychain::get).put(keychain::put))
         .route("/healthz", get(api::healthz))

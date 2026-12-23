@@ -1,4 +1,4 @@
-//! Local secret scanning before a public publish. Warnings only.
+//! Local secret scanning before a publish. Warnings only.
 
 use regex_lite::Regex;
 use std::sync::OnceLock;
@@ -36,8 +36,8 @@ const PATTERNS: &[(&str, &[&str], &str)] = &[
     ("JSON web token", &["eyJ"], r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
     ("Password in URL", &["://"], r"[a-z][a-z0-9+.-]*://[^\s:/@]+:([^\s:/@]{3,})@"),
     ("Kunai key", &["kunai-seed-v1:", "kunai_seed"], r"kunai-seed-v1:[A-Za-z0-9_-]{43}|(?i)KUNAI_SEED\s*[=:]\s*[A-Za-z0-9_-]{43}"),
-    // Not a credential, but it hands a private pin to everyone who reads this one.
-    ("Kunai private link with its key", &["?k=", "#k=", "&k="], r"/(p|v|s)/[A-Za-z0-9]+(/v/[0-9]+)?(/raw)?[?#&]k=[A-Za-z0-9_-]{43}"),
+    // Whoever reads this pin could open the one the link is for.
+    ("Kunai share link", &["/s/"], r"/s/[A-Za-z0-9_-]{43}([^A-Za-z0-9_-]|$)"),
 ];
 
 /// A finding of the first kind makes a finding of the second on the same
@@ -216,9 +216,9 @@ mod tests {
             ("postgres://app:hunter22@db.internal/app".into(), "Password in URL"),
             (format!("kunai-seed-v1:{}", r('k', 43)), "Kunai key"),
             (format!("export KUNAI_SEED={}", r('k', 43)), "Kunai key"),
-            (format!("see https://kunai.io/p/k51qzi5uqu5dl?k={}", r('K', 43)), "Kunai private link with its key"),
-            (format!("https://kunai.io/v/bafyrei#k={}", r('K', 43)), "Kunai private link with its key"),
-            (format!("https://kunai.io/p/k51qzi/v/2/raw?k={}", r('K', 43)), "Kunai private link with its key"),
+            (format!("see https://kunai.io/s/{}", r('K', 43)), "Kunai share link"),
+            (format!("git clone kunai://kunai.io/s/{}-", r('K', 42)), "Kunai share link"),
+            (format!("https://kunai.io/s/{}/v/2/raw?x=1", r('K', 43)), "Kunai share link"),
         ];
         for (text, want) in &cases {
             assert_eq!(kinds(text), vec![*want], "{text}");
@@ -236,6 +236,8 @@ mod tests {
             "let task_id = \"task-0123456789abcdef0123456789abcdef\";",
             "https://kunai.io/p/k51qzi5uqu5dl29xojivqb788piuhvxk7ua9thbws1i3pcewzoqpg1ivwnwchl",
             "https://kunai.io/v/bafyreianakwzbvvirf6ju57ko6v747i276bs3j624j5lpxzgl7rge6x7oi",
+            "git clone kunai::<share link> or https://kunai.io/s/<token>",
+            "https://cdn.example/s/0123456789abcdef0123456789abcdef0123456789abcdef.js",
             "-----BEGIN PUBLIC KEY-----",
             "-----BEGIN CERTIFICATE-----",
             "git clone https://github.com/tpae/kunai.git",
@@ -269,7 +271,7 @@ mod tests {
         cases.push(format!("AWS_Secret_Access_Key: {}\r\nkunai_SEED : {}\r\n", r('a', 40), r('k', 43)));
         cases.push(format!("AccountKey={}==\n\nSG.{}.{}\neyJ{}.eyJ{}.{}", r('A', 86), r('s', 22), r('g', 43), r('a', 12), r('b', 12), r('c', 12)));
         cases.push(format!("-----BEGIN RSA PRIVATE KEY-----\r\n\r\nMIIEow{}\n-----BEGIN PRIVATE KEY-----", r('A', 58)));
-        cases.push(format!("postgres://app:hunter22@db/app sk-ant-{} https://k.io/p/k51?k={}", r('Z', 40), r('K', 43)));
+        cases.push(format!("postgres://app:hunter22@db/app sk-ant-{} https://k.io/s/{}", r('Z', 40), r('K', 43)));
         let mut found = 0;
         for c in &cases {
             // Every other byte of the mixed texts, fewer of the generated ones.
@@ -362,7 +364,8 @@ mod tests {
                     let last = seq.pop().unwrap();
                     seq.push(Re::Rep(Box::new(last), lo, hi));
                 }
-                '^' | '$' | '.' => panic!("{c}"),
+                '$' => {} // like \b: where it stands, not a character
+                '^' | '.' => panic!("{c}"),
                 c => seq.push(Re::Lit(c, fold)),
             }
         }

@@ -1,8 +1,8 @@
 //! XChaCha20-Poly1305 sealing and the associated-data rules.
 //!
-//! A sealed value is a 24-byte random nonce followed by ciphertext and tag.
-//! Associated data always starts with a purpose tag so that content,
-//! metadata and wrapped keys can never be swapped for each other.
+//! A sealed value is a 24-byte nonce followed by ciphertext and tag.
+//! Associated data always starts with a purpose string and the pin's public
+//! key, so that no sealed value can stand in for another kind or another pin.
 
 use crate::keys::random_bytes;
 use crate::{Error, Result};
@@ -12,13 +12,15 @@ use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 pub const ALG: &str = "xchacha20poly1305";
 pub const NONCE_LEN: usize = 24;
 
-pub const AD_CONTENT: &[u8] = b"kunai/v1/content";
-pub const AD_META: &[u8] = b"kunai/v1/meta";
-pub const AD_WRAP: &[u8] = b"kunai/v1/wrap";
-pub const AD_FILE: &[u8] = b"kunai/v1/file";
-pub const AD_TREE: &[u8] = b"kunai/v1/tree";
-/// HMAC message that turns a content key into its nonce key.
-pub const NONCE_KEY_INFO: &[u8] = b"kunai/v1/nonce-key";
+pub const AD_META: &[u8] = b"kunai/v2/meta";
+pub const AD_OWN: &[u8] = b"kunai/v2/own";
+pub const AD_GRANT_BODY: &[u8] = b"kunai/v2/grant/body";
+pub const AD_GRANT_OWN: &[u8] = b"kunai/v2/grant/own";
+pub const AD_FILE: &[u8] = b"kunai/v2/file";
+pub const AD_SYMLINK: &[u8] = b"kunai/v2/symlink";
+pub const AD_TREE: &[u8] = b"kunai/v2/tree";
+/// HMAC message that turns a sealing key into its nonce key.
+pub const NONCE_KEY_INFO: &[u8] = b"kunai/v2/nonce-key";
 
 fn ad(tag: &[u8], pin: &[u8; 32], nums: &[u64]) -> Vec<u8> {
     let mut v = Vec::with_capacity(tag.len() + 32 + 8 * nums.len());
@@ -30,29 +32,59 @@ fn ad(tag: &[u8], pin: &[u8; 32], nums: &[u64]) -> Vec<u8> {
     v
 }
 
-/// Content block: tag ‖ pin public key ‖ version number (u64 BE).
-pub fn ad_content(pin: &[u8; 32], n: u64) -> Vec<u8> {
-    ad(AD_CONTENT, pin, &[n])
-}
-/// Encrypted metadata: tag ‖ pin public key ‖ version number (u64 BE).
+/// Sealed metadata: purpose ‖ pin public key ‖ version number (u64 BE).
 pub fn ad_meta(pin: &[u8; 32], n: u64) -> Vec<u8> {
     ad(AD_META, pin, &[n])
 }
-/// Wrapped content key: tag ‖ pin public key ‖ epoch (u64 BE) ‖ generation (u64 BE).
-pub fn ad_wrap(pin: &[u8; 32], epoch: u64, generation: u64) -> Vec<u8> {
-    ad(AD_WRAP, pin, &[epoch, generation])
+/// The owner's note of a version: purpose ‖ pin ‖ version number (u64 BE).
+pub fn ad_own(pin: &[u8; 32], n: u64) -> Vec<u8> {
+    ad(AD_OWN, pin, &[n])
+}
+/// File and chunk blocks: purpose ‖ pin. No version number and no position,
+/// so an unchanged file keeps its block; hash links fix where a block sits.
+pub fn ad_file(pin: &[u8; 32]) -> Vec<u8> {
+    ad(AD_FILE, pin, &[])
+}
+/// Symlink targets: purpose ‖ pin.
+pub fn ad_symlink(pin: &[u8; 32]) -> Vec<u8> {
+    ad(AD_SYMLINK, pin, &[])
+}
+/// Sealed entries of a tree block: purpose ‖ pin.
+pub fn ad_tree(pin: &[u8; 32]) -> Vec<u8> {
+    ad(AD_TREE, pin, &[])
+}
+/// A sealed part of a grant (`AD_GRANT_BODY` or `AD_GRANT_OWN`): purpose ‖
+/// pin ‖ lookup ID.
+pub fn ad_grant(what: &[u8], pin: &[u8; 32], lookup: &[u8; 32]) -> Vec<u8> {
+    [what, &pin[..], &lookup[..]].concat()
 }
 
-/// Blocks of a repository (file, chunk and symlink blocks):
-/// tag ‖ pin public key ‖ epoch (u64 BE). No version number and no position,
-/// so an unchanged file keeps its ciphertext and CID across versions; hash
-/// links fix where a block sits.
-pub fn ad_file(pin: &[u8; 32], epoch: u64) -> Vec<u8> {
-    ad(AD_FILE, pin, &[epoch])
+/// Sizes of padded plaintexts are multiples of this.
+pub const PAD: usize = 512;
+
+/// Seal with a random nonce after padding to a multiple of [`PAD`] bytes
+/// (a 4-byte big-endian length, the value, zeros), so that the size does not
+/// tell what is inside.
+pub fn seal_padded(key: &[u8; 32], ad: &[u8], pt: &[u8]) -> Vec<u8> {
+    seal(key, ad, &pad(pt))
 }
-/// Sealed entries of a tree block: tag ‖ pin public key ‖ epoch (u64 BE).
-pub fn ad_tree(pin: &[u8; 32], epoch: u64) -> Vec<u8> {
-    ad(AD_TREE, pin, &[epoch])
+
+pub fn pad(pt: &[u8]) -> Vec<u8> {
+    let mut v = (pt.len() as u32).to_be_bytes().to_vec();
+    v.extend_from_slice(pt);
+    v.resize(v.len().next_multiple_of(PAD), 0);
+    v
+}
+
+/// Open what [`seal_padded`] made.
+pub fn open_padded(key: &[u8; 32], ad: &[u8], sealed: &[u8], what: &'static str) -> Result<Vec<u8>> {
+    let mut v = open(key, ad, sealed, what)?;
+    let n = v.get(..4).map(|b| u32::from_be_bytes(b.try_into().unwrap()) as usize).ok_or(Error::Decrypt(what))?;
+    if v.len() - 4 < n || v.len() != (n + 4).next_multiple_of(PAD) || v[4 + n..].iter().any(|b| *b != 0) {
+        return Err(Error::Decrypt(what));
+    }
+    v.truncate(4 + n);
+    Ok(v.split_off(4))
 }
 
 fn hmac256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
@@ -66,7 +98,7 @@ fn hmac256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
 
 /// The nonce of a deterministically sealed block: the first 24 bytes of
 /// HMAC-SHA256(nonce key, ad ‖ plaintext), where the nonce key is
-/// HMAC-SHA256(content key, `kunai/v1/nonce-key`). Equal plaintexts under
+/// HMAC-SHA256(sealing key, `kunai/v2/nonce-key`). Equal plaintexts under
 /// the same key and associated data seal to equal bytes, which is what
 /// lets an unchanged file keep its CID; nothing else repeats a nonce.
 pub fn det_nonce(key: &[u8; 32], ad: &[u8], pt: &[u8]) -> [u8; NONCE_LEN] {

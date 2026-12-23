@@ -1,0 +1,393 @@
+//! Re-keying a path from the browser. The page fetches blocks and hands them
+//! over; each piece of a file is opened, sealed again and let go of at once,
+//! so a pin is never in memory whole. Everything is sealed by kunai-core, as
+//! in the CLI.
+
+use crate::outbox::Outbox;
+use kunai_core::access::{self, Access};
+use kunai_core::build::Prepared;
+use kunai_core::car::{self, Links};
+use kunai_core::cids::{self, Cid};
+use kunai_core::keys::{NodeKey, Seed};
+use kunai_core::rekey::{self, Resealed};
+use kunai_core::tree::{self, Block, Child, Kind, Resealing};
+use kunai_core::verify::{self, PinState};
+use kunai_core::{Error, Result};
+use std::collections::{HashMap, VecDeque};
+use wasm_bindgen::prelude::*;
+
+const RAW: u64 = 0x55;
+
+pub struct Job {
+    seed: Seed,
+    index: u64,
+    state: PinState,
+    path: String,
+    root: Cid,
+    /// Folders and the lists of large files' pieces.
+    nodes: HashMap<Cid, Vec<u8>>,
+    /// What to fetch next, in this order.
+    queue: VecDeque<Cid>,
+    asked: std::collections::HashSet<Cid>,
+    /// Once every folder is here: the pieces, with both of their keys.
+    pieces: Option<HashMap<Cid, (Kind, NodeKey, NodeKey)>>,
+    done: HashMap<Cid, Cid>,
+    /// The content of a pin that is one file.
+    single: Option<Vec<u8>>,
+    result: Option<Resealed>,
+    out: Outbox,
+}
+
+/// Collects the pieces that have to be sealed again.
+struct Plan<'a> {
+    nodes: &'a HashMap<Cid, Vec<u8>>,
+    pieces: HashMap<Cid, (Kind, NodeKey, NodeKey)>,
+    order: VecDeque<Cid>,
+    missing: Option<Cid>,
+}
+
+fn held(nodes: &HashMap<Cid, Vec<u8>>, c: &Cid) -> Result<Vec<u8>> {
+    nodes.get(c).cloned().ok_or_else(|| Error::Invalid(format!("block {c} not fetched yet")))
+}
+
+impl Resealing for Plan<'_> {
+    fn block(&mut self, c: &Cid) -> Result<Vec<u8>> {
+        held(self.nodes, c).inspect_err(|_| self.missing = Some(*c))
+    }
+    fn put(&mut self, _: Block) -> Result<()> {
+        Ok(())
+    }
+    fn leaf(&mut self, old: &Child, key: &NodeKey, cid: &Cid) -> Result<Cid> {
+        if self.pieces.insert(*cid, (old.entry.kind, old.key.clone(), key.clone())).is_none() {
+            self.order.push_back(*cid);
+        }
+        Ok(*cid)
+    }
+}
+
+/// Builds the folders above the pieces that were sealed.
+struct Finish<'a> {
+    nodes: &'a HashMap<Cid, Vec<u8>>,
+    done: &'a HashMap<Cid, Cid>,
+    out: &'a mut Outbox,
+}
+
+impl Resealing for Finish<'_> {
+    fn block(&mut self, c: &Cid) -> Result<Vec<u8>> {
+        held(self.nodes, c)
+    }
+    fn put(&mut self, b: Block) -> Result<()> {
+        self.out.push(b);
+        Ok(())
+    }
+    fn leaf(&mut self, _: &Child, _: &NodeKey, cid: &Cid) -> Result<Cid> {
+        self.done.get(cid).copied().ok_or_else(|| Error::Invalid(format!("block {cid} not sealed yet")))
+    }
+}
+
+impl Job {
+    pub fn new(seed: Seed, index: u64, state: PinState, path: &str) -> Result<Job> {
+        let path = tree::segments(path)?.join("/");
+        if state.record.tree.is_none() && !path.is_empty() {
+            return Err(Error::Invalid("this pin is a single file: re-key it whole".into()));
+        }
+        let root = state.record.body_cid();
+        Ok(Job {
+            out: Outbox::new(&seed, index),
+            seed,
+            index,
+            state,
+            path,
+            root,
+            nodes: Default::default(),
+            queue: [root].into(),
+            asked: [root].into(),
+            pieces: None,
+            done: Default::default(),
+            single: None,
+            result: None,
+        })
+    }
+
+    /// The blocks to fetch next, at most `max`; none when all are here.
+    pub fn want(&mut self, max: usize) -> Result<Vec<Cid>> {
+        if self.state.record.tree.is_none() {
+            return Ok(if self.single.is_some() { vec![] } else { vec![self.root] });
+        }
+        if self.pieces.is_none() && self.queue.iter().all(|c| self.nodes.contains_key(c)) {
+            self.queue.clear();
+            self.descend()?;
+        }
+        Ok(self.queue.iter().filter(|c| !self.nodes.contains_key(c) && !self.done.contains_key(c)).take(max).copied().collect())
+    }
+
+    fn top(&self) -> Result<Child> {
+        let key = self.seed.root_key(self.index, self.state.record.enc.epoch);
+        let mut src = |c: &Cid| held(&self.nodes, c);
+        let node = tree::load_node(&mut src, &self.root, &key)?;
+        let (oid, size) = tree::node_summary(&mut src, &node)?;
+        Ok(access::root_child(self.root, key, size, oid))
+    }
+
+    /// Ask for the next level of folders; when all are here, make the plan.
+    fn descend(&mut self) -> Result<()> {
+        // The way to the path, one folder at a time.
+        let access = Access::Owner { seed: self.seed.clone(), index: self.index };
+        let missing = std::cell::Cell::new(None);
+        let mut src = |c: &Cid| {
+            held(&self.nodes, c).inspect_err(|_| missing.set(Some(*c)))
+        };
+        let found = access.find(&mut src, &self.state.record, &self.path);
+        let at = match (found, missing.get()) {
+            (_, Some(c)) if !is_piece(&c) => {
+                self.ask(c);
+                return Ok(());
+            }
+            (r, _) => r?.ok_or_else(|| Error::Invalid("no such path".into()))?.child,
+        };
+        // Everything below it: which blocks are folders is in the clear.
+        let mut todo = vec![at.cid];
+        let mut seen = std::collections::HashSet::new();
+        while let Some(c) = todo.pop() {
+            if is_piece(&c) || !seen.insert(c) {
+                continue;
+            }
+            match self.nodes.get(&c) {
+                None => self.ask(c),
+                Some(b) => {
+                    if let Links::Tree(l) | Links::Chunks(l) = car::links(&c, b)? {
+                        todo.extend(l);
+                    }
+                }
+            }
+        }
+        if !self.queue.is_empty() {
+            return Ok(());
+        }
+        // Last, the rest of the folders above: a large one is several blocks.
+        let Some(root) = self.nodes.get(&self.root) else { return Ok(()) };
+        if let Links::Tree(l) = car::links(&self.root, root)?
+            && !self.path.is_empty()
+            && let Err(e) = self.top()
+        {
+            let parts: Vec<Cid> = l.into_iter().filter(|c| !is_piece(c) && !self.nodes.contains_key(c)).collect();
+            if parts.is_empty() {
+                return Err(e);
+            }
+            parts.into_iter().for_each(|c| self.ask(c));
+            return Ok(());
+        }
+        let top = self.top()?;
+        let mut plan = Plan { nodes: &self.nodes, pieces: Default::default(), order: Default::default(), missing: None };
+        let r = rekey::reseal_with(&self.seed, self.index, &self.state, &top, &self.path, &mut plan);
+        if let Some(c) = plan.missing {
+            self.ask(c);
+            return Ok(());
+        }
+        r?;
+        self.queue = plan.order;
+        self.asked.extend(self.queue.iter());
+        self.pieces = Some(plan.pieces);
+        Ok(())
+    }
+
+    fn ask(&mut self, c: Cid) {
+        if self.asked.insert(c) || !self.queue.contains(&c) {
+            self.queue.push_back(c);
+        }
+    }
+
+    /// Take a fetched block; its hash is checked.
+    pub fn put(&mut self, c: Cid, bytes: Vec<u8>) -> Result<()> {
+        cids::check(&c, &bytes)?;
+        if !self.asked.contains(&c) {
+            return Err(Error::Invalid(format!("block {c} was not asked for")));
+        }
+        if self.state.record.tree.is_none() {
+            self.single = Some(bytes);
+        } else if let Some((kind, old, new)) = self.pieces.as_ref().and_then(|p| p.get(&c)) {
+            let b = tree::reseal_leaf(*kind, old, new, &c, &bytes)?;
+            self.done.insert(c, b.0);
+            self.out.push(b);
+            // In the order asked, mostly: drop what is done at the front.
+            while self.queue.front().is_some_and(|c| self.done.contains_key(c)) {
+                self.queue.pop_front();
+            }
+        } else {
+            self.nodes.insert(c, bytes);
+        }
+        Ok(())
+    }
+
+    /// `(sealed, all)` pieces; all is 0 until it is known.
+    pub fn progress(&self) -> (usize, usize) {
+        (self.done.len(), self.pieces.as_ref().map_or(0, |p| p.len()))
+    }
+
+    /// Build the folders once every piece is sealed.
+    pub fn finish(&mut self) -> Result<()> {
+        if self.state.record.tree.is_some() {
+            let top = self.top()?;
+            let mut io = Finish { nodes: &self.nodes, done: &self.done, out: &mut self.out };
+            self.result = Some(rekey::reseal_with(&self.seed, self.index, &self.state, &top, &self.path, &mut io)?);
+        }
+        Ok(())
+    }
+
+    pub fn publish(&self, now: u64) -> Result<Prepared> {
+        match (&self.single, &self.result) {
+            (Some(c), _) => rekey::prepare_text(&self.seed, self.index, &self.state, c, now),
+            (_, Some(r)) => rekey::prepare(&self.seed, self.index, &self.state, r, now),
+            _ => Err(Error::Invalid("not sealed yet".into())),
+        }
+    }
+}
+
+fn is_piece(c: &Cid) -> bool {
+    c.codec() == RAW
+}
+
+// --- For the page ---------------------------------------------------------------
+
+#[wasm_bindgen]
+pub struct Rekey(Job);
+
+#[wasm_bindgen]
+impl Rekey {
+    /// Of the version these three records name as the latest.
+    #[wasm_bindgen(constructor)]
+    pub fn new(seed: &[u8], index: u32, ipns: &[u8], head: &[u8], version: &[u8], path: &str, now: f64) -> crate::R<Rekey> {
+        let sd = crate::seed(seed)?;
+        let p = sd.pin_key(index as u64).pin_id();
+        let state = verify::verify_state(&p, ipns, head, version, now as u64).map_err(crate::err)?.0;
+        Ok(Rekey(Job::new(sd, index as u64, state, path).map_err(crate::err)?))
+    }
+
+    pub fn want(&mut self, max: usize) -> crate::R<Vec<String>> {
+        Ok(self.0.want(max).map_err(crate::err)?.iter().map(|c| c.to_string()).collect())
+    }
+
+    pub fn put(&mut self, cid: &str, bytes: Vec<u8>) -> crate::R<()> {
+        self.0.put(crate::cid(cid)?, bytes).map_err(crate::err)
+    }
+
+    /// `[sealed, all]`.
+    pub fn progress(&self) -> Vec<u32> {
+        let (a, b) = self.0.progress();
+        vec![a as u32, b as u32]
+    }
+
+    pub fn finish(&mut self) -> crate::R<()> {
+        self.0.finish().map_err(crate::err)
+    }
+
+    /// Bytes sealed and not yet in a stream.
+    pub fn waiting(&self) -> f64 {
+        self.0.out.waiting().1 as f64
+    }
+
+    pub fn pack(&mut self, max: usize) -> Vec<u32> {
+        self.0.out.pack(max).map(|(id, n)| vec![id, n as u32]).unwrap_or_default()
+    }
+
+    pub fn command(&self, id: u32, instance: &str, now: f64) -> crate::R<String> {
+        self.0.out.command(id, instance, now as u64).map_err(crate::err)
+    }
+
+    pub fn body(&self, id: u32) -> crate::R<Vec<u8>> {
+        self.0.out.body(id).map_err(crate::err)
+    }
+
+    pub fn arrived(&mut self, id: u32) {
+        self.0.out.arrived(id)
+    }
+
+    pub fn publish(&self, now: f64) -> crate::R<JsValue> {
+        crate::prepared(self.0.publish(now as u64).map_err(crate::err)?)
+    }
+}
+
+/// Whether a share link to `path` ends when `rekeyed` is re-keyed.
+#[wasm_bindgen]
+pub fn rekey_ends(path: &str, rekeyed: &str) -> bool {
+    rekey::ends(path, rekeyed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kunai_core::build;
+
+    /// The page's way of re-keying, piece by piece, gives what
+    /// kunai-core's does in one go, and asks for nothing beside the path.
+    #[test]
+    fn same_as_the_cli() {
+        let big: Vec<u8> = (0..3_500_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+        let seed = Seed::generate();
+        let mut files: Vec<(String, Vec<u8>)> = (0..400).map(|i| (format!("many/f{i:03}.txt"), format!("file {i}\n").into_bytes())).collect();
+        files.extend([("a/b/c.txt".to_string(), b"deep\n".to_vec()), ("a/big.bin".into(), big), ("a/same.bin".into(), vec![7; 2_500_000]), ("top.md".into(), b"# top\n".to_vec())]);
+        let mut blocks: HashMap<Cid, Vec<u8>> = HashMap::new();
+        let key = seed.root_key(0, 0);
+        let kids = files
+            .iter()
+            .map(|(p, d)| {
+                let (c, b) = tree::build_file(p.rsplit('/').next().unwrap(), d, false, &tree::path_key(&key, p).unwrap()).unwrap();
+                blocks.extend(b);
+                (p.clone(), c)
+            })
+            .collect();
+        let mut sink = vec![];
+        let root = tree::build_root(kids, &key, &mut |b| sink.push(b)).unwrap();
+        blocks.extend(sink);
+        let p = build::prepare_publish_tree(&seed, 0, None, &root, Some("t".into()), &[], 5).unwrap();
+        let state = verify::verify_state(&p.pin, &p.body.ipns, &p.body.head, &p.body.version, 5).unwrap().0;
+        for path in ["", "a", "a/b/c.txt", "a/big.bin", "many", "top.md"] {
+            let mut want = HashMap::new();
+            let r = rekey::reseal(&seed, 0, &state, &root, path, &mut |c| Ok(blocks[c].clone()), &mut |(c, b)| {
+                want.insert(c, b);
+                Ok(())
+            })
+            .unwrap();
+            let mut job = Job::new(seed.clone(), 0, state.clone(), path).unwrap();
+            let (mut got, mut fetched, mut most) = (HashMap::new(), 0, 0);
+            let mut take = |job: &mut Job, all: bool| {
+                while job.out.waiting().1 > if all { 0 } else { 1 << 20 } {
+                    let (id, _) = job.out.pack(1 << 20).unwrap();
+                    let mut d = car::Decoder::new(1 << 21);
+                    d.feed(&job.out.body(id).unwrap());
+                    while let Some((c, b)) = d.next_block().unwrap() {
+                        got.insert(c, b);
+                    }
+                    job.out.arrived(id);
+                }
+            };
+            loop {
+                let w = job.want(8).unwrap();
+                if w.is_empty() {
+                    break;
+                }
+                assert!(w.len() <= 8);
+                // In any order.
+                for c in w.into_iter().rev() {
+                    job.put(c, blocks[&c].clone()).unwrap();
+                    fetched += 1;
+                }
+                most = most.max(job.out.waiting().1);
+                take(&mut job, false);
+            }
+            job.finish().unwrap();
+            take(&mut job, true);
+            assert_eq!(got.len(), want.len(), "{path}");
+            assert!(got == want, "{path}");
+            assert_eq!(job.publish(9).unwrap().content_cid, r.root.cid);
+            assert!(most <= 10 << 20, "{most} bytes waited");
+            if path == "top.md" {
+                assert_eq!(fetched, 2, "the root and the file");
+            }
+        }
+        assert!(Job::new(seed.clone(), 0, state.clone(), "nope").unwrap().want(8).is_ok());
+        let mut j = Job::new(seed, 0, state, "nope").unwrap();
+        j.put(root.cid, blocks[&root.cid].clone()).unwrap();
+        assert!(j.want(8).is_err());
+    }
+}

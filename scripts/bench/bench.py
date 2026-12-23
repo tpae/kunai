@@ -6,6 +6,16 @@ repository: every sample, not only the summary.
 
 Run it through scripts/bench.sh, which builds the binaries and fetches the
 snapshots. Files of the snapshots are only ever read and copied.
+
+There is one kind of pin (protocol 2), so an operation is measured for whoever
+does it. The cell `owner` has every operation, done with the seed that made the
+pin. The cell `share` has the ones somebody with a share link can do (clone,
+fetch, get and the two page latencies), on a machine with no seed. Results of
+sessions 3 and 4 have the cells `public` and `private` of protocol 1; `owner`
+is what compares with `private`.
+
+KUNAI_KUBO_CONTAINER, KUNAI_KUBO_RPC_PORT and KUNAI_KUBO_GW_PORT move Kubo, as
+in scripts/kubo-offline.sh.
 """
 import argparse
 import json
@@ -32,7 +42,7 @@ ap.add_argument("--out", required=True, help="JSON file to write")
 ap.add_argument("--label", default="run")
 ap.add_argument("--runs", type=int, default=5)
 ap.add_argument("--latency-runs", type=int, default=200)
-ap.add_argument("--visibility", default="public,private")
+ap.add_argument("--no-share", action="store_true", help="leave out reading through a share link")
 ap.add_argument("--transfers", default="default", help="comma-separated: default, stream, per-block")
 ap.add_argument("--skip-git", action="store_true", help="leave out the git baseline")
 ap.add_argument("--only", default="", help="comma-separated operations to run")
@@ -47,6 +57,8 @@ ONLY = set(filter(None, A.only.split(",")))
 KUBO = not A.no_kubo and not A.instance
 WORK = tempfile.mkdtemp(prefix="kunai-bench-", dir=A.work or None)
 PORT, GIT_PORT = 18470, 18471
+KUBO_NAME = os.environ.get("KUNAI_KUBO_CONTAINER", "kunai-kubo-test")
+KUBO_RPC = "http://127.0.0.1:" + os.environ.get("KUNAI_KUBO_RPC_PORT", "5001")
 
 
 def want(op):
@@ -144,6 +156,7 @@ SERVER_CONFIG = {
     "KUNAI_RATE_IP_BYTES_BURST": "10000000000", "KUNAI_RATE_IP_BYTES_PER_MIN": "10000000000",
     "KUNAI_RATE_PIN_BYTES_BURST": "10000000000", "KUNAI_RATE_PIN_BYTES_PER_MIN": "10000000000",
     "KUNAI_RATE_IP_UPLOAD_BURST": "100000000000", "KUNAI_RATE_IP_UPLOAD_PER_HOUR": "100000000000",
+    "KUNAI_RATE_LINK_BURST": "1000000", "KUNAI_RATE_LINK_PER_MIN": "1000000",
     "KUNAI_REQUEST_TIMEOUT_SECS": "60",
 }
 PLANS = """default = "bench"
@@ -169,7 +182,7 @@ class Server:
             return
         if KUBO:
             subprocess.run([os.path.join(ROOT, "scripts/kubo-offline.sh"), "start"], check=True, stdout=subprocess.DEVNULL)
-            o = subprocess.run(["docker", "inspect", "-f", "{{.State.Pid}}", "kunai-kubo-test"], check=True, capture_output=True, text=True).stdout
+            o = subprocess.run(["docker", "inspect", "-f", "{{.State.Pid}}", KUBO_NAME], check=True, capture_output=True, text=True).stdout
             self.kubo_pid = self.ipfs_pid(int(o))
         shutil.rmtree(self.data, ignore_errors=True)
         plans = os.path.join(WORK, "plans.toml")
@@ -179,7 +192,7 @@ class Server:
         e.update(SERVER_CONFIG, KUNAI_DATA=self.data, KUNAI_BIND=f"127.0.0.1:{PORT}", KUNAI_PUBLIC_URL=self.base,
                  KUNAI_PLANS=plans, KUNAI_STATS="true", RUST_LOG="warn")
         if KUBO:
-            e.update(KUNAI_KUBO_API="http://127.0.0.1:5001", KUNAI_KUBO_OFFLINE="true")
+            e.update(KUNAI_KUBO_API=KUBO_RPC, KUNAI_KUBO_OFFLINE="true")
         with socket.socket() as probe:  # a server left over would answer in place of ours
             if probe.connect_ex(("127.0.0.1", PORT)) == 0:
                 raise RuntimeError(f"port {PORT} is in use")
@@ -231,7 +244,7 @@ class Server:
         out = {"store": du(os.path.join(self.data, "store")), "index_bytes": sum(
             os.path.getsize(os.path.join(self.data, f)) for f in os.listdir(self.data) if f.startswith("kunai.db"))}
         if self.kubo_pid:
-            o = subprocess.run(["docker", "exec", "kunai-kubo-test", "du", "-sk", "/data/ipfs"], capture_output=True, text=True, check=True).stdout
+            o = subprocess.run(["docker", "exec", KUBO_NAME, "du", "-sk", "/data/ipfs"], capture_output=True, text=True, check=True).stdout
             out["kubo_allocated"] = int(o.split()[0]) * 1024
         out["total_allocated"] = out["store"]["allocated"] + out["index_bytes"] + out.get("kubo_allocated", 0)
         return out
@@ -269,7 +282,7 @@ class GitServer:
 # ---------------------------------------------------------------- measuring
 
 RESULT = {
-    "name": A.name, "label": A.label, "source": A.source, "runs": A.runs, "kubo": KUBO, "instance": A.instance or "local",
+    "protocol": 2, "name": A.name, "label": A.label, "source": A.source, "runs": A.runs, "kubo": KUBO, "instance": A.instance or "local",
     "commit": subprocess.run(["git", "describe", "--always", "--dirty", "--abbrev=12", "--exclude=*"], cwd=ROOT, capture_output=True, text=True).stdout.strip(),
     "cpus": os.cpu_count(), "git_version": subprocess.run(["git", "--version"], capture_output=True, text=True).stdout.strip(),
     "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "server_config": {**SERVER_CONFIG, **dict(kv.split("=", 1) for kv in A.server_env)}, "ops": {},
@@ -443,13 +456,17 @@ def tree_bytes(root):
     return sum(os.lstat(os.path.join(d, f)).st_size for d, dirs, fs in os.walk(root) if "/.git" not in d[len(root):] for f in fs)
 
 
-def bench_kunai(vis, transfer, files, deep):
-    cell = vis if transfer == "default" else f"{vis}/{transfer}"
+def bench_kunai(transfer, files, deep):
+    cell, shared = [c if transfer == "default" else f"{c}/{transfer}" for c in ("owner", "share")]
     env = base_env()
     if transfer != "default":
         env["KUNAI_TRANSFER"] = transfer
     kunai = [os.path.join(BIN, "kunai"), "--json"]
-    flags = ["--public", "--allow-secrets"] if vis == "public" else []
+    # Every file but .git, as in the runs of protocol 1. The secret scan runs
+    # in full; what it finds is a warning.
+    publish = [*kunai, "publish", "--include-all"]
+    # Somebody with a link and no seed.
+    guest = dict(env, KUNAI_CONFIG_DIR=os.path.join(WORK, "guest"))
     tree = fresh_dir("tree")
     shutil.copytree(A.snapshot, tree, symlinks=True)
     srv = None
@@ -459,7 +476,8 @@ def bench_kunai(vis, transfer, files, deep):
                 srv.stop()
             srv = Server()
             env["KUNAI_INSTANCE"] = srv.base
-            out = measure(srv, cell, "publish", [*kunai, "publish", *flags, "--no-ignore", tree], env=env)
+            guest["KUNAI_INSTANCE"] = srv.base
+            out = measure(srv, cell, "publish", [*publish, tree], env=env)
             if srv.kubo_pid:  # how far behind Kubo is, after the answer
                 t = time.perf_counter()
                 while srv.owed():
@@ -467,37 +485,47 @@ def bench_kunai(vis, transfer, files, deep):
                 waited = RESULT["ops"][cell]["publish"][-1]["kubo_behind_secs"] = {"settling": measure.settled, "then": round(time.perf_counter() - t, 3)}
                 log(f"  {cell:22} Kubo caught up {sum(waited.values()):.2f} s after the answer")
         p = json.loads(out)
-        link, pin = p["link"], p["pin"]
-        url = "kunai::" + srv.base + "/" + pin
+        address, pin = p["address"], p["pin"]
+
+        def share(pin):
+            # The repositories hold test keys, which stop a link otherwise.
+            return None if A.no_share else json.loads(run([*kunai, "share", "--expires", "never", "--allow-secrets", pin], env=env)[0])["link"]
+
+        link = share(pin)
         settle(srv)
         RESULT.setdefault("disk", {})[cell] = {"after_publish": srv.disk()}
         if want("get"):
             for i in range(A.runs):
-                measure(srv, cell, "get", [*kunai, "get", "-o", fresh_dir("got"), link], env=env)
+                measure(srv, cell, "get", [*kunai, "get", "-o", fresh_dir("got"), address], env=env)
+                if link:
+                    measure(srv, shared, "get", [*kunai, "get", "-o", fresh_dir("got"), link], env=guest)
             fresh_dir("got")
         if want("listing"):
             settle(srv)
-            for what, path in (("page", ""), ("listing", deep)):
-                a = [os.path.join(BIN, "kunai-latency"), "--link", link, "--path", path, "--what", what, "-n", str(A.latency_runs)]
-                r = json.loads(run(a, env=env)[0])
-                record(cell, what, r)
-                log(f"  {cell:22} {what:22} p50 {r['p50_ms']:.2f} ms  p95 {r['p95_ms']:.2f} ms  ({r['requests_each']} requests each)")
+            for c, l, e in ((cell, address, env), (shared, link, guest)):
+                for what, path in (("page", ""), ("listing", deep)) if l else ():
+                    a = [os.path.join(BIN, "kunai-latency"), "--link", l, "--path", path, "--what", what, "-n", str(A.latency_runs)]
+                    r = json.loads(run(a, env=e)[0])
+                    record(c, what, r)
+                    log(f"  {c:22} {what:22} p50 {r['p50_ms']:.2f} ms  p95 {r['p95_ms']:.2f} ms  ({r['requests_each']} requests each)")
             save()
         # The CLI's update of a directory, before any clone: each update is
         # the whole directory again with ten more files changed.
         if want("update10"):
             for i in range(A.runs):
                 edit10(tree, files, f"cli{i}")
-                measure(srv, cell, "update10", [*kunai, "update", "--allow-secrets", "--no-ignore", link, tree], env=env)
+                measure(srv, cell, "update10", [*kunai, "update", "--include-all", address, tree], env=env)
             # Back to a pin with one version for the clone.
-            link2 = json.loads(run([*kunai, "publish", *flags, "--no-ignore", A.snapshot], env=env)[0])
-            url = "kunai::" + srv.base + "/" + link2["pin"]
-        # As --allow-secrets above: the scan runs, its findings do not stop the push.
-        e = dict(env, KUNAI_ALLOW_SECRETS="1", KUNAI_SEED=run([*kunai, "key", "export"], env=env)[0].strip())
-        a, b = os.path.join(WORK, "k-a"), os.path.join(WORK, "k-b")
+            pin = json.loads(run([*publish, A.snapshot], env=env)[0])["pin"]
+            link = share(pin)
+        url = "kunai::" + srv.base + "/" + pin
+        e = dict(env, KUNAI_SEED=run([*kunai, "key", "export"], env=env)[0].strip())
+        a, b, c = (os.path.join(WORK, d) for d in ("k-a", "k-b", "k-c"))
         if want("clone") or want("push10") or want("fetch10") or want("pushmany"):
             for i in range(A.runs if want("clone") else 1):
                 measure(srv, cell, "clone", ["git", "clone", "-q", url, fresh_dir("k-b")], env=e)
+                if link:
+                    measure(srv, shared, "clone", ["git", "clone", "-q", "kunai::" + link, fresh_dir("k-c")], env=guest)
         if want("push10") or want("fetch10") or want("pushmany"):
             fresh_dir("k-a")
             shutil.copytree(b, a, symlinks=True)
@@ -508,7 +536,9 @@ def bench_kunai(vis, transfer, files, deep):
                 git(a, "commit", "-q", "-a", "-m", f"edit {i}")
                 measure(srv, cell, "push10", ["git", "push", "-q", "origin", "main"], cwd=a, env=e)
                 measure(srv, cell, "fetch10", ["git", "fetch", "-q"], cwd=b, env=e)
-            if (want("push10") or want("fetch10")) and git(a, "rev-parse", "HEAD") != git(b, "rev-parse", "origin/main"):
+                if link:
+                    measure(srv, shared, "fetch10", ["git", "fetch", "-q"], cwd=c, env=guest)
+            if (want("push10") or want("fetch10")) and any(git(a, "rev-parse", "HEAD") != git(d, "rev-parse", "origin/main") for d in ([b, c] if link else [b])):
                 raise RuntimeError("the fetched commit is not the pushed one")
             for i in range(A.runs if want("pushmany") else 0):
                 for k in range(10):
@@ -517,7 +547,7 @@ def bench_kunai(vis, transfer, files, deep):
                 measure(srv, cell, "pushmany", ["git", "push", "-q", "origin", "main"], cwd=a, env=e)
         settle(srv)
         RESULT["disk"][cell]["after_all"] = srv.disk()
-        for d in ("k-a", "k-b", "tree"):
+        for d in ("k-a", "k-b", "k-c", "tree"):
             fresh_dir(d)
     finally:
         if srv:
@@ -534,13 +564,12 @@ def main():
     try:
         if not A.skip_git:
             bench_git(files)
-        for vis in A.visibility.split(","):
-            for tr in A.transfers.split(","):
-                try:
-                    bench_kunai(vis, tr, files, deep)
-                except RuntimeError as e:
-                    failed = True
-                    log(f"{vis}/{tr} stopped: {e}")
+        for tr in A.transfers.split(","):
+            try:
+                bench_kunai(tr, files, deep)
+            except RuntimeError as e:
+                failed = True
+                log(f"{tr} stopped: {e}")
     finally:
         RESULT["finished"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         save()

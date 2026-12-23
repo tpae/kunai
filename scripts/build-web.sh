@@ -15,7 +15,7 @@ OUT=crates/kunai-server/static
 # the preview) and kunai_pick_wasm (.gitignore rules: the folder chooser).
 cargo build -p kunai-wasm -p kunai-render-wasm -p kunai-pick-wasm --target wasm32-unknown-unknown --profile wasm
 for m in kunai_wasm kunai_render_wasm kunai_pick_wasm; do
-  wasm-bindgen --target web --no-typescript --out-dir "$OUT" "target/wasm32-unknown-unknown/wasm/$m.wasm"
+  wasm-bindgen --target web --no-typescript --remove-name-section --remove-producers-section --out-dir "$OUT" "target/wasm32-unknown-unknown/wasm/$m.wasm"
 done
 if command -v wasm-opt >/dev/null; then
   for m in kunai_wasm kunai_render_wasm kunai_pick_wasm; do

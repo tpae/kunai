@@ -5,10 +5,11 @@
 #   scripts/exit-test.sh publish            # on the server
 #   scripts/exit-test.sh fetch [gateway]    # anywhere, default https://ipfs.io
 #
-# publish writes a private pin straight into the local Kubo node (no kunai
-# server) and saves exit-test.json. fetch reads it back through a public
-# IPFS gateway, verifies every hash and signature, and decrypts locally.
-# Copy exit-test.json to the machine that runs fetch.
+# publish writes a pin of three versions straight into the local Kubo node (no
+# kunai server) and saves exit-test.json: the pin's ID and the throwaway seed
+# made for this run. fetch reads the pin back through a public IPFS gateway as
+# its owner, verifies every hash and signature, and decrypts locally.
+# Copy exit-test.json to the machine that runs fetch, and delete it after.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo build --release -p kunai-tools --bin kunai-exit-test --quiet

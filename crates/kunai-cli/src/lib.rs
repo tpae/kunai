@@ -3,13 +3,14 @@
 //! server: they fetch raw blocks and check them with kunai-core.
 
 use anyhow::{Context, Result, anyhow, bail};
-use kunai_core::build::{Draft, Prepared, find_index, prepare_publish, prepare_revoke, prepare_unpin};
+use kunai_core::build::{Draft, Prepared, find_index, prepare_publish, prepare_unpin};
 use kunai_core::cids::{self, Cid};
 use kunai_core::fetch::{self, Source};
+use kunai_core::grant::{Grant, Token};
 use kunai_core::keys::Seed;
 use kunai_core::links::{self, Link, Target};
 use kunai_core::pinid::PinId;
-use kunai_core::records::Meta;
+use kunai_core::records::{Finding, Meta};
 use kunai_core::verify::{self, PinState};
 use reqwest::blocking::Client as Http;
 use pace::Patience;
@@ -18,12 +19,18 @@ use serde_json::Value;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+pub mod account;
 pub mod car;
 pub mod dir;
+pub mod open;
 pub mod pace;
 pub mod par;
+pub mod rekey;
 pub mod remote_helper;
 pub mod repo;
+pub mod share;
+
+pub use open::{Reader, open, own_pin};
 
 pub const DEFAULT_INSTANCE: &str = "https://kunai.io";
 
@@ -66,6 +73,7 @@ pub fn load_seed(create: bool) -> Result<Seed> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && create => {
             let seed = Seed::generate();
             write_secret(&path, &seed.to_text())?;
+            account::remember_made(&seed);
             eprintln!("created a new key file at {} (back it up: it is the only way to update your pins)", path.display());
             Ok(seed)
         }
@@ -96,6 +104,21 @@ pub fn write_secret(path: &std::path::Path, text: &str) -> Result<()> {
 #[derive(Serialize, Deserialize, Default)]
 pub(crate) struct LocalState {
     next_index: u64,
+    #[serde(skip)]
+    asked: bool,
+}
+
+impl LocalState {
+    /// The number just tried is used, by another device or because this one
+    /// is new to the key: go on where the list of pins ends. The numbers
+    /// have no gaps, since a scan stops at one.
+    pub(crate) fn skip(&mut self, inst: &Instance, seed: &Seed) {
+        if !std::mem::replace(&mut self.asked, true)
+            && let Some(next) = account::next(inst, seed)
+        {
+            self.next_index = self.next_index.max(next);
+        }
+    }
 }
 
 pub(crate) fn local_state() -> LocalState {
@@ -170,8 +193,8 @@ impl SeenSeqs {
         Ok(())
     }
 
-    /// Remember a sequence this machine just wrote (publish, update,
-    /// revoke): the server accepted it, so it is the newest this machine knows.
+    /// Remember a sequence this machine just wrote (publish or
+    /// update): the server accepted it, so it is the newest this machine knows.
     pub fn record(&self, pin: &PinId, seq: u64) {
         let mut m = self.load();
         let e = m.entry(pin.to_string()).or_insert(0);
@@ -260,7 +283,10 @@ impl<S: Source + ?Sized> Source for Checked<'_, S> {
 
 /// The derivation index of a pin this seed owns.
 pub fn index_of(seed: &Seed, pin: &PinId) -> Result<u64> {
-    let limit = local_state().next_index + 4096;
+    if let Some(g) = kunai_core::account::generation_of(seed, pin) {
+        return Ok(kunai_core::account::index(g)?);
+    }
+    let limit = local_state().next_index.max(account::known_next(seed)) + 4096;
     find_index(seed, pin, limit).ok_or_else(|| anyhow!("pin {pin} was not made with this key"))
 }
 
@@ -275,6 +301,7 @@ pub struct Instance {
     /// against the remembered sequences, and every head this machine
     /// publishes through it is remembered.
     fresh: Option<Fresh>,
+    patience: Patience,
 }
 
 #[derive(Debug)]
@@ -285,12 +312,19 @@ pub enum PublishError {
 
 impl Instance {
     pub fn new(base: &str) -> Self {
-        Instance { base: base.trim_end_matches('/').to_string(), http: http(), fresh: None }
+        Instance { base: base.trim_end_matches('/').to_string(), http: http(), fresh: None, patience: Patience::cli() }
     }
 
     /// Check reads against, and record writes in, `fresh`.
     pub fn with_fresh(mut self, fresh: Fresh) -> Self {
         self.fresh = Some(fresh);
+        self
+    }
+
+    /// Give up on a request rather than wait long: for what can be done
+    /// again later.
+    pub fn impatient(mut self) -> Self {
+        self.patience.max_wait = self.patience.max_wait.min(Duration::from_millis(600));
         self
     }
 
@@ -313,7 +347,8 @@ impl Instance {
 
     fn post_body(&self, path: &str, build: &mut dyn FnMut() -> Result<pace::Body>) -> std::result::Result<Value, PublishError> {
         let url = format!("{}{path}", self.base);
-        let r = Patience::cli()
+        let r = self
+            .patience
             .send(&mut || Ok(build()?.on(self.http.post(&url))))
             .map_err(PublishError::Other)?;
         let status = r.status();
@@ -334,13 +369,6 @@ impl Instance {
 
     pub fn publish(&self, p: &Prepared) -> std::result::Result<Value, PublishError> {
         self.post_cbor("/api/v1/publish", p.body.encode())
-    }
-
-    pub fn revoke(&self, p: &Prepared) -> Result<Value> {
-        self.post_cbor("/api/v1/revoke", p.body.encode()).map_err(|e| match e {
-            PublishError::Conflict(v) => anyhow!("conflict: {v}"),
-            PublishError::Other(e) => e,
-        })
     }
 
     pub fn unpin(&self, body: Vec<u8>) -> Result<Value> {
@@ -367,28 +395,30 @@ impl Instance {
         Ok(r.json()?)
     }
 
-    pub fn alias(&self, pin: &PinId) -> Result<String> {
-        let url = format!("{}/api/v1/alias", self.base);
-        let r = Patience::cli().send(&mut || Ok(self.http.post(&url).json(&serde_json::json!({ "pin": pin.to_string() }))))?;
-        let status = r.status();
-        let v: Value = r.json()?;
-        if !status.is_success() {
-            bail!("{status}: {}", v["message"]);
+    /// The signed grant behind a share link, asked for by the lookup ID
+    /// that `token` gives: the token itself is not sent. Errors do not name
+    /// the link.
+    pub fn grant(&self, token: &Token) -> Result<Grant> {
+        let lookup = token.lookup();
+        let r = self.get_paced(&format!("/api/v1/grants/{}", kunai_core::util::b64url(&lookup)))?;
+        match r.status().as_u16() {
+            200 => {}
+            404 => bail!("{}", open::DEAD_LINK),
+            _ => {
+                let status = r.status();
+                return Err(pace::refusal(status, &r.json().unwrap_or(Value::Null)).into());
+            }
         }
-        Ok(v["url"].as_str().unwrap_or_default().to_string())
+        let g = Grant::decode(&r.bytes()?)?;
+        if g.lookup != lookup {
+            bail!("{} answered with another link's grant", self.base);
+        }
+        Ok(g)
     }
 
-    /// Follow a short alias to its pin without following the redirect.
-    pub fn resolve_alias(&self, alias: &str) -> Result<PinId> {
-        let r = self.get_paced(&format!("/s/{alias}"))?;
-        let loc = r.headers().get("location").and_then(|v| v.to_str().ok()).ok_or_else(|| anyhow!("alias {alias} not found"))?;
-        let id = loc.trim_start_matches("/p/").split(['?', '/']).next().unwrap_or_default();
-        Ok(PinId::parse(id)?)
-    }
-
-    fn get_paced(&self, path: &str) -> Result<reqwest::blocking::Response> {
+    pub(crate) fn get_paced(&self, path: &str) -> Result<reqwest::blocking::Response> {
         let url = format!("{}{path}", self.base);
-        Patience::cli().send(&mut || Ok(self.http.get(&url)))
+        self.patience.send(&mut || Ok(self.http.get(&url)))
     }
 
     fn get(&self, path: &str) -> kunai_core::Result<Vec<u8>> {
@@ -461,21 +491,19 @@ impl Source for Gateway {
 // ---------------------------------------------------------------------------
 // Operations
 
-/// Parse a link; resolve a short alias through its instance.
+/// Parse a link or pin ID, with the instance it names or `instance`.
 pub fn parse_link(input: &str, instance: &str) -> Result<(Link, Instance)> {
-    let mut link = links::parse(input)?;
+    let link = links::parse(input)?;
     let inst = Instance::new(link.base.as_deref().unwrap_or(instance));
-    if let Target::Alias(a) = &link.target {
-        link.target = Target::Latest(inst.resolve_alias(a)?);
-    }
     Ok((link, inst))
 }
 
+/// The pin that one of a pin's own addresses names.
 pub fn pin_of(target: &Target, src: &dyn Source) -> Result<PinId> {
     Ok(match target {
         Target::Latest(p) | Target::Number(p, _) => *p,
         Target::Version(c) => verify::verify_version_any(c, &src.block(c)?)?.0,
-        Target::Alias(_) => bail!("resolve the alias first"),
+        Target::Share(..) => bail!("a share link does not say which pin it opens"),
     })
 }
 
@@ -485,47 +513,40 @@ pub struct Published {
     pub n: u64,
     pub version: String,
     pub content: String,
-    pub private: bool,
-    /// Share link (`?k=`) for private pins, latest link for public ones.
-    pub link: String,
-    /// Browser-only link (`#k=`), private pins only.
-    pub browser_link: Option<String>,
-    pub latest: String,
+    /// The pin's own address. Only its owner can open it.
+    pub address: String,
+    /// This version's own address.
     pub permanent: String,
 }
 
-pub(crate) fn published(inst: &Instance, p: &Prepared, private: bool) -> Published {
-    let key = p.link_key.as_ref();
-    let base = &inst.base;
+pub(crate) fn published(inst: &Instance, p: &Prepared) -> Published {
     Published {
         pin: p.pin.to_string(),
         n: p.n,
         version: p.version_cid.to_string(),
         content: p.content_cid.to_string(),
-        private,
-        link: links::format(base, &Target::Latest(p.pin), key, false),
-        browser_link: key.map(|k| links::format(base, &Target::Latest(p.pin), Some(k), true)),
-        latest: links::format(base, &Target::Latest(p.pin), None, false),
-        permanent: links::format(base, &Target::Version(p.version_cid), key, false),
+        address: links::format(&inst.base, &Target::Latest(p.pin)),
+        permanent: links::format(&inst.base, &Target::Version(p.version_cid)),
     }
 }
 
 /// Publish a new pin under the next free index of this seed.
-pub fn publish_new(inst: &Instance, seed: &Seed, text: &[u8], meta: Meta, private: bool) -> Result<Published> {
+pub fn publish_new(inst: &Instance, seed: &Seed, text: &[u8], meta: Meta, findings: &[Finding]) -> Result<Published> {
     let mut st = local_state();
     for _ in 0..64 {
         let index = st.next_index;
         st.next_index += 1;
         let pin = seed.pin_key(index).pin_id();
         if inst.pin_exists(&pin)? {
+            st.skip(inst, seed);
             continue;
         }
-        let p = prepare_publish(seed, index, None, &Draft { text, meta: meta.clone(), private }, now())?;
+        let p = prepare_publish(seed, index, None, &Draft { text, meta: meta.clone(), findings: findings.to_vec() }, now())?;
         match inst.publish(&p) {
             Ok(_) => {
                 save_local_state(&st)?;
                 inst.record_seq(&p.pin, p.seq);
-                return Ok(published(inst, &p, private));
+                return Ok(published(inst, &p));
             }
             // Another device took this index between the probe and the publish.
             Err(PublishError::Conflict(_)) => continue,
@@ -543,18 +564,18 @@ pub fn owned_state(inst: &Instance, seed: &Seed, pin: &PinId) -> Result<(u64, Pi
 }
 
 /// Publish a new version. `meta` of `None` keeps the previous metadata.
-pub fn update(inst: &Instance, seed: &Seed, pin: &PinId, text: &[u8], meta: Option<Meta>) -> Result<Published> {
+pub fn update(inst: &Instance, seed: &Seed, pin: &PinId, text: &[u8], meta: Option<Meta>, findings: &[Finding]) -> Result<Published> {
     for _ in 0..3 {
         let (index, state, _head, latest) = owned_state(inst, seed, pin)?;
         let meta = match &meta {
             Some(m) => m.clone(),
-            None => previous_meta(inst, seed, index, &latest)?,
+            None => verify::open_meta(&latest, &seed.root_key(index, latest.enc.epoch))?,
         };
-        let p = prepare_publish(seed, index, Some(&state), &Draft { text, meta, private: state.private }, now())?;
+        let p = prepare_publish(seed, index, Some(&state), &Draft { text, meta, findings: findings.to_vec() }, now())?;
         match inst.publish(&p) {
             Ok(_) => {
                 inst.record_seq(pin, p.seq);
-                return Ok(published(inst, &p, state.private));
+                return Ok(published(inst, &p));
             }
             // Someone published in between: fetch the new head and rebase.
             Err(PublishError::Conflict(_)) => continue,
@@ -562,63 +583,6 @@ pub fn update(inst: &Instance, seed: &Seed, pin: &PinId, text: &[u8], meta: Opti
         }
     }
     bail!("the pin kept changing; try again")
-}
-
-fn previous_meta(src: &dyn Source, seed: &Seed, index: u64, v: &kunai_core::records::VersionRecord) -> Result<Meta> {
-    match &v.enc {
-        None => Ok(v.meta.clone().unwrap_or_default()),
-        Some(e) => {
-            let _ = src;
-            Ok(verify::open_meta(v, &seed.content_key(index, e.epoch))?)
-        }
-    }
-}
-
-/// The link that opens a pin, as its owner hands it out.
-#[derive(Debug, Clone, Serialize)]
-pub struct ShareLink {
-    pub pin: String,
-    pub private: bool,
-    /// With `?k=` for a private pin.
-    pub link: String,
-    /// With `#k=`, which browsers never send; private pins only.
-    pub browser_link: Option<String>,
-}
-
-/// The current share link of a pin this seed owns: for a private pin, with
-/// the link key of its current generation.
-pub fn share_link(inst: &Instance, seed: &Seed, pin: &PinId) -> Result<ShareLink> {
-    let (index, state, _, _) = owned_state(inst, seed, pin)?;
-    let key = state.generation.map(|g| seed.link_key(index, g));
-    let target = Target::Latest(*pin);
-    Ok(ShareLink {
-        pin: pin.to_string(),
-        private: state.private,
-        link: links::format(&inst.base, &target, key.as_ref(), false),
-        browser_link: key.map(|k| links::format(&inst.base, &target, Some(&k), true)),
-    })
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct Revoked {
-    pub pin: String,
-    pub generation: u64,
-    pub link: String,
-    pub browser_link: String,
-}
-
-pub fn revoke(inst: &Instance, seed: &Seed, pin: &PinId) -> Result<Revoked> {
-    let (index, state, _, _) = owned_state(inst, seed, pin)?;
-    let p = prepare_revoke(seed, index, &state, now())?;
-    inst.revoke(&p)?;
-    inst.record_seq(pin, p.seq);
-    let k = p.link_key.unwrap();
-    Ok(Revoked {
-        pin: pin.to_string(),
-        generation: p.generation.unwrap_or(0),
-        link: links::format(&inst.base, &Target::Latest(*pin), Some(&k), false),
-        browser_link: links::format(&inst.base, &Target::Latest(*pin), Some(&k), true),
-    })
 }
 
 /// Unpin one version (by number) or the whole pin.
@@ -657,8 +621,8 @@ pub struct Got {
     pub text: String,
 }
 
-pub fn get(src: &dyn Source, base: &str, link: &Link) -> Result<Got> {
-    let r = fetch::read(src, &link.target, link.key.as_ref(), now())?;
+pub fn get(src: &dyn Source, base: &str, r: &Reader) -> Result<Got> {
+    let r = fetch::read(src, &r.pin, r.which, &r.access, now())?;
     Ok(Got {
         pin: r.pin.to_string(),
         n: r.n,
@@ -670,7 +634,7 @@ pub fn get(src: &dyn Source, base: &str, link: &Link) -> Result<Got> {
         mime: r.meta.mime.clone(),
         lang: r.meta.lang.clone(),
         created: r.version.created,
-        permalink: links::format(base, &Target::Version(r.version_cid), None, false),
+        permalink: links::format(base, &Target::Version(r.version_cid)),
         text: String::from_utf8(r.text).context("content is not UTF-8")?,
     })
 }
@@ -686,18 +650,14 @@ pub struct HistoryEntry {
     pub available: bool,
 }
 
-/// The verified history, newest first. Titles are decrypted when a key is given.
-pub fn history(src: &dyn Source, pin: &PinId, key: Option<&[u8; 32]>) -> Result<Vec<HistoryEntry>> {
-    let (state, head, latest) = fetch::latest(src, pin, now())?;
-    let chain = fetch::walk(src, pin, (state.version, latest), None)?;
+/// The verified history, newest first. A link that names one version shows
+/// the history up to it; one that covers a path shows no titles.
+pub fn history(src: &dyn Source, r: &Reader) -> Result<Vec<HistoryEntry>> {
+    let at = fetch::at(src, &r.pin, if matches!(r.which, fetch::Which::Version(_)) { r.which } else { fetch::Which::Latest }, now())?;
     let mut out = vec![];
-    for (cid, v) in chain {
+    for (cid, v) in fetch::walk(src, &r.pin, (at.cid, at.version), None)? {
         let available = src.block(&v.body_cid()).is_ok();
-        let title = match (&v.meta, key) {
-            (Some(m), _) => m.title.clone(),
-            (None, Some(k)) => verify::version_meta(&v, &|e| verify::unwrap_content_key(&head, k, e)).ok().and_then(|m| m.title),
-            _ => None,
-        };
+        let title = r.access.meta(&v).ok().flatten().and_then(|m| m.title);
         out.push(HistoryEntry { n: v.n, version: cid.to_string(), content: v.body_cid().to_string(), created: v.created, title, available });
     }
     Ok(out)

@@ -2114,3 +2114,340 @@ was done instead. Each entry: what the spec said, what was done, and why.
 - `scripts/browser-test.sh` gives each test its own server and runs three at a
   time. The per-address write limit is raised there, since every person in the
   tests has the same address; the 429 behaviour has its own tests.
+
+## Session 6: one kind of pin, one kind of link
+
+Protocol 2 is described in SPEC.md, which was written before the code. These
+are the choices behind it.
+
+### D143. A new protocol, not a new version of the old one
+- Every string that derives, signs or binds starts with `kunai/v2/`, the pin
+  key's included. One seed therefore has different pin IDs in the two
+  protocols, and nothing of protocol 1 can be extended or misread by accident.
+- `schema` is 2 and is looked at before a record is parsed, so an old record
+  gets "made by an older kunai" and not a CBOR error. An old index and an old
+  block store are refused by name; there is no migration.
+- The seed's text form and the passkey keychain did not change, so neither did
+  their format strings.
+
+### D144. A key per path, derived downwards
+- A child's key is HKDF(directory's key, epoch and name). A directory's key
+  needs nothing stored to open what is below it, and one-way derivation means
+  it says nothing about what is above or beside.
+- The alternative, a random key per node kept in the parent's entry, would let
+  a rename keep its blocks. It would also need the old tree to rebuild the
+  same block, and the browser and the CLI would no longer make the same tree
+  for the same folder. That parity is a requirement, so names it is.
+- Cost: equal files at two paths of one pin no longer share a block. Measured
+  in docs/performance.md.
+- Title and commit are sealed under a third key that only the root key gives,
+  so a link to one path does not read the commit message.
+
+### D145. Tags prove a subtree belongs
+- A holder of one path's key must check it from the pin ID down with no other
+  key. Hashes give the chain, but the holder has to know which link to follow
+  at each level, and the names are sealed. So each link has an 8-byte tag from
+  the child's key, in the clear, and a share link carries the tags of its path.
+- A position would not do: it moves when a sibling is added, and a link follows
+  the latest version.
+- What tags give away: that the entry at one place in version 3 is the same
+  path as one in version 2 although its contents changed. Most of that was
+  visible from unchanged links. Written in SPEC.md under "What ciphertext
+  shows".
+- A reader with the directory's key checks every tag, so a wrong tag is a
+  broken tree and not a hidden trap for a link's holder.
+
+### D146. A single-file pin is sealed as a file
+- Same key, same associated data and the deterministic nonce of a repository's
+  file, so there is one way to seal content. The version number left the
+  associated data; the signed record already says which block belongs to it.
+
+### D147. The path of a grant is sealed
+- The instructions list the path among the grant's fields, and also say that
+  file names never appear outside sealed data. The second rule wins: the path
+  is sealed for the owner, and the reader's part holds only the last name.
+  The server needs neither to serve the link: it follows the route.
+- Sealed parts are padded to 512 bytes, so their length is no hint.
+
+### D148. What a revoke needs to survive
+- "As if it never existed" and "a signed creating request" are in tension: a
+  copy of the request, sent again within its five minutes, would bring the
+  grant back. A revoked lookup ID is kept until the request is too old. It is
+  a hash that opens nothing.
+- `secure_delete` is on, so a deleted wrapped key is overwritten in the
+  database file.
+
+### D149. The owner's client does not keep tokens
+- A lost link cannot be shown again; the owner makes another. Keeping it,
+  sealed, on the server would make "copy again" possible but would put every
+  token on the server's disk under one key.
+
+### D150. Findings travel sealed in the version
+- The warning at link time needs to know about the scan at pin time, perhaps
+  on another device. The version record carries a sealed, padded note for the
+  owner. Findings stay in later versions, since a link to the pin also shows
+  older ones.
+
+### D151. The owner reads without a link
+- The app opens the owner's pins from ciphertext with the seed. The page the
+  server sends for `/p/<pin>` is the same bytes for every ID, existing or not,
+  and a folder inside a pin sits behind the `#`, so names stay in the browser.
+- `/api/v1/pins`, `blocks`, `ipns` and `car` still answer to anyone with the
+  ID. They hold what IPFS holds. Hiding them would hide nothing.
+
+### D152. Things that went with public pins
+- Short aliases, `KUNAI_PUBLIC`, `KUNAI_PRIVATE`, `KUNAI_LINK_KEY`, compressed
+  streams, the server's checks of names and git IDs, wrapped keys in the head,
+  and the revoke operation. A share link already is a short address.
+- `git push` no longer refuses a commit with a secret in it: nobody else can
+  open the pin. It warns, and making a link asks.
+
+### D153. Re-keying is described, not built
+- See SPEC.md. Epochs are in every entry and all builders carry them over, so
+  a client that raises one can come later without a new format.
+
+### D154. The access log has patterns, not paths
+- The rule was "not the path of a link request". A test that searches the log
+  for tokens found one anyway: a link pasted after `/api/v1/blocks/`. A list of
+  routes whose path may hold a secret is always one route short, so no path is
+  logged.
+- The same test at `RUST_LOG=debug` found decrypted text: the HTML sanitiser
+  logs what it parses. Libraries are capped at `info` in the server binary,
+  whatever `RUST_LOG` says.
+
+### D155. A restored backup has no share links
+- A backup may be older than a revoke. Restoring its grants would turn links
+  back on that their owners turned off, without a trace. `restore` drops them;
+  `--keep-grants` is for moving a box.
+- Losing the index loses the links too. `reindex` rebuilds pins from blocks,
+  and a grant is not a block.
+
+### D156. A following link shows the newest version that remains
+- An owner who removes the latest version means it, and the pin goes on. So a
+  link that follows the pin steps back rather than dying. A link to one version
+  dies with it.
+
+### D157. Every dead link costs the same
+- Unknown, expired, revoked and malformed tokens get one answer, one status and
+  one count in the miss budget. Only the budget (429) tells more, and it says
+  the same for a live link from that address.
+
+### D158. No compressed upload streams
+- Blocks are ciphertext, so `Content-Encoding: zstd` on `/api/v1/stage/car`
+  saved nothing and needed a guard against bodies that expand. It is refused.
+
+### D159. One set of rules for what a folder leaves out
+- The chooser's rules moved from `kunai-pick-wasm` into `kunai-core::pick`,
+  and the CLI walks a folder with them. The browser and `kunai publish` give
+  the same folder the same git tree, by default and with everything included
+  (`tests/browser/s5-folder.cjs`).
+- The CLI says how many files it left out and why. `--include-all` takes them;
+  `--no-ignore` only ignores `.gitignore`. `.git` is never taken.
+
+### D160. A backup of another protocol is refused before anything is replaced
+- `restore --force` moved the good index away and then found the backup
+  unreadable. The backup is now opened and checked first.
+  Test: `a_backup_that_cannot_be_read_replaces_nothing`.
+
+### D161. A pin's own address is one page for everybody
+- The server answers `/p/…` with the same 403 page whatever follows, and does
+  not look the pin up. The page holds a blank owner's view; the owner's
+  browser finds the pin among its keys and fills it from ciphertext.
+- The path in a folder is after `#` there (`/p/<pin>#/src/main.rs`), because a
+  path in the address would send a file name to the server.
+
+### D162. No link before the button, and the link is there at the press
+- Browsers allow a copy only while a press still counts, so the version is
+  opened before the button is pressed, the token is made at the press, and the
+  copy starts then. The link is shown only when the server has the grant.
+- Before session 6 the link was copied while the pin was still uploading. That
+  link opened the pin for ever; now nothing exists until it is asked for.
+
+### D163. A link is shown once
+- The server never has the token and the browser does not keep it. The panel
+  names links by label, or by the start of the grant's ID. To send a link
+  again, make another: a stored list of tokens would be a list of live keys.
+
+### D164. A link made on an old version's page shows that version only
+- "What you see is what you share". The form says so. Everywhere else a link
+  follows the latest version.
+
+### D165. The secret warning counts older versions
+- A link that follows the pin opens its history, so a key removed in version 2
+  is still reachable. The warning names the version. For a link to one path,
+  only findings under it count.
+
+### D166. Lists in the browser have new names
+- `pins-2` and `next-2`. A browser that used protocol 1 keeps its seed, but
+  that list names pins the new derivation cannot open. It is left alone, not
+  misread.
+
+### D167. Official pins are read by their link
+- `/welcome`, `/cli` and `/about` lead to the link in the operator's file, and
+  only while it works; otherwise to the guide built into the server. The badge
+  goes to the pin the file names, by whatever link it is opened.
+
+### D168. The tests look for tokens, and into uploads
+- Every request of every browser test is searched for every token seen in that
+  test, as text and as bytes, in the address, headers and body. The link's own
+  address is the one exception.
+- Folder uploads are sent as Blobs, which Playwright does not record, so until
+  now no test had looked inside them. `lib.cjs` hands each one over first.
+
+### D169. The secret scan names share links
+- Whoever reads a pin that holds a share link can open the pin behind it, so
+  the scan warns, as it did for links with a key. Links with `?k=` open
+  nothing any more and are no longer named.
+
+### D170. A push and an update read each block of the old version once
+- The keys of new files come from the directories above them, so those
+  directories are read before they are rebuilt. The first version asked the
+  instance twice, which made a push of ten files 59 requests, against 37 before
+  a key per folder. Blocks read are now kept until the push ends. The record,
+  the body and the root are still read again after git's listing: the push must
+  see what the pin is at that moment, or whether a version was removed.
+- `kunai share` takes `--accept-rollback`, as its own error message says.
+
+### D171. Links made in one second are listed in the order they were made
+- The list was sorted by the second and then by the grant's ID, which is random, so
+  the newest link could be under older ones. The order of the rows decides now.
+
+## Iteration 2, session 7: the account pin
+
+### D172. A re-key ends links first and publishes last
+- Order: stage the resealed blocks, revoke the grants at or below the path,
+  publish. Publishing first would leave a moment, and after a crash a state, in
+  which the owner's list shows links as live that open old versions only.
+- The price is a state in which links have ended and the re-key has not
+  happened. It is the safe one of the two, and running the command again
+  finishes. The CLI and the app say so when the publish fails.
+
+### D173. The owner's note remembers the epochs of re-keyed paths
+- Found while writing the design: an epoch lives in the entry, so deleting a
+  re-keyed path and making it again started at epoch 0, where the locked-out
+  key works. A version whose predecessor was unpinned has the same gap, since
+  the old tree is not there to read epochs from.
+- The alternative was to start every new path at the number of its version.
+  That needs no memory, but every link to a file that is deleted and comes back
+  would end, re-keyed or not.
+- `rekeyed` is absent while empty, so notes and vectors of pins that were never
+  re-keyed do not change, and no schema number does.
+
+### D174. The account pin is an ordinary pin at a reserved number
+- `4294967295 - generation`. It could have had a derivation string of its own;
+  a number needs no second path through signing, staging, sharing or verifying,
+  and the browser's 32-bit indices hold it.
+- It is not the account key. An account key is what claims name, so a pin with
+  that ID would tell the instance whose account pin it is.
+
+### D175. The passkey's keychain no longer counts pins
+- It was written once, when the passkey was made, and its count was wrong from
+  the next pin on. Keeping it right would take a passkey prompt per pin. Two
+  counts can disagree, one cannot: the keychain is `{schema: 3, seed}` and the
+  account pin alone says how many pins there are.
+
+### D176. An index file's name says when it last changed
+- The panel wants the newest pins first without reading every file, and one
+  change should rewrite one file. A separate list of recent pins would be a
+  second file to rewrite and to disagree. With the time of the newest change
+  and the number of live pins in the (sealed) name, the directory answers both.
+
+### D177. The account pin's history is bounded by starting over
+- A removed version leaves its signed record, about 1 kB, for good, and an
+  instance allows 10,000 versions per pin. One write per change would reach
+  that at the size this session is meant for. So after 4,000 versions the
+  client moves to the next generation. "Removed" (410) is what sends a client
+  onward, so there is no pointer to keep and nothing to look up.
+
+### D178. The account pin is left out of the plan's figure by the clients
+- The task asks that its storage does not count, and that the instance cannot
+  tell it from another pin. Both hold only if the instance is not asked: it is
+  never claimed, so it is in no account's total, and the clients leave it out
+  of what they show and keep it under 16 MiB themselves. An instance's limits
+  for unlinked pins hold for it as for any other.
+
+### D179. The browser re-keys a folder piece by piece
+- Reading a folder whole and sealing it again would need its size in the page
+  twice. Which blocks are folders and which are pieces of files is in the
+  clear, so the page fetches the folders, makes a list of pieces with both of
+  their keys, and then opens, seals and lets go of each piece as it comes. It
+  gives the same blocks as the CLI (`same_as_the_cli` in `kunai-wasm`).
+- Streams go up one after another, at most 4 MiB each. The page says how many
+  pieces are sealed; it reloads when the version is out, since everything on
+  it was opened with the old key.
+
+### D180. A push on top of a removed re-key starts from the files
+- After the latest version is removed, a push normally builds on the newest
+  one left, to reuse its blocks. When the removed one had re-keyed something,
+  the tree before it is under keys that were locked out, so the push seals
+  everything again. It costs an upload; the other way would undo the re-key
+  without a word.
+
+### D181. Favorites carry a copy of the row
+- The design had favorites as numbers, with the panel reading the files that
+  hold them. Twenty favorites can be in twenty files. A copy of the row makes
+  "favorites load first" one read, and costs a second small file when a
+  starred pin changes. The limit went from 1,000 to 500 to keep it small.
+
+### D182. The CLI notes which pins changed, not what changed
+- `kunai pins`, `publish`, `update`, `rekey`, `unpin` and `git push` note the
+  pin's number in `account-<key>-<instance>.json` and then describe the pin
+  from its newest signed record. That is a few more reads than keeping the
+  row, and it cannot be wrong: a note that is written twice, late or by two
+  commands at once gives the same row. The browser has the row at hand while
+  it publishes and keeps the operation instead.
+
+### D183. The account pin is written without patience
+- The CLI waits up to 15 minutes for a server that says "slow down", which is
+  right for the thing asked for and wrong for the list that follows. The list
+  gets no waiting, a line on stderr, and another try with the next command.
+  Many publishes in a row therefore write the list in fewer, larger steps.
+
+### D184. Twice the writes for one address
+- A change to a pin is now followed by a stage, a publish and an unpin of an
+  old version, all from the same address. The default limit for one address
+  went from 30 to 60 writes a minute. The limits for one pin and for bytes
+  did not change.
+
+### D185. An update without a title keeps the title
+- `kunai update` of a folder dropped the pin's title when `--title` was not
+  given, though a text kept it. With names in a list that shows. Both keep it.
+
+### D186. A key is only scanned for when it may have pins
+- A key made on this device and never seen with an account pin has no pins,
+  so nothing is looked up for it. A key that came from elsewhere, or one whose
+  account pin is gone, is scanned. The scan shows an instance every pin of a
+  seed in one run, which is what the account pin is there to avoid.
+
+### D187. The new pin's number comes from the list
+- A machine new to a key counted up from pin 0, one request each, and the CLI
+  gave up after 64. It now asks the account pin when the first number it tries
+  is used. Numbers are never skipped, since a scan stops at a gap of 20.
+
+### D188. The scripts go out without function names
+- The WebAssembly modules carried the names of their functions, over a third
+  of their size, which nothing reads. `scripts/build-web.sh` now leaves them
+  out: 2.2 MB became 1.5 MB with the account pin added.
+
+### D189. A saved link is only found to have ended when it is opened
+- Asking after every saved link when the panel opens would tell an instance
+  which links one person keeps, and spend each link's first-use window. The
+  page of a link that was turned off knows its own address, so it marks the
+  entry. Pages for other failures look alike and do not (`s7-panel`).
+
+### D190. The list is read before the first letter of a search
+- Reading more files while someone types would let the requests follow the
+  words. The search field reads the rest of the list when it gets the focus.
+  At 10,000 pins that is 1.3 MB and about half a second on localhost, once.
+
+### D191. Saving a link uses the star's place
+- The canvas has no board for favorites or saved links. A pin's header has
+  one star: for its owner it is the favorite, for a reader it keeps the link.
+  They are never both there, since an owner sees their pin at its own address.
+
+### D192. The measurements use real pins
+- `scripts/many-pins.sh` publishes 10,000 signed and encrypted pins and finds
+  them by the scan, instead of writing 10,000 rows. The first shape of the
+  list is the kind one (numbers and times in the same order), so it measures
+  again after 200 old pins changed, which spreads the newest rows over most
+  files.

@@ -1,48 +1,53 @@
-//! Repository versions: a path resolves to a file or a directory.
+//! Reading through a share link: `/s/<token>` and what is below it.
 //!
-//! * `<version>` and `<version>/files/<path>`: a page for browsers, the
-//!   bytes (a file) or a plain-text index (a directory) otherwise;
-//! * `<version>/raw` and `<version>/raw/<path>`: always bytes or index;
-//! * `<version>/ls` and `<version>/ls/<path>`: one directory as JSON;
-//! * `<version>/bundle`: a tar of the whole version, streamed;
-//! * `<version>/car`: its blocks as one CAR stream (see `car.rs`).
+//! * `<link>` and `<link>/files/<path>`: a page for browsers, the bytes (a
+//!   file) or a plain-text index (a folder) otherwise;
+//! * `<link>/raw` and `<link>/raw/<path>`: always bytes or index;
+//! * `<link>/ls` and `<link>/ls/<path>`: one directory as JSON;
+//! * `<link>/bundle`: a tar of all the link covers, streamed.
 //!
-//! `<version>` is `/p/<pin>`, `/p/<pin>/v/<n>` or `/v/<cid>`.
+//! `<link>` is `/s/<token>` or `/s/<token>/v/<n>`, and paths are relative to
+//! what the link covers.
 //!
-//! Only public repositories are read here. The server never opens a
-//! private repository, even with a key in the link: its names, git IDs and
-//! bytes stay sealed outside the reader's browser or CLI (DECISIONS D89).
+//! The token arrives in the request and opens the grant's key in memory for
+//! this request. Neither it nor a key is stored, logged or put in an error;
+//! errors about stored data do not repeat what the data says, because it is
+//! decrypted. No answer may be cached.
 //!
 //! Every file is served as `text/plain` when [`tree::is_text`] says so and
 //! as an `application/octet-stream` attachment otherwise: user bytes are
-//! never HTML, SVG, script or style. Path routes are never publicly
-//! cacheable: a path is not content-addressed, and a purge cannot name
-//! every path of a version.
+//! never HTML, SVG, script or style.
 
-use crate::db::{PinRow, VersionRow};
+use crate::db::VersionRow;
 use crate::error::{ApiError, ApiResult};
-use crate::pages;
 use crate::state::AppState;
+use crate::{api, grants, pages};
+use axum::Extension;
 use axum::body::Body;
+use axum::extract::rejection::PathRejection;
+use axum::extract::{ConnectInfo, Path, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
-use kunai_core::cids::Cid;
+use kunai_core::access::Access;
+use kunai_core::cids::{self, Cid};
+use kunai_core::grant::{Grant, Token};
 use kunai_core::links::encode_path;
-use kunai_core::tree::{self, Access, Child, Kind};
-use kunai_core::{Error, Result as CoreResult};
+use kunai_core::pinid::PinId;
+use kunai_core::records::{Meta, Signed};
+use kunai_core::tree::{self, Child, Kind};
+use kunai_core::{Error, Result as CoreResult, verify};
 use std::cell::Cell;
+use std::net::SocketAddr;
 use tokio::runtime::Handle;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Mode {
+enum Mode {
     /// A page for `Accept: text/html`, bytes otherwise.
     Negotiated,
     Raw,
     Ls,
     Bundle,
-    /// The version's blocks as one stream (see `car`); every kind of pin.
-    Car,
 }
 
 /// Largest byte range returned at once for a file of more than one block;
@@ -79,16 +84,19 @@ fn fetcher<'a>(s: &'a AppState, rt: &'a Handle, why: &'a Cell<Option<Why>>) -> i
     }
 }
 
+/// What a failed read is answered with. An error's own text may quote
+/// decrypted names, so it goes nowhere but the one case that repeats the
+/// path which was asked for.
 fn map_err(e: Error, why: Option<Why>) -> ApiError {
-    match why {
-        Some(Why::Denied) => ApiError::denied().plain(),
-        Some(Why::Missing) => ApiError::gone("part of this version is no longer stored").plain(),
-        None => match &e {
-            Error::Invalid(m) if m.starts_with("no such path") || m.starts_with("bad path") => {
-                ApiError::new(StatusCode::NOT_FOUND, "not_found", m.clone()).plain()
-            }
-            _ => ApiError::internal(format!("stored data failed verification: {e}")),
-        },
+    match (why, &e) {
+        (Some(Why::Denied), _) => ApiError::denied(),
+        (Some(Why::Missing), _) => ApiError::gone("part of this version is no longer stored"),
+        (None, Error::Invalid(m)) if m.starts_with("no such path") || m.starts_with("bad path") => {
+            ApiError::new(StatusCode::NOT_FOUND, "not_found", m.clone())
+        }
+        // The key in the grant is not the key of this version.
+        (None, Error::Decrypt(_)) => grants::dead(),
+        _ => ApiError::internal("stored data failed verification while answering a share link"),
     }
 }
 
@@ -105,12 +113,38 @@ async fn blocking<T: Send + 'static>(
         f(&mut fetch).map_err(|e| map_err(e, why.get()))
     })
     .await
-    .map_err(ApiError::internal)?
+    .map_err(|_| ApiError::internal("a task answering a share link failed"))?
+}
+
+/// The version a request shows.
+struct At {
+    v: VersionRow,
+    /// The newest version that remains.
+    latest: u64,
+}
+
+/// The version `n`, the one the grant names, or the newest that remains.
+/// `None` when the link does not show it.
+fn version(s: &AppState, pin: &str, g: &Grant, n: Option<u64>) -> ApiResult<Option<At>> {
+    let Some(row) = s.db.pin(pin)?.filter(|p| !p.removed) else { return Ok(None) };
+    let newest = s.db.newest_remaining(pin, row.latest_n + 1)?;
+    let Some(newest) = newest else { return Ok(None) };
+    let latest = newest.n;
+    let v = match (&g.version, n) {
+        (Some(c), _) => s.db.version_by_cid(&c.to_string())?.filter(|v| v.pin == pin && n.is_none_or(|n| n == v.n)),
+        (None, Some(n)) => s.db.version_by_n(pin, n)?,
+        (None, None) => Some(newest),
+    };
+    let Some(v) = v.filter(|v| !v.removed) else { return Ok(None) };
+    if s.db.denied(&[pin, &v.cid, &v.content_cid])? {
+        return Err(ApiError::denied());
+    }
+    Ok(Some(At { v, latest }))
 }
 
 /// What a path names, with what the page or raw answer needs.
 enum Found {
-    Dir(Vec<Child>),
+    Dir(tree::Node, Vec<Child>),
     /// A file or symlink of one block, read and checked whole.
     Small(Child, Vec<u8>),
     /// A file of more than one block: read on demand.
@@ -119,115 +153,187 @@ enum Found {
     Gitlink(Child),
 }
 
-async fn find(s: &AppState, root: Cid, path: String) -> ApiResult<Found> {
+struct Opened {
+    /// Title and kind; `None` for a link to one path.
+    meta: Option<Meta>,
+    /// What the link covers.
+    top: Child,
+    found: Found,
+}
+
+/// Open what the link covers, down to `path`. `None` when this version does
+/// not have it.
+async fn open(s: &AppState, access: Access, v: &VersionRow, path: String) -> ApiResult<Option<Opened>> {
+    let (pin, cid) = (PinId::parse(&v.pin)?, cids::parse(&v.cid)?);
     blocking(s, move |src| {
-        let r = tree::resolve(&Access::Public, src, &root, None, &path)?;
-        match (r.child, r.dir) {
-            (_, Some(dir)) => Ok(Found::Dir(tree::list_dir(&Access::Public, src, &dir)?)),
-            (Some(c), None) => match c.entry.kind {
-                Kind::File | Kind::Symlink => {
-                    let b = tree::read_file(&Access::Public, src, &c)?;
-                    Ok(Found::Small(c, b))
-                }
-                Kind::Chunked => Ok(Found::Large(c)),
-                _ => Ok(Found::Gitlink(c)),
-            },
-            (None, None) => Err(Error::Invalid("no such path".into())),
-        }
+        let bytes = src(&cid)?;
+        let record = verify::verify_version(&pin, &cid, &bytes)?;
+        let Some(f) = access.find(src, &record, &path)? else { return Ok(None) };
+        let meta = access.meta(&record)?;
+        let found = match (f.dir, f.child.entry.kind) {
+            (Some(dir), _) => {
+                let list = tree::list_dir(src, &dir)?;
+                Found::Dir(dir, list)
+            }
+            (None, Kind::File | Kind::Symlink) => {
+                let b = if record.is_tree() { tree::read_file(src, &f.child)? } else { tree::open_text(&f.child.key, &src(&f.child.cid)?)? };
+                Found::Small(f.child, b)
+            }
+            (None, Kind::Chunked) => Found::Large(f.child),
+            _ => Found::Gitlink(f.child),
+        };
+        Ok(Some(Opened { meta, top: f.top, found }))
     })
     .await
 }
 
-pub struct Req<'a> {
-    pub pin: &'a PinRow,
-    pub v: &'a VersionRow,
-    /// The version part of the requested URL, for links on the page.
-    pub base: String,
-    pub path: String,
-    pub mode: Mode,
-    pub html: bool,
-    pub headers: &'a HeaderMap,
-    pub query: Option<&'a str>,
+struct Req<'a> {
+    token: &'a str,
+    n: Option<u64>,
+    mode: Mode,
+    path: String,
 }
 
-pub async fn serve(s: &AppState, r: Req<'_>) -> ApiResult<Response> {
-    let segs = tree::segments(&r.path).map_err(|e| ApiError::new(StatusCode::NOT_FOUND, "not_found", e.to_string()).plain())?;
-    let path = segs.join("/");
-    let page = r.mode == Mode::Negotiated && r.html;
-    if r.pin.private {
-        if !page {
-            return Err(ApiError::new(
-                StatusCode::FORBIDDEN,
-                "private_repository",
-                "This repository is private. Open it in a browser with its #k= link, or with `kunai get`: the server never reads a private repository.",
+/// Take apart what comes after `/s/`. `None` for anything that is no link.
+fn parse(rest: &str) -> Option<Req<'_>> {
+    let (token, mut rest) = rest.split_once('/').unwrap_or((rest, ""));
+    let mut n = None;
+    if let Some(r) = rest.strip_prefix("v/") {
+        let (num, r) = r.split_once('/').unwrap_or((r, ""));
+        n = Some(api::canonical_number(num).ok()?);
+        rest = r;
+    }
+    let (verb, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let mode = match verb {
+        "" if path.is_empty() => Mode::Negotiated,
+        "files" if !path.is_empty() => Mode::Negotiated,
+        "raw" => Mode::Raw,
+        "ls" => Mode::Ls,
+        "bundle" if path.is_empty() => Mode::Bundle,
+        _ => return None,
+    };
+    Some(Req { token, n, mode, path: path.to_string() })
+}
+
+pub async fn serve(
+    State(s): State<AppState>,
+    rest: Result<Path<String>, PathRejection>,
+    RawQuery(q): RawQuery,
+    headers: HeaderMap,
+    addr: Option<Extension<ConnectInfo<SocketAddr>>>,
+) -> Response {
+    let ip = api::client_ip(&s, &headers, addr.map(|a| (a.0).0));
+    let html = crate::serve::wants_html(&headers);
+    let rest = rest.map(|p| p.0).unwrap_or_default();
+    let req = parse(&rest);
+    // `/raw`, `/ls` and `/bundle` are for programs, whatever they accept.
+    let page = html && req.as_ref().is_none_or(|r| r.mode == Mode::Negotiated);
+    let mut r = match answer(&s, &ip, req, page, q.as_deref(), &headers).await {
+        Ok(r) => r,
+        Err(e) if page && e.status != StatusCode::TOO_MANY_REQUESTS => {
+            if e.code == "link" { pages::dead_link(&s) } else { pages::error_page(&s, e.status) }
+        }
+        Err(e) => e.plain().into_response(),
+    };
+    r.headers_mut().insert(header::VARY, HeaderValue::from_static("Accept"));
+    r
+}
+
+async fn answer(s: &AppState, ip: &str, req: Option<Req<'_>>, page: bool, query: Option<&str>, headers: &HeaderMap) -> ApiResult<Response> {
+    grants::gate(s, ip)?;
+    let found = match req.and_then(|r| Token::parse(r.token).ok().map(|t| (r, t))) {
+        Some((r, t)) => grants::find(s, &t.lookup())?.map(|g| (r, t, g)),
+        None => None,
+    };
+    let Some((r, token, g)) = found else {
+        grants::missed(s, ip);
+        return Err(grants::dead());
+    };
+    let access = g.open(&token.wrap()).map_err(|_| grants::dead())?;
+    let pin = g.pin_id()?.to_string();
+    let at = version(s, &pin, &g, r.n)?.ok_or_else(grants::dead)?;
+    let name = access.path_name().map(str::to_string);
+    let path = tree::segments(&r.path).map_err(|_| ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such path"))?.join("/");
+    let o = open(s, access, &at.v, path.clone()).await?.ok_or_else(grants::dead)?;
+    let link = format!("/s/{}", token.text());
+    let base = if r.n.is_some() { format!("{link}/v/{}", at.v.n) } else { link.clone() };
+    let is_dir = matches!(o.found, Found::Dir(..));
+    let mut res = match r.mode {
+        Mode::Ls | Mode::Bundle if o.top.entry.kind != Kind::Dir => {
+            return Err(ApiError::new(StatusCode::NOT_FOUND, "not_found", "this is a single file: it has no paths"));
+        }
+        Mode::Ls => listing_json(s, &at.v, &base, &path, &o),
+        Mode::Bundle => {
+            let Found::Dir(node, _) = o.found else { return Err(grants::dead()) };
+            let name = name.unwrap_or_else(|| pin[pin.len() - 8..].to_string());
+            bundle(s, format!("{name}-v{}", at.v.n), at.v.created, node)
+        }
+        Mode::Negotiated if page => {
+            let readme = if let Found::Dir(_, l) = &o.found { readme(s, l).await } else { None };
+            let view = match o.found {
+                Found::Dir(_, l) => pages::View::Dir(l, readme),
+                Found::Small(c, b) => {
+                    let text = tree::is_text(c.entry.kind, &b).then(|| String::from_utf8(b).unwrap_or_default());
+                    pages::View::File { child: c, text }
+                }
+                Found::Large(c) | Found::Gitlink(c) => pages::View::File { child: c, text: None },
+            };
+            let before = match api::query_param(query, "before") {
+                Some(b) => Some(api::canonical_number(b)?),
+                None if at.v.n + pages::HISTORY_PAGE <= at.latest => Some(at.v.n + pages::HISTORY_PAGE / 2),
+                None => None,
+            };
+            let versions = match g.version {
+                Some(_) => vec![at.v.clone()],
+                None => s.db.versions_page(&pin, before.or(Some(at.latest + 1)), pages::HISTORY_PAGE)?,
+            };
+            pages::link_page(
+                s,
+                pages::LinkPage {
+                    version: &at.v,
+                    latest: at.latest,
+                    versions: &versions,
+                    paged_from: before,
+                    link: &link,
+                    base: &base,
+                    path: &path,
+                    title: o.meta.as_ref().and_then(|m| m.title.as_deref()),
+                    lang: o.meta.as_ref().map(|m| kunai_core::lang::lang_of(m)),
+                    covers: name.as_deref(),
+                    top: &o.top,
+                    fixed: g.version.is_some(),
+                    ends: g.ends(None),
+                    view,
+                },
             )
-            .plain());
         }
-        return repo_page(s, &r, &path, pages::RepoView::Locked);
-    }
-    let root = kunai_core::cids::parse(&r.v.content_cid).map_err(ApiError::from)?;
-    if r.mode == Mode::Bundle {
-        return Ok(bundle(s, r.pin, r.v, root));
-    }
-    let found = find(s, root, path.clone()).await?;
-    if r.mode == Mode::Ls {
-        return Ok(listing_json(s, &r, &path, &found));
-    }
-    if page {
-        let view = match found {
-            Found::Dir(children) => {
-                let readme = readme(s, &children).await;
-                pages::RepoView::Dir(children, readme)
+        _ => match o.found {
+            Found::Dir(_, children) => index_text(&children).into_response(),
+            Found::Small(c, b) => raw_small(&c, b, headers),
+            Found::Large(c) => raw_large(s, c, headers).await?,
+            Found::Gitlink(_) => {
+                return Err(ApiError::new(StatusCode::NOT_FOUND, "not_found", "this is a submodule; its content is not part of this pin"));
             }
-            Found::Small(c, b) => {
-                let text = tree::is_text(c.entry.kind, &b).then(|| String::from_utf8(b).unwrap_or_default());
-                pages::RepoView::File { child: c, text }
-            }
-            Found::Large(c) | Found::Gitlink(c) => pages::RepoView::File { child: c, text: None },
-        };
-        return repo_page(s, &r, &path, view);
+        },
+    };
+    let h = res.headers_mut();
+    if is_dir && !page && matches!(r.mode, Mode::Negotiated | Mode::Raw) {
+        h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"));
     }
-    match found {
-        Found::Dir(children) => {
-            let mut res = index_text(&children).into_response();
-            res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"));
-            Ok(res)
-        }
-        Found::Small(c, b) => Ok(raw_small(&c, b, r.headers)),
-        Found::Large(c) => raw_large(s, c, r.headers).await,
-        Found::Gitlink(c) => Err(ApiError::new(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            format!("{} is a submodule; its content is not part of this repository", c.entry.name),
-        )
-        .plain()),
-    }
+    let hv = |s: String| HeaderValue::from_str(&s).unwrap_or(HeaderValue::from_static(""));
+    h.insert("kunai-pin", hv(pin));
+    h.insert("kunai-version", hv(at.v.cid.clone()));
+    h.insert("kunai-number", hv(if at.v.n == at.latest { format!("{}; latest", at.v.n) } else { format!("{}; latest={}", at.v.n, at.latest) }));
+    h.insert("kunai-labels", HeaderValue::from_static(""));
+    Ok(res)
 }
 
 /// A directory's README, when it is a file of one block that holds text.
 async fn readme(s: &AppState, children: &[Child]) -> Option<(String, String)> {
     let c = children.iter().find(|c| c.entry.kind == Kind::File && kunai_core::lang::is_readme(&c.entry.name))?.clone();
     let name = c.entry.name.clone();
-    let bytes = blocking(s, move |src| tree::read_file(&Access::Public, src, &c)).await.ok()?;
+    let bytes = blocking(s, move |src| tree::read_file(src, &c)).await.ok()?;
     (bytes.len() <= README_MAX && tree::is_text(Kind::File, &bytes)).then(|| (name, String::from_utf8(bytes).unwrap_or_default()))
-}
-
-fn repo_page(s: &AppState, r: &Req, path: &str, view: pages::RepoView) -> ApiResult<Response> {
-    let before = match crate::api::query_param(r.query, "before") {
-        Some(b) => Some(crate::api::canonical_number(b).map_err(ApiError::plain)?),
-        None if r.v.n + pages::HISTORY_PAGE <= r.pin.latest_n => Some(r.v.n + pages::HISTORY_PAGE / 2),
-        None => None,
-    };
-    let versions = s.db.versions_page(&r.pin.id, before, pages::HISTORY_PAGE)?;
-    Ok(pages::repo_page(s, pages::RepoCtx {
-        pin: r.pin,
-        version: r.v,
-        versions: &versions,
-        paged_from: before,
-        base: &r.base,
-        path,
-        view,
-    }))
 }
 
 // ---------------------------------------------------------------- listings
@@ -285,26 +391,21 @@ fn entry_json(c: &Child) -> serde_json::Value {
     })
 }
 
-fn listing_json(s: &AppState, r: &Req, path: &str, found: &Found) -> Response {
-    let mut v = serde_json::json!({
-        "pin": r.pin.id,
-        "version": r.v.cid,
-        "n": r.v.n,
-        "root": r.v.content_cid,
-        "path": path,
-    });
-    match found {
-        Found::Dir(children) => {
-            v["kind"] = "dir".into();
-            v["entries"] = children.iter().map(entry_json).collect();
+fn listing_json(s: &AppState, v: &VersionRow, base: &str, path: &str, o: &Opened) -> Response {
+    // The root's CID and git ID are those of what the link covers.
+    let mut j = serde_json::json!({ "pin": v.pin, "version": v.cid, "n": v.n, "root": o.top.cid.to_string(), "path": path });
+    match &o.found {
+        Found::Dir(_, children) => {
+            j["kind"] = "dir".into();
+            j["entries"] = children.iter().map(entry_json).collect();
         }
         Found::Small(c, _) | Found::Large(c) | Found::Gitlink(c) => {
-            v["kind"] = kind_name(c).into();
-            v["entry"] = entry_json(c);
-            v["raw"] = s.url(&format!("{}/raw/{}", r.base, encode_path(path))).into();
+            j["kind"] = kind_name(c).into();
+            j["entry"] = entry_json(c);
+            j["raw"] = s.url(&format!("{base}/raw/{}", encode_path(path))).into();
         }
     }
-    axum::Json(v).into_response()
+    axum::Json(j).into_response()
 }
 
 // ---------------------------------------------------------------- raw files
@@ -386,7 +487,7 @@ async fn raw_large(s: &AppState, c: Child, headers: &HeaderMap) -> ApiResult<Res
         Ok(Some((a, b))) => {
             let b = b.min(a + MAX_RANGE);
             let cc = c.clone();
-            let bytes = blocking(s, move |src| tree::read_range(&Access::Public, src, &cc, a, b)).await?;
+            let bytes = blocking(s, move |src| tree::read_range(src, &cc, a, b)).await?;
             partial(Bytes::from(bytes).into_response(), a, b, size)
         }
         Ok(None) => {
@@ -398,11 +499,11 @@ async fn raw_large(s: &AppState, c: Child, headers: &HeaderMap) -> ApiResult<Res
             tokio::task::spawn_blocking(move || {
                 let why = Cell::new(None);
                 let mut fetch = fetcher(&s2, &rt, &why);
-                let res = tree::read_file_with(&Access::Public, &mut fetch, &cc, &mut |b| {
+                let res = tree::read_file_with(&mut fetch, &cc, &mut |b| {
                     tx.blocking_send(Ok(Bytes::copy_from_slice(b))).map_err(|_| Error::Invalid("client gone".into()))
                 });
-                if let Err(e) = res {
-                    let _ = tx.blocking_send(Err(std::io::Error::other(e.to_string())));
+                if res.is_err() {
+                    let _ = tx.blocking_send(Err(cut_short()));
                 }
             });
             let mut r = Body::from_stream(receiver_stream(rx)).into_response();
@@ -420,50 +521,53 @@ fn receiver_stream<T: Send + 'static>(rx: tokio::sync::mpsc::Receiver<T>) -> imp
 
 // ---------------------------------------------------------------- bundle
 
-/// A tar of a whole version, streamed. Every block is checked as it is
-/// read. Entries sit under one directory named after the pin and version.
-fn bundle(s: &AppState, pin: &PinRow, v: &VersionRow, root: Cid) -> Response {
-    let prefix = format!("{}-v{}", &pin.id[pin.id.len() - 8..], v.n);
-    let mtime = v.created;
+/// A tar of what the link covers, streamed. Every block is checked as it is
+/// read. Entries sit under one directory, `prefix`.
+fn bundle(s: &AppState, prefix: String, mtime: u64, node: tree::Node) -> Response {
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
-    let (s2, rt) = (s.clone(), Handle::current());
+    let (s2, rt, top) = (s.clone(), Handle::current(), prefix.clone());
     tokio::task::spawn_blocking(move || {
         let why = Cell::new(None);
         let mut fetch = fetcher(&s2, &rt, &why);
         let mut w = TarWriter { tx: &tx, mtime };
         let res = (|| -> CoreResult<()> {
-            w.dir(&prefix)?;
-            let node = tree::load_node(&Access::Public, &mut fetch, &root, None)?;
-            walk_tar(&mut w, &mut fetch, &node, &prefix)?;
+            w.dir(&top)?;
+            walk_tar(&mut w, &mut fetch, &node, &top)?;
             w.finish()
         })();
-        if let Err(e) = res {
-            let _ = tx.blocking_send(Err(std::io::Error::other(e.to_string())));
+        if res.is_err() {
+            let _ = tx.blocking_send(Err(cut_short()));
         }
     });
     let mut r = Body::from_stream(receiver_stream(rx)).into_response();
     let h = r.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/x-tar"));
-    h.insert(header::CONTENT_DISPOSITION, disposition(&format!("{}-v{}.tar", &pin.id[pin.id.len() - 8..], v.n)));
+    h.insert(header::CONTENT_DISPOSITION, disposition(&format!("{prefix}.tar")));
     r
 }
 
+/// Ends a stream that cannot go on. The server's log may print it, so it
+/// does not say what the data was.
+fn cut_short() -> std::io::Error {
+    std::io::Error::other("a stored block could not be read or did not verify")
+}
+
 fn walk_tar(w: &mut TarWriter, src: &mut dyn FnMut(&Cid) -> CoreResult<Vec<u8>>, node: &tree::Node, at: &str) -> CoreResult<()> {
-    for c in tree::list_dir(&Access::Public, src, node)? {
+    for c in tree::list_dir(src, node)? {
         let path = format!("{at}/{}", c.entry.name);
         match c.entry.kind {
             Kind::Dir => {
                 w.dir(&path)?;
-                let sub = tree::load_node(&Access::Public, src, &c.cid, None)?;
+                let sub = tree::load_node(src, &c.cid, &c.key)?;
                 walk_tar(w, src, &sub, &path)?;
             }
             Kind::File | Kind::Chunked => {
                 w.header(&path, b'0', if c.entry.exec { 0o755 } else { 0o644 }, c.entry.size, "")?;
-                tree::read_file_with(&Access::Public, src, &c, &mut |b| w.send(b))?;
+                tree::read_file_with(src, &c, &mut |b| w.send(b))?;
                 w.pad(c.entry.size)?;
             }
             Kind::Symlink => {
-                let target = tree::read_file(&Access::Public, src, &c)?;
+                let target = tree::read_file(src, &c)?;
                 w.header(&path, b'2', 0o777, 0, &String::from_utf8_lossy(&target))?;
             }
             Kind::Gitlink | Kind::Part => {}

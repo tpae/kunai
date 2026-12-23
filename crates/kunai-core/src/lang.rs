@@ -129,6 +129,17 @@ pub fn image_type(name: &str, b: &[u8]) -> Option<&'static str> {
     None
 }
 
+/// `text`, `code`, `html` or `data`: which icon a file gets in a list.
+pub fn kind_of(name: &str, lang: &str) -> &'static str {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    match (ext.as_str(), lang) {
+        ("csv" | "tsv", _) => "data",
+        (_, "html") => "html",
+        (_, "markdown" | "text" | "") => "text",
+        _ => "code",
+    }
+}
+
 /// Whether a file name is a README, shown under a directory's listing.
 pub fn is_readme(name: &str) -> bool {
     matches!(name.to_ascii_lowercase().as_str(), "readme" | "readme.md" | "readme.markdown" | "readme.txt")

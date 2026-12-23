@@ -1,5 +1,8 @@
 # Performance
 
+> **These numbers are from before session 6.** The "public" and "private" columns
+> of sessions 3 and 4 are kinds of pin that protocol 1 had. Now every pin is encrypted: see [A key per folder](#a-key-per-folder).
+
 How long kunai takes to publish, clone and browse real repositories, beside
 git on the same machine, before and after the work of iteration 2,
 session 3. Every number comes from `scripts/bench.sh` or a script named
@@ -208,6 +211,44 @@ Two changes are in this. The stream route hardly had the staging cost, so its
 10 s are what no longer waiting for Kubo saves. The rest of the per-block gain, about 36 s,
 is the staging fix. The two routes now take the same time on loopback; over a real
 network the 1,096 requests against 29 would still show.
+
+## A key per folder
+
+Session 6, medium repository, medians of five (fastest–slowest). The code from
+the [start of the session](bench/before-key-per-folder/medium.json) and the
+[new code](bench/key-per-folder/medium.json) ran one after the other on one
+machine. Session 4's columns are [its stream series](bench/after-queue/medium.json);
+git's own push took 1.54 s in both older series, so they can be compared.
+
+| Operation | git | Session 4, public | Session 4, private | Start of session 6, public | private | A key per folder | through a share link |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| First publish | 1.77 s (1.57–1.88) | 4.66 s | 4.05 s | 4.54 s (4.09–4.86) | 4.19 s (3.82–4.55) | **3.64 s** (3.41–3.77) |  |
+| `kunai update`, 10 files changed |  | 0.64 s | 0.54 s | 0.80 s (0.76–0.90) | 0.62 s (0.57–0.64) | **0.73 s** (0.70–0.81) |  |
+| `git push`, 10 files changed | 0.09 s (0.09–0.11) | 0.31 s | 0.33 s | 0.37 s (0.31–0.46) | 0.38 s (0.30–0.42) | **0.34 s** (0.31–0.37) |  |
+| `git push`, 10 commits | 0.12 s (0.10–0.12) | 0.43 s | 0.42 s | 0.48 s (0.38–0.50) | 0.49 s (0.37–0.50) | **0.47 s** (0.35–0.48) |  |
+| `git clone` | 3.04 s (2.87–3.09) | 3.97 s | 3.92 s | 4.14 s (4.13–4.44) | 4.05 s (3.65–4.09) | **3.96 s** (3.90–4.50) | 4.07 s (3.90–4.64) |
+| `git fetch`, 10 files changed | 0.10 s (0.09–0.10) | 0.08 s | 0.08 s | 0.10 s (0.09–0.11) | 0.09 s (0.08–0.10) | **0.09 s** (0.08–0.10) | 0.09 s (0.08–0.10) |
+| `kunai get` |  | 1.54 s | 1.67 s | 1.69 s (1.67–1.74) | 1.66 s (1.55–1.84) | **1.74 s** (1.60–1.88) | 1.70 s (1.54–1.72) |
+
+| Stored | Session 4, public | Session 4, private | A key per folder | Against private |
+| --- | ---: | ---: | ---: | ---: |
+| After the first publish | 476.0 MB | 476.1 MB | **484.8 MB** | +1.8% |
+| Its blocks | 18,305 | 18,305 | **18,727** | +422 |
+| After all operations (two pins of the repository) | 515.7 MB | 946.8 MB | **963.8 MB** | +1.8% |
+
+- **Time: no cost that shows, except in `kunai update`,** about 0.1 s more than a private pin
+  took. It takes less than a public one did. Private pins were not scanned for secrets; now every
+  pin is, as public ones were. That is the likely cause; the scan was not timed apart.
+- **Bytes: 1.8% more.** The same file at two paths used to be one block in a pin. Now
+  each path has its own key, so it is two. This repository has 393 such copies among its 16,818
+  files; the other 29 blocks were not traced and are probably equal directories.
+- **Two pins of the same content share nothing.** That was so for private pins already. For content
+  that would have been public it is new: the second pin here costs as much as the first.
+- Showing a page to the owner: median 5.5 ms of requests, 4.4 ms before for a private pin; a page by
+  share link: 2.9 ms. A directory: 18.0 ms, 15.8 ms before; by link 6.2 ms.
+
+A first run found `git push` asking for the directories it changes twice: 59 requests for ten
+files, 37 before. Fixed (D170), it is 35. That run was made on a slower machine and is not kept.
 
 ## Server work
 
@@ -595,3 +636,37 @@ The large repository needs about 30 GB free: the server refuses new pins when
 the disk is nearly full. Against a server somewhere else, pass
 `KUNAI_BENCH_ARGS="--instance https://…"`; server CPU, memory and Kubo figures
 are then missing, and the instance's own limits apply.
+
+## Many pins
+
+Session 7: one seed with 10,000 real pins, `scripts/many-pins.sh`, samples in
+[docs/bench/many-pins.jsonl](bench/many-pins.jsonl). Release builds, headless
+Chromium, client and server on one 4-CPU machine, no network between them.
+Medians of five where a range is given. The write limits were raised so that
+the pins could be made; they do not touch what is measured.
+
+"In order" is right after the pins were made. "Spread" is after 200 pins from
+all over the list changed, so that the newest rows are in most of the 157 files.
+
+| | In order | Spread | Target | |
+| --- | ---: | ---: | ---: | --- |
+| Browser: sign-in to a usable panel, **with** fetching the account pin | 284 ms (258–356) | 536 ms (456–594) | 1,000 ms after fetching | met |
+| Browser: uploaded when one pin is added, the pin included | 28.5 kB | 27.8 kB | 100 kB | met |
+| CLI: the same, HTTP headers included | 30.7 kB | 31.4 kB | 100 kB | met |
+| Browser: downloaded to open the panel | 60 kB, 35 requests | 205 kB, 70 requests | | |
+| Browser: opening `/pins` again | 105 ms (83–125) | 218 ms (199–251) | | |
+| Browser: reading the rest of the list, once, when search is opened | 477 ms, 1.26 MB | 371 ms, 1.11 MB | | |
+| Browser: one search, drawn | 3.2 ms, slowest 8.3 | 3.8 ms, slowest 10.3 | | |
+| Browser: memory of the page's process, first rows | 150 MB | 152 MB | | |
+| Browser: the same, all pins read and searched | 167 MB | 166 MB | | |
+| CLI: `kunai pins`, all | 178 ms, 1.30 MB | 175 ms, 1.30 MB | | |
+| CLI: `kunai pins --search` | 81 ms | 74 ms | | |
+
+- The same page without a key or pins takes 121 MB, so 10,000 pins cost about 45 MB.
+- Every `kunai pins` fetches the whole list: the CLI keeps no blocks between runs.
+- Finding all pins from the seed (`kunai pins --rebuild`) took 9.3 s, 35.7 MB down
+  and 5.9 MB up. Making the 10,000 pins took 12.6 s.
+- 35 to 70 small requests are nothing on loopback. Over a real network the browser
+  runs them a few at a time, so the first panel will take several round trips more; that
+  was not measured.
+

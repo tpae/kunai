@@ -1,12 +1,13 @@
 //! Server-rendered pages and the static assets they load. No inline
 //! scripts or styles: the content security policy allows neither.
 
-use crate::db::{PinRow, VersionRow};
+use crate::db::VersionRow;
 use crate::state::AppState;
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{Html as AxumHtml, IntoResponse, Response};
-use kunai_core::verify::Opened;
+use kunai_core::links::encode_path;
+use kunai_core::tree::{Child, Kind};
 use maud::{DOCTYPE, Html as Markup, html};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -36,6 +37,8 @@ fn assets() -> &'static (HashMap<&'static str, Asset>, String) {
             ("seal.js", Asset { bytes: include_bytes!("../static/seal.js"), ctype: JS }),
             ("pin.js", Asset { bytes: include_bytes!("../static/pin.js"), ctype: JS }),
             ("account.js", Asset { bytes: include_bytes!("../static/account.js"), ctype: JS }),
+            ("book.js", Asset { bytes: include_bytes!("../static/book.js"), ctype: JS }),
+            ("panel.js", Asset { bytes: include_bytes!("../static/panel.js"), ctype: JS }),
             ("kunai.js", Asset { bytes: include_bytes!("../static/kunai.js"), ctype: JS }),
             ("kunai_wasm.js", Asset { bytes: include_bytes!("../static/kunai_wasm.js"), ctype: JS }),
             ("kunai_render_wasm.js", Asset { bytes: include_bytes!("../static/kunai_render_wasm.js"), ctype: JS }),
@@ -97,6 +100,9 @@ pub async fn asset_unversioned(Path(name): Path<String>) -> Response {
 /// The icons of the app, as one hidden sprite: `<use href="#i-plus">`.
 const SPRITE: &str = include_str!("../static/icons.svg");
 
+/// What the app says about who can read a pin, word for word.
+pub const PROMISE: &str = "Your pins are encrypted with a key only you hold. We can read one only while a share link for it exists, and only when that link is used.";
+
 pub const SOURCE_URL: &str = "https://github.com/tpae/kunai";
 
 fn icon(name: &str, size: u32) -> Markup {
@@ -106,10 +112,6 @@ fn icon(name: &str, size: u32) -> Markup {
 /// An icon that carries meaning of its own.
 fn icon_labelled(name: &str, size: u32, label: &str) -> Markup {
     html! { svg.dim width=(size) height=(size) role="img" aria-label=(label) { use href={ "#i-" (name) } {} } }
-}
-
-fn vis_icon(private: bool, size: u32) -> Markup {
-    if private { icon_labelled("lock", size, "Private") } else { icon_labelled("globe", size, "Public") }
 }
 
 fn kind_icon(kind: &str) -> &'static str {
@@ -183,6 +185,11 @@ fn side_shut() -> Markup {
     }
 }
 
+/// A few rows that the browser fills in, with a button for the others.
+fn short_list(id: &str, title: &str) -> Markup {
+    html! { section id=(id) hidden { h2.cap { (title) span {} } ul {} button.all.linkish type="button" hidden {} } }
+}
+
 fn theme_button() -> Markup {
     html! {
         button.ib.js type="button" data-do="theme" aria-label="Switch theme" title="Switch theme" {
@@ -204,9 +211,12 @@ fn side_open(s: &AppState) -> Markup {
                 div.search { (icon("search", 16)) label.vh for="q" { "Search pins" } input #q type="search" placeholder="Search" autocomplete="off" spellcheck="false"; kbd data-key="search" {} }
             }
             div.lists {
+                p.rebuilding role="status" hidden {}
+                (short_list("favorites", "Favorites"))
+                (short_list("saved", "Saved links"))
                 section #mine hidden {
                     h2.cap { "Your pins" span #mine-count {} }
-                    ul #mine-list {}
+                    ul.lane #mine-list {}
                     p #mine-empty hidden { "Nothing pinned yet. Your pins will show up here." }
                     p #mine-none hidden { (icon_labelled("search", 22, "Nothing found")) }
                 }
@@ -215,7 +225,7 @@ fn side_open(s: &AppState) -> Markup {
                         h2.cap { "Official" }
                         ul {
                             @for p in &s.official.pins {
-                                li { a href={ "/p/" (p.pin) } { (icon("mk", 18)) span.name { (p.name) } (badge()) } }
+                                li { a href=(p.href()) data-pin=(p.pin) { (icon("mk", 18)) span.name { (p.name) } (badge()) } }
                             }
                         }
                     }
@@ -282,26 +292,22 @@ pub async fn editor(State(s): State<AppState>) -> Response {
                         div #diff hidden {}
                         div #note hidden {}
                         div.pinrow {
-                            div.seg #who role="group" aria-label="Who can open it" {
-                                button #private type="button" aria-pressed="true" { (icon("lock", 16)) span { "Private" } }
-                                button #public type="button" aria-pressed="false" { (icon("globe", 16)) span { "Public" } }
-                            }
                             div.seg #write-preview role="group" aria-label="View" {
                                 button #write type="button" aria-label="Write" title="Write" aria-pressed="true" { (icon("pen", 20)) }
                                 button #show-preview type="button" aria-label="Preview" title="Preview" aria-pressed="false" { (icon("doc", 20)) }
                             }
-                            span.hint #who-hint { "Only people you send the link to can open it." }
+                            span.hint { (icon("lock", 15)) "Only you can open it until you share it." }
                             kbd data-key="pin" {}
                             button.pin #publish type="submit" { (icon("mk", 22)) span { "Pin it" } }
                         }
                     }
-                    (note_noscript("Making a pin needs JavaScript: your browser makes the key, encrypts and signs, so that kunai never holds any of it. Reading public pins works without it."))
+                    (note_noscript("Making a pin needs JavaScript: your browser makes the key, encrypts and signs, so that kunai never holds any of it. Opening a share link works without it."))
                     p.terminal #terminal-tip {
                         (icon("folder", 18)) span { "Pinning a whole repo or folder? Do it from your terminal:" }
                         code { "kunai publish ." } a href="/cli" { "Set up in a minute" }
                     }
                     p.facts {
-                        span { (icon("lock", 15)) "Encrypted by default" } span { (icon("hist", 15)) "Every version kept until you unpin it" } span { (icon("branch", 15)) "Open source" }
+                        span { (icon("lock", 15)) (PROMISE) } span { (icon("hist", 15)) "Every version kept until you unpin it" } span { (icon("branch", 15)) "Open source" }
                     }
                     input #files type="file" multiple hidden;
                     input #dir type="file" webkitdirectory hidden;
@@ -354,11 +360,27 @@ pub async fn me(State(s): State<AppState>) -> Response {
             div.scroll.accountpage {
                 h1.vh { "Account" }
                 div.me {
-                    span.disc.xl { (icon_labelled("mk", 48, "kunai")) }
+                    span.disc.xl #me-picture { (icon_labelled("mk", 48, "kunai")) }
+                    div.whoami { h2 #me-name hidden {} p #me-bio hidden {} }
                     button.keycopy.js #copy-key type="button" aria-label="Copy key" hidden { span.mono {} (icon("copy", 16)) }
                     p #ownership { "Your key lives in this browser." }
                 }
                 ul.rows {
+                    li { button.js #edit-profile type="button" aria-expanded="false" aria-controls="profile-form" hidden { (icon("pen", 22)) span { "Edit profile" } }
+                        form #profile-form hidden {
+                            div.picker {
+                                span.disc.xl {}
+                                button.ghost.strong #choose-picture type="button" { (icon("img", 16)) "Choose a picture" }
+                                button.ghost #remove-picture type="button" hidden { "Remove" }
+                                input #profile-picture type="file" accept="image/png,image/jpeg,image/gif,image/webp" aria-label="Picture" hidden;
+                            }
+                            label for="profile-name" { "Name" } input #profile-name type="text" maxlength="64" autocomplete="off";
+                            label for="profile-bio" { "Bio" } textarea #profile-bio rows="3" maxlength="280" {}
+                            p.small { (icon("lock", 14)) "Kept encrypted in your account pin. Nobody else can open it unless you make a share link for it." }
+                            div.two { button.solid #save-profile type="submit" { "Save" } button.ghost.strong #cancel-profile type="button" { "Cancel" } }
+                            p.strong #profile-status role="alert" {}
+                        }
+                    }
                     li { a #to-pins href="/pins" { (icon("grid", 22)) span { "Pins" } span.val #pin-count {} (icon("chev", 18)) } }
                     li { button.js #plan-row type="button" aria-expanded="false" aria-controls="plan" {
                         (icon("shield", 22)) span { "Plan" } span.val #plan-name {} (icon("chev", 18))
@@ -392,7 +414,7 @@ pub async fn pins(State(s): State<AppState>) -> Response {
                     @for (t, label, i) in types { button type="button" data-type=(t) aria-label=(label) title=(label) aria-pressed="false" { (icon(i, 20)) } }
                 }
             }
-            div.scroll { ul.pinlist #pinlist {} p.none #pins-empty hidden { "Nothing pinned yet. Your pins will show up here." } p.none #pins-none hidden { (icon_labelled("search", 28, "Nothing found")) }
+            div.scroll { p.rebuilding #rebuilding role="status" hidden {} div.pinlist { (short_list("page-favorites", "Favorites")) (short_list("page-saved", "Saved links")) } h2.cap.page-cap { "All pins" } ul.pinlist.lane #pinlist {} p.none #pins-empty hidden { "Nothing pinned yet. Your pins will show up here." } p.none #pins-none hidden { (icon_labelled("search", 28, "Nothing found")) }
                 (note_noscript("Your pins are listed from the key in this browser, so this page needs JavaScript."))
             }
         }
@@ -409,10 +431,10 @@ pub async fn plans(State(s): State<AppState>) -> Response {
             div.scroll { article.doc {
                 h1 { "What a plan holds" }
                 p { "Every pin starts on the " strong { (s.plans.default) } " plan. The people who run this instance assign the others by hand; there is nothing to buy here." }
-                table { thead { tr { th { "Plan" } th { "Largest file" } th { "Files in a version" } th { "One version" } th { "One pin, all versions" } th { "One account" } } }
+                table { thead { tr { th { "Plan" } th { "Largest file" } th { "Files in a version" } th { "One version" } th { "One pin, all versions" } th { "One account" } th { "Share links of a pin" } } }
                     tbody { @for (name, p) in &s.plans.plans { tr {
                         td { strong { (name) } } td { (size(p.file_size)) } td { (p.files_per_version.map(|n| n.to_string()).unwrap_or_else(|| "no limit".into())) }
-                        td { (size(p.bytes_per_version)) } td { (size(p.live_bytes_per_pin)) } td { (size(p.live_bytes_per_account)) }
+                        td { (size(p.bytes_per_version)) } td { (size(p.live_bytes_per_pin)) } td { (size(p.live_bytes_per_account)) } td { (p.grants_per_pin.map(|n| n.to_string()).unwrap_or_else(|| "no limit".into())) }
                     } } } }
                 p { "A single text or code pin holds up to 1 MiB. Anything larger is pinned as files." }
             } }
@@ -422,11 +444,11 @@ pub async fn plans(State(s): State<AppState>) -> Response {
 }
 
 /// `/welcome`, `/cli`, `/about`: the official pin of that name, or, on an
-/// instance that names none, the same text from this build, unsigned.
+/// instance that names none or whose link no longer works, the same text from this build, unsigned.
 pub async fn guide(State(s): State<AppState>, axum::extract::OriginalUri(uri): axum::extract::OriginalUri) -> Response {
     let slug = uri.path().trim_matches('/');
-    if let Some(p) = s.official.by_slug(slug) {
-        let mut r = (StatusCode::FOUND, [(header::LOCATION, format!("/p/{}", p.pin))]).into_response();
+    if let Some(p) = s.official.by_slug(slug).filter(|p| p.works(&s)) {
+        let mut r = (StatusCode::FOUND, [(header::LOCATION, p.href())]).into_response();
         r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
         return r;
     }
@@ -446,7 +468,6 @@ pub async fn guide(State(s): State<AppState>, axum::extract::OriginalUri(uri): a
 /// answer has. `no-store`, like every error.
 pub fn error_page(s: &AppState, status: StatusCode) -> Response {
     let (body, title) = match status {
-        StatusCode::FORBIDDEN => (off_notice(), "This link was turned off"),
         s if s.is_server_error() && s != StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS => (
             notice("alert", 30, "Something went wrong here", html! { "The server could not open this pin. Try again in a moment." }, html! {}),
             "Something went wrong",
@@ -464,7 +485,7 @@ pub fn error_page(s: &AppState, status: StatusCode) -> Response {
 }
 
 fn off_notice() -> Markup {
-    notice("link", 30, "This link was turned off", html! { "The owner turned off this link. Ask them to send you a new one." }, make_your_own())
+    notice("link", 30, "This link was turned off", html! { "It has expired or its owner turned it off. Ask them to send you a new one." }, make_your_own())
 }
 
 /// Versions listed per page on the pin page.
@@ -505,108 +526,120 @@ pub fn size(n: u64) -> String {
     format!("{} {unit}", t.strip_suffix(".0").unwrap_or(&t))
 }
 
-/// `/p/<pin>` when the newest version was removed and an older one remains.
-/// 410, like a removed version, but with a link to the newest that remains.
-/// `no-store`: the next publish or unpin changes it.
-pub fn removed_latest_page(s: &AppState, pin: &PinRow, removed_n: u64, remaining: &VersionRow) -> Response {
+/// The page at a pin's own address: fixed, and the same for every address.
+/// In the owner's browser the scripts open the pin on it.
+pub fn own_page(s: &AppState) -> Response {
+    let f = Frame { owner: true, kind: "text", ..Default::default() };
     let main = html! {
         main.pane #main tabindex="-1" {
-            div.scroll.center #removed-latest data-pin=(pin.id) {
-                (notice("hist", 30, &format!("Version {removed_n} was removed"), html! {
-                    span #removed-notice { "Version " (removed_n) " of this pin was removed by its author. It was the newest version. Version " (remaining.n) " is still available." }
-                }, html! {
-                    a.big.keep-key #newest-remaining href={ "/p/" (pin.id) "/v/" (remaining.n) } { "Open version " (remaining.n) }
-                }))
+            div.scroll.center #private-pin {
+                (notice("lock", 30, "This pin is private", html! { "Its owner can create a share link for it." }, make_your_own()))
+            }
+            // Blank here; the owner's browser fills it.
+            div.view #view hidden {
+                (f.bar())
+                div.scroll #scroll {
+                    (f.byline())
+                    section #content {
+                        div.clone #clone hidden {
+                            div { (icon("term", 18)) span.mono #clone-line { "git clone " span #clone-url data-base=(crate::official::clone_base(&s.cfg.public_url)) {} } button.js #copy-clone type="button" aria-label="Copy the clone command" { span { "Copy" } (icon("link", 18)) } }
+                            p { span { "This address opens with your key. Anyone else clones with a share link." } a href="/cli" { "How it works" } }
+                        }
+                        div.box #files hidden { nav #crumbs aria-label="Path" {} div #at-path {} }
+                    }
+                }
             }
         }
+        div #pin hidden {}
+        (f.rail())
     };
-    let mut r = page(shell(s, "Version removed · kunai", "removed", main));
-    *r.status_mut() = StatusCode::GONE;
-    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    r
+    page(shell(s, "Private pin · kunai", "own", main))
 }
 
-pub struct PageCtx<'a> {
-    pub pin: &'a PinRow,
+/// What a page shows at its path.
+pub enum View {
+    /// A directory, and its README when it has one that can be shown.
+    Dir(Vec<Child>, Option<(String, String)>),
+    /// A file or symlink; `text` when it is shown as text.
+    File { child: Child, text: Option<String> },
+}
+
+/// What a share link shows a reader.
+pub struct LinkPage<'a> {
     pub version: &'a VersionRow,
+    /// The newest version that remains.
+    pub latest: u64,
     /// One page of the history, newest first.
     pub versions: &'a [VersionRow],
     /// The `before` this page starts at; None for the newest page.
     pub paged_from: Option<u64>,
-    pub opened: Option<&'a Opened>,
-    pub server_decrypted: bool,
-}
-
-/// What a repository page shows at its path.
-pub enum RepoView {
-    /// A private repository: the browser opens it with the link's key.
-    Locked,
-    /// A directory, and its README when it has one that can be shown.
-    Dir(Vec<kunai_core::tree::Child>, Option<(String, String)>),
-    /// A file or symlink; `text` when it is shown as text.
-    File { child: kunai_core::tree::Child, text: Option<String> },
-}
-
-pub struct RepoCtx<'a> {
-    pub pin: &'a PinRow,
-    pub version: &'a VersionRow,
-    pub versions: &'a [VersionRow],
-    pub paged_from: Option<u64>,
-    /// The version part of the URL: `/p/<pin>`, `/p/<pin>/v/<n>` or `/v/<cid>`.
+    /// `/s/<token>`, and the same with `/v/<n>` when the address has it.
+    pub link: &'a str,
     pub base: &'a str,
-    /// The path inside the version, `""` for the root.
+    /// The path below what the link covers, `""` for all of it.
     pub path: &'a str,
-    pub view: RepoView,
+    /// The pin's title and language, for a link to the whole pin.
+    pub title: Option<&'a str>,
+    pub lang: Option<&'a str>,
+    /// The name of the one file or folder the link covers.
+    pub covers: Option<&'a str>,
+    /// What the link covers.
+    pub top: &'a Child,
+    /// The link names this version.
+    pub fixed: bool,
+    pub ends: Option<u64>,
+    pub view: View,
 }
 
-/// What the header, the byline and the details need of either kind of pin.
+/// The header, the byline and the details of a pin. The server fills it for
+/// a share link; at a pin's own address it is blank, and the owner's browser
+/// fills it on the device.
+#[derive(Default)]
 struct Frame<'a> {
-    /// `https://<host>/p/<pin>`.
-    url: String,
-    pin: &'a PinRow,
-    version: &'a VersionRow,
+    owner: bool,
+    pin: &'a str,
+    n: u64,
+    latest: u64,
+    created: u64,
+    version: &'a str,
+    content: &'a str,
     versions: &'a [VersionRow],
     paged_from: Option<u64>,
+    link: &'a str,
     name: &'a str,
     kind: &'static str,
     size: Option<u64>,
-    /// Where Download goes, when the server can serve it.
-    download: Option<String>,
-    /// `/files/<path>` inside a repository, to stay on it across versions.
+    download: String,
+    /// `/files/<path>` in a folder, to stay on it across versions.
     at: String,
-    repo: bool,
-    /// The browser has to open the pin before there is anything to show.
-    locked: bool,
+    fixed: bool,
+    ends: Option<u64>,
     official: Option<&'a crate::official::Official>,
 }
 
 impl Frame<'_> {
-    fn latest(&self) -> bool {
-        self.version.n == self.pin.latest_n
-    }
-
     fn bar(&self) -> Markup {
-        let v = self.version;
         html! {
             header.bar.pinbar {
                 span.kind #kind-icon { (icon(kind_icon(self.kind), 20)) }
                 h1 #pin-title { (self.name) }
-                span.chip.old[!self.latest()] #version-chip { "v" (v.n) }
+                @if self.owner { button.ib.star.js #star type="button" aria-label="Favorite" aria-pressed="false" hidden { (icon("star", 18)) } }
+                @else { button.ib.star.js #save-link type="button" aria-label="Save this link" title="Save this link" aria-pressed="false" { (icon("star", 18)) } }
+                span.chip.old[self.n != self.latest] #version-chip { @if !self.owner { "v" (self.n) } }
                 span.meta #version-label {
-                    time datetime=(utc(v.created)) title=(utc(v.created)) { (day(v.created)) }
-                    (vis_icon(self.pin.private, 14))
+                    @if self.owner { time {} } @else { time datetime=(utc(self.created)) title=(utc(self.created)) { (day(self.created)) } }
                     span #pin-size { @if let Some(n) = self.size { (size(n)) } }
                 }
-                @if !self.latest() {
-                    a.keep-key.back #newer href={ "/p/" (self.pin.id) (self.at) } { "Back to latest" }
-                }
-                button.mby.js type="button" data-do="verify" { span.disc { (icon("key", 11)) } span.mono { (short_key(&self.pin.id)) } (icon("shield", 14)) span.vh.verify-words { "Not checked yet" } }
+                a.back #newer href={ (self.link) (self.at) } hidden[self.owner || self.fixed || self.n == self.latest] { "Back to latest" }
+                button.mby.js type="button" data-do="verify" { span.disc { (icon("key", 11)) } span.mono #mby-key { (short_key(self.pin)) } (icon("shield", 14)) span.vh.verify-words { "Not checked yet" } }
                 div.acts {
-                    button.copylink.js #copy-link type="button" { (icon("link", 16)) span { "Copy link" } }
-                    a.ib #new-version-link href={ "/#new-version=" (self.pin.id) } aria-label="New version" title="New version" hidden { (icon("pen", 18)) }
-                    @match &self.download {
-                        Some(d) => a.ib.keep-key #raw-link href=(d) download=(self.name) aria-label="Download" title="Download" { (icon("down", 18)) },
-                        None => a.ib #raw-link hidden aria-label="Download" title="Download" { (icon("down", 18)) },
+                    @if self.owner {
+                        button.copylink.js #share-link type="button" { (icon("link", 16)) span { "Share" } }
+                        a.ib #new-version-link href="/" aria-label="New version" title="New version" hidden { (icon("pen", 18)) }
+                        a.ib #raw-link hidden href="#" aria-label="Download" title="Download" { (icon("down", 18)) }
+                    } @else {
+                        button.copylink.js #copy-link type="button" { (icon("link", 16)) span { "Copy link" } }
+                        a.ib #raw-link href=(self.download) download aria-label="Download" title="Download" { (icon("down", 18)) }
                     }
                     button.ib.js #details-toggle type="button" data-do="rail" aria-label="Details" title="Details" aria-pressed="false" { (icon("panel", 18)) }
                 }
@@ -615,22 +648,21 @@ impl Frame<'_> {
     }
 
     fn byline(&self) -> Markup {
-        let (pin, v) = (self.pin, self.version);
         html! {
             div.by {
                 div.line {
                     span.disc { @if self.official.is_some() { (icon("mk", 24)) } @else { (icon("key", 19)) } }
                     span.who {
-                        span #author { @match self.official { Some(o) => (o.author), None => (short_key(&pin.id)) } }
-                        span.sub { @if self.official.is_some() { (badge()) } @else { (short_key(&pin.id)) } " · v" (v.n) " · " (day(v.created)) }
+                        span #author { @match self.official { Some(o) => (o.author), None => (short_key(self.pin)) } }
+                        span.sub #author-sub { @if self.official.is_some() { (badge()) " · " } @if !self.owner { "v" (self.n) " · " (day(self.created)) } }
                     }
                     button.verify.js #verify-toggle type="button" data-do="verify" aria-expanded="false" aria-controls="verified" { (icon("shield", 17)) span.verify-words #verified-status role="status" { "Signed" } }
                 }
                 div.verified #verified hidden {
-                    p.ok-line { (icon("check", 18)) span { "This version was signed by " span.mono.strong #signer { (pin.id) } } }
-                    p.ok-line { (icon("check", 18)) span { "The content matches its fingerprint " span.mono.strong #fingerprint { (v.content_cid) } ", so it has not been changed since." } }
+                    p.ok-line { (icon("check", 18)) span { "This version was signed by " span.mono.strong #signer { (self.pin) } } }
+                    p.ok-line { (icon("check", 18)) span { "The content matches its fingerprint " span.mono.strong #fingerprint { (self.content) } ", so it has not been changed since." } }
                     p.bad-line #verify-problem hidden {}
-                    div.yourself { span { "Check it yourself" } code #verify-command { span { "$" } " kunai verify " (self.url) } }
+                    div.yourself { span { "Check it yourself" } code #verify-command { span { "$" } " kunai verify " @if self.owner { (self.pin) } @else { "<this link>" } } }
                     p.small { "A signature proves which key published this. It does not prove who holds that key." }
                     details { summary { "What was checked" }
                         div #verified-steps { "Without JavaScript this is the server's word. With it, your browser fetches the raw blocks and checks every signature and hash itself." }
@@ -644,224 +676,187 @@ impl Frame<'_> {
         }
     }
 
-    /// Details: the versions, the link, the owner's actions. A column on a
+    /// Details: the versions, the links, the owner's actions. A column on a
     /// wide screen, a sheet from the bottom on a phone.
     fn rail(&self) -> Markup {
-        let (pin, v) = (self.pin, self.version);
         let mut history: Vec<&VersionRow> = self.versions.iter().collect();
         history.sort_by(|a, b| b.n.cmp(&a.n));
-        let word = if pin.private { "key" } else { "open" };
         html! {
-            aside.rail.shut.js aria-label="Details" {
-                button type="button" data-do="rail" aria-label={ "Versions, " (pin.latest_n) } title="Versions" { (icon("hist", 18)) "v" (v.n) }
-                button type="button" data-do="rail" aria-label="Link" title="Link" { (icon(if pin.private { "lock" } else { "globe" }, 18)) (word) }
+            aside.rail.shut.js aria-label="Details" hidden[self.owner] {
+                button #rail-versions type="button" data-do="rail" aria-label="Versions" title="Versions" { (icon("hist", 18)) span #rail-n { "v" (self.n) } }
+                button #rail-link type="button" data-do="rail" aria-label=(if self.owner { "Links" } else { "Link" }) title=(if self.owner { "Links" } else { "Link" }) { (icon("link", 18)) span #rail-links { @if !self.owner { "link" } } }
             }
             button.scrim.js type="button" data-do="sheet-close" aria-label="Close" {}
-            aside.rail.open #details aria-label="Details" {
+            aside.rail.open #details aria-label="Details" hidden[self.owner] {
                 span.grip aria-hidden="true" {}
                 section #history {
-                    h2.cap { "Versions" span { (pin.latest_n) } }
-                    @if self.paged_from.is_some_and(|b| b <= pin.latest_n) {
-                        p.pager { a.keep-key #newer-versions href={ "/p/" (pin.id) } { "Newest versions" } }
-                    }
+                    h2.cap { "Versions" span #version-count { @if !self.owner && !self.fixed { (self.latest) } } }
+                    p.pager #newer-page hidden[self.owner || self.paged_from.is_none_or(|b| b > self.latest)] { a #newer-versions href=(self.link) { "Newest versions" } }
                     ol {
                         @for x in &history {
                             li data-n=(x.n) data-cid=(x.cid) data-content=(x.content_cid) {
                                 @if x.removed {
                                     span.ver.gone { span.dot {} span { b { "v" (x.n) } span.mono { "removed by its author" } } }
                                 } @else {
-                                    @let href = if x.n == pin.latest_n { format!("/p/{}{}", pin.id, self.at) } else { format!("/p/{}/v/{}{}", pin.id, x.n, self.at) };
-                                    a.ver.keep-key href=(href) aria-current=[(x.n == v.n).then_some("true")] {
-                                        span.dot.full[x.n == pin.latest_n] {}
+                                    @let href = if x.n == self.latest || self.fixed { format!("{}{}", self.link, self.at) } else { format!("{}/v/{}{}", self.link, x.n, self.at) };
+                                    a.ver href=(href) aria-current=[(x.n == self.n).then_some("true")] {
+                                        span.dot.full[x.n == self.latest] {}
                                         span { span { b { "v" (x.n) } span.mono.diff {} } span.mono { time datetime=(utc(x.created)) title=(utc(x.created)) { (day(x.created)) } } }
                                     }
                                 }
                             }
                         }
                     }
-                    @if let Some(last) = history.last().filter(|l| l.n > 1 && history.len() as u64 == HISTORY_PAGE) {
-                        p.pager { a.keep-key #older-versions href={ "/p/" (pin.id) "?before=" (last.n) } { "Older versions" } }
+                    @let last = history.last().filter(|l| !self.fixed && l.n > 1 && history.len() as u64 == HISTORY_PAGE).map(|l| l.n);
+                    p.pager #older-page hidden[last.is_none()] { a #older-versions href={ (self.link) "?before=" (last.unwrap_or(0)) } { "Older versions" } }
+                }
+                @if self.owner {
+                    section #link-panel {
+                        h2.cap { "Share links" span #link-count {} }
+                        ul.links #links {}
+                        p.small #links-none hidden { "Nobody else can open this pin. A share link lets whoever has it read what it covers." }
+                        p.small role="status" #links-note {}
+                        button.ghost.strong #new-link type="button" aria-expanded="false" aria-controls="link-form" { (icon("plus", 16)) "New link" }
+                        form #link-form hidden {}
+                    }
+                } @else {
+                    section #link-panel {
+                        h2.cap { "Link" }
+                        p.small #link-note {
+                            @if self.fixed { "This link shows version " (self.n) " only." } @else { "This link shows the latest version." }
+                            " " @if let Some(e) = self.ends { "It ends on " time datetime=(utc(e)) { (utc(e)) } "." } @else { "It works until its owner turns it off." }
+                        }
                     }
                 }
-                section #link-panel {
-                    h2.cap { "Link" }
-                    div.linkbox #link-box { span #link-a { (self.url.split_once("://").map_or(self.url.as_str(), |(_, u)| u)) } span #link-b {} }
-                    p.small #link-note hidden {}
-                    div.two #link-actions hidden { button #new-key type="button" { "New key" } button #turn-off type="button" { "Turn off" } }
-                }
-                a.fingerprint.keep-key #permalink href={ "/v/" (v.cid) (self.at) } title="This version, at a link that never changes" { (icon_labelled("shield", 16, "Signed")) (short_key(&v.cid)) }
-                button.unpin #unpin type="button" hidden { (icon("x", 16)) "Unpin" }
+                span.fingerprint #permalink title="This version's signed record" { (icon_labelled("shield", 16, "Signed")) span { (short_key(self.version)) } }
+                @if self.owner { button.unpin #unpin type="button" { (icon("x", 16)) "Unpin" } }
             }
-            nav.mnav.js aria-label="Pin" {
-                button type="button" data-do="sheet-versions" aria-label="Versions" { (icon("hist", 22)) "v" (v.n) }
-                button type="button" data-do="copy-link" aria-label="Copy link" { (icon("link", 22)) span.upto {} }
+            nav.mnav.js aria-label="Pin" hidden[self.owner] {
+                button type="button" data-do="sheet-versions" aria-label="Versions" { (icon("hist", 22)) span #mnav-n { "v" (self.n) } }
+                @if self.owner { button type="button" data-do="sheet-links" aria-label="Share" { (icon("link", 22)) span.upto { "Share" } } }
+                @else { button type="button" data-do="copy-link" aria-label="Copy link" { (icon("link", 22)) span.upto {} } }
                 button type="button" data-do="sheet-more" aria-label="More" { (icon("dots", 22)) }
             }
         }
     }
-
-    fn locked_notice(&self) -> Markup {
-        html! {
-            div.scroll.center #locked data-state="opening" {
-                (notice("lock", 30, "This pin needs its key", html! {
-                    "The link you opened is missing the part after the #. Ask the sender for the full link, or paste the key below."
-                }, html! {
-                    form.keyform.js #key-form { label.vh for="paste-key" { "Key" } input.mono #paste-key type="text" placeholder="Paste the key" autocomplete="off" spellcheck="false"; button type="submit" { "Open" } }
-                    p #key-problem role="alert" {}
-                    (note_noscript("Private pins are opened in your browser, so that kunai never sees the key. That needs JavaScript."))
-                }))
-            }
-            div.scroll.center #turned-off hidden { (off_notice()) }
-            div.scroll.center.js #opening { p role="status" { "Opening…" } }
-        }
-    }
-
-    fn page(&self, s: &AppState, attrs: Markup, content: Markup) -> Response {
-        let main = html! {
-            (attrs)
-            main.pane #main tabindex="-1" {
-                div.view #view hidden[self.locked] {
-                    (self.bar())
-                    div.scroll #scroll { (self.byline()) (content) }
-                }
-                @if self.locked { (self.locked_notice()) }
-            }
-            (self.rail())
-        };
-        let title = format!("{} · kunai", if self.locked { "Private pin" } else { self.name });
-        page(shell(s, &title, "pin", main))
-    }
 }
 
-/// The page of a single file. Public pins, and private pins opened with
-/// `?k=`, are rendered here. Without a key the content is left to the
-/// browser, which opens it with a `#k=` key or the owner's own key. Links
-/// marked `keep-key` get the page's key in the browser, after the `#`: the
-/// server never writes a key into a page, and the page never sends one.
-pub fn pin_page(s: &AppState, c: PageCtx) -> Response {
-    let (pin, v) = (c.pin, c.version);
-    let name = c
-        .opened
-        .and_then(|o| o.meta.title.clone())
-        .or_else(|| if pin.private { None } else { v.title.clone() })
-        .unwrap_or_else(|| "Untitled pin".into());
-    let lang = c.opened.map(|o| kunai_core::lang::lang_of(&o.meta).to_string()).or_else(|| v.lang.clone()).unwrap_or_else(|| "text".into());
-    let view = c.opened.map(|o| kunai_render::view(&name, &lang, &String::from_utf8_lossy(&o.text)));
-    let kind = view.as_ref().map_or("text", |v| v.kind.as_str());
-    let f = Frame {
-        url: format!("{}/p/{}", s.cfg.public_url.trim_end_matches('/'), pin.id),
-        pin,
-        version: v,
-        versions: c.versions,
-        paged_from: c.paged_from,
-        name: &name,
-        kind,
-        size: c.opened.map(|o| o.text.len() as u64),
-        download: (!pin.private).then(|| format!("/p/{}/v/{}/raw", pin.id, v.n)),
-        at: String::new(),
-        repo: false,
-        locked: c.opened.is_none(),
-        official: s.official.of(&pin.id),
-    };
-    let attrs = html! {
-        div #pin hidden data-pin=(pin.id) data-version=(v.cid) data-content=(v.content_cid) data-n=(v.n) data-latest=(pin.latest_n)
-            data-private=(pin.private) data-lang=(lang) data-name=(name) data-official=(f.official.is_some()) data-repo=(f.repo) data-server-decrypted=(c.server_decrypted) {}
-    };
-    let content = html! {
-        section #content data-kind=(kind) {
-            @if let Some(view) = &view { div #rendered { (Markup::from_already_escaped(view.html.clone())) } }
-        }
-    };
-    f.page(s, attrs, content)
-}
-
-/// The `git clone` address of a pin.
-fn clone_url(s: &AppState, pin: &str) -> String {
-    format!("{}/{pin}", crate::official::clone_base(&s.cfg.public_url))
-}
-
-/// A repository page: the listing of a directory or a file, one path at a
-/// time. Public repositories are rendered here; a private one is left to
-/// the browser, which opens it with the `#k=` key. The browser checks the
-/// shown path from the signed root either way.
-pub fn repo_page(s: &AppState, c: RepoCtx) -> Response {
-    use kunai_core::links::encode_path;
-    use kunai_core::tree::Kind;
-    let (pin, v) = (c.pin, c.version);
-    let name = if pin.private { None } else { v.title.clone() }.unwrap_or_else(|| "Untitled folder".into());
+/// The page of a share link. All of it is rendered here; the browser then
+/// asks for the grant by its lookup ID and checks what is shown from the
+/// signed records up, without sending the token again.
+pub fn link_page(s: &AppState, c: LinkPage) -> Response {
+    let v = c.version;
+    let folder = c.top.entry.kind == Kind::Dir;
+    let name = c.covers.or(c.title).unwrap_or(if folder { "Untitled folder" } else { "Untitled pin" });
+    let join = |n: &str| if c.path.is_empty() { n.to_string() } else { format!("{}/{n}", c.path) };
     let file_url = |p: &str| if p.is_empty() { c.base.to_string() } else { format!("{}/files/{}", c.base, encode_path(p)) };
     let raw_url = |p: &str| if p.is_empty() { format!("{}/raw", c.base) } else { format!("{}/raw/{}", c.base, encode_path(p)) };
-    let join = |name: &str| if c.path.is_empty() { name.to_string() } else { format!("{}/{name}", c.path) };
-    let segs: Vec<&str> = c.path.split('/').filter(|s| !s.is_empty()).collect();
-    let locked = matches!(c.view, RepoView::Locked);
+    // A pin of one file is shown by its title and language, a file of a
+    // folder by its name.
+    let shown = |ch: &Child, t: &str| match c.lang {
+        Some(l) if !folder => kunai_render::view(name, l, t),
+        _ => kunai_render::view(&ch.entry.name, kunai_core::lang::for_file(&ch.entry.name, t), t),
+    };
+    let whole = match &c.view {
+        View::File { child, text: Some(t) } if !folder && child.entry.kind != Kind::Symlink => Some(shown(child, t)),
+        _ => None,
+    };
+    let kind = if folder { "folder" } else { whole.as_ref().map_or("text", |v| v.kind.as_str()) };
     let f = Frame {
-        url: format!("{}/p/{}", s.cfg.public_url.trim_end_matches('/'), pin.id),
-        pin,
-        version: v,
+        owner: false,
+        pin: &v.pin,
+        n: v.n,
+        latest: c.latest,
+        created: v.created,
+        version: &v.cid,
+        content: &v.content_cid,
         versions: c.versions,
         paged_from: c.paged_from,
-        name: &name,
-        kind: "folder",
-        size: v.bytes.filter(|_| !pin.private),
-        download: (!pin.private).then(|| format!("{}/bundle", c.base)),
+        link: c.link,
+        name,
+        kind,
+        size: Some(c.top.entry.size),
+        download: if folder { format!("{}/bundle", c.base) } else { format!("{}/raw", c.base) },
         at: if c.path.is_empty() { String::new() } else { format!("/files/{}", encode_path(c.path)) },
-        repo: true,
-        locked,
-        official: s.official.of(&pin.id),
+        fixed: c.fixed,
+        ends: c.ends,
+        official: s.official.of(&v.pin),
     };
-    let attrs = html! {
-        div #pin hidden data-pin=(pin.id) data-version=(v.cid) data-content=(v.content_cid) data-tree=(v.content_cid)
-            data-n=(v.n) data-latest=(pin.latest_n) data-private=(pin.private) data-repo="true" data-name=(name)
-            data-base=(c.base) data-path=(c.path) data-official=(f.official.is_some()) data-server-decrypted="false" {}
-    };
+    let segs: Vec<&str> = c.path.split('/').filter(|s| !s.is_empty()).collect();
     let file = match &c.view {
-        RepoView::File { child, text } => Some((child, text)),
+        View::File { child, text } => Some((child, text)),
         _ => None,
     };
     let content = html! {
-        section #content data-kind="folder" {
-            @if file.is_none() {
-                div.clone #clone {
-                    div { (icon("term", 18)) span.mono #clone-line { "git clone " span #clone-url { (clone_url(s, &pin.id)) } } button.js #copy-clone type="button" aria-label="Copy the clone command" { span { "Copy" } (icon("link", 18)) } }
-                    p { span { "First time? Install the Kunai CLI once:" } code { (s.cfg.install_command) } a href="/cli" { "How it works" } }
+        section #content data-kind=(kind) {
+            @if !folder {
+                @match (&whole, file) {
+                    (Some(view), _) => div #rendered { (Markup::from_already_escaped(view.html.clone())) },
+                    (None, Some((ch, Some(t)))) if ch.entry.kind == Kind::Symlink => p.none #symlink { "A symbolic link to " code { (t) } },
+                    (None, Some((ch, _))) => (no_preview(&raw_url(""), name, ch.entry.size)),
+                    _ => {},
                 }
-            }
-            div.box #files {
-                nav #crumbs aria-label="Path" {
-                    a.keep-key #root-crumb href=(file_url("")) aria-current=[segs.is_empty().then_some("page")] { (name) }
-                    @for (i, s) in segs.iter().enumerate() {
-                        (icon("chev", 14))
-                        @if i + 1 == segs.len() { span aria-current="page" { (s) } } @else { a.keep-key href=(file_url(&segs[..=i].join("/"))) { (s) } }
-                    }
-                    span.filemeta #file-meta { @if let Some((child, text)) = file {
-                        @if let (Some(t), true) = (text, child.entry.kind != Kind::Symlink) { (kunai_render::line_count(t)) " lines · " } (size(child.entry.size))
-                    } }
-                    @if file.is_some() { a.ib.keep-key #download href=(raw_url(c.path)) download=(segs.last().copied().unwrap_or_default()) aria-label="Download this file" title="Download this file" { (icon("dwn", 18)) } }
-                }
-                div #at-path {
-                    @match &c.view {
-                        RepoView::Locked => {},
-                        RepoView::Dir(children, _) => {
-                            @if children.is_empty() { p.none { "This folder is empty." } }
-                            @else { ul.listing #listing { @for ch in children { (entry_row(ch, &file_url(&join(&ch.entry.name)))) } } }
-                        },
-                        RepoView::File { child, text } => {
-                            @match (child.entry.kind, text) {
-                                (Kind::Symlink, Some(t)) => p.none #symlink { "A symbolic link to " code { (t) } },
-                                (Kind::Gitlink, _) => p.none { "A submodule. Its content is not part of this pin." },
-                                (_, Some(t)) => div #rendered { (Markup::from_already_escaped(kunai_render::view(&child.entry.name, kunai_core::lang::for_file(&child.entry.name, t), t).html)) },
-                                (_, None) => (no_preview(&raw_url(c.path), &child.entry.name, child.entry.size)),
-                            }
-                        },
+            } @else {
+                @if file.is_none() && c.covers.is_none() {
+                    div.clone #clone {
+                        div { (icon("term", 18)) span.mono #clone-line { "git clone " span #clone-url { (crate::official::clone_base(&s.cfg.public_url)) (c.link) } } button.js #copy-clone type="button" aria-label="Copy the clone command" { span { "Copy" } (icon("link", 18)) } }
+                        p { span { "First time? Install the Kunai CLI once:" } code { (s.cfg.install_command) } a href="/cli" { "How it works" } }
                     }
                 }
-            }
-            @if let RepoView::Dir(_, Some((readme, text))) = &c.view {
-                div.box #readme { p.boxname { (icon("doc", 16)) (readme) } (Markup::from_already_escaped(kunai_render::render(text, kunai_core::lang::for_file(readme, text)))) }
+                div.box #files {
+                    nav #crumbs aria-label="Path" {
+                        a #root-crumb href=(file_url("")) aria-current=[segs.is_empty().then_some("page")] { (name) }
+                        @for (i, s) in segs.iter().enumerate() {
+                            (icon("chev", 14))
+                            @if i + 1 == segs.len() { span aria-current="page" { (s) } } @else { a href=(file_url(&segs[..=i].join("/"))) { (s) } }
+                        }
+                        span.filemeta #file-meta { @if let Some((child, text)) = file {
+                            @if let (Some(t), true) = (text, child.entry.kind != Kind::Symlink) { (kunai_render::line_count(t)) " lines · " } (size(child.entry.size))
+                        } }
+                        @if file.is_some() { a.ib #download href=(raw_url(c.path)) download=(segs.last().copied().unwrap_or_default()) aria-label="Download this file" title="Download this file" { (icon("dwn", 18)) } }
+                    }
+                    div #at-path {
+                        @match &c.view {
+                            View::Dir(children, _) => {
+                                @if children.is_empty() { p.none { "This folder is empty." } }
+                                @else { ul.listing #listing { @for ch in children { (entry_row(ch, &file_url(&join(&ch.entry.name)))) } } }
+                            },
+                            View::File { child, text } => {
+                                @match (child.entry.kind, text) {
+                                    (Kind::Symlink, Some(t)) => p.none #symlink { "A symbolic link to " code { (t) } },
+                                    (Kind::Gitlink, _) => p.none { "A submodule. Its content is not part of this pin." },
+                                    (_, Some(t)) => div #rendered { (Markup::from_already_escaped(shown(child, t).html)) },
+                                    (_, None) => (no_preview(&raw_url(c.path), &child.entry.name, child.entry.size)),
+                                }
+                            },
+                        }
+                    }
+                }
+                @if let View::Dir(_, Some((readme, text))) = &c.view {
+                    div.box #readme { p.boxname { (icon("doc", 16)) (readme) } (Markup::from_already_escaped(kunai_render::render(text, kunai_core::lang::for_file(readme, text)))) }
+                }
             }
         }
     };
-    f.page(s, attrs, content)
+    let main = html! {
+        div #pin hidden data-pin=(v.pin) data-version=(v.cid) data-content=(v.content_cid) data-n=(v.n) data-latest=(c.latest)
+            data-link=(c.link) data-base=(c.base) data-path=(c.path) data-name=(name) data-lang=(c.lang.unwrap_or_default())
+            data-repo=(folder) data-whole=(c.covers.is_none()) data-fixed=(c.fixed) data-official=(f.official.is_some()) {}
+        main.pane #main tabindex="-1" { div.view #view { (f.bar()) div.scroll #scroll { (f.byline()) (content) } } }
+        (f.rail())
+    };
+    let mut r = page(shell(s, &format!("{name} · kunai"), "pin", main));
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+/// The page of every share link that does not work, whatever the reason.
+pub fn dead_link(s: &AppState) -> Response {
+    let main = html! { main.pane #main tabindex="-1" { div.scroll.center #turned-off data-status="404" { (off_notice()) } } };
+    let mut r = page(shell(s, "This link was turned off · kunai", "notice", main));
+    *r.status_mut() = StatusCode::NOT_FOUND;
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
 }
 
 fn no_preview(href: &str, name: &str, bytes: u64) -> Markup {
@@ -870,7 +865,7 @@ fn no_preview(href: &str, name: &str, bytes: u64) -> Markup {
             span.round { (icon("doc", 24)) }
             strong { "No preview for this file" }
             p { "It is stored and versioned like the rest. Download it to open it." }
-            a.solid.keep-key #download-big href=(href) download=(name) { (icon("dwn", 18)) "Download " (size(bytes)) }
+            a.solid #download-big href=(href) download=(name) { (icon("dwn", 18)) "Download " (size(bytes)) }
         }
     }
 }
@@ -887,8 +882,7 @@ fn file_icon(name: &str) -> &'static str {
     }
 }
 
-fn entry_row(ch: &kunai_core::tree::Child, href: &str) -> Markup {
-    use kunai_core::tree::Kind;
+fn entry_row(ch: &Child, href: &str) -> Markup {
     let (name, kind) = (&ch.entry.name, ch.entry.kind);
     let inner = html! {
         (if kind == Kind::Dir { icon("folderf", 18) } else { icon(file_icon(name), 18) })
@@ -900,7 +894,7 @@ fn entry_row(ch: &kunai_core::tree::Child, href: &str) -> Markup {
     };
     html! {
         li data-kind=(kind.as_str()) data-name=(name) data-cid=(ch.cid) {
-            @if kind == Kind::Gitlink { span.row { (inner) } } @else { a.row.keep-key href=(href) { (inner) } }
+            @if kind == Kind::Gitlink { span.row { (inner) } } @else { a.row href=(href) { (inner) } }
         }
     }
 }

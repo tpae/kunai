@@ -10,6 +10,10 @@ the time spent in Kubo calls. It also times Kubo's block/rm on its own, with no
 timeout, for 1, 10 and 100 blocks nothing pins, and Kubo's repo/gc on the same
 node with as many garbage blocks, together with how long other Kubo calls
 take when they are made just after a collection starts.
+
+The runs in docs/bench/unpin and unpin-queue are of protocol 1's public pins;
+now every pin is encrypted. KUNAI_KUBO_CONTAINER, KUNAI_KUBO_RPC_PORT and
+KUNAI_KUBO_GW_PORT move Kubo, as in scripts/kubo-offline.sh.
 """
 import argparse
 import json
@@ -36,6 +40,7 @@ ap.add_argument("--only-kubo", action="store_true", help="only Kubo's block/rm a
 A = ap.parse_args()
 PORT = 18472
 BASE = f"http://127.0.0.1:{PORT}"
+KUBO = "http://127.0.0.1:" + os.environ.get("KUNAI_KUBO_RPC_PORT", "5001")
 BIN = os.path.abspath(A.bin)
 WORK = os.path.abspath(A.work)
 ENV = {k: v for k, v in os.environ.items() if not k.startswith("KUNAI_")}
@@ -110,10 +115,10 @@ def kubo_rm(count):
     for _ in range(count):
         serial += 1
         cids.append(subprocess.run(["curl", "-sf", "--noproxy", "*", "-X", "POST", "-F", f"data=block {serial};type=application/octet-stream",
-                                    "http://127.0.0.1:5001/api/v0/block/put?cid-codec=raw"], check=True, capture_output=True, text=True).stdout)
+                                    KUBO + "/api/v0/block/put?cid-codec=raw"], check=True, capture_output=True, text=True).stdout)
     q = "&".join("arg=" + json.loads(c)["Key"] for c in cids)
     t = time.perf_counter()
-    subprocess.run(["curl", "-sf", "--noproxy", "*", "-X", "POST", f"http://127.0.0.1:5001/api/v0/block/rm?force=true&{q}"], check=True, capture_output=True)
+    subprocess.run(["curl", "-sf", "--noproxy", "*", "-X", "POST", f"{KUBO}/api/v0/block/rm?force=true&{q}"], check=True, capture_output=True)
     return round(time.perf_counter() - t, 4)
 
 
@@ -125,7 +130,7 @@ def rpc(path, data=None):
         headers = {"Content-Type": "multipart/form-data; boundary=b"}
     op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     t = time.perf_counter()
-    r = op.open(urllib.request.Request("http://127.0.0.1:5001/api/v0/" + path, data=body or b"", headers=headers, method="POST"), timeout=3600).read()
+    r = op.open(urllib.request.Request(KUBO + "/api/v0/" + path, data=body or b"", headers=headers, method="POST"), timeout=3600).read()
     return r, time.perf_counter() - t
 
 
@@ -192,7 +197,7 @@ def main():
     subprocess.run([os.path.join(ROOT, "scripts/kubo-offline.sh"), "start"], check=True, stdout=subprocess.DEVNULL)
     big = {f"KUNAI_RATE_{w}_{k}": "100000000000" for w in ("IP", "PIN") for k in ("BURST", "PER_MIN", "BYTES_BURST", "BYTES_PER_MIN")}
     env = dict(ENV, **big, KUNAI_RATE_IP_UPLOAD_BURST="100000000000", KUNAI_RATE_IP_UPLOAD_PER_HOUR="100000000000", KUNAI_DATA=os.path.join(WORK, "data"),
-               KUNAI_BIND=f"127.0.0.1:{PORT}", KUNAI_PUBLIC_URL=BASE, KUNAI_STATS="true", RUST_LOG="warn", KUNAI_KUBO_API="http://127.0.0.1:5001", KUNAI_KUBO_OFFLINE="true",
+               KUNAI_BIND=f"127.0.0.1:{PORT}", KUNAI_PUBLIC_URL=BASE, KUNAI_STATS="true", RUST_LOG="warn", KUNAI_KUBO_API=KUBO, KUNAI_KUBO_OFFLINE="true",
                # A collection after every operation, to time each one.
                KUNAI_KUBO_GC_MIN_GAP_SECS="0")
     # A server left over from another run would answer in place of ours.
@@ -214,11 +219,11 @@ def main():
         for size in map(int, A.sizes.split(",")):
             while have < size:
                 have += 1
-                kunai("publish", "--public", tree(), wait=have == size)
+                kunai("publish", tree(), wait=have == size)
             res = out["sizes"][str(size)] = {"publish": [], "update": [], "unpin_pin": []}
             for _ in range(0 if A.only_kubo else A.runs):
                 d = tree()
-                pin, s = kunai("publish", "--public", d)
+                pin, s = kunai("publish", d)
                 res["publish"].append(s)
                 with open(os.path.join(d, "d0/f0.txt"), "a") as f:
                     f.write("changed\n")

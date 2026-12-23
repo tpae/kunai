@@ -381,12 +381,12 @@ fn change(f: &mut Files, path: &str) {
 }
 
 fn new_repo(inst: &Instance, seed: &Seed, f: &Files) -> PinId {
-    let p = repo::publish_tree_new(inst, seed, false, Some("r".into()), false, &|seal| repo::build_files(f, seal), &no_progress).unwrap();
+    let p = repo::publish_tree_new(inst, seed, Some("r".into()), false, &|k| repo::build_files(f, k), &no_progress).unwrap();
     PinId::parse(&p.published.pin).unwrap()
 }
 
 fn update_repo(inst: &Instance, seed: &Seed, pin: &PinId, f: &Files) {
-    repo::update_tree(inst, seed, pin, None, &|seal, _| repo::build_files(f, seal), &no_progress).unwrap();
+    repo::update_tree(inst, seed, pin, None, &|k, _| repo::build_files(f, k), &no_progress).unwrap();
 }
 
 fn meta() -> kunai_core::records::Meta {
@@ -439,9 +439,9 @@ fn writes_do_not_wait_for_kubo() {
         // Something Kubo has already, to take away while it is not there.
         let mut f = files(20);
         let old_repo = new_repo(&inst, &a, &f);
-        let old = kunai_cli::publish_new(&inst, &b, unique().as_bytes(), meta(), false).unwrap();
+        let old = kunai_cli::publish_new(&inst, &b, unique().as_bytes(), meta(), &[]).unwrap();
         let old_pin = PinId::parse(&old.pin).unwrap();
-        let old_deny = kunai_cli::publish_new(&inst, &d, unique().as_bytes(), meta(), false).unwrap();
+        let old_deny = kunai_cli::publish_new(&inst, &d, unique().as_bytes(), meta(), &[]).unwrap();
         srv.drained(30);
         srv.check_kubo();
         srv.kubo.set(mode);
@@ -450,24 +450,24 @@ fn writes_do_not_wait_for_kubo() {
         // A debug build on a busy machine; one call to Kubo takes longer.
         let ms = 3000;
         within(ms, "first publish of a file", || {
-            kunai_cli::publish_new(&inst, &Seed::generate(), unique().as_bytes(), meta(), false).unwrap()
+            kunai_cli::publish_new(&inst, &Seed::generate(), unique().as_bytes(), meta(), &[]).unwrap()
         });
         change(&mut f, "d1/f1.txt");
         within(ms, "update of a repository", || update_repo(&inst, &a, &old_repo, &f));
         let g = files(30);
         within(ms, "first publish of a repository", || new_repo(&inst, &Seed::generate(), &g));
-        let p = within(ms, "private publish", || kunai_cli::publish_new(&inst, &c, unique().as_bytes(), meta(), true).unwrap());
-        let private = PinId::parse(&p.pin).unwrap();
-        let old_head = inst.pin_info(&private).unwrap()["head"].as_str().unwrap().to_string();
-        within(ms, "revoke", || kunai_cli::revoke(&inst, &c, &private).unwrap());
+        let p = within(ms, "publish of a file", || kunai_cli::publish_new(&inst, &c, unique().as_bytes(), meta(), &[]).unwrap());
+        let single = PinId::parse(&p.pin).unwrap();
+        let old_head = inst.pin_info(&single).unwrap()["head"].as_str().unwrap().to_string();
+        within(ms, "update of a file", || kunai_cli::update(&inst, &c, &single, unique().as_bytes(), None, &[]).unwrap());
         assert_eq!(srv.status(&format!("/api/v1/blocks/{old_head}")), 404, "the old head is still served");
         let v1 = root_of(&inst, &old_repo, 1);
         within(ms, "unpin of a version", || kunai_cli::unpin(&inst, &a, &old_repo, Some(1)).unwrap());
         assert_eq!(srv.status(&format!("/api/v1/blocks/{v1}")), 404);
         within(ms, "unpin of a pin", || kunai_cli::unpin(&inst, &b, &old_pin, None).unwrap());
-        assert_eq!(srv.status(&format!("/p/{}", old.pin)), 410);
+        assert_eq!(srv.status(&format!("/api/v1/ipns/{}", old.pin)), 404);
         within(ms, "deny", || srv.cli(&["deny", &old_deny.version]));
-        assert_eq!(srv.status(&format!("/v/{}/raw", old_deny.version)), 451);
+        assert_eq!(srv.status(&format!("/api/v1/blocks/{}", old_deny.version)), 451);
         std::thread::sleep(Duration::from_millis(1100));
         let h = within(5000, "healthz", || srv.health());
         assert!(h["kubo_queue"]["depth"].as_u64().unwrap() > 0, "{h}");
@@ -503,9 +503,9 @@ fn a_kill_at_any_step_loses_nothing() {
         change(&mut f, "d1/f1.txt");
         update_repo(&inst, &a, &r, &f);
         kunai_cli::unpin(&inst, &a, &r, Some(2)).unwrap();
-        let p = kunai_cli::publish_new(&inst, &b, unique().as_bytes(), meta(), true).unwrap();
-        kunai_cli::revoke(&inst, &b, &PinId::parse(&p.pin).unwrap()).unwrap();
-        let p = kunai_cli::publish_new(&inst, &c, unique().as_bytes(), meta(), false).unwrap();
+        let p = kunai_cli::publish_new(&inst, &b, unique().as_bytes(), meta(), &[]).unwrap();
+        kunai_cli::update(&inst, &b, &PinId::parse(&p.pin).unwrap(), unique().as_bytes(), None, &[]).unwrap();
+        let p = kunai_cli::publish_new(&inst, &c, unique().as_bytes(), meta(), &[]).unwrap();
         kunai_cli::unpin(&inst, &c, &PinId::parse(&p.pin).unwrap(), None).unwrap();
         // A fresh start, so that it begins with the queue at once.
         srv.stop();
@@ -637,9 +637,9 @@ fn removed_blocks_leave_kubo_within_the_ceiling() {
     srv.kubo.delay("block/put", 400);
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
-    let p1 = kunai_cli::publish_new(&inst, &seed, unique().as_bytes(), meta(), false).unwrap();
+    let p1 = kunai_cli::publish_new(&inst, &seed, unique().as_bytes(), meta(), &[]).unwrap();
     let pin = PinId::parse(&p1.pin).unwrap();
-    kunai_cli::update(&inst, &seed, &pin, unique().as_bytes(), None).unwrap();
+    kunai_cli::update(&inst, &seed, &pin, unique().as_bytes(), None, &[]).unwrap();
     srv.drained(30);
     assert!(has(&p1.content));
     let stop = std::sync::atomic::AtomicBool::new(false);
@@ -647,7 +647,7 @@ fn removed_blocks_leave_kubo_within_the_ceiling() {
         for _ in 0..4 {
             s.spawn(|| {
                 while !stop.load(Ordering::Relaxed) {
-                    kunai_cli::publish_new(&Instance::new(&srv.base), &Seed::generate(), unique().as_bytes(), meta(), false).unwrap();
+                    kunai_cli::publish_new(&Instance::new(&srv.base), &Seed::generate(), unique().as_bytes(), meta(), &[]).unwrap();
                     std::thread::sleep(Duration::from_millis(100));
                 }
             });
@@ -680,8 +680,8 @@ fn an_operator_can_force_a_collection() {
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
     let ps: Vec<_> =
-        (0..3).map(|_| kunai_cli::publish_new(&inst, &Seed::generate(), unique().as_bytes(), meta(), false).unwrap()).collect();
-    let first = kunai_cli::publish_new(&inst, &seed, unique().as_bytes(), meta(), false).unwrap();
+        (0..3).map(|_| kunai_cli::publish_new(&inst, &Seed::generate(), unique().as_bytes(), meta(), &[]).unwrap()).collect();
+    let first = kunai_cli::publish_new(&inst, &seed, unique().as_bytes(), meta(), &[]).unwrap();
     srv.drained(30);
     // The first removal is collected soon: there was no collection before it.
     kunai_cli::unpin(&inst, &seed, &PinId::parse(&first.pin).unwrap(), None).unwrap();
@@ -734,7 +734,8 @@ fn a_denied_block_inside_a_repository_leaves_kubo() {
     let pin = new_repo(&inst, &seed, &f);
     let other = new_repo(&inst, &Seed::generate(), &files(5));
     srv.drained(30);
-    let cid = kunai_core::cids::raw_cid(bad.as_bytes()).to_string();
+    let key = seed.root_key(kunai_cli::index_of(&seed, &pin).unwrap(), 0).child("d3", 0).child("bad.txt", 0);
+    let cid = kunai_core::tree::build_file("bad.txt", bad.as_bytes(), false, &key).unwrap().0.cid.to_string();
     assert!(has(&cid));
     srv.cli(&["deny", &cid]);
     assert_eq!(srv.status(&format!("/api/v1/blocks/{cid}")), 451);

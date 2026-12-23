@@ -1,0 +1,308 @@
+//! The grants behind share links: made, listed and revoked by requests the
+//! pin key signs, found by the lookup ID that a link's token gives.
+//!
+//! A row holds the signed record as it came. The key inside is wrapped for
+//! whoever has the token, and neither the token nor an unwrapped key is ever
+//! written here. An ended or revoked grant is deleted, not marked, and its
+//! bytes are erased from the index before the request that did it answers.
+
+use crate::api::{client_ip, limit_ip, limit_pin, now};
+use crate::error::{ApiError, ApiResult};
+use crate::repo::{check_origin, plan_of, signed_command};
+use crate::state::AppState;
+use axum::body::Bytes;
+use axum::extract::{ConnectInfo, Path, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
+use kunai_core::cids;
+use kunai_core::grant::Grant;
+use kunai_core::records::Signed;
+use kunai_core::util::b64url;
+use kunai_core::wire::{CommandBody, GrantBody};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde_json::json;
+use std::net::SocketAddr;
+
+/// The one answer of every link that does not work, whatever the reason.
+pub const DEAD: &str = "this link does not work: it may have expired or been turned off";
+
+/// How far a signed time may be from the server's clock, in seconds.
+const SKEW: u64 = 300;
+
+pub fn dead() -> ApiError {
+    ApiError::new(StatusCode::NOT_FOUND, "link", DEAD)
+}
+
+/// A place where tests kill the server: `KUNAI_TEST_KILL_AT` names it. Not
+/// in release builds.
+pub(crate) fn step(_name: &str) {
+    #[cfg(debug_assertions)]
+    if std::env::var("KUNAI_TEST_KILL_AT").is_ok_and(|v| v == _name) {
+        // SAFETY: ends this process at once, as a power cut would.
+        unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+}
+
+type Addr = Option<Extension<ConnectInfo<SocketAddr>>>;
+
+fn no_store(v: impl IntoResponse) -> Response {
+    let mut r = v.into_response();
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+// ---------------------------------------------------------------- deleting
+
+/// Delete the grants `which` selects. A deleted grant whose creating request
+/// could still be accepted is remembered by its lookup ID for as long, so
+/// that a copy of that request does not bring it back.
+fn delete(c: &Connection, which: &str, p: &[&dyn rusqlite::ToSql]) -> rusqlite::Result<usize> {
+    let t = now();
+    c.execute("DELETE FROM grants_gone WHERE until < ?1", [t])?;
+    c.execute(
+        &format!(
+            "INSERT OR REPLACE INTO grants_gone (lookup, until) SELECT lookup, created + {SKEW} FROM grants WHERE created + {SKEW} >= {t} AND {which}"
+        ),
+        p,
+    )?;
+    c.execute(&format!("DELETE FROM grants WHERE {which}"), p)
+}
+
+/// Delete all grants of a pin, in the transaction that removes the pin.
+pub fn delete_of_pin(c: &Connection, pin: &str) -> rusqlite::Result<usize> {
+    delete(c, "pin = ?1", &[&pin])
+}
+
+/// Delete the grants that name a version, in the transaction that removes it.
+pub fn delete_of_version(c: &Connection, cid: &str) -> rusqlite::Result<usize> {
+    delete(c, "version = ?1", &[&cid])
+}
+
+/// Take deleted rows out of the write-ahead log too. `secure_delete` has
+/// overwritten them in the pages; this writes those pages to the database
+/// and empties the log, which still held the old ones.
+pub fn erase(c: &Connection) {
+    match c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get::<_, i64>(0)) {
+        Ok(0) => {}
+        Ok(_) => tracing::warn!("the index is busy: a deleted grant stays in its log until the next checkpoint"),
+        Err(e) => tracing::warn!("emptying the index's log: {e}"),
+    }
+}
+
+/// Delete every ended grant.
+pub fn sweep(s: &AppState) -> anyhow::Result<usize> {
+    let c = s.db.conn();
+    if !c.prepare_cached("SELECT 1 FROM grants WHERE ends <= ?1 LIMIT 1")?.exists([now()])? {
+        return Ok(0);
+    }
+    let n = delete(&c, "ends <= ?1", &[&now()])?;
+    erase(&c);
+    Ok(n)
+}
+
+/// Sweep in the background.
+pub fn spawn(s: &AppState) {
+    let s = s.clone();
+    tokio::spawn(async move {
+        loop {
+            if let Err(e) = sweep(&s) {
+                tracing::warn!("sweeping ended grants: {e}");
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(s.cfg.grant_sweep_secs.max(1))).await;
+        }
+    });
+}
+
+// ------------------------------------------------------------------ finding
+
+/// Before any link request: its address may still read, and has not used up
+/// its failed lookups. While it has, nothing is looked up, so a guess that
+/// hits is answered like the others.
+pub fn gate(s: &AppState, ip: &str) -> ApiResult<()> {
+    let slow = |w| ApiError::too_many("rate_limited", "too many requests to share links, slow down", w);
+    s.limits.link.take(ip).map_err(slow)?;
+    s.limits.link_miss.peek(ip).map_err(slow)
+}
+
+pub fn missed(s: &AppState, ip: &str) {
+    let _ = s.limits.link_miss.take(ip);
+}
+
+/// The live grant with this lookup ID. Finding it is using it: the first
+/// use is on disk when this returns, and with it when the window ends.
+pub fn find(s: &AppState, lookup: &[u8; 32]) -> ApiResult<Option<Grant>> {
+    let t = now();
+    let c = s.db.conn();
+    let row: Option<(Vec<u8>, Option<u64>, Option<u64>, Option<u64>)> = c
+        .prepare_cached("SELECT record, first_used, last_used, ends FROM grants WHERE lookup = ?1")?
+        .query_row([&lookup[..]], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .optional()?;
+    let Some((record, first, last, ends)) = row else { return Ok(None) };
+    if ends.is_some_and(|e| e <= t) {
+        delete(&c, "lookup = ?1", &[&&lookup[..]])?;
+        erase(&c);
+        return Ok(None);
+    }
+    let g = Grant::decode(&record).map_err(|_| ApiError::internal("a stored grant does not verify"))?;
+    step("grant.use.found");
+    let minute = t - t % 60;
+    if first.is_none() || last != Some(minute) {
+        let first = first.unwrap_or(t);
+        let tx = rusqlite::Transaction::new_unchecked(&c, TransactionBehavior::Immediate)?;
+        let n = tx
+            .prepare_cached("UPDATE grants SET first_used = ?2, last_used = ?3, ends = ?4 WHERE lookup = ?1")?
+            .execute(params![&lookup[..], first, minute, g.ends(Some(first))])?;
+        step("grant.use.written");
+        tx.commit()?;
+        step("grant.use.committed");
+        if n == 0 {
+            return Ok(None); // deleted by another process since it was read
+        }
+    }
+    Ok(Some(g))
+}
+
+/// Whether a link of this pin would work now. Does not count as a use.
+pub fn is_live(s: &AppState, lookup: &[u8; 32], pin: &str) -> bool {
+    let c = s.db.conn();
+    let r = c.prepare_cached("SELECT 1 FROM grants WHERE lookup = ?1 AND pin = ?2 AND (ends IS NULL OR ends > ?3)");
+    r.and_then(|mut q| q.exists(params![&lookup[..], pin, now()])).unwrap_or(false)
+}
+
+// ---------------------------------------------------------------------- API
+
+/// `POST /api/v1/grants`.
+pub async fn create(State(s): State<AppState>, headers: HeaderMap, addr: Addr, body: Bytes) -> ApiResult<Response> {
+    limit_ip(&s, &client_ip(&s, &headers, addr.map(|a| (a.0).0)))?;
+    let body = GrantBody::decode(&body)?;
+    if body.grant.len() > kunai_core::MAX_RECORD {
+        return Err(ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "too_large", "the grant is too large"));
+    }
+    let g = Grant::decode(&body.grant)?;
+    check_origin(&s, &g.origin, "share link")?;
+    let pin = g.pin_id()?;
+    limit_pin(&s, &pin)?;
+    let (t, pin) = (now(), pin.to_string());
+    if t.abs_diff(g.created) > SKEW {
+        return Err(ApiError::bad("the grant's time must be within five minutes of the server's clock"));
+    }
+    let ends = g.ends(None);
+    if ends.is_some_and(|e| e <= t) {
+        return Err(ApiError::bad("this link would have ended already"));
+    }
+    step("grant.create.received");
+    let id = cids::cbor_cid(&body.grant).to_string();
+    let answer = |code: StatusCode| no_store((code, Json(json!({ "id": id, "pin": pin, "ends": ends }))));
+    let plan = plan_of(&s, &pin)?;
+    let mut c = s.db.conn();
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let there: Option<Vec<u8>> = tx.query_row("SELECT record FROM grants WHERE lookup = ?1", [&g.lookup], |r| r.get(0)).optional()?;
+    if let Some(r) = there {
+        return if r == body.grant { Ok(answer(StatusCode::OK)) } else { Err(ApiError::conflict("this link exists with other terms", json!(null))) };
+    }
+    if tx.prepare("SELECT 1 FROM grants_gone WHERE lookup = ?1 AND until >= ?2")?.exists(params![g.lookup, t])? {
+        return Err(ApiError::conflict("this link was turned off or has ended; make a new one", json!(null)));
+    }
+    let denied = |x: &str| tx.prepare_cached("SELECT 1 FROM denylist WHERE target = ?1")?.exists([x]);
+    if denied(&pin)? {
+        return Err(ApiError::denied());
+    }
+    if !tx.prepare("SELECT 1 FROM pins WHERE id = ?1 AND removed = 0")?.exists([&pin])? {
+        return Err(ApiError::not_found("pin"));
+    }
+    let version = g.version.map(|v| v.to_string());
+    if let Some(v) = &version {
+        if denied(v)? {
+            return Err(ApiError::denied());
+        }
+        if !tx.prepare("SELECT 1 FROM versions WHERE cid = ?1 AND pin = ?2 AND removed = 0")?.exists([v, &pin])? {
+            return Err(ApiError::not_found("version"));
+        }
+    }
+    step("grant.create.checked");
+    if let Some(max) = plan.plan.grants_per_pin {
+        let live: u64 = tx.query_row("SELECT count(*) FROM grants WHERE pin = ?1 AND (ends IS NULL OR ends > ?2)", params![pin, t], |r| r.get(0))?;
+        if live >= max {
+            return Err(crate::repo::over(
+                "grants_per_pin",
+                &plan.name,
+                format!("this pin has {live} share links; the {} plan allows {max} per pin. Revoke one it no longer needs", plan.name),
+                max,
+                live + 1,
+            ));
+        }
+    }
+    tx.execute(
+        "INSERT INTO grants (lookup, id, pin, version, record, created, ends) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![g.lookup, id, pin, version, body.grant, g.created, ends],
+    )?;
+    step("grant.create.written");
+    tx.commit()?;
+    step("grant.create.committed");
+    Ok(answer(StatusCode::CREATED))
+}
+
+/// `POST /api/v1/grants/list`.
+pub async fn list(State(s): State<AppState>, headers: HeaderMap, addr: Addr, body: Bytes) -> ApiResult<Response> {
+    let ip = client_ip(&s, &headers, addr.map(|a| (a.0).0));
+    s.limits.link.take(&ip).map_err(|w| ApiError::too_many("rate_limited", "too many requests, slow down", w))?;
+    let (pin, _) = signed_command(&s, &CommandBody::decode(&body)?.command, "grants")?;
+    let pin = pin.to_string();
+    let limit = plan_of(&s, &pin)?.plan.grants_per_pin;
+    let c = s.db.conn();
+    if delete(&c, "pin = ?1 AND ends <= ?2", &[&pin, &now()])? > 0 {
+        erase(&c);
+    }
+    let mut st = c.prepare_cached("SELECT id, record, first_used, last_used, ends FROM grants WHERE pin = ?1 ORDER BY created DESC, rowid DESC")?;
+    let rows: Vec<_> = st
+        .query_map([&pin], |r| {
+            Ok(json!({
+                "id": r.get::<_, String>(0)?,
+                "grant": b64url(&r.get::<_, Vec<u8>>(1)?),
+                "first_used": r.get::<_, Option<u64>>(2)?,
+                "last_used": r.get::<_, Option<u64>>(3)?,
+                "ends": r.get::<_, Option<u64>>(4)?,
+            }))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(no_store(Json(json!({ "grants": rows, "limit": limit }))))
+}
+
+/// `POST /api/v1/grants/revoke`. The target is the grant's ID.
+pub async fn revoke(State(s): State<AppState>, headers: HeaderMap, addr: Addr, body: Bytes) -> ApiResult<Response> {
+    limit_ip(&s, &client_ip(&s, &headers, addr.map(|a| (a.0).0)))?;
+    let (pin, cmd) = signed_command(&s, &CommandBody::decode(&body)?.command, "unshare")?;
+    limit_pin(&s, &pin)?;
+    let id = cmd.target.ok_or_else(|| ApiError::bad("an unshare command names a grant"))?.to_string();
+    step("grant.revoke.received");
+    let mut c = s.db.conn();
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    delete(&tx, "id = ?1 AND pin = ?2", &[&id, &pin.to_string()])?;
+    step("grant.revoke.written");
+    tx.commit()?;
+    step("grant.revoke.committed");
+    // Also when nothing was deleted: a crash may have come before this.
+    erase(&c);
+    step("grant.revoke.erased");
+    Ok(no_store(Json(json!({ "revoked": id }))))
+}
+
+/// `GET /api/v1/grants/<lookup ID>`: for clients that open the link on
+/// their own machine and keep its token there.
+pub async fn lookup(State(s): State<AppState>, headers: HeaderMap, addr: Addr, Path(id): Path<String>) -> ApiResult<Response> {
+    let ip = client_ip(&s, &headers, addr.map(|a| (a.0).0));
+    gate(&s, &ip)?;
+    let g = match kunai_core::util::key_from_b64url(&id) {
+        Ok(l) if b64url(&l) == id => find(&s, &l)?,
+        _ => None,
+    };
+    let Some(g) = g else {
+        missed(&s, &ip);
+        return Err(dead());
+    };
+    let mut r = no_store(g.encode());
+    r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/cbor"));
+    Ok(r)
+}

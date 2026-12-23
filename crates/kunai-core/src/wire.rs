@@ -1,26 +1,26 @@
 //! Request bodies: one DAG-CBOR map with a byte field per block or record.
 
 use crate::cids::{Cid, cbor_cid};
-use crate::records::{from_cbor_strict, to_cbor};
+use crate::records::{check_schema, from_cbor_strict, to_cbor, wrong_schema};
 use crate::{Error, MAX_BLOCK, Result, SCHEMA};
 use serde::{Deserialize, Serialize};
 
-/// Body of `POST /api/v1/publish` and `POST /api/v1/revoke`.
-/// A revoke carries no content or version.
+/// Body of `POST /api/v1/publish`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct PublishBody {
     pub schema: u64,
     #[serde(with = "serde_bytes")]
     pub content: Option<Vec<u8>>,
     #[serde(with = "serde_bytes")]
-    pub version: Option<Vec<u8>>,
+    pub version: Vec<u8>,
     #[serde(with = "serde_bytes")]
     pub head: Vec<u8>,
     #[serde(with = "serde_bytes")]
     pub ipns: Vec<u8>,
 }
 
-/// Body of `POST /api/v1/unpin`: one signed command.
+/// Body of `POST /api/v1/unpin`, `grants/list`, `grants/revoke` and
+/// `usage`: one signed command.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct CommandBody {
     pub schema: u64,
@@ -79,7 +79,7 @@ impl BatchBody {
     pub fn decode(b: &[u8]) -> Result<Self> {
         let v: Self = decode_capped(b, MAX_BATCH_BODY)?;
         if v.schema != SCHEMA {
-            return Err(Error::Record("unsupported schema".into()));
+            return Err(wrong_schema(v.schema));
         }
         Ok(v)
     }
@@ -127,15 +127,38 @@ pub struct ClaimBody {
     pub claim: Vec<u8>,
 }
 
+/// Decode, naming the protocol version first when it is another one.
+fn decode_any<T: serde::de::DeserializeOwned>(b: &[u8]) -> Result<T> {
+    check_schema(b)?;
+    serde_ipld_dagcbor::from_slice(b).map_err(|e| Error::Record(e.to_string()))
+}
+
 fn decode_capped<T: Serialize + serde::de::DeserializeOwned>(b: &[u8], cap: usize) -> Result<T> {
     if b.len() > cap {
         return Err(Error::TooLarge("request body".into()));
     }
-    let v: T = serde_ipld_dagcbor::from_slice(b).map_err(|e| Error::Record(e.to_string()))?;
+    let v: T = decode_any(b)?;
     if to_cbor(&v) != b {
         return Err(Error::Record("not canonical DAG-CBOR, or unknown fields".into()));
     }
     Ok(v)
+}
+
+/// Body of `POST /api/v1/grants`: one signed [`crate::grant::Grant`].
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct GrantBody {
+    pub schema: u64,
+    #[serde(with = "serde_bytes")]
+    pub grant: Vec<u8>,
+}
+
+impl GrantBody {
+    pub fn encode(&self) -> Vec<u8> {
+        to_cbor(self)
+    }
+    pub fn decode(b: &[u8]) -> Result<Self> {
+        from_cbor_strict(b)
+    }
 }
 
 impl StageBody {
@@ -181,9 +204,9 @@ impl PublishBody {
         if b.len() > MAX_BODY {
             return Err(Error::TooLarge("request body".into()));
         }
-        let v: Self = serde_ipld_dagcbor::from_slice(b).map_err(|e| Error::Record(e.to_string()))?;
+        let v: Self = decode_any(b)?;
         if v.schema != SCHEMA {
-            return Err(Error::Record("unsupported schema".into()));
+            return Err(wrong_schema(v.schema));
         }
         Ok(v)
     }

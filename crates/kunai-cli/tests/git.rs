@@ -4,7 +4,10 @@
 //! KUNAI_TEST_GATEWAY set, clones from Kubo's gateway are compared too.
 
 use kunai_cli::Instance;
+use kunai_cli::open::{DEAD_LINK, PRIVATE, Reader};
 use kunai_cli::repo::{self, FileNode};
+use kunai_cli::share::{self, Ask, NewLink};
+use kunai_core::fetch::Which;
 use kunai_core::keys::Seed;
 use kunai_core::pinid::PinId;
 use kunai_server::{AppState, Config};
@@ -105,7 +108,7 @@ fn no_progress(_: usize, _: usize, _: u64, _: u64) {}
 
 // ------------------------------------------------------------------ git
 
-/// Who runs git: a reader (no key), the owner (`KUNAI_SEED`), and extra
+/// Who runs git: someone without a key, the owner (`KUNAI_SEED`), and extra
 /// environment.
 #[derive(Clone, Default)]
 struct Who {
@@ -179,11 +182,36 @@ fn url(srv: &Srv, pin: &PinId) -> String {
     format!("kunai://{}/{pin}", srv.base.trim_start_matches("http://"))
 }
 
-fn clone(srv: &Srv, pin: &PinId, who: &Who) -> (tempfile::TempDir, PathBuf) {
+/// A new share link for the whole pin.
+fn share_all(srv: &Srv, seed: &Seed, pin: &PinId) -> NewLink {
+    share::create(&Instance::new(&srv.base), seed, pin, &Ask::default()).unwrap()
+}
+
+/// A share link as a git remote.
+fn remote(l: &NewLink) -> String {
+    l.link.replacen("http://", "kunai://", 1)
+}
+
+/// The token in a share link: what no message and no request may hold.
+fn token(l: &NewLink) -> &str {
+    l.link.rsplit_once("/s/").unwrap().1
+}
+
+fn clone_url(url: &str, who: &Who) -> (tempfile::TempDir, PathBuf) {
     let t = tempfile::tempdir().unwrap();
-    git(t.path(), who, &["clone", "-q", &url(srv, pin), "r"]);
+    git(t.path(), who, &["clone", "-q", url, "r"]);
     let d = t.path().join("r");
     (t, d)
+}
+
+/// A clone from the pin's own address, for its owner.
+fn clone(srv: &Srv, pin: &PinId, who: &Who) -> (tempfile::TempDir, PathBuf) {
+    clone_url(&url(srv, pin), who)
+}
+
+/// A clone by someone without the seed, from a new share link.
+fn clone_shared(srv: &Srv, seed: &Seed, pin: &PinId) -> (tempfile::TempDir, PathBuf) {
+    clone_url(&remote(&share_all(srv, seed, pin)), &Who::reader())
 }
 
 /// Commit IDs of HEAD's history, newest first.
@@ -218,9 +246,8 @@ fn sample(dirs: usize, per: usize, tag: &str) -> BTreeMap<String, FileNode> {
     m
 }
 
-fn publish(inst: &Instance, seed: &Seed, files: &BTreeMap<String, FileNode>, private: bool) -> PinId {
-    let p = repo::publish_tree_new(inst, seed, private, Some("repo".into()), false, &|seal| Ok(repo::build_files(files, seal)?), &no_progress)
-        .unwrap();
+fn publish(inst: &Instance, seed: &Seed, files: &BTreeMap<String, FileNode>) -> PinId {
+    let p = repo::publish_tree_new(inst, seed, Some("repo".into()), false, &|root| repo::build_files(files, root), &no_progress).unwrap();
     PinId::parse(&p.published.pin).unwrap()
 }
 
@@ -245,9 +272,9 @@ fn clone_and_fetch_a_repository() {
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
     let files = sample(3, 4, "v1");
-    let pin = publish(&inst, &seed, &files, false);
+    let pin = publish(&inst, &seed, &files);
 
-    let (_t, d) = clone(&srv, &pin, &Who::reader());
+    let (_t, d) = clone_shared(&srv, &seed, &pin);
     assert_eq!(std::fs::read(d.join("d1/sub/f2.txt")).unwrap(), b"v1 1/2\n");
     assert_eq!(std::fs::read_link(d.join("latest")).unwrap(), Path::new("d0/sub/f0.txt"));
     let FileNode::File { data: big, .. } = &files["assets/big.bin"] else { panic!() };
@@ -286,10 +313,10 @@ fn clone_a_single_file_pin() {
         lang: Some("markdown".into()),
         git: kunai_core::git::unstamped(),
     };
-    let p = kunai_cli::publish_new(&inst, &seed, b"# Notes\n\nfirst\n", meta, false).unwrap();
+    let p = kunai_cli::publish_new(&inst, &seed, b"# Notes\n\nfirst\n", meta, &[]).unwrap();
     let pin = PinId::parse(&p.pin).unwrap();
-    kunai_cli::update(&inst, &seed, &pin, b"# Notes\n\nsecond\n", None).unwrap();
-    let (_t, d) = clone(&srv, &pin, &Who::reader());
+    kunai_cli::update(&inst, &seed, &pin, b"# Notes\n\nsecond\n", None, &[]).unwrap();
+    let (_t, d) = clone_shared(&srv, &seed, &pin);
     let names: Vec<String> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| n != ".git").collect();
     assert_eq!(names, vec!["pin.md".to_string()]);
     assert_eq!(std::fs::read(d.join("pin.md")).unwrap(), b"# Notes\n\nsecond\n");
@@ -298,43 +325,190 @@ fn clone_a_single_file_pin() {
     assert_eq!(rebuilt_tree(&d), git(&d, &Who::reader(), &["rev-parse", "HEAD^{tree}"]));
 }
 
+/// The owner and whoever has a share link get the same commits; anyone else
+/// gets nothing. A revoked link fetches nothing more; a new one continues
+/// the same clone.
 #[test]
-fn clone_a_private_repository_as_owner_and_reader_and_fetch_after_revocation() {
+fn clone_with_a_share_link_and_fetch_until_it_is_revoked() {
     let srv = start(false, |_| {});
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
-    let files = sample(2, 3, "secret");
-    let p = repo::publish_tree_new(&inst, &seed, true, None, false, &|seal| Ok(repo::build_files(&files, seal)?), &no_progress).unwrap();
-    let pin = PinId::parse(&p.published.pin).unwrap();
-    let key = kunai_core::links::parse(&p.published.link).unwrap().key.unwrap();
-    let key_s = kunai_core::util::b64url(&key);
+    let pin = publish(&inst, &seed, &sample(2, 3, "secret"));
 
-    // No key: a clear error.
+    // The pin's own address opens for its seed only.
     let t = tempfile::tempdir().unwrap();
-    let o = git_in(t.path(), &Who::reader(), &["clone", "-q", &url(&srv, &pin), "r"]);
-    assert!(!o.ok && o.stderr.contains("KUNAI_LINK_KEY"), "{}", o.stderr);
+    for who in [Who::reader(), Who::owner(&Seed::generate())] {
+        let o = git_in(t.path(), &who, &["clone", "-q", &url(&srv, &pin), "r"]);
+        assert!(!o.ok && o.stderr.contains(PRIVATE), "{}", o.stderr);
+        assert!(!t.path().join("r").exists());
+    }
 
-    let (_a, owner) = clone(&srv, &pin, &Who::owner(&seed));
-    let (_b, reader) = clone(&srv, &pin, &Who::reader().with("KUNAI_LINK_KEY", &key_s));
-    let t2 = tempfile::tempdir().unwrap();
-    git(t2.path(), &Who::reader(), &["clone", "-q", &format!("{}#k={key_s}", url(&srv, &pin)), "r"]);
-    let frag = t2.path().join("r");
-    assert_eq!(std::fs::read(owner.join("d1/sub/f2.txt")).unwrap(), b"secret 1/2\n");
-    assert_eq!(log(&owner), log(&reader));
-    assert_eq!(log(&owner), log(&frag));
+    let link = share_all(&srv, &seed, &pin);
+    let me = Who::owner(&seed);
+    let (_a, owner) = clone(&srv, &pin, &me);
+    let (_b, reader) = clone_url(&remote(&link), &Who::reader());
+    // The instance's URL as it is, after `kunai::`.
+    let (_c, by_url) = clone_url(&format!("kunai::{}", link.link), &Who::reader());
+    assert_eq!(std::fs::read(reader.join("d1/sub/f2.txt")).unwrap(), b"secret 1/2\n");
+    assert_eq!(log(&owner), log(&reader), "identical commit IDs");
+    assert_eq!(log(&owner), log(&by_url));
     git(&reader, &Who::reader(), &["fsck", "--full", "--strict"]);
     assert_eq!(rebuilt_tree(&reader), git(&reader, &Who::reader(), &["rev-parse", "HEAD^{tree}"]));
 
-    // The owner revokes the link and publishes: the old key cannot fetch.
-    let r = kunai_cli::revoke(&inst, &seed, &pin).unwrap();
-    change(&inst, &seed, &pin, "after.txt", b"after the revocation\n");
-    let o = git_in(&reader, &Who::reader().with("KUNAI_LINK_KEY", &key_s), &["fetch"]);
-    assert!(!o.ok && o.stderr.contains("revocation"), "{}", o.stderr);
-    let new_key = kunai_core::links::parse(&r.link).unwrap().key.unwrap();
-    git(&reader, &Who::reader().with("KUNAI_LINK_KEY", &kunai_core::util::b64url(&new_key)), &["pull", "-q", "--ff-only"]);
-    assert_eq!(std::fs::read(reader.join("after.txt")).unwrap(), b"after the revocation\n");
-    git(&owner, &Who::owner(&seed), &["pull", "-q", "--ff-only"]);
+    // New versions reach the link: from the CLI, and from the owner's push.
+    change(&inst, &seed, &pin, "second.txt", b"second\n");
+    git(&owner, &me, &["pull", "-q", "--ff-only"]);
+    write(&owner, "third.txt", b"third\n");
+    git(&owner, &me, &["add", "-A"]);
+    git(&owner, &me, &["commit", "-q", "-m", "third"]);
+    git(&owner, &me, &["push", "-q", "origin", "main"]);
+    git(&reader, &Who::reader(), &["pull", "-q", "--ff-only"]);
+    assert_eq!(std::fs::read(reader.join("third.txt")).unwrap(), b"third\n");
+    assert_eq!(log(&reader).len(), 3);
     assert_eq!(log(&owner), log(&reader));
+
+    // Revoked: the clone keeps what it has and gets nothing more.
+    share::revoke(&inst, &seed, &pin, &kunai_core::cids::parse(&link.id).unwrap()).unwrap();
+    change(&inst, &seed, &pin, "after.txt", b"after the revocation\n");
+    let before = git(&reader, &Who::reader(), &["rev-parse", "origin/main"]);
+    let o = git_in(&reader, &Who::reader(), &["fetch"]);
+    assert!(!o.ok && o.stderr.contains(DEAD_LINK), "{}", o.stderr);
+    assert_eq!(git(&reader, &Who::reader(), &["rev-parse", "origin/main"]), before);
+    let o = git_in(t.path(), &Who::reader(), &["clone", "-q", &remote(&link), "r"]);
+    assert!(!o.ok && o.stderr.contains(DEAD_LINK), "{}", o.stderr);
+
+    // A new link continues the same clone.
+    git(&reader, &Who::reader(), &["remote", "set-url", "origin", &remote(&share_all(&srv, &seed, &pin))]);
+    git(&reader, &Who::reader(), &["pull", "-q", "--ff-only"]);
+    assert_eq!(std::fs::read(reader.join("after.txt")).unwrap(), b"after the revocation\n");
+    git(&owner, &me, &["pull", "-q", "--ff-only"]);
+    assert_eq!(log(&owner), log(&reader));
+}
+
+/// A share link is read-only, even on the owner's machine.
+#[test]
+fn a_push_to_a_share_link_is_refused() {
+    let srv = start(true, |_| {});
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let pin = publish(&inst, &seed, &sample(1, 2, "ro"));
+    let (_a, d) = clone_shared(&srv, &seed, &pin);
+    write(&d, "mine.txt", b"mine\n");
+    git(&d, &Who::reader(), &["add", "-A"]);
+    git(&d, &Who::reader(), &["commit", "-q", "-m", "mine"]);
+    let (seq, n) = (head_seq(&inst, &pin), latest_n(&inst, &pin));
+    srv.log.as_ref().unwrap().lock().unwrap().clear();
+    for who in [Who::reader(), Who::owner(&seed)] {
+        for args in [&["push", "origin", "main"][..], &["push", "-f", "origin", "main"], &["push", "--dry-run", "origin", "main"]] {
+            let o = git_in(&d, &who, args);
+            assert!(!o.ok, "{args:?} should be refused");
+            assert!(o.stderr.contains("this remote is a share link, which can only be read"), "{args:?}: {}", o.stderr);
+        }
+    }
+    assert_eq!(requests(&srv, "POST "), 0, "nothing was sent");
+    assert_eq!((head_seq(&inst, &pin), latest_n(&inst, &pin)), (seq, n));
+    // The same commit goes through at the pin's own address, with the key.
+    git(&d, &Who::owner(&seed), &["push", "-q", &url(&srv, &pin), "main"]);
+    assert_eq!(latest_n(&inst, &pin), n + 1);
+    git(&d, &Who::reader(), &["fetch", "-q"]);
+    assert_eq!(git(&d, &Who::reader(), &["rev-parse", "origin/main"]), log(&d)[0]);
+}
+
+/// A commit covers a whole pin, so a link to one path is no remote.
+#[test]
+fn a_share_link_for_one_path_is_not_a_remote() {
+    let srv = start(false, |_| {});
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let pin = publish(&inst, &seed, &sample(2, 2, "path"));
+    let t = tempfile::tempdir().unwrap();
+    for path in ["d1/sub", "README.md"] {
+        let l = share::create(&inst, &seed, &pin, &Ask { path: path.into(), ..Ask::default() }).unwrap();
+        for who in [Who::reader(), Who::owner(&seed)] {
+            let o = git_in(t.path(), &who, &["clone", "-q", &remote(&l), "r"]);
+            assert!(!o.ok && o.stderr.contains("covers one path") && o.stderr.contains("kunai get") && o.stderr.contains(" -o "), "{}", o.stderr);
+            assert!(!t.path().join("r").exists());
+        }
+    }
+}
+
+/// A link that names a version clones the history up to it, and stays there.
+#[test]
+fn a_share_link_for_one_version_clones_up_to_it() {
+    let srv = start(false, |_| {});
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let pin = publish(&inst, &seed, &sample(1, 2, "at"));
+    change(&inst, &seed, &pin, "two.txt", b"2\n");
+    change(&inst, &seed, &pin, "three.txt", b"3\n");
+    let l = share::create(&inst, &seed, &pin, &Ask { version: Some(2), ..Ask::default() }).unwrap();
+    let (_a, all) = clone(&srv, &pin, &Who::owner(&seed));
+    let (_b, two) = clone_url(&remote(&l), &Who::reader());
+    assert_eq!(log(&two), log(&all)[1..].to_vec());
+    assert!(two.join("two.txt").exists() && !two.join("three.txt").exists());
+    change(&inst, &seed, &pin, "four.txt", b"4\n");
+    git(&two, &Who::reader(), &["pull", "-q", "--ff-only"]);
+    assert_eq!(log(&two), log(&all)[1..].to_vec());
+}
+
+/// Run the helper as git does, in the repository `dir`, and return what it
+/// prints. Git's own messages repeat the remote's address; the helper's must
+/// not repeat its token.
+fn helper(dir: &Path, who: &Who, url: &str, commands: &str) -> Out {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_git-remote-kunai"));
+    let cfg = tempfile::tempdir().unwrap();
+    c.args(["origin", url]).current_dir(dir).env("GIT_DIR", dir.join(".git")).env("KUNAI_CONFIG_DIR", cfg.path()).env_remove("KUNAI_SEED");
+    if let Some(s) = &who.seed {
+        c.env("KUNAI_SEED", s);
+    }
+    c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    // The helper may have refused the address before it reads this.
+    let _ = child.stdin.take().unwrap().write_all(commands.as_bytes());
+    let o = child.wait_with_output().unwrap();
+    Out { ok: o.status.success(), stdout: String::from_utf8_lossy(&o.stdout).into(), stderr: String::from_utf8_lossy(&o.stderr).into() }
+}
+
+#[test]
+fn the_helper_never_prints_a_token() {
+    let srv = start(false, |_| {});
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let pin = publish(&inst, &seed, &sample(1, 2, "quiet"));
+    let l = share_all(&srv, &seed, &pin);
+    let part = share::create(&inst, &seed, &pin, &Ask { path: "d0".into(), ..Ask::default() }).unwrap();
+    let (_a, d) = clone_url(&remote(&l), &Who::reader());
+    let list = "option verbosity 2\nlist\n\n";
+    let push = "option verbosity 2\nlist for-push\npush refs/heads/main:refs/heads/main\n\n";
+    let run = |url: &str, commands: &str, l: &NewLink, says: &str| {
+        let o = helper(&d, &Who::reader(), url, commands);
+        let all = format!("{}{}", o.stdout, o.stderr);
+        assert!(all.contains(says), "{says:?} is not in:\n{all}");
+        assert!(!all.contains(token(l)), "the token is printed:\n{all}");
+        o.ok
+    };
+    assert!(run(&remote(&l), list, &l, "refs/heads/main"));
+    // A refused push is an answer; the rest end the helper.
+    write(&d, "x.txt", b"x\n");
+    git(&d, &Who::reader(), &["add", "-A"]);
+    git(&d, &Who::reader(), &["commit", "-q", "-m", "x"]);
+    assert!(run(&remote(&l), push, &l, "error refs/heads/main this remote is a share link"));
+    assert!(!run(&remote(&part), list, &part, "covers one path"));
+    for (bad, says) in [
+        (format!("{}/files/README.md", remote(&l)), "whole share link"),
+        (format!("{}/v/1", remote(&l)), "whole share link"),
+        (format!("{}x", remote(&l)), "a share link ends in 43"),
+        (format!("{}#frag", remote(&l)), "older kunai"),
+        (remote(&l).replace("/s/", "/"), "does not name a pin"),
+        (remote(&l).replace("kunai://", "ftp://"), "a kunai remote is"),
+    ] {
+        assert!(!run(&bad, list, &l, says));
+    }
+    share::revoke(&inst, &seed, &pin, &kunai_core::cids::parse(&l.id).unwrap()).unwrap();
+    assert!(!run(&remote(&l), list, &l, DEAD_LINK));
+    // No instance at all.
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    assert!(!run(&format!("kunai://{gone}/s/{}", token(&l)), list, &l, "error"));
 }
 
 #[test]
@@ -342,15 +516,15 @@ fn a_removed_version_is_a_shallow_boundary() {
     let srv = start(false, |_| {});
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
-    let pin = publish(&inst, &seed, &sample(1, 2, "one"), false);
+    let pin = publish(&inst, &seed, &sample(1, 2, "one"));
     change(&inst, &seed, &pin, "two.txt", b"2\n");
     change(&inst, &seed, &pin, "three.txt", b"3\n");
-    let (_a, before) = clone(&srv, &pin, &Who::reader());
+    let (_a, before) = clone_shared(&srv, &seed, &pin);
     let full = log(&before);
     assert_eq!(full.len(), 3);
 
     kunai_cli::unpin(&inst, &seed, &pin, Some(1)).unwrap();
-    let (_b, after) = clone(&srv, &pin, &Who::reader());
+    let (_b, after) = clone_shared(&srv, &seed, &pin);
     let cut = log(&after);
     assert_eq!(cut, full[..2].to_vec(), "the commits both clones have are equal");
     assert_eq!(git(&after, &Who::reader(), &["rev-parse", "--is-shallow-repository"]), "true");
@@ -371,62 +545,70 @@ fn clones_from_the_instance_and_from_a_gateway_are_identical() {
     let srv = start(false, |_| {});
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
-    let pin = publish(&inst, &seed, &sample(2, 3, "gw"), false);
+    let pin = publish(&inst, &seed, &sample(2, 3, "gw"));
     change(&inst, &seed, &pin, "x.txt", b"x\n");
-    let (_a, a) = clone(&srv, &pin, &Who::reader());
-    let (_b, b) = clone(&srv, &pin, &Who::reader().with("KUNAI_GATEWAY", &gw));
-    assert_eq!(log(&a), log(&b));
-    git(&b, &Who::reader(), &["fsck", "--full", "--strict"]);
+    let (_a, a) = clone_shared(&srv, &seed, &pin);
+    let (_b, b) = clone(&srv, &pin, &Who::owner(&seed).with("KUNAI_GATEWAY", &gw));
+    // A share link's grant comes from the instance, its blocks from the gateway.
+    let (_c, c) = clone_url(&remote(&share_all(&srv, &seed, &pin)), &Who::reader().with("KUNAI_GATEWAY", &gw));
+    for d in [&b, &c] {
+        assert_eq!(log(&a), log(d));
+        git(d, &Who::reader(), &["fsck", "--full", "--strict"]);
+    }
 }
 
 #[test]
-fn the_helper_never_sends_a_link_key_or_a_seed() {
+fn the_helper_never_sends_a_token_or_a_key() {
     let srv = start(true, |_| {});
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
-    let files = sample(1, 2, "rec");
-    let p = repo::publish_tree_new(&inst, &seed, true, None, false, &|seal| Ok(repo::build_files(&files, seal)?), &no_progress).unwrap();
-    let pin = PinId::parse(&p.published.pin).unwrap();
-    let key = kunai_core::links::parse(&p.published.link).unwrap().key.unwrap();
-    let key_s = kunai_core::util::b64url(&key);
+    let pin = publish(&inst, &seed, &sample(1, 2, "rec"));
+    let link = share_all(&srv, &seed, &pin);
     // Only the helper's own requests count.
     srv.log.as_ref().unwrap().lock().unwrap().clear();
 
-    let (_a, reader) = clone(&srv, &pin, &Who::reader().with("KUNAI_LINK_KEY", &key_s));
-    let t = tempfile::tempdir().unwrap();
-    git(t.path(), &Who::reader(), &["clone", "-q", &format!("{}#k={key_s}", url(&srv, &pin)), "r"]);
-    let (_b, owner) = clone(&srv, &pin, &Who::owner(&seed));
-    std::fs::write(owner.join("pushed.txt"), "pushed\n").unwrap();
-    git(&owner, &Who::owner(&seed), &["add", "-A"]);
-    git(&owner, &Who::owner(&seed), &["commit", "-q", "-m", "push"]);
-    git(&owner, &Who::owner(&seed), &["push", "-q", "origin", "main"]);
-    git(&reader, &Who::reader().with("KUNAI_LINK_KEY", &key_s), &["pull", "-q", "--ff-only"]);
+    let me = Who::owner(&seed);
+    let (_a, reader) = clone_url(&remote(&link), &Who::reader());
+    let (_b, owner) = clone(&srv, &pin, &me);
+    write(&owner, "pushed.txt", b"pushed\n");
+    git(&owner, &me, &["add", "-A"]);
+    git(&owner, &me, &["commit", "-q", "-m", "push"]);
+    git(&owner, &me, &["push", "-q", "origin", "main"]);
+    git(&reader, &Who::reader(), &["pull", "-q", "--ff-only"]);
+    assert_eq!(log(&reader), log(&owner));
 
     let sent = srv.log.as_ref().unwrap().lock().unwrap().clone();
+    let has = |s: &[u8]| sent.windows(s.len()).any(|w| w == s);
     assert!(sent.len() > 1000, "requests were recorded");
+    let t = kunai_core::grant::Token::parse(token(&link)).unwrap();
+    assert!(has(kunai_core::util::b64url(&t.lookup()).as_bytes()), "the link was asked for by its lookup ID");
     let index = kunai_cli::index_of(&seed, &pin).unwrap();
-    let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
-    let mut secrets: Vec<(String, Vec<u8>)> = vec![
-        ("seed text".into(), seed.to_text().into_bytes()),
-        ("link key".into(), key.to_vec()),
-        ("link key b64url".into(), key_s.clone().into_bytes()),
-        ("link key hex".into(), hex(&key).into_bytes()),
+    let root = seed.root_key(index, 0);
+    let mut keys: Vec<(&str, Vec<u8>)> = vec![
+        ("token", kunai_core::util::from_b64url(token(&link)).unwrap()),
+        ("wrapping key", t.wrap().to_vec()),
+        ("seed", seed.as_bytes().to_vec()),
+        ("owner key", seed.owner_key(index).to_vec()),
+        ("root key", root.secret().to_vec()),
+        ("root's sealing key", root.seal_key().to_vec()),
+        ("metadata key", root.meta_key().to_vec()),
     ];
-    for e in 0..2 {
-        let ck = seed.content_key(index, e);
-        secrets.push((format!("content key {e}"), ck.to_vec()));
-        secrets.push((format!("content key {e} b64url"), kunai_core::util::b64url(&ck).into_bytes()));
+    for path in ["d0", "d0/sub", "d0/sub/f0.txt", "README.md", "pushed.txt"] {
+        let k = kunai_core::tree::path_key(&root, path).unwrap();
+        keys.push(("key of a path", k.secret().to_vec()));
+        keys.push(("sealing key of a path", k.seal_key().to_vec()));
     }
-    for g in 0..2 {
-        let lk = seed.link_key(index, g);
-        secrets.push((format!("link key {g}"), lk.to_vec()));
-        secrets.push((format!("link key {g} b64url"), kunai_core::util::b64url(&lk).into_bytes()));
+    for (what, k) in keys {
+        let hex: String = k.iter().map(|x| format!("{x:02x}")).collect();
+        for s in [k.clone(), kunai_core::util::b64url(&k).into_bytes(), hex.into_bytes()] {
+            assert!(!has(&s), "the helper sent the {what}");
+        }
     }
-    for (what, s) in secrets {
-        assert!(!sent.windows(s.len()).any(|w| w == s.as_slice()), "the helper sent the {what}");
+    assert!(!has(seed.to_text().as_bytes()), "the helper sent the seed's text");
+    // And no text or name in the clear.
+    for s in ["pushed\n", "pushed.txt", "README.md", "A U Thor"] {
+        assert!(!has(s.as_bytes()), "{s:?} was sent in the clear");
     }
-    // And nothing private in the clear.
-    assert!(!String::from_utf8_lossy(&sent).contains("pushed\n"));
 }
 
 // ------------------------------------------------------------------ push
@@ -460,7 +642,7 @@ fn pushed_commits_round_trip_exactly() {
     let srv = start(false, |_| {});
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
-    let pin = publish(&inst, &seed, &sample(2, 2, "base"), false);
+    let pin = publish(&inst, &seed, &sample(2, 2, "base"));
     let me = Who::owner(&seed);
     let (_a, d) = clone(&srv, &pin, &me);
 
@@ -499,7 +681,7 @@ fn pushed_commits_round_trip_exactly() {
     assert_eq!(latest_n(&inst, &pin), 4, "one version per commit");
     assert_eq!(head_seq(&inst, &pin), seq + 1, "in one publish with one head record");
 
-    let (_b, e) = clone(&srv, &pin, &Who::reader());
+    let (_b, e) = clone_shared(&srv, &seed, &pin);
     assert_eq!(log(&e), local, "identical commit IDs after a round trip");
     git(&e, &Who::reader(), &["fsck", "--full", "--strict"]);
     assert_eq!(std::fs::read(e.join("assets/large.bin")).unwrap(), large);
@@ -510,7 +692,9 @@ fn pushed_commits_round_trip_exactly() {
     // The CLI reads what git pushed.
     let (st, _, _) = kunai_core::fetch::latest(&inst, &pin, kunai_cli::now()).unwrap();
     assert_eq!(st.latest_n, 4);
-    // A further push from the second clone, then fetch in the first.
+    // A further push from the second clone, once its remote is the pin's own
+    // address, then fetch in the first.
+    git(&e, &me, &["remote", "set-url", "origin", &url(&srv, &pin)]);
     write(&e, "more.txt", b"more\n");
     git(&e, &me, &["add", "-A"]);
     git(&e, &me, &["commit", "-q", "-m", "more"]);
@@ -535,7 +719,7 @@ fn refused_pushes_publish_nothing() {
     });
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
-    let pin = publish(&inst, &seed, &sample(1, 2, "r"), false);
+    let pin = publish(&inst, &seed, &sample(1, 2, "r"));
     let me = Who::owner(&seed);
     let (_a, d) = clone(&srv, &pin, &me);
     let seq = head_seq(&inst, &pin);
@@ -611,7 +795,9 @@ fn refused_pushes_publish_nothing() {
     git(&d, &me, &["add", "-A"]);
     git(&d, &me, &["commit", "-q", "-m", "x"]);
     let o = git_in(&d, &Who::reader(), &["push", "origin", "main"]);
-    assert!(!o.ok && o.stderr.contains("KUNAI_SEED"), "{}", o.stderr);
+    assert!(!o.ok && o.stderr.contains(PRIVATE) && o.stderr.contains("KUNAI_SEED"), "{}", o.stderr);
+    let o = git_in(&d, &Who::owner(&Seed::generate()), &["push", "origin", "main"]);
+    assert!(!o.ok && o.stderr.contains(PRIVATE), "{}", o.stderr);
     assert_eq!(head_seq(&inst, &pin), seq);
     // And then the same push with the key works.
     git(&d, &me, &["push", "-q", "origin", "main"]);
@@ -629,33 +815,34 @@ fn push_to_a_single_file_pin() {
         lang: Some("markdown".into()),
         git: kunai_core::git::unstamped(),
     };
-    for private in [false, true] {
-        let p = kunai_cli::publish_new(&inst, &seed, b"# Notes\n", meta.clone(), private).unwrap();
-        let pin = PinId::parse(&p.pin).unwrap();
-        let me = Who::owner(&seed);
-        let (_a, d) = clone(&srv, &pin, &me);
-        let seq = head_seq(&inst, &pin);
-        // A second file: refused, nothing published.
-        write(&d, "other.txt", b"x\n");
-        git(&d, &me, &["add", "-A"]);
-        git(&d, &me, &["commit", "-q", "-m", "two files"]);
-        let o = git_in(&d, &me, &["push", "origin", "main"]);
-        assert!(!o.ok && o.stderr.contains("single-file pin stays one file"), "{}", o.stderr);
-        assert_eq!(head_seq(&inst, &pin), seq);
-        git(&d, &me, &["reset", "-q", "--hard", "origin/main"]);
-        // Two edits of the one file: two versions, exact IDs.
-        write(&d, "pin.md", b"# Notes\n\nsecond\n");
-        git(&d, &me, &["commit", "-q", "-am", "second"]);
-        write(&d, "pin.md", b"# Notes\n\nthird\n");
-        git(&d, &me.clone().with("GIT_COMMITTER_DATE", "2024-01-01T00:00:00+0900"), &["commit", "-q", "-am", "third\n\nbody"]);
-        git(&d, &me, &["push", "-q", "origin", "main"]);
-        assert_eq!((latest_n(&inst, &pin), head_seq(&inst, &pin)), (3, seq + 1), "two versions, one publish");
-        let (_b, e) = clone(&srv, &pin, &me);
-        assert_eq!(log(&e), log(&d));
-        // The CLI reads the text, with the title kept.
-        let g = kunai_cli::get(&inst, &srv.base, &kunai_core::links::parse(&p.link).unwrap()).unwrap();
-        assert_eq!(g.text, "# Notes\n\nthird\n");
-    }
+    let p = kunai_cli::publish_new(&inst, &seed, b"# Notes\n", meta, &[]).unwrap();
+    let pin = PinId::parse(&p.pin).unwrap();
+    let me = Who::owner(&seed);
+    let (_a, d) = clone(&srv, &pin, &me);
+    let seq = head_seq(&inst, &pin);
+    // A second file: refused, nothing published.
+    write(&d, "other.txt", b"x\n");
+    git(&d, &me, &["add", "-A"]);
+    git(&d, &me, &["commit", "-q", "-m", "two files"]);
+    let o = git_in(&d, &me, &["push", "origin", "main"]);
+    assert!(!o.ok && o.stderr.contains("single-file pin stays one file"), "{}", o.stderr);
+    assert_eq!(head_seq(&inst, &pin), seq);
+    git(&d, &me, &["reset", "-q", "--hard", "origin/main"]);
+    // Two edits of the one file: two versions, exact IDs.
+    write(&d, "pin.md", b"# Notes\n\nsecond\n");
+    git(&d, &me, &["commit", "-q", "-am", "second"]);
+    write(&d, "pin.md", b"# Notes\n\nthird\n");
+    git(&d, &me.clone().with("GIT_COMMITTER_DATE", "2024-01-01T00:00:00+0900"), &["commit", "-q", "-am", "third\n\nbody"]);
+    git(&d, &me, &["push", "-q", "origin", "main"]);
+    assert_eq!((latest_n(&inst, &pin), head_seq(&inst, &pin)), (3, seq + 1), "two versions, one publish");
+    let (_b, e) = clone(&srv, &pin, &me);
+    assert_eq!(log(&e), log(&d));
+    // The CLI reads the text, with the title kept.
+    let g = kunai_cli::get(&inst, &srv.base, &Reader::owner(&seed, &pin, Which::Latest).unwrap()).unwrap();
+    assert_eq!((g.text.as_str(), g.title.as_deref()), ("# Notes\n\nthird\n", Some("Notes")));
+    // And so does a share link's clone.
+    let (_c, f) = clone_shared(&srv, &seed, &pin);
+    assert_eq!(log(&f), log(&d));
 }
 
 #[test]
@@ -682,8 +869,8 @@ fn a_new_pin_starts_from_one_commit() {
     // One parentless commit: a new pin.
     git(&d, &me, &["checkout", "-q", "--orphan", "fresh"]);
     git(&d, &me, &["commit", "-q", "-m", "only"]);
-    git(&d, &me.clone().with("KUNAI_PUBLIC", "1"), &["push", "-q", "origin", "fresh:main"]);
-    let (_b, e) = clone(&srv, &pin, &Who::reader());
+    git(&d, &me, &["push", "-q", "origin", "fresh:main"]);
+    let (_b, e) = clone_shared(&srv, &seed, &pin);
     assert_eq!(log(&e), vec![git(&d, &me, &["rev-parse", "fresh"])]);
     assert_eq!(std::fs::read(e.join("two.txt")).unwrap(), b"two\n");
 }
@@ -703,98 +890,99 @@ fn unpublished(srv: &Srv, seed: &Seed, index: u64) -> (tempfile::TempDir, PathBu
     (t, d, pin)
 }
 
-/// Session 3, milestone 0: a public pin cannot be taken back, so a new pin
-/// from git push is private unless `KUNAI_PUBLIC=1` asks for a public one.
+/// A new pin from git push opens for its owner only: the push makes no
+/// share link and says how to make one.
 #[test]
-fn a_new_pin_from_git_push_is_private_by_default() {
+fn a_new_pin_from_git_push_opens_for_its_owner_only() {
     let srv = start(false, |_| {});
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
     let me = Who::owner(&seed);
 
-    let private = |pin: &PinId| kunai_core::fetch::latest(&inst, pin, kunai_cli::now()).unwrap().0.private;
     let (_t, d, pin) = unpublished(&srv, &seed, 0);
     let o = git_in(&d, &me, &["push", "origin", "main"]);
     assert!(o.ok, "{}", o.stderr);
-    assert!(private(&pin), "a new pin from git push must be private:\n{}", o.stderr);
-    assert!(o.stderr.contains(&format!("new pin {pin}: private")), "{}", o.stderr);
-    assert!(o.stderr.contains(&format!("kunai link {}/p/{pin}", srv.base)), "{}", o.stderr);
-    // Without the key: refused. With the link `kunai link` prints: read.
+    assert!(o.stderr.contains(&format!("new pin {pin}: nobody else can open it")), "{}", o.stderr);
+    assert!(o.stderr.contains(&format!("kunai share {}/p/{pin}", srv.base)), "{}", o.stderr);
+    assert!(!o.stderr.contains("/s/"), "a push makes no link:\n{}", o.stderr);
+    assert!(share::list(&inst, &seed, &pin).unwrap().0.is_empty());
+    // Without the key: refused, by git and on the web. With a share link: read.
     let t = tempfile::tempdir().unwrap();
-    assert!(!git_in(t.path(), &Who::reader(), &["clone", "-q", &url(&srv, &pin), "r"]).ok);
-    let link = kunai_cli::share_link(&inst, &seed, &pin).unwrap();
-    let key = kunai_core::links::parse(&link.link).unwrap().key.unwrap();
-    assert!(!o.stderr.contains(&kunai_core::util::b64url(&key)), "the push output must not show the link key");
-    let (_b, e) = clone(&srv, &pin, &Who::reader().with("KUNAI_LINK_KEY", &kunai_core::util::b64url(&key)));
+    let o = git_in(t.path(), &Who::reader(), &["clone", "-q", &url(&srv, &pin), "r"]);
+    assert!(!o.ok && o.stderr.contains(PRIVATE), "{}", o.stderr);
+    let r = reqwest::blocking::get(format!("{}/p/{pin}", srv.base)).unwrap();
+    assert_eq!((r.status().as_u16(), r.text().unwrap().trim_end()), (403, PRIVATE));
+    let (_b, e) = clone_shared(&srv, &seed, &pin);
     assert_eq!(log(&e), log(&d));
-    // It stays private, and later pushes say nothing about a new pin.
+    // Later pushes say nothing about a new pin, and make no link either.
     write(&d, "more.txt", b"more\n");
     git(&d, &me, &["add", "-A"]);
     git(&d, &me, &["commit", "-q", "-m", "second"]);
-    let o = git_in(&d, &me.clone().with("KUNAI_PUBLIC", "1"), &["push", "origin", "main"]);
+    let o = git_in(&d, &me, &["push", "origin", "main"]);
     assert!(o.ok && !o.stderr.contains("new pin"), "{}", o.stderr);
-    assert!(private(&pin));
-
-    // Public only when asked, and KUNAI_PRIVATE=1 wins.
-    let (_t, d, pin) = unpublished(&srv, &seed, 1);
-    let o = git_in(&d, &me.clone().with("KUNAI_PUBLIC", "1"), &["push", "origin", "main"]);
-    assert!(o.ok && o.stderr.contains(&format!("new pin {pin}: public")), "{}", o.stderr);
-    assert!(!private(&pin));
-    let (_t, d, pin) = unpublished(&srv, &seed, 2);
-    git(&d, &me.clone().with("KUNAI_PUBLIC", "1").with("KUNAI_PRIVATE", "1"), &["push", "-q", "origin", "main"]);
-    assert!(private(&pin));
+    assert_eq!(share::list(&inst, &seed, &pin).unwrap().0.len(), 1);
 }
 
-/// A push to a public pin is scanned for secrets like `kunai publish`,
-/// before anything is staged: every new or changed file of every pushed
-/// commit. `KUNAI_ALLOW_SECRETS=1` lets it through; a private pin is not
-/// scanned.
+/// A push is scanned for secrets like `kunai publish`: every new or changed
+/// file of every pushed commit. Nobody else can open the pin, so the push
+/// warns and goes on, and what was found is kept in the owner's note.
 #[test]
-fn a_secret_stops_a_push_to_a_public_pin() {
+fn a_secret_in_a_push_is_named_and_remembered() {
     let srv = start(true, |_| {});
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
     let me = Who::owner(&seed);
-    let key = "aws_key = AKIAIOSFODNN7EXAMPLQ\n";
+    let secret = "AKIAIOSFODNN7EXAMPLQ";
+    let key = format!("aws_key = {secret}\n");
     let commit = |d: &Path, path: &str, text: &str| {
         write(d, path, text.as_bytes());
         git(d, &me, &["add", "-A"]);
         git(d, &me, &["commit", "-q", "-m", path]);
     };
-    let staged = |srv: &Srv| requests(srv, "/api/v1/stage") + requests(srv, "/api/v1/publish");
-    let refused = |srv: &Srv, d: &Path, who: &Who, args: &[&str], what: &[&str]| {
-        let before = staged(srv);
-        let o = git_in(d, who, args);
-        assert!(!o.ok, "{}", o.stderr);
-        for w in what {
-            assert!(o.stderr.contains(w), "{w:?} is not in:\n{}", o.stderr);
-        }
-        assert!(!o.stderr.contains("AKIAIOSFODNN7EXAMPLQ"), "the secret itself is printed:\n{}", o.stderr);
-        assert_eq!(staged(srv), before, "something was sent");
+    let writes = |srv: &Srv| requests(srv, "/api/v1/stage") + requests(srv, "/api/v1/publish");
+    let pushed = |d: &Path, args: &[&str]| {
+        let o = git_in(d, &me, args);
+        assert!(o.ok, "{}", o.stderr);
+        assert!(!o.stderr.contains(secret), "the secret itself is printed:\n{}", o.stderr);
+        o.stderr
     };
+    let found = |pin: &PinId| -> Vec<(u64, String, u64)> {
+        share::findings(&inst, &seed, pin).unwrap().into_iter().map(|f| (f.n, f.path, f.line)).collect()
+    };
+    let warning = "warning: conf/deploy.env:2 looks like a AWS access key";
 
-    // An existing public repository.
-    let pin = publish(&inst, &seed, &sample(2, 2, "scan"), false);
+    // An existing repository. A dry run warns too, and sends nothing.
+    let pin = publish(&inst, &seed, &sample(2, 2, "scan"));
     let (_t, d) = clone(&srv, &pin, &me);
     commit(&d, "conf/deploy.env", &format!("# settings\n{key}"));
-    let found = ["conf/deploy.env:2", "AWS access key", "KUNAI_ALLOW_SECRETS=1"];
-    refused(&srv, &d, &me, &["push", "origin", "main"], &found);
-    refused(&srv, &d, &me, &["push", "--dry-run", "origin", "main"], &found);
-    // Taking it out in a later commit does not help: the first commit
-    // would be published too, as a version of its own.
+    let before = writes(&srv);
+    let e = pushed(&d, &["push", "--dry-run", "origin", "main"]);
+    assert!(e.contains(warning), "{e}");
+    assert_eq!((writes(&srv), latest_n(&inst, &pin)), (before, 1));
+    // Taking it out in a later commit does not help: the first commit is
+    // published too, as a version of its own.
     commit(&d, "conf/deploy.env", "# settings\n");
-    refused(&srv, &d, &me, &["push", "origin", "main"], &found);
-    assert_eq!(latest_n(&inst, &pin), 1);
-    // The override says what it lets through.
-    let o = git_in(&d, &me.clone().with("KUNAI_ALLOW_SECRETS", "1"), &["push", "origin", "main"]);
-    assert!(o.ok && o.stderr.contains("conf/deploy.env:2"), "{}", o.stderr);
+    let e = pushed(&d, &["push", "origin", "main"]);
+    assert!(e.contains(warning) && e.contains("kunai share"), "{e}");
     assert_eq!(latest_n(&inst, &pin), 3);
-    // What is published already and unchanged is not looked at again.
-    commit(&d, "conf/deploy.env", &format!("# settings\n{key}"));
-    git(&d, &me.clone().with("KUNAI_ALLOW_SECRETS", "1"), &["push", "-q", "origin", "main"]);
+    let first = (2, "conf/deploy.env".to_string(), 2);
+    assert_eq!(found(&pin), vec![first.clone()]);
+
+    // A link to the file or above it reaches it; one beside it does not.
+    let f = share::findings(&inst, &seed, &pin).unwrap();
+    for (path, n) in [("", 1), ("conf", 1), ("conf/deploy.env", 1), ("con", 0), ("d0", 0)] {
+        assert_eq!(kunai_core::build::reached(&f, path, None).len(), n, "{path:?}");
+    }
+
+    // What is published already and unchanged is not looked at again; what
+    // was found stays in the note.
+    commit(&d, "conf/deploy.env", &format!("# settings\n\n{key}"));
+    assert!(pushed(&d, &["push", "origin", "main"]).contains("conf/deploy.env:3"));
     commit(&d, "other.txt", "nothing here\n");
-    let o = git_in(&d, &me, &["push", "origin", "main"]);
-    assert!(o.ok && !o.stderr.contains("deploy.env"), "{}", o.stderr);
+    let e = pushed(&d, &["push", "origin", "main"]);
+    assert!(!e.contains("warning") && !e.contains("deploy.env"), "{e}");
+    let all = vec![first, (4, "conf/deploy.env".to_string(), 3)];
+    assert_eq!(found(&pin), all);
 
     // Files that are not text are left alone, as in the CLI.
     let mut bin = key.as_bytes().to_vec();
@@ -802,23 +990,68 @@ fn a_secret_stops_a_push_to_a_public_pin() {
     write(&d, "blob.bin", &bin);
     git(&d, &me, &["add", "-A"]);
     git(&d, &me, &["commit", "-q", "-m", "binary"]);
-    git(&d, &me, &["push", "-q", "origin", "main"]);
+    let e = pushed(&d, &["push", "origin", "main"]);
+    assert!(!e.contains("warning"), "{e}");
+    assert_eq!(found(&pin), all);
 
-    // A new pin: refused if public, not looked at if private.
-    let (_t, d, pin) = unpublished(&srv, &seed, 1);
+    // A new pin. (An index that the counter all tests share does not reach.)
+    let (_t, d, pin) = unpublished(&srv, &seed, 200);
     write(&d, "key.txt", key.as_bytes());
     git(&d, &me, &["add", "-A"]);
     git(&d, &me, &["commit", "-q", "--amend", "-m", "first"]);
-    refused(&srv, &d, &me.clone().with("KUNAI_PUBLIC", "1"), &["push", "origin", "main"], &["key.txt:1", "AWS access key"]);
-    git(&d, &me, &["push", "-q", "origin", "main"]);
-    assert_eq!(latest_n(&inst, &pin), 1);
+    let e = pushed(&d, &["push", "origin", "main"]);
+    assert!(e.contains("warning: key.txt:1 looks like a AWS access key"), "{e}");
+    assert_eq!(found(&pin), vec![(1, "key.txt".to_string(), 1)]);
 
-    // A public pin of a single file.
-    let p = kunai_cli::publish_new(&inst, &seed, b"plain\n", kunai_core::lang::meta_for("text", None), false).unwrap();
-    let (_t, d) = clone(&srv, &PinId::parse(&p.pin).unwrap(), &me);
-    commit(&d, "pin.txt", key);
-    refused(&srv, &d, &me, &["push", "origin", "main"], &["pin.txt:1", "AWS access key"]);
-    git(&d, &me.clone().with("KUNAI_ALLOW_SECRETS", "1"), &["push", "-q", "origin", "main"]);
+    // A pin of a single file.
+    let p = kunai_cli::publish_new(&inst, &seed, b"plain\n", kunai_core::lang::meta_for("text", None), &[]).unwrap();
+    let pin = PinId::parse(&p.pin).unwrap();
+    let (_t, d) = clone(&srv, &pin, &me);
+    commit(&d, "pin.txt", &key);
+    let e = pushed(&d, &["push", "origin", "main"]);
+    assert!(e.contains("warning: pin.txt:1 looks like a AWS access key"), "{e}");
+    assert_eq!(found(&pin), vec![(2, String::new(), 1)]);
+}
+
+/// `kunai share` refuses a link that reaches a secret a push brought, says
+/// where it is, and makes the link with `--allow-secrets`.
+#[test]
+fn a_secret_that_was_pushed_stops_kunai_share() {
+    let srv = start(false, |_| {});
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let me = Who::owner(&seed);
+    let secret = "AKIAIOSFODNN7EXAMPLQ";
+    let pin = publish(&inst, &seed, &sample(1, 2, "share"));
+    let (_t, d) = clone(&srv, &pin, &me);
+    write(&d, "conf/deploy.env", format!("# settings\naws_key = {secret}\n").as_bytes());
+    git(&d, &me, &["add", "-A"]);
+    git(&d, &me, &["commit", "-q", "-m", "settings"]);
+    git(&d, &me, &["push", "-q", "origin", "main"]);
+
+    let cfg = tempfile::tempdir().unwrap();
+    let kunai_share = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_kunai"))
+            .arg("share")
+            .arg(format!("{}/p/{pin}", srv.base))
+            .args(args)
+            .env("KUNAI_CONFIG_DIR", cfg.path())
+            .env("KUNAI_SEED", seed.to_text())
+            .output()
+            .unwrap();
+        (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+    };
+    let links = || share::list(&inst, &seed, &pin).unwrap().0.len();
+    for args in [&[][..], &["conf"]] {
+        let (ok, text) = kunai_share(args);
+        assert!(!ok && text.contains("conf/deploy.env:2") && !text.contains(secret), "{args:?}: {text}");
+    }
+    assert_eq!(links(), 0);
+    let (ok, text) = kunai_share(&["d0"]);
+    assert!(ok && text.contains("/s/"), "{text}");
+    let (ok, text) = kunai_share(&["--allow-secrets"]);
+    assert!(ok && text.contains("/s/"), "{text}");
+    assert_eq!(links(), 2);
 }
 
 /// Session 3, milestone 0: the author removes the latest version, then
@@ -835,60 +1068,58 @@ fn push_after_the_latest_version_was_removed() {
         git(d, &me, &["add", "-A"]);
         git(d, &me, &["commit", "-q", "-m", path]);
     };
-    for private in [false, true] {
-        let pin = publish(&inst, &seed, &sample(2, 3, "one"), private);
-        change(&inst, &seed, &pin, "two.txt", b"2\n");
-        change(&inst, &seed, &pin, "secret.txt", b"should not have been published\n");
-        let (_a, old) = clone(&srv, &pin, &me);
-        let removed = log(&old)[0].clone();
-        kunai_cli::unpin(&inst, &seed, &pin, Some(3)).unwrap();
+    let pin = publish(&inst, &seed, &sample(2, 3, "one"));
+    change(&inst, &seed, &pin, "two.txt", b"2\n");
+    change(&inst, &seed, &pin, "secret.txt", b"should not have been published\n");
+    let (_a, old) = clone(&srv, &pin, &me);
+    let removed = log(&old)[0].clone();
+    kunai_cli::unpin(&inst, &seed, &pin, Some(3)).unwrap();
 
-        // The old clone still has the removed commit: a plain fast-forward.
-        git(&old, &me, &["rm", "-q", "secret.txt"]);
-        commit(&old, "note.txt", b"the secret is gone\n");
-        let o = git_in(&old, &me, &["push", "origin", "main"]);
-        assert!(o.ok, "from the old clone:\n{}", o.stderr);
-        assert_eq!(head_seq(&inst, &pin), 4);
-        let (_b, e) = clone(&srv, &pin, &me);
-        assert_eq!(log(&e), log(&old)[..1].to_vec(), "history starts after the removed version");
-        assert!(!e.join("secret.txt").exists());
+    // The old clone still has the removed commit: a plain fast-forward.
+    git(&old, &me, &["rm", "-q", "secret.txt"]);
+    commit(&old, "note.txt", b"the secret is gone\n");
+    let o = git_in(&old, &me, &["push", "origin", "main"]);
+    assert!(o.ok, "from the old clone:\n{}", o.stderr);
+    assert_eq!(head_seq(&inst, &pin), 4);
+    let (_b, e) = clone(&srv, &pin, &me);
+    assert_eq!(log(&e), log(&old)[..1].to_vec(), "history starts after the removed version");
+    assert!(!e.join("secret.txt").exists());
 
-        // Removed again: a fresh clone has version 2 as main.
-        let before = log(&old)[0].clone();
-        kunai_cli::unpin(&inst, &seed, &pin, Some(4)).unwrap();
-        let (_c, fresh) = clone(&srv, &pin, &me);
-        assert_eq!(log(&fresh)[0], git(&old, &me, &["rev-parse", &format!("{removed}~1")]));
-        commit(&fresh, "five.txt", b"5\n");
-        signed_commit(&fresh, &me, "signed\n");
-        commit(&fresh, "six.txt", b"6\n");
-        let o = git_in(&fresh, &me, &["push", "origin", "main"]);
-        assert!(o.ok, "from a fresh clone:\n{}", o.stderr);
-        assert!(o.stderr.contains("git reset --keep") && o.stderr.contains("signature"), "{}", o.stderr);
-        assert_eq!((latest_n(&inst, &pin), head_seq(&inst, &pin)), (7, 5), "three versions, one publish");
-        // What was published builds on the removed version's commit, and
-        // origin/main names it.
-        let (_d, check) = clone(&srv, &pin, &Who { env: vec![], ..me.clone() });
-        let got = log(&check);
-        assert_eq!(got.len(), 3, "three versions, then the removed one");
-        assert_eq!(git(&fresh, &me, &["rev-parse", "origin/main"]), got[0]);
-        let bottom = git(&check, &me, &["cat-file", "commit", &got[2]]);
-        assert!(bottom.contains(&format!("parent {before}")), "{bottom}");
-        assert_eq!(git(&fresh, &me, &["rev-parse", "main^{tree}"]), git(&check, &me, &["rev-parse", "HEAD^{tree}"]));
-        // The advice works, and the next push is an ordinary one.
-        git(&fresh, &me, &["reset", "-q", "--keep", "origin/main"]);
-        git(&fresh, &me, &["fsck", "--full"]);
-        assert_eq!(log(&fresh), got);
-        commit(&fresh, "seven.txt", b"7\n");
-        let o = git_in(&fresh, &me, &["push", "origin", "main"]);
-        assert!(o.ok && !o.stderr.contains("reset --keep"), "{}", o.stderr);
-        assert_eq!((latest_n(&inst, &pin), head_seq(&inst, &pin)), (8, 6));
+    // Removed again: a fresh clone has version 2 as main.
+    let before = log(&old)[0].clone();
+    kunai_cli::unpin(&inst, &seed, &pin, Some(4)).unwrap();
+    let (_c, fresh) = clone(&srv, &pin, &me);
+    assert_eq!(log(&fresh)[0], git(&old, &me, &["rev-parse", &format!("{removed}~1")]));
+    commit(&fresh, "five.txt", b"5\n");
+    signed_commit(&fresh, &me, "signed\n");
+    commit(&fresh, "six.txt", b"6\n");
+    let o = git_in(&fresh, &me, &["push", "origin", "main"]);
+    assert!(o.ok, "from a fresh clone:\n{}", o.stderr);
+    assert!(o.stderr.contains("git reset --keep") && o.stderr.contains("signature"), "{}", o.stderr);
+    assert_eq!((latest_n(&inst, &pin), head_seq(&inst, &pin)), (7, 5), "three versions, one publish");
+    // What was published builds on the removed version's commit, and
+    // origin/main names it.
+    let (_d, check) = clone(&srv, &pin, &me);
+    let got = log(&check);
+    assert_eq!(got.len(), 3, "three versions, then the removed one");
+    assert_eq!(git(&fresh, &me, &["rev-parse", "origin/main"]), got[0]);
+    let bottom = git(&check, &me, &["cat-file", "commit", &got[2]]);
+    assert!(bottom.contains(&format!("parent {before}")), "{bottom}");
+    assert_eq!(git(&fresh, &me, &["rev-parse", "main^{tree}"]), git(&check, &me, &["rev-parse", "HEAD^{tree}"]));
+    // The advice works, and the next push is an ordinary one.
+    git(&fresh, &me, &["reset", "-q", "--keep", "origin/main"]);
+    git(&fresh, &me, &["fsck", "--full"]);
+    assert_eq!(log(&fresh), got);
+    commit(&fresh, "seven.txt", b"7\n");
+    let o = git_in(&fresh, &me, &["push", "origin", "main"]);
+    assert!(o.ok && !o.stderr.contains("reset --keep"), "{}", o.stderr);
+    assert_eq!((latest_n(&inst, &pin), head_seq(&inst, &pin)), (8, 6));
 
-        // A commit on an older version is still not a fast-forward.
-        git(&fresh, &me, &["checkout", "-q", "--detach", "HEAD~1"]);
-        commit(&fresh, "side.txt", b"x\n");
-        assert!(!git_in(&fresh, &me, &["push", "origin", "HEAD:main"]).ok);
-        assert_eq!((latest_n(&inst, &pin), head_seq(&inst, &pin)), (8, 6));
-    }
+    // A commit on an older version is still not a fast-forward.
+    git(&fresh, &me, &["checkout", "-q", "--detach", "HEAD~1"]);
+    commit(&fresh, "side.txt", b"x\n");
+    assert!(!git_in(&fresh, &me, &["push", "origin", "HEAD:main"]).ok);
+    assert_eq!((latest_n(&inst, &pin), head_seq(&inst, &pin)), (8, 6));
 }
 
 /// The same for a pin that holds a single file, and for a pin all of whose
@@ -899,9 +1130,9 @@ fn push_after_the_latest_version_of_a_single_file_was_removed() {
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
     let me = Who::owner(&seed);
-    let p = kunai_cli::publish_new(&inst, &seed, b"one\n", kunai_core::lang::meta_for("text", None), true).unwrap();
+    let p = kunai_cli::publish_new(&inst, &seed, b"one\n", kunai_core::lang::meta_for("text", None), &[]).unwrap();
     let pin = PinId::parse(&p.pin).unwrap();
-    kunai_cli::update(&inst, &seed, &pin, b"two\n", None).unwrap();
+    kunai_cli::update(&inst, &seed, &pin, b"two\n", None, &[]).unwrap();
     kunai_cli::unpin(&inst, &seed, &pin, Some(2)).unwrap();
     let (_a, d) = clone(&srv, &pin, &me);
     assert_eq!(std::fs::read(d.join("pin.txt")).unwrap(), b"one\n");
@@ -974,7 +1205,7 @@ fn a_long_push_is_paced_and_can_be_retried() {
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
     let files: BTreeMap<String, FileNode> = [("a.txt".to_string(), FileNode::File { data: b"a\n".to_vec(), exec: false })].into();
-    let pin = publish(&inst, &seed, &files, false);
+    let pin = publish(&inst, &seed, &files);
     let me = Who::owner(&seed);
     let (_a, d) = clone(&srv, &pin, &me);
     for i in 0..12 {
@@ -991,16 +1222,20 @@ fn a_long_push_is_paced_and_can_be_retried() {
     // Retried with pacing: it resumes and completes.
     git(&d, &me, &["push", "-q", "origin", "main"]);
     assert_eq!(head_seq(&inst, &pin), seq + 12);
-    let (_b, e) = clone(&srv, &pin, &Who::reader());
+    let (_b, e) = clone_shared(&srv, &seed, &pin);
     assert_eq!(log(&e), log(&d));
 }
 
 // ------------------------------------------------------------------ bulk transfer
 
+/// The lines clients sent.
+fn sent(srv: &Srv) -> Vec<String> {
+    String::from_utf8_lossy(&srv.log.as_ref().unwrap().lock().unwrap()).lines().map(str::to_owned).collect()
+}
+
 /// How many requests the client sent whose line starts with `what`.
 fn requests(srv: &Srv, what: &str) -> usize {
-    let log = srv.log.as_ref().unwrap().lock().unwrap();
-    String::from_utf8_lossy(&log).lines().filter(|l| l.contains(what)).count()
+    sent(srv).iter().filter(|l| l.contains(what)).count()
 }
 
 /// Clones and fetches use one stream per version, bring the objects that
@@ -1010,18 +1245,19 @@ fn clone_and_fetch_by_stream() {
     let srv = start(true, |_| {});
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
-    for private in [false, true] {
+    for shared in [false, true] {
         let mut files = sample(3, 6, "stream");
-        let pin = publish(&inst, &seed, &files, private);
-        let who = Who::owner(&seed);
+        let pin = publish(&inst, &seed, &files);
+        // The owner at the pin's address, and a reader with a share link.
+        let (who, from) = if shared { (Who::reader(), remote(&share_all(&srv, &seed, &pin))) } else { (Who::owner(&seed), url(&srv, &pin)) };
         let (by_stream, by_block) = (who.clone().with("KUNAI_TRANSFER", "stream"), who.with("KUNAI_TRANSFER", "per-block"));
-        let count = || (requests(&srv, "/car"), requests(&srv, "GET /api/v1/blocks/"));
+        let count = || (requests(&srv, "GET /api/v1/car/"), requests(&srv, "GET /api/v1/blocks/"));
         let c0 = count();
-        let (_a, a) = clone(&srv, &pin, &by_stream);
+        let (_a, a) = clone_url(&from, &by_stream);
         let c1 = count();
         assert_eq!(c1.0 - c0.0, 1, "one stream for the one version");
         assert!(c1.1 - c0.1 <= 3, "head and version records only: {}", c1.1 - c0.1);
-        let (_b, b) = clone(&srv, &pin, &by_block);
+        let (_b, b) = clone_url(&from, &by_block);
         let c2 = count();
         assert_eq!(c2.0, c1.0);
         assert!(c2.1 - c1.1 > 18);
@@ -1033,11 +1269,11 @@ fn clone_and_fetch_by_stream() {
             files.insert(format!("d1/sub/f{i}.txt"), FileNode::File { data: format!("edit {i}\n").into_bytes(), exec: false });
             change(&inst, &seed, &pin, &format!("d1/sub/f{i}.txt"), format!("edit {i}\n").as_bytes());
         }
-        let (c3, h3) = (count(), requests(&srv, "/car?have="));
+        let (c3, h3) = (count(), requests(&srv, "?have="));
         git(&a, &by_stream, &["pull", "-q", "--ff-only"]);
         let c4 = count();
         assert_eq!(c4.0 - c3.0, 2);
-        assert_eq!(requests(&srv, "/car?have=") - h3, 2);
+        assert_eq!(requests(&srv, "?have=") - h3, 2);
         git(&b, &by_block, &["pull", "-q", "--ff-only"]);
         assert_eq!(log(&a), log(&b));
         for d in [&a, &b] {
@@ -1045,7 +1281,7 @@ fn clone_and_fetch_by_stream() {
             assert_eq!(rebuilt_tree(d), git(d, &by_block, &["rev-parse", "HEAD^{tree}"]));
         }
         // Everything at once, into a new clone.
-        let (_c, c) = clone(&srv, &pin, &by_stream);
+        let (_c, c) = clone_url(&from, &by_stream);
         assert_eq!(log(&c), log(&a));
         git(&c, &by_stream, &["fsck", "--full", "--strict"]);
     }
@@ -1058,33 +1294,67 @@ fn a_push_of_several_commits_is_one_batch() {
     let srv = start(true, |c| c.max_batch_versions = 4);
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
-    for private in [false, true] {
-        let pin = publish(&inst, &seed, &sample(2, 2, "batch"), private);
-        let me = Who::owner(&seed);
-        let (_a, d) = clone(&srv, &pin, &me);
-        let commit = |n: usize| {
-            for i in 0..n {
-                write(&d, &format!("n/{i}.txt"), format!("{i} {}\n", log(&d).len()).as_bytes());
-                git(&d, &me, &["add", "-A"]);
-                git(&d, &me, &["commit", "-q", "-m", &format!("c{i}")]);
-            }
-        };
-        let seq = head_seq(&inst, &pin);
-        let (b0, s0) = (requests(&srv, "POST /api/v1/publish/batch"), requests(&srv, "POST /api/v1/publish HTTP"));
-        commit(3);
-        git(&d, &me, &["push", "-q", "origin", "main"]);
-        assert_eq!(requests(&srv, "POST /api/v1/publish/batch") - b0, 1);
-        assert_eq!(head_seq(&inst, &pin), seq + 1);
-        commit(9);
-        git(&d, &me, &["push", "-q", "origin", "main"]);
-        // 4, 4 and the last one alone.
-        assert_eq!((requests(&srv, "POST /api/v1/publish/batch") - b0, requests(&srv, "POST /api/v1/publish HTTP") - s0), (3, 1));
-        assert_eq!(head_seq(&inst, &pin), seq + 4);
-        let (_b, e) = clone(&srv, &pin, &me);
-        assert_eq!(log(&e), log(&d));
-        assert_eq!(log(&e).len(), 13);
-        git(&e, &me, &["fsck", "--full", "--strict"]);
-    }
+    let pin = publish(&inst, &seed, &sample(2, 2, "batch"));
+    let me = Who::owner(&seed);
+    let (_a, d) = clone(&srv, &pin, &me);
+    let commit = |n: usize| {
+        for i in 0..n {
+            write(&d, &format!("n/{i}.txt"), format!("{i} {}\n", log(&d).len()).as_bytes());
+            git(&d, &me, &["add", "-A"]);
+            git(&d, &me, &["commit", "-q", "-m", &format!("c{i}")]);
+        }
+    };
+    let seq = head_seq(&inst, &pin);
+    let (b0, s0) = (requests(&srv, "POST /api/v1/publish/batch"), requests(&srv, "POST /api/v1/publish HTTP"));
+    commit(3);
+    git(&d, &me, &["push", "-q", "origin", "main"]);
+    assert_eq!(requests(&srv, "POST /api/v1/publish/batch") - b0, 1);
+    assert_eq!(head_seq(&inst, &pin), seq + 1);
+    commit(9);
+    git(&d, &me, &["push", "-q", "origin", "main"]);
+    // 4, 4 and the last one alone; and the list of pins after each push.
+    assert_eq!((requests(&srv, "POST /api/v1/publish/batch") - b0, requests(&srv, "POST /api/v1/publish HTTP") - s0), (3, 3));
+    let (mut book, late) = kunai_cli::account::sync(&inst, &seed, kunai_cli::account::Look::Lost).unwrap();
+    let rows = kunai_cli::account::list(&mut book, &srv.base, "", false).unwrap();
+    assert!(late.is_none());
+    assert_eq!((rows.len(), rows[0].n, rows[0].kind.as_str()), (1, 13, "folder"), "a push keeps the list in step");
+    assert_eq!(head_seq(&inst, &pin), seq + 4);
+    let (_b, e) = clone(&srv, &pin, &me);
+    assert_eq!(log(&e), log(&d));
+    assert_eq!(log(&e).len(), 13);
+    git(&e, &me, &["fsck", "--full", "--strict"]);
+}
+
+/// A push and `kunai update` ask for each block of the version before
+/// once: every one is a round trip. Git's listing before a push is apart:
+/// the push reads the record, the body and the root again, to build on what
+/// the pin is now.
+#[test]
+fn no_block_is_fetched_twice() {
+    let srv = start(true, |_| {});
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let pin = publish(&inst, &seed, &sample(2, 2, "once"));
+    let me = Who::owner(&seed);
+    let (_a, d) = clone(&srv, &pin, &me);
+    let again = |from: usize| {
+        let mut asked: Vec<String> = sent(&srv)[from..].iter().filter(|l| l.contains("GET /api/v1/blocks/")).cloned().collect();
+        assert!(asked.len() > 2, "{asked:?}");
+        asked.sort();
+        asked.windows(2).filter(|w| w[0] == w[1]).map(|w| w[0].clone()).collect::<Vec<_>>()
+    };
+    write(&d, "deep/a/b/one.txt", b"1\n");
+    git(&d, &me, &["add", "-A"]);
+    git(&d, &me, &["commit", "-q", "-m", "one"]);
+    git(&d, &me, &["push", "-q", "origin", "main"]);
+    write(&d, "deep/a/b/one.txt", b"2\n");
+    git(&d, &me, &["commit", "-qam", "two"]);
+    let from = sent(&srv).len();
+    git(&d, &me, &["push", "-q", "origin", "main"]);
+    assert_eq!(again(from).len(), 3, "{:?}", again(from));
+    let from = sent(&srv).len();
+    change(&inst, &seed, &pin, "deep/a/b/one.txt", b"3\n");
+    assert_eq!(again(from), Vec::<String>::new());
 }
 
 // ------------------------------------------------------------------ scale
@@ -1153,7 +1423,7 @@ fn session_1_scale_repository() {
     let work = tempfile::tempdir().unwrap();
     let src = work.path().join("repo");
     generate(&src);
-    let (files, _) = kunai_cli::dir::read_dir(&src, true).unwrap();
+    let (files, _) = kunai_cli::dir::read_dir(&src, kunai_cli::dir::Keep::Source).unwrap();
     assert_eq!(files.len(), 10_000);
 
     let srv = start(false, |_| {});
@@ -1161,7 +1431,7 @@ fn session_1_scale_repository() {
     let seed = Seed::generate();
     let account = seed.profile_key().pin_id().to_string();
     tokio::runtime::Runtime::new().unwrap().block_on(kunai_server::admin::plan_set(srv.cfg.clone(), &account, "pro")).unwrap();
-    let p = repo::publish_tree_new(&inst, &seed, false, Some("scale".into()), true, &|seal| repo::build_files(&files, seal), &no_progress).unwrap();
+    let p = repo::publish_tree_new(&inst, &seed, Some("scale".into()), true, &|root| repo::build_files(&files, root), &no_progress).unwrap();
     let pin = PinId::parse(&p.published.pin).unwrap();
     let me = Who::owner(&seed);
 
@@ -1171,7 +1441,7 @@ fn session_1_scale_repository() {
     assert_eq!(git(&d, &me, &["ls-files"]).lines().count(), 10_000);
     git(&d, &me, &["fsck", "--full"]);
     assert_eq!(rebuilt_tree(&d), git(&d, &me, &["rev-parse", "HEAD^{tree}"]));
-    let (_b, e) = clone(&srv, &pin, &Who::reader());
+    let (_b, e) = clone_shared(&srv, &seed, &pin);
 
     let mut rng = Rng(42);
     let mut edit = |d: &Path, v: usize| {
@@ -1206,7 +1476,7 @@ fn session_1_scale_repository() {
     assert_eq!(log(&e).len(), 12);
 
     let t = std::time::Instant::now();
-    let (_c, f) = clone(&srv, &pin, &Who::reader());
+    let (_c, f) = clone_shared(&srv, &seed, &pin);
     let clone12_s = t.elapsed().as_secs_f64();
     assert_eq!(log(&f), log(&d));
     let report = format!(
@@ -1224,19 +1494,20 @@ fn a_corrupted_block_fails_the_clone_and_writes_nothing() {
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
     let files = sample(1, 2, "bad");
-    let pin = publish(&inst, &seed, &files, false);
+    let pin = publish(&inst, &seed, &files);
     // Corrupt the stored block of one file.
-    for (name, data) in [("README.md", b"# bad\n".to_vec())] {
-        let (c, _) = kunai_core::tree::build_file(name, &data, false, None).unwrap();
-        let p = Path::new(&srv.cfg.data).join("store/blocks").join(c.cid.to_string());
-        assert!(p.exists(), "{p:?}");
-        std::fs::write(&p, b"# not what was published\n").unwrap();
-    }
+    let at = kunai_core::fetch::at(&inst, &pin, Which::Latest, kunai_cli::now()).unwrap();
+    let access = Reader::owner(&seed, &pin, Which::Latest).unwrap().access;
+    let readme = access.find(&mut |c| kunai_core::fetch::Source::block(&inst, c), &at.version, "README.md").unwrap().unwrap();
+    let p = Path::new(&srv.cfg.data).join("store/blocks").join(readme.child.cid.to_string());
+    let mut stored = std::fs::read(&p).unwrap();
+    *stored.last_mut().unwrap() ^= 1;
+    std::fs::write(&p, stored).unwrap();
     let t = tempfile::tempdir().unwrap();
     let o = git_in(t.path(), &Who::reader(), &["init", "-q", "r"]);
     assert!(o.ok);
     let d = t.path().join("r");
-    git(&d, &Who::reader(), &["remote", "add", "origin", &url(&srv, &pin)]);
+    git(&d, &Who::reader(), &["remote", "add", "origin", &remote(&share_all(&srv, &seed, &pin))]);
     let o = git_in(&d, &Who::reader(), &["fetch", "origin"]);
     assert!(!o.ok, "a corrupted block must fail the fetch");
     assert!(o.stderr.to_lowercase().contains("hash") || o.stderr.contains("does not match"), "{}", o.stderr);
@@ -1245,4 +1516,74 @@ fn a_corrupted_block_fails_the_clone_and_writes_nothing() {
     let packs: Vec<_> = std::fs::read_dir(d.join(".git/objects/pack")).unwrap().collect();
     assert!(packs.is_empty(), "{packs:?}");
     assert!(git_in(&d, &Who::reader(), &["rev-parse", "--verify", "origin/main"]).ok == false);
+}
+
+/// A push honours a re-key: a folder that was locked, deleted and made again
+/// by git stays out of reach of an old key, and so does what is built when
+/// the re-keyed version itself was removed.
+#[test]
+fn a_push_after_a_rekey_does_not_bring_an_old_key_back() {
+    use kunai_core::access::{Access, Shared};
+    use kunai_core::fetch::{Source, Which, at};
+    let srv = start(false, |_| {});
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let me = Who::owner(&seed);
+    let pin = publish(&inst, &seed, &sample(2, 3, "one"));
+    change(&inst, &seed, &pin, "team/plan.txt", b"plan\n");
+    // Tests in one process share the counter of indices.
+    let owner = Access::Owner { seed: seed.clone(), index: kunai_cli::index_of(&seed, &pin).unwrap() };
+    let key_of = |path: &str| {
+        let v = at(&inst, &pin, Which::Latest, 0).unwrap().version;
+        if path.is_empty() {
+            return Access::Shared(Shared { key: owner.root_key(&v).unwrap(), name: None, route: vec![], version: None });
+        }
+        let f = owner.find(&mut |c| inst.block(c), &v, path).unwrap().unwrap();
+        Access::Shared(Shared { name: Some(f.child.entry.name.clone()), key: f.child.key, route: f.route, version: None })
+    };
+    let opens = |a: &Access| {
+        let v = at(&inst, &pin, Which::Latest, 0).unwrap().version;
+        matches!(a.top(&mut |c| inst.block(c), &v), Ok(Some(_)))
+    };
+    let rekey = |path: &str| kunai_cli::rekey::rekey(&inst, &seed, &pin, path, &|_, _, _, _| {}).unwrap().published.n;
+    let push = |d: &Path, what: &str| {
+        git(d, &me, &["add", "-A"]);
+        git(d, &me, &["commit", "-q", "-m", what]);
+        let o = git_in(d, &me, &["push", "origin", "main"]);
+        assert!(o.ok, "{what}: {}", o.stderr);
+    };
+    let old = key_of("team");
+    assert!(opens(&old));
+    rekey("team");
+    let (_a, d) = clone(&srv, &pin, &me);
+    assert_eq!(std::fs::read(d.join("team/plan.txt")).unwrap(), b"plan\n");
+    std::fs::remove_dir_all(d.join("team")).unwrap();
+    push(&d, "delete");
+    write(&d, "team/plan.txt", b"plan again\n");
+    push(&d, "make again");
+    assert!(!opens(&old), "made again with git, the old key opens it");
+
+    // The version that re-keyed is unpinned: the next one is built from the
+    // files, not from the tree before the re-key.
+    let old = key_of("team");
+    let n = rekey("team");
+    kunai_cli::unpin(&inst, &seed, &pin, Some(n)).unwrap();
+    let (_b, d) = clone(&srv, &pin, &me);
+    write(&d, "note.txt", b"1\n");
+    push(&d, "on top of a removed re-key");
+    assert!(!opens(&old), "built on the version before the re-key");
+    let whole = key_of("");
+    let n = rekey("");
+    kunai_cli::unpin(&inst, &seed, &pin, Some(n)).unwrap();
+    let (_c, d) = clone(&srv, &pin, &me);
+    write(&d, "note.txt", b"2\n");
+    push(&d, "on top of a removed re-key of the whole pin");
+    assert!(!opens(&whole) && opens(&key_of("team")));
+    let (_e, d) = clone(&srv, &pin, &me);
+    assert_eq!(std::fs::read(d.join("note.txt")).unwrap(), b"2\n");
+
+    // Share links made after a re-key clone too: their history starts at it.
+    let (_f, d) = clone_shared(&srv, &seed, &pin);
+    assert_eq!(std::fs::read(d.join("note.txt")).unwrap(), b"2\n");
+    git(&d, &Who::reader(), &["fsck", "--full"]);
 }

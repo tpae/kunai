@@ -1,0 +1,26 @@
+{"what":"browser, memory of the page without a key or pins","value":121.3,"unit":"MB"}
+{"what":"10000 pins published by script","value":12.6,"unit":"s"}
+{"what":"CLI, the list found again from the seed (kunai pins --rebuild)","value":9.3,"unit":"s","note":"35.7 MB down, 5.9 MB up"}
+{"what":"pins made in order: browser, sign-in to a usable panel, fetching the account pin included","value":283.6,"unit":"ms","target":1000,"met":true,"note":"258 to 356"}
+{"what":"pins made in order: browser, downloaded to open the panel","value":60.2,"unit":"kB","note":"35 requests to the API"}
+{"what":"pins made in order: browser, memory of the page, first rows shown","value":149.9,"unit":"MB"}
+{"what":"pins made in order: browser, opening /pins again, from navigation to rows","value":104.8,"unit":"ms","note":"83.4 to 124.6"}
+{"what":"pins made in order: browser, reading the rest of the list when search is opened","value":476.6,"unit":"ms","note":"154 requests, 1257.3 kB"}
+{"what":"pins made in order: browser, one search over all names, drawn","value":3.2,"unit":"ms","note":"slowest of 10: 8.3"}
+{"what":"pins made in order: browser, memory of the page, all pins read and searched","value":166.6,"unit":"MB","note":"JavaScript heap 3.2 MB, 422 elements"}
+{"what":"pins made in order: browser, uploaded when one pin is added","value":28.5,"unit":"kB","target":100,"met":true,"note":"the list alone 26.9 kB; the pin was out after 159 ms"}
+{"what":"pins made in order: CLI, kunai pins, all of them","value":177.5,"unit":"ms","note":"downloads 1303.8 kB"}
+{"what":"pins made in order: CLI, kunai pins --search","value":80.9,"unit":"ms"}
+{"what":"pins made in order: CLI, uploaded when one pin is added","value":30.7,"unit":"kB","target":100,"met":true,"note":"HTTP headers included; 548 ms, 68.7 kB down"}
+{"what":"200 old pins changed since: browser, sign-in to a usable panel, fetching the account pin included","value":536,"unit":"ms","target":1000,"met":true,"note":"456.4 to 593.8"}
+{"what":"200 old pins changed since: browser, downloaded to open the panel","value":204.8,"unit":"kB","note":"70 requests to the API"}
+{"what":"200 old pins changed since: browser, memory of the page, first rows shown","value":151.8,"unit":"MB"}
+{"what":"200 old pins changed since: browser, opening /pins again, from navigation to rows","value":217.6,"unit":"ms","note":"199.3 to 250.9"}
+{"what":"200 old pins changed since: browser, reading the rest of the list when search is opened","value":370.7,"unit":"ms","note":"137 requests, 1113.1 kB"}
+{"what":"200 old pins changed since: browser, one search over all names, drawn","value":3.8,"unit":"ms","note":"slowest of 10: 10.3"}
+{"what":"200 old pins changed since: browser, memory of the page, all pins read and searched","value":165.9,"unit":"MB","note":"JavaScript heap 3.2 MB, 422 elements"}
+{"what":"200 old pins changed since: browser, uploaded when one pin is added","value":27.8,"unit":"kB","target":100,"met":true,"note":"the list alone 26.2 kB; the pin was out after 141 ms"}
+{"what":"200 old pins changed since: CLI, kunai pins, all of them","value":174.9,"unit":"ms","note":"downloads 1304.7 kB"}
+{"what":"200 old pins changed since: CLI, kunai pins --search","value":74.1,"unit":"ms"}
+{"what":"200 old pins changed since: CLI, uploaded when one pin is added","value":31.4,"unit":"kB","target":100,"met":true,"note":"HTTP headers included; 533 ms, 73.7 kB down"}
+{"targets":"all met"}

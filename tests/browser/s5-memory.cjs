@@ -39,12 +39,15 @@ async function memory(dir) {
     for (let i = 0; i < SECONDS * 10; i++) { peak = Math.max(peak, rss()); await nap(100); }
     const two = await chromium.connectOverCDP(at);
     const done = two.contexts()[0].pages().find((x) => x.url().startsWith(base));
-    await done.waitForSelector('#share-link[data-status="live"]', { timeout: 30000 });
+    await done.waitForSelector('.landing', { timeout: 30000 });
     await two.close();
     return peak - idle;
   } finally {
     chrome.kill();
     await new Promise((r) => { if (chrome.exitCode !== null || chrome.signalCode) r(); else chrome.once('exit', r); });
+    // Its helper processes go a little later, and still write until then.
+    const left = () => fs.readdirSync('/proc').some((x) => { try { return /^\d+$/.test(x) && fs.readFileSync(`/proc/${x}/cmdline`, 'latin1').includes(profile); } catch { return false; } });
+    for (let i = 0; i < 100 && left(); i++) await nap(100);
     fs.rmSync(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
 }

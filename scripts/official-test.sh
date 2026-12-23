@@ -21,13 +21,14 @@ start
 scripts/official-pins.sh "$W/official.toml"
 # A pin of the operator's own, added by hand, survives the next run; a guide
 # whose text changed gets a new version, the others none.
-EXTRA=$(echo '# News' | "$KUNAI_CLI" --instance "$KUNAI_PUBLIC_URL" --json publish --public --title news.md - | sed -n 's/.*"pin": *"\([^"]*\)".*/\1/p')
-printf '[[pin]]\nname = "news.md"\npin = "%s"\n' "$EXTRA" >> "$W/official.toml"
+NEWS=$(echo '# News' | "$KUNAI_CLI" --instance "$KUNAI_PUBLIC_URL" --json publish --share never --title news.md -)
+of() { printf '%s' "$NEWS" | sed -n "s/.*\"$1\": *\"\([^\"]*\)\".*/\1/p"; }
+printf '[[pin]]\nname = "news.md"\npin = "%s"\nlink = "%s"\n' "$(of pin)" "$(of link)" >> "$W/official.toml"
 cp "$W/official.toml" "$W/first.toml"
 KUNAI_CONTACT_EMAIL=new@example.test scripts/official-pins.sh "$W/official.toml" 2> "$W/again"
 cat "$W/again" >&2
 [ "$(grep -c unchanged "$W/again")" = 2 ] && grep -q 'about.md: new version' "$W/again"
-[ "$(grep '^pin' "$W/first.toml" | sort)" = "$(grep '^pin' "$W/official.toml" | sort)" ]
+[ "$(grep -E '^(pin|link)' "$W/first.toml" | sort)" = "$(grep -E '^(pin|link)' "$W/official.toml" | sort)" ]
 stop
 export KUNAI_OFFICIAL=$W/official.toml
 start

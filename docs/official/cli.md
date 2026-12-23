@@ -4,7 +4,7 @@ Install one small tool. Then pin files, folders and whole repos from your termin
 
 ## 1. Install
 
-One command. It also teaches git to understand `kunai://` links. It builds from source, so it needs [Rust](https://rustup.rs) and a few minutes.
+One command. It also teaches git to open share links. It builds from source, so it needs [Rust](https://rustup.rs) and a few minutes.
 
 ```console
 $ {{INSTALL}}
@@ -13,28 +13,47 @@ $ export KUNAI_INSTANCE={{URL}}
 
 ## 2. Pin a file or a whole repo
 
-Run it on a file, or inside any folder. You get a link back.
+Run it on a file, or inside any folder. It is encrypted on your computer first, and only you can open it. In a folder, `.env` files, dependencies and build output are left out.
 
 ```console
 $ kunai publish notes.md
 $ kunai publish .
 ```
 
-## 3. Clone it with git
+## 3. Share it
 
-Anyone with the link can clone. On a private pin, the key is the part after `#k=`.
+Make a link for the whole pin, or for one file or folder in it. It ends after 7 days unless you say otherwise.
 
 ```console
-$ git clone '{{CLONE}}/<pin>#k=<key>'
+$ kunai share <pin>
+$ kunai share <pin> docs --expires 1h --label 'For Sam'
+$ kunai links <pin>
+$ kunai unshare <pin> <link>
 ```
 
-Git writes that address, key included, into the clone's `.git/config`. To keep the key out of it, set `KUNAI_LINK_KEY=<key>` and leave the `#k=` part off.
-
-## 4. Push changes
-
-Work as usual. Each commit you push becomes a new version of the pin.
+Your pins are listed in an encrypted pin of your own, the same list as in the app:
 
 ```console
+$ kunai pins
+$ kunai pins --search notes
+```
+
+## 4. Clone it with git
+
+Anyone with a share link of a folder can clone it.
+
+```console
+$ git clone kunai::<share link>
+```
+
+The link opens on your computer: git asks for the pin without showing us the link. Git keeps the address in the clone's `.git/config`, and nobody can push with it.
+
+## 5. Push changes
+
+Clone your own pin by its address, without a link. Your key opens it. Each commit you push becomes a new version of the pin.
+
+```console
+$ git clone {{CLONE}}/<pin>
 $ git push origin main
 ```
 
@@ -42,4 +61,4 @@ $ git push origin main
 
 - History starts fresh on Kunai. Your old git history stays where it was
 - One branch for now: `main`. No merges or tags yet
-- The key to a private pin is made on your computer and is not sent to the server
+- Your key is made on your computer and is never sent to us. Your pins are encrypted with it. We can read one only while a share link for it exists, and only when that link is used

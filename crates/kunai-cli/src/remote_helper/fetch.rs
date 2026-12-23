@@ -10,16 +10,18 @@
 
 use crate::remote_helper::gitdb::GitDb;
 use crate::remote_helper::pack::{self, Kind as ObjKind, PackWriter};
-use crate::remote_helper::remote::{Blocks, Keys, Src, Streamed, Url};
+use crate::remote_helper::remote::{Blocks, Name, Src, Streamed, Url};
 use anyhow::{Context, Result, anyhow, bail};
 use crate::Fresh;
 use crate::car::{self, Spool, Transfer};
+use kunai_core::access::Access;
 use kunai_core::cids::Cid;
-use kunai_core::fetch as kfetch;
+use kunai_core::fetch::{self as kfetch, Which};
 use kunai_core::git::{self, GitEntry, Oid};
-use kunai_core::keys::Seed;
-use kunai_core::records::{HeadRecord, Meta, VersionRecord};
-use kunai_core::tree::{self, Access, Child, Kind};
+use kunai_core::keys::{NodeKey, Seed};
+use kunai_core::pinid::PinId;
+use kunai_core::records::{Meta, VersionRecord};
+use kunai_core::tree::{self, Child, Kind};
 use kunai_core::verify;
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -44,9 +46,7 @@ pub struct Version {
 /// What `list` found: the pin's verified state and the version
 /// `refs/heads/main` names.
 pub struct Listed {
-    pub head: HeadRecord,
-    pub keys: Keys,
-    /// The pin's latest version.
+    /// The pin's latest version, or the one a share link names.
     pub latest: Version,
     /// The newest version whose content is still stored: what
     /// `refs/heads/main` names. `None` if every version was removed.
@@ -54,11 +54,18 @@ pub struct Listed {
 }
 
 pub struct Session {
-    pub url: Url,
+    /// The instance.
+    pub base: String,
+    pub pin: PinId,
     pub blocks: Box<dyn Blocks>,
     pub fresh: Option<Fresh>,
+    /// The key that made the pin, when this machine has it.
     pub owner: Option<(Seed, u64)>,
-    pub link: Option<[u8; 32]>,
+    /// The remote is a share link: read-only.
+    pub shared: bool,
+    /// What opens the pin, if anything here does, and which version.
+    pub access: Option<Access>,
+    pub which: Which,
     pub progress: bool,
     pub listed: Option<Listed>,
     /// Counters for the last fetch.
@@ -73,6 +80,36 @@ pub struct Stats {
 }
 
 impl Session {
+    pub fn open(url: &Url, blocks: Box<dyn Blocks>, fresh: Option<Fresh>) -> Result<Self> {
+        let new = |pin, owner, shared, access, which| Session {
+            base: url.base.clone(),
+            pin,
+            blocks,
+            fresh,
+            owner,
+            shared,
+            access,
+            which,
+            progress: false,
+            listed: None,
+            stats: Stats::default(),
+        };
+        match &url.name {
+            Name::Pin(pin) => {
+                let owner = crate::remote_helper::remote::owner(pin);
+                let access = owner.clone().map(|(seed, index)| Access::Owner { seed, index });
+                Ok(new(*pin, owner, false, access, Which::Latest))
+            }
+            Name::Share(token) => {
+                let r = crate::open::Reader::shared(&crate::Instance::new(&url.base), token, None)?;
+                if !r.access.whole_pin() {
+                    bail!("this share link covers one path, and a git commit covers a whole pin. `kunai get <link> -o <dir>` writes the folder");
+                }
+                Ok(new(r.pin, None, true, Some(r.access), r.which))
+            }
+        }
+    }
+
     pub fn src(&self) -> Src<'_> {
         Src { blocks: &*self.blocks, fresh: self.fresh.clone() }
     }
@@ -83,36 +120,28 @@ impl Session {
         }
     }
 
-    fn keys_for(&self, head: &HeadRecord, private: bool) -> Result<Keys> {
-        if !private {
-            return Ok(Keys::Public);
-        }
-        if let Some((seed, index)) = &self.owner {
-            return Ok(Keys::Owner { seed: seed.clone(), index: *index });
-        }
-        match self.link {
-            Some(k) => Ok(Keys::Reader { link: k, head: head.clone() }),
-            None => bail!(
-                "the pin {} is private. Set KUNAI_LINK_KEY to its link key (or add #k=<key> to the URL); \
-                 its owner needs only the key file or KUNAI_SEED",
-                self.url.pin
-            ),
-        }
+    fn access(&self) -> Result<&Access> {
+        self.access.as_ref().ok_or_else(|| {
+            anyhow!(
+                "{} If you made it, set KUNAI_SEED or keep its key file here; with a share link, clone kunai://<host>/s/<token>",
+                crate::open::PRIVATE
+            )
+        })
     }
 
-    fn version(&self, keys: &Keys, cid: Cid, rec: VersionRecord) -> Result<Version> {
-        let meta = verify::version_meta(&rec, &|e| keys.content_key(e)).map_err(|e| anyhow!("{e}"))?;
+    fn version(&self, cid: Cid, rec: VersionRecord) -> Result<Version> {
+        let meta = self.access()?.meta(&rec)?.expect("the whole pin is covered");
         let commit = meta.git.id20()?;
         Ok(Version { cid, rec, meta, commit })
     }
 
     /// The record `v.prev` names, verified, and linked to `v`.
-    fn prev_of(&self, keys: &Keys, v: &Version) -> Result<Option<Version>> {
+    fn prev_of(&self, v: &Version) -> Result<Option<Version>> {
         let Some(pc) = v.rec.prev else { return Ok(None) };
         let bytes = kunai_core::fetch::Source::block(&self.src(), &pc)?;
-        let prev = verify::verify_version(&self.url.pin, &pc, &bytes)?;
+        let prev = verify::verify_version(&self.pin, &pc, &bytes)?;
         verify::verify_link(&v.rec, &pc, &prev)?;
-        Ok(Some(self.version(keys, pc, prev)?))
+        Ok(Some(self.version(pc, prev)?))
     }
 
     fn body_present(&self, v: &Version) -> Result<bool> {
@@ -123,14 +152,16 @@ impl Session {
     /// (a new pin, which a push may create).
     pub fn list(&mut self) -> Result<Option<&Listed>> {
         if self.listed.is_none() {
-            if self.blocks.ipns(&self.url.pin)?.is_none() {
+            if self.owner.is_none() {
+                // Whether or not there is such a pin: the same answer.
+                self.access()?;
+            }
+            if self.blocks.ipns(&self.pin)?.is_none() {
                 return Ok(None);
             }
             let src = self.src();
-            let (_, head, latest) = kfetch::latest(&src, &self.url.pin, crate::now()).map_err(|e| anyhow!("{e}"))?;
-            let state_cid = head.head;
-            let keys = self.keys_for(&head, latest.is_private())?;
-            let latest = self.version(&keys, state_cid, latest)?;
+            let at = kfetch::at(&src, &self.pin, self.which, crate::now()).map_err(|e| anyhow!("{e}"))?;
+            let latest = self.version(at.cid, at.version)?;
             // `main` is the newest version whose content is still stored.
             let mut cur = Some(latest.clone());
             let mut main = None;
@@ -140,9 +171,9 @@ impl Session {
                     break;
                 }
                 self.note(&format!("version {} was removed by the author; skipping it", v.rec.n));
-                cur = self.prev_of(&keys, &v)?;
+                cur = self.prev_of(&v)?;
             }
-            self.listed = Some(Listed { head, keys, latest, main });
+            self.listed = Some(Listed { latest, main });
         }
         Ok(self.listed.as_ref())
     }
@@ -151,11 +182,14 @@ impl Session {
     /// from the instance even when this session reads from a gateway.
     pub fn newest_on_instance(&self) -> Result<Option<Version>> {
         let mut s = Session {
-            url: self.url.clone(),
-            blocks: Box::new(crate::remote_helper::remote::InstanceBlocks::new(&self.url.base)),
+            base: self.base.clone(),
+            pin: self.pin,
+            blocks: Box::new(crate::remote_helper::remote::InstanceBlocks::new(&self.base)),
             fresh: self.fresh.clone(),
             owner: self.owner.clone(),
-            link: self.link,
+            shared: self.shared,
+            access: self.access.clone(),
+            which: self.which,
             progress: false,
             listed: None,
             stats: Stats::default(),
@@ -167,15 +201,15 @@ impl Session {
     /// `.keep` file of the new pack, if one was written.
     pub fn fetch(&mut self) -> Result<Option<std::path::PathBuf>> {
         self.list()?;
-        let listed = self.listed.take().ok_or_else(|| anyhow!("the pin {} does not exist", self.url.pin))?;
+        let listed = self.listed.take().ok_or_else(|| anyhow!("the pin {} does not exist", self.pin))?;
         let r = self.fetch_listed(&listed);
         self.listed = Some(listed);
         r
     }
 
     fn fetch_listed(&mut self, listed: &Listed) -> Result<Option<std::path::PathBuf>> {
-        let Some(main) = listed.main.clone() else { bail!("every version of the pin {} was removed by its author", self.url.pin) };
-        let keys = &listed.keys;
+        let Some(main) = listed.main.clone() else { bail!("every version of the pin {} was removed by its author", self.pin) };
+        let access = self.access()?.clone();
         let mut db = GitDb::open()?;
         if db.has(&main.commit)? {
             return Ok(None);
@@ -186,7 +220,7 @@ impl Session {
         let mut shallow = vec![];
         let mut cur = main;
         loop {
-            let prev = self.prev_of(keys, &cur)?;
+            let prev = self.prev_of(&cur)?;
             let parent = prev.as_ref().map(|p| p.commit);
             let stop = match &prev {
                 None => true,
@@ -234,30 +268,25 @@ impl Session {
             None => &*self.blocks,
         };
 
-        let pin_s = self.url.pin.to_string();
+        let pin_s = self.pin.to_string();
         let tmp = pack::git_dir().join("objects/pack").join(format!("tmp-kunai-{}.pack", std::process::id()));
         let mut pack = PackWriter::create(&tmp)?;
         let result = (|| -> Result<()> {
-            let keyf = |e: u64| keys.content_key(e);
-            let access = match keys {
-                Keys::Public => Access::Public,
-                _ => Access::Private { pin: *self.url.pin.public(), keys: &keyf },
-            };
-            let mut w = Writer { blocks, access, db: &mut db, pack: &mut pack, seen: HashSet::new(), files: vec![], stats: Stats::default() };
+            let mut w = Writer { blocks, db: &mut db, pack: &mut pack, seen: HashSet::new(), files: vec![], stats: Stats::default() };
             // Trees of every repository version first, a level at a time
             // across versions; then their files.
-            let roots: Vec<(Cid, Option<u64>)> = versions
+            let roots: Vec<(Cid, NodeKey)> = versions
                 .iter()
                 .filter(|(v, _)| v.rec.is_tree())
-                .map(|(v, _)| (v.rec.body_cid(), v.rec.enc.as_ref().map(|e| e.epoch)))
-                .collect();
+                .map(|(v, _)| Ok((v.rec.body_cid(), access.root_key(&v.rec)?)))
+                .collect::<Result<_>>()?;
             // `versions` is newest first; commits are written oldest first.
             let mut root_oids = w.trees(&roots)?;
             for (v, parent) in versions.iter().rev() {
                 let tree = if v.rec.is_tree() {
                     root_oids.pop().expect("one root per repository version")
                 } else {
-                    w.single_file(keys, v, parent.as_ref())?
+                    w.single_file(&access.root_key(&v.rec)?, v, parent.as_ref())?
                 };
                 let f = git::fields(&v.meta, &pin_s, v.rec.created);
                 let parents: Vec<Oid> = parent.iter().copied().collect();
@@ -347,7 +376,6 @@ pub fn fetch_many(blocks: &dyn Blocks, cids: &[Cid]) -> Result<HashMap<Cid, Vec<
 
 struct Writer<'a> {
     blocks: &'a dyn Blocks,
-    access: Access<'a>,
     db: &'a mut GitDb,
     pack: &'a mut PackWriter,
     /// Git IDs of directories and files already handled in this fetch.
@@ -359,7 +387,7 @@ struct Writer<'a> {
 
 struct Job {
     cid: Cid,
-    epoch: Option<u64>,
+    key: NodeKey,
     /// The git ID and size the parent's entry claims (none for a root).
     expect: Option<(Oid, u64)>,
 }
@@ -373,10 +401,10 @@ impl Writer<'_> {
     /// Write the tree objects of the given roots that git lacks, a level
     /// at a time, and collect the files git lacks. Returns each root's
     /// tree ID, in order.
-    fn trees(&mut self, roots: &[(Cid, Option<u64>)]) -> Result<Vec<Oid>> {
+    fn trees(&mut self, roots: &[(Cid, NodeKey)]) -> Result<Vec<Oid>> {
         let mut root_oids = vec![Oid::default(); roots.len()];
         let mut level: Vec<(Option<usize>, Job)> =
-            roots.iter().enumerate().map(|(i, (cid, epoch))| (Some(i), Job { cid: *cid, epoch: *epoch, expect: None })).collect();
+            roots.iter().enumerate().map(|(i, (cid, key))| (Some(i), Job { cid: *cid, key: key.clone(), expect: None })).collect();
         while !level.is_empty() {
             let want: Vec<Cid> = {
                 let mut s = HashSet::new();
@@ -388,7 +416,7 @@ impl Writer<'_> {
             let mut opened = Vec::with_capacity(level.len());
             for (root, job) in level {
                 let bytes = got.get(&job.cid).cloned().ok_or_else(|| anyhow!("block {} not fetched", job.cid))?;
-                let node = tree::open_node(&self.access, &job.cid, &bytes, job.epoch)?;
+                let node = tree::open_node(&job.cid, &bytes, &job.key)?;
                 let children = if node.is_index() {
                     let blocks = self.blocks;
                     let mut fetched = 0usize;
@@ -403,7 +431,7 @@ impl Writer<'_> {
                         fetched += b.len();
                         Ok(b)
                     };
-                    let all = tree::list_dir(&self.access, &mut src, &node)?;
+                    let all = tree::list_dir(&mut src, &node)?;
                     self.stats.bytes += fetched as u64;
                     all
                 } else {
@@ -444,7 +472,7 @@ impl Writer<'_> {
                     match c.entry.kind {
                         Kind::Dir => {
                             if self.seen.insert(coid) && !self.db.has(&coid)? {
-                                next.push((None, Job { cid: c.cid, epoch: c.entry.epoch, expect: Some((coid, c.entry.size)) }));
+                                next.push((None, Job { cid: c.cid, key: c.key, expect: Some((coid, c.entry.size)) }));
                             }
                         }
                         Kind::File | Kind::Chunked | Kind::Symlink => {
@@ -467,7 +495,7 @@ impl Writer<'_> {
     /// batches, large ones streamed chunk by chunk.
     fn files(&mut self) -> Result<()> {
         let files = std::mem::take(&mut self.files);
-        let chunk = tree::chunk_size(self.access.is_private()) as u64;
+        let chunk = tree::CHUNK as u64;
         let (small, large): (Vec<Child>, Vec<Child>) = files.into_iter().partition(|c| c.entry.kind != Kind::Chunked && c.entry.size <= chunk);
         let mut i = 0;
         while i < small.len() {
@@ -481,10 +509,9 @@ impl Writer<'_> {
             let got = fetch_many(self.blocks, &cids)?;
             self.count(&got);
             // Verified, opened and compressed in parallel; written in order.
-            let access = self.access;
             let objects = crate::par::map(&small[i..j], |c| -> Result<Vec<u8>> {
                 let mut src = |cid: &Cid| got.get(cid).cloned().ok_or_else(|| kunai_core::Error::Invalid(format!("block {cid} not fetched")));
-                pack::packed(ObjKind::Blob, &tree::read_file(&access, &mut src, c)?)
+                pack::packed(ObjKind::Blob, &tree::read_file(&mut src, c)?)
             });
             for o in objects {
                 self.pack.add_packed(&o?)?;
@@ -499,7 +526,7 @@ impl Writer<'_> {
 
     fn large_file(&mut self, c: &Child) -> Result<()> {
         let blocks = self.blocks;
-        let chunk = tree::chunk_size(self.access.is_private()) as u64;
+        let chunk = tree::CHUNK as u64;
         let n = c.entry.size.div_ceil(chunk) as usize;
         // The chunk lists, read once and kept for `read_file_with`.
         let lists: Mutex<HashMap<Cid, Vec<u8>>> = Mutex::new(HashMap::new());
@@ -514,7 +541,7 @@ impl Writer<'_> {
             lists.lock().unwrap().insert(*cid, b.clone());
             Ok(b)
         };
-        let leaves = tree::chunk_leaves(&mut |c: &Cid| fetch_list(c), &c.cid, n, 0, n, tree::FANOUT)?;
+        let leaves = tree::chunk_leaves(&mut |c: &Cid| fetch_list(c), &c.cid, c.entry.size, 0, n, tree::CHUNK, tree::FANOUT)?;
         let pos: HashMap<Cid, usize> = leaves.iter().enumerate().map(|(i, c)| (*c, i)).collect();
         let mut window: HashMap<Cid, Vec<u8>> = HashMap::new();
         let mut fetched_blocks = 0usize;
@@ -535,7 +562,7 @@ impl Writer<'_> {
         };
         let mut obj = self.pack.object(ObjKind::Blob, c.entry.size)?;
         let mut werr = None;
-        let r = tree::read_file_with(&self.access, &mut src, c, &mut |bytes| {
+        let r = tree::read_file_with(&mut src, c, &mut |bytes| {
             obj.write(bytes).map_err(|e| {
                 werr = Some(e);
                 kunai_core::Error::Invalid("writing the pack".into())
@@ -552,14 +579,11 @@ impl Writer<'_> {
     }
 
     /// The blob and tree of a single-file version; returns the tree ID.
-    fn single_file(&mut self, keys: &Keys, v: &Version, parent: Option<&Oid>) -> Result<Oid> {
+    fn single_file(&mut self, root: &NodeKey, v: &Version, parent: Option<&Oid>) -> Result<Oid> {
         let content = self.blocks.block(&v.rec.content_cid()?)?.ok_or_else(|| anyhow!("version {}: content is missing", v.rec.n))?;
         self.stats.blocks += 1;
         self.stats.bytes += content.len() as u64;
-        let opened = match &v.rec.enc {
-            None => verify::open_public(&v.rec, &content)?,
-            Some(e) => verify::open_with_content_key(&v.rec, &keys.content_key(e.epoch).map_err(|e| anyhow!("{e}"))?, &content)?,
-        };
+        let opened = verify::open_version(&v.rec, root, &content)?;
         verify::check_single_file_git(&v.rec, &opened.meta, &opened.text, parent)?;
         let blob = git::blob_id(&opened.text);
         if !self.db.has(&blob)? {

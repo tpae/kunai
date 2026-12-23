@@ -7,6 +7,11 @@
 
 Labels are the directories of docs/bench, in the order given with
 --labels (default: baseline first, then by time measured).
+
+Runs before session 6 have the cells `public` and `private` (protocol 1).
+Later ones have `owner` and `share`: the pin's owner, and somebody with a
+share link. Protocol 1's private pins were sealed and read with a key as every
+pin is now, so `owner` and `share` stand in one table with `private`.
 """
 import argparse
 import json
@@ -17,6 +22,7 @@ DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../docs/bench
 OPS = [("publish", "First publish"), ("update10", "`kunai update`, 10 files changed"), ("push10", "`git push`, 10 files changed"),
        ("pushmany", "`git push`, 10 commits"),
        ("clone", "`git clone`"), ("fetch10", "`git fetch`, 10 files changed"), ("get", "`kunai get`")]
+GROUPS = [("Public pin (protocol 1)", ["public"]), ("Encrypted pin", ["private", "owner", "share"])]
 LAT = [("page", "Repository page"), ("listing", "Deep directory")]
 
 ap = argparse.ArgumentParser()
@@ -87,7 +93,7 @@ def main():
         if not runs:
             continue
         print(f"\n### {repo.capitalize()}\n")
-        cells = sorted({c for r in runs.values() for c in r["ops"] if c != "git"}, key=lambda c: (not c.startswith("public"), c))
+        cells = sorted({c for r in runs.values() for c in r["ops"] if c != "git"}, key=lambda c: (["public", "private", "owner", "share"].index(c.split("/")[0]), c))
         # The newest run of git: the same day and harness as the last column.
         git = max((r for r in runs.values() if "git" in r["ops"]), key=lambda r: r["started"], default=None)
         if A.what == "disk":
@@ -105,12 +111,12 @@ def main():
                     row([f"{l}, {c}", parts(d.get("after_publish")), parts(d.get("after_all"))])
             continue
         if A.what == "times":
-            for vis in ("public", "private"):
-                cols = [(l, c) for l, r in runs.items() for c in cells if c in r["ops"] and c.split("/")[0] == vis]
+            for title, group in GROUPS:
+                cols = [(l, c) for l, r in runs.items() for c in cells if c in r["ops"] and c.split("/")[0] in group]
                 if not cols:
                     continue
-                print(f"\n**{vis.capitalize()} pin**, median (fastest–slowest)\n")
-                row(["Operation", "git"] + [l + (f", {c.split('/')[1]}" if "/" in c else "") for l, c in cols])
+                print(f"\n**{title}**, median (fastest–slowest)\n")
+                row(["Operation", "git"] + [", ".join([l] + [x for x in c.split("/") if x not in ("public", "private")]) for l, c in cols])
                 row(["---", "---:"] + ["---:"] * len(cols))
                 for op, name in OPS:
                     g = git["ops"]["git"].get("push10" if op == "update10" else op) if git else None

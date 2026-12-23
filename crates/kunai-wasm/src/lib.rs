@@ -3,19 +3,26 @@
 //! the bytes the server and CLI do. JavaScript only moves bytes around.
 //!
 //! Byte arrays cross as `Uint8Array`; structured results as plain objects.
-//! Keys in links are base64url strings. Times are Unix seconds.
+//! Tokens and lookup IDs are base64url strings. Times are Unix seconds.
 
+pub mod account;
 pub mod folder;
+pub mod outbox;
+pub mod rekey;
 
-use kunai_core::build::{Draft, Prepared, find_index as core_find_index, prepare_publish as core_publish, prepare_revoke as core_revoke, prepare_unpin as core_unpin};
+use kunai_core::access::{Access as CoreAccess, Found};
+use kunai_core::build::{self, Draft, Prepared, find_index as core_find_index, prepare_publish as core_publish, prepare_unpin as core_unpin};
 use kunai_core::cids::{self, Cid};
+use kunai_core::git;
+use kunai_core::grant::{self, Grant, Terms, Token};
 use kunai_core::keychain::{self, KeychainKeys, KeychainPut};
 use kunai_core::keys::Seed;
 use kunai_core::lang;
 use kunai_core::links::{self, Target};
 use kunai_core::pinid::PinId;
 use kunai_core::records::{Meta, Signed, VersionRecord};
-use kunai_core::util::{b64url, key_from_b64url};
+use kunai_core::tree::{self, Child, Kind};
+use kunai_core::util::b64url;
 use kunai_core::verify::{self, PinState};
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
@@ -45,12 +52,11 @@ fn pin(s: &str) -> R<PinId> {
 #[derive(Serialize)]
 struct MetaOut {
     title: Option<String>,
-    mime: String,
     lang: String,
 }
 
 fn meta_out(m: &Meta) -> MetaOut {
-    MetaOut { title: m.title.clone(), mime: m.mime.clone(), lang: lang::lang_of(m).to_string() }
+    MetaOut { title: m.title.clone(), lang: lang::lang_of(m).to_string() }
 }
 
 // --- Seed and keys -----------------------------------------------------------
@@ -86,12 +92,6 @@ pub fn find_index(s: &[u8], pin_id: &str, limit: u32) -> R<Option<u32>> {
     Ok(core_find_index(&seed(s)?, &pin(pin_id)?, limit as u64).map(|i| i as u32))
 }
 
-/// The current share key of a pin this seed owns, base64url.
-#[wasm_bindgen]
-pub fn link_key(s: &[u8], index: u32, generation: u32) -> R<String> {
-    Ok(b64url(&seed(s)?.link_key(index as u64, generation as u64)))
-}
-
 // --- Writing -----------------------------------------------------------------
 
 #[derive(Serialize)]
@@ -104,8 +104,6 @@ struct PreparedOut {
     content: String,
     head: String,
     seq: u64,
-    link_key: Option<String>,
-    generation: Option<u64>,
 }
 
 mod serde_bytes_compat {
@@ -123,8 +121,6 @@ fn prepared(p: Prepared) -> R<JsValue> {
         content: p.content_cid.to_string(),
         head: p.head_cid.to_string(),
         seq: p.seq,
-        link_key: p.link_key.map(|k| b64url(&k)),
-        generation: p.generation,
     })
 }
 
@@ -138,19 +134,14 @@ fn state_from(s: &Seed, index: u32, ipns: &[u8], head: &[u8], version: &[u8], no
 /// anything is signed on top of them. For a new pin pass empty arrays.
 #[wasm_bindgen]
 #[allow(clippy::too_many_arguments)]
-pub fn prepare_publish(s: &[u8], index: u32, text: &str, lang: &str, title: Option<String>, private: bool, ipns: &[u8], head: &[u8], version: &[u8], now: f64) -> R<JsValue> {
+pub fn prepare_publish(s: &[u8], index: u32, text: &str, lang: &str, title: Option<String>, ipns: &[u8], head: &[u8], version: &[u8], now: f64) -> R<JsValue> {
     let sd = seed(s)?;
     let prev = if ipns.is_empty() { None } else { Some(state_from(&sd, index, ipns, head, version, now)?) };
-    let private = prev.as_ref().map_or(private, |p| p.private);
-    let d = Draft { text: text.as_bytes(), meta: lang::meta_for(lang, title.filter(|t| !t.trim().is_empty())), private };
+    // What the scan finds goes into the owner's note, so that sharing the
+    // pin later can warn again.
+    let findings = build::findings("", &kunai_core::scan::scan(text));
+    let d = Draft { text: text.as_bytes(), meta: lang::meta_for(lang, title.filter(|t| !t.trim().is_empty())), findings };
     prepared(core_publish(&sd, index as u64, prev.as_ref(), &d, now as u64).map_err(err)?)
-}
-
-#[wasm_bindgen]
-pub fn prepare_revoke(s: &[u8], index: u32, ipns: &[u8], head: &[u8], version: &[u8], now: f64) -> R<JsValue> {
-    let sd = seed(s)?;
-    let st = state_from(&sd, index, ipns, head, version, now)?;
-    prepared(core_revoke(&sd, index as u64, &st, now as u64).map_err(err)?)
 }
 
 #[wasm_bindgen]
@@ -191,14 +182,12 @@ struct HeadOut {
     pin: String,
     seq: u64,
     version: String,
-    generation: Option<u64>,
-    private: bool,
 }
 
 #[wasm_bindgen]
 pub fn verify_head(pin_id: &str, cid_s: &str, bytes: &[u8]) -> R<JsValue> {
     let h = verify::verify_head(&pin(pin_id)?, &cid(cid_s)?, bytes).map_err(err)?;
-    js(&HeadOut { pin: pin_id.into(), seq: h.seq, version: h.head.to_string(), generation: h.generation, private: h.is_private() })
+    js(&HeadOut { pin: pin_id.into(), seq: h.seq, version: h.head.to_string() })
 }
 
 #[derive(Serialize)]
@@ -212,9 +201,6 @@ struct VersionOut {
     /// Whether the version is a repository.
     tree: bool,
     created: u64,
-    private: bool,
-    epoch: Option<u64>,
-    meta: Option<MetaOut>,
 }
 
 fn version_out(cid: &Cid, v: &VersionRecord) -> R<VersionOut> {
@@ -226,9 +212,6 @@ fn version_out(cid: &Cid, v: &VersionRecord) -> R<VersionOut> {
         content: v.body_cid().to_string(),
         tree: v.tree.is_some(),
         created: v.created,
-        private: v.is_private(),
-        epoch: v.enc.as_ref().map(|e| e.epoch),
-        meta: v.meta.as_ref().map(meta_out),
     })
 }
 
@@ -259,70 +242,25 @@ pub fn check_block(cid_s: &str, bytes: &[u8]) -> R<()> {
     cids::check(&cid(cid_s)?, bytes).map_err(err)
 }
 
-#[derive(Serialize)]
-struct OpenedOut {
-    text: String,
-    meta: MetaOut,
-}
-
-fn opened(o: verify::Opened) -> R<JsValue> {
-    js(&OpenedOut { text: String::from_utf8(o.text).map_err(err)?, meta: meta_out(&o.meta) })
-}
-
-/// Verify and decrypt a private version with a link key (from `#k=`).
-#[wasm_bindgen]
-pub fn open_private(pin_id: &str, key_b64: &str, head_cid: &str, head: &[u8], version_cid: &str, version: &[u8], content: &[u8]) -> R<JsValue> {
-    let p = pin(pin_id)?;
-    let h = verify::verify_head(&p, &cid(head_cid)?, head).map_err(err)?;
-    let v = verify::verify_version(&p, &cid(version_cid)?, version).map_err(err)?;
-    let k = key_from_b64url(key_b64).map_err(err)?;
-    opened(verify::open_version(&h, &k, &v, content).map_err(err)?)
-}
-
-/// Verify and read a public version.
-#[wasm_bindgen]
-pub fn open_public(version_cid: &str, version: &[u8], content: &[u8]) -> R<JsValue> {
-    let (_, v) = verify::verify_version_any(&cid(version_cid)?, version).map_err(err)?;
-    opened(verify::open_public(&v, content).map_err(err)?)
-}
-
-/// Read a version of a pin this seed owns, public or private.
-#[wasm_bindgen]
-pub fn open_own(s: &[u8], index: u32, version_cid: &str, version: &[u8], content: &[u8]) -> R<JsValue> {
-    let sd = seed(s)?;
-    let p = sd.pin_key(index as u64).pin_id();
-    let v = verify::verify_version(&p, &cid(version_cid)?, version).map_err(err)?;
-    match &v.enc {
-        None => opened(verify::open_public(&v, content).map_err(err)?),
-        Some(e) => opened(verify::open_with_content_key(&v, &sd.content_key(index as u64, e.epoch), content).map_err(err)?),
-    }
-}
-
-#[derive(Serialize)]
-struct OwnMetaOut {
-    title: Option<String>,
-    lang: String,
-    tree: bool,
-    n: u64,
-    created: u64,
-}
-
-/// The title and kind of a version of a pin this seed owns, from its
-/// record alone: what a list of pins needs.
-#[wasm_bindgen]
-pub fn own_meta(s: &[u8], index: u32, version_cid: &str, version: &[u8]) -> R<JsValue> {
-    let sd = seed(s)?;
-    let v = verify::verify_version(&sd.pin_key(index as u64).pin_id(), &cid(version_cid)?, version).map_err(err)?;
-    let m = verify::version_meta(&v, &|e| Ok(sd.content_key(index as u64, e))).map_err(err)?;
-    js(&OwnMetaOut { title: m.title.clone(), lang: lang::lang_of(&m).to_string(), tree: v.is_tree(), n: v.n, created: v.created })
-}
-
 // --- Links and text helpers --------------------------------------------------
 
+/// The address of a pin: its owner's page.
 #[wasm_bindgen]
-pub fn format_link(base: &str, pin_id: &str, key_b64: Option<String>, fragment: bool) -> R<String> {
-    let k = key_b64.map(|k| key_from_b64url(&k)).transpose().map_err(err)?;
-    Ok(links::format(base, &Target::Latest(pin(pin_id)?), k.as_ref(), fragment))
+pub fn pin_link(base: &str, pin_id: &str) -> R<String> {
+    Ok(links::format(base, &Target::Latest(pin(pin_id)?)))
+}
+
+/// A share link, from its token.
+#[wasm_bindgen]
+pub fn share_link(base: &str, token: &str) -> R<String> {
+    Ok(links::format(base, &Target::Share(Token::parse(token).map_err(err)?, None)))
+}
+
+/// The lookup ID of a token: all of a share link that a page may send
+/// anywhere but to the link's own address.
+#[wasm_bindgen]
+pub fn token_lookup(token: &str) -> R<String> {
+    Ok(b64url(&Token::parse(token).map_err(err)?.lookup()))
 }
 
 #[wasm_bindgen]
@@ -383,12 +321,12 @@ pub fn keychain_salt() -> Vec<u8> {
     keychain::PRF_SALT.to_vec()
 }
 
-/// Seal the seed and next index under the passkey's PRF output, and sign a
+/// Seal the seed under the passkey's PRF output, and sign a
 /// `PUT /api/v1/keychain` body for `version` (0 to create).
 #[wasm_bindgen]
-pub fn keychain_put(prf: &[u8], credential: &[u8], s: &[u8], next: u32, version: u32, now: f64) -> R<Vec<u8>> {
+pub fn keychain_put(prf: &[u8], credential: &[u8], s: &[u8], version: u32, now: f64) -> R<Vec<u8>> {
     let k = KeychainKeys::from_prf(prf).map_err(err)?;
-    let data = keychain::seal(&k, credential, seed(s)?.as_bytes(), next as u64);
+    let data = keychain::seal(&k, credential, seed(s)?.as_bytes());
     Ok(KeychainPut::new(&k, credential, data, version as u64, now as u64).encode())
 }
 
@@ -403,14 +341,13 @@ pub fn keychain_get_signature(prf: &[u8], credential: &[u8], now: f64) -> R<Stri
 struct KeychainOut {
     #[serde(with = "serde_bytes_compat")]
     seed: Vec<u8>,
-    next: u64,
 }
 
 #[wasm_bindgen]
 pub fn keychain_open(prf: &[u8], credential: &[u8], data: &[u8]) -> R<JsValue> {
     let k = KeychainKeys::from_prf(prf).map_err(err)?;
     let kc = keychain::open(&k, credential, data).map_err(err)?;
-    js(&KeychainOut { seed: kc.seed, next: kc.next })
+    js(&KeychainOut { seed: kc.seed })
 }
 
 #[wasm_bindgen]
@@ -423,24 +360,115 @@ pub fn b64url_decode(s: &str) -> R<Vec<u8>> {
     kunai_core::util::from_b64url(s).map_err(err)
 }
 
-// --- Repositories ------------------------------------------------------------
+// --- Share links, for the owner ----------------------------------------------
 
-/// One repository version, verified, and the blocks fetched for it so far.
-/// JavaScript fetches blocks; every one is hash-checked here. `resolve`
-/// and `read` answer `{need: [cid, ...]}` until they have the blocks on
-/// the path, then the verified result. Nothing is trusted from the server
-/// but bytes: each directory on the path is checked against the git tree
-/// ID and size its parent names, the root against the version's signed
-/// commit, and a file against its git blob ID.
+/// A signed question for a pin's grants on the instance at `origin`.
 #[wasm_bindgen]
-pub struct Repo {
+pub fn prepare_grants(s: &[u8], index: u32, origin: &str, now: f64) -> R<Vec<u8>> {
+    Ok(build::prepare_grants(&seed(s)?, index as u64, origin, now as u64).map_err(err)?.encode())
+}
+
+/// Revoke the grant with this ID (its record's CID).
+#[wasm_bindgen]
+pub fn prepare_unshare(s: &[u8], index: u32, origin: &str, grant_cid: &str, now: f64) -> R<Vec<u8>> {
+    Ok(build::prepare_unshare(&seed(s)?, index as u64, origin, &cid(grant_cid)?, now as u64).map_err(err)?.encode())
+}
+
+#[derive(Serialize)]
+struct GrantOut {
+    id: String,
+    short: String,
+    path: String,
+    label: Option<String>,
+    version: Option<String>,
+    expires: Option<u64>,
+    window: Option<u64>,
+    created: u64,
+}
+
+/// One grant of a pin this seed owns, with the note only its owner reads.
+#[wasm_bindgen]
+pub fn read_grant(s: &[u8], index: u32, record: &[u8]) -> R<JsValue> {
+    let g = Grant::decode(record).map_err(err)?;
+    let sd = seed(s)?;
+    if g.pin != sd.pin_key(index as u64).public() {
+        return Err(err("this grant is another pin's"));
+    }
+    let note = g.note(&sd.owner_key(index as u64)).map_err(err)?;
+    js(&GrantOut {
+        id: cids::cbor_cid(record).to_string(),
+        short: g.short_id(),
+        path: note.path,
+        label: note.label,
+        version: g.version.map(|c| c.to_string()),
+        expires: g.expires,
+        window: g.window,
+        created: g.created,
+    })
+}
+
+// --- Reading ------------------------------------------------------------------
+
+/// What opens a pin: the owner's seed, or a share link's grant and token.
+/// Everything a page reads goes through one of these, on the device.
+#[wasm_bindgen]
+#[derive(Clone)]
+pub struct Access {
     pin: PinId,
-    head: kunai_core::records::HeadRecord,
+    access: CoreAccess,
+    /// The one version a grant names.
+    only: Option<Cid>,
+}
+
+#[wasm_bindgen]
+impl Access {
+    pub fn owner(s: &[u8], index: u32) -> R<Access> {
+        let sd = seed(s)?;
+        Ok(Access { pin: sd.pin_key(index as u64).pin_id(), access: CoreAccess::Owner { seed: sd, index: index as u64 }, only: None })
+    }
+
+    /// Open a grant record with its token.
+    pub fn shared(record: &[u8], token: &str) -> R<Access> {
+        let t = Token::parse(token).map_err(err)?;
+        let g = Grant::decode(record).map_err(err)?;
+        if g.lookup != t.lookup() {
+            return Err(err("the instance answered with another link's grant"));
+        }
+        Ok(Access { pin: g.pin_id().map_err(err)?, access: g.open(&t.wrap()).map_err(err)?, only: g.version })
+    }
+
+    pub fn pin(&self) -> String {
+        self.pin.to_string()
+    }
+
+    /// The one version a link shows; nothing when it follows the latest.
+    pub fn only(&self) -> Option<String> {
+        self.only.map(|c| c.to_string())
+    }
+
+    /// The last name of the one path this opens; nothing for a whole pin.
+    pub fn path_name(&self) -> Option<String> {
+        self.access.path_name().map(Into::into)
+    }
+}
+
+/// One version, verified, opened with an [`Access`], and the blocks fetched
+/// for it so far. JavaScript fetches blocks; every one is hash-checked
+/// here. `resolve`, `read` and `share` answer `{need: [cid, ...]}` until
+/// they have the blocks they need, then the verified result. Nothing is
+/// trusted from the server but bytes: each directory on the way is checked
+/// against the git tree ID and size its parent names, the root against the
+/// version's signed commit, and a file against its git blob ID. With a link
+/// to one path the way to it is proved by hashes and by the key.
+#[wasm_bindgen]
+pub struct Version {
+    pin: PinId,
+    access: CoreAccess,
+    cid: Cid,
     record: VersionRecord,
-    key: Option<[u8; 32]>,
     blocks: std::collections::HashMap<Cid, Vec<u8>>,
     /// The previous version's commit: Some(None) for version 1.
-    parent: Option<Option<kunai_core::git::Oid>>,
+    parent: Option<Option<git::Oid>>,
 }
 
 #[derive(Serialize)]
@@ -451,19 +479,15 @@ struct EntryOut {
     cid: String,
 }
 
-fn kind_name(c: &kunai_core::tree::Child) -> &'static str {
-    use kunai_core::tree::Kind;
+fn kind_name(c: &Child) -> &'static str {
     match c.entry.kind {
         Kind::File | Kind::Chunked if c.entry.exec => "exec",
         Kind::File | Kind::Chunked => "file",
-        Kind::Dir => "dir",
-        Kind::Symlink => "symlink",
-        Kind::Gitlink => "gitlink",
-        Kind::Part => "part",
+        k => k.as_str(),
     }
 }
 
-fn entry_out(c: &kunai_core::tree::Child) -> EntryOut {
+fn entry_out(c: &Child) -> EntryOut {
     EntryOut { name: c.entry.name.clone(), kind: kind_name(c), size: c.entry.size, cid: c.cid.to_string() }
 }
 
@@ -478,13 +502,16 @@ struct ResolvedOut {
     kind: &'static str,
     /// The directory's entries, when the path names one.
     entries: Option<Vec<EntryOut>>,
-    entry: Option<EntryOut>,
-    root: String,
-    root_git: String,
-    /// "checked" (against the previous version's commit too), or
-    /// "unchecked" when the previous record was not given.
+    entry: EntryOut,
+    /// Everything the access covers.
+    top: EntryOut,
+    /// The git tree ID of the root; only for the whole pin.
+    root_git: Option<String>,
+    /// "checked" (against the previous version's commit too), "unchecked"
+    /// when the previous record was not given, or "path" for a link to one
+    /// path, which cannot open the commit.
     commit: &'static str,
-    /// Directories checked from the root down, the root included.
+    /// Directories checked on the way, the first and last included.
     dirs: usize,
 }
 
@@ -498,26 +525,64 @@ struct FileOut {
     lang: String,
 }
 
+#[derive(Serialize)]
+struct SharedOut {
+    #[serde(with = "serde_bytes_compat")]
+    body: Vec<u8>,
+    token: String,
+    id: String,
+    short: String,
+}
+
+#[derive(Serialize)]
+struct FindingOut {
+    n: u64,
+    path: String,
+    line: u64,
+    kind: String,
+}
+
+/// What a new link is asked to be.
+#[wasm_bindgen]
+#[derive(Default)]
+pub struct Ask {
+    label: Option<String>,
+    expires: Option<u64>,
+    window: Option<u64>,
+    fixed: bool,
+}
+
+#[wasm_bindgen]
+impl Ask {
+    /// `expires` in Unix seconds, `window` in seconds after first use; with
+    /// `fixed` the link shows this version only.
+    #[wasm_bindgen(constructor)]
+    pub fn new(label: Option<String>, expires: Option<f64>, window: Option<u32>, fixed: bool) -> Ask {
+        Ask { label, expires: expires.map(|e| e as u64), window: window.map(u64::from), fixed }
+    }
+}
+
 enum Step<T> {
     Need(Vec<Cid>),
     Done(T),
 }
 
+fn answer<T: Serialize>(s: Step<T>) -> R<JsValue> {
+    match s {
+        Step::Need(n) => js(&NeedOut { need: n.iter().map(|c| c.to_string()).collect() }),
+        Step::Done(o) => js(&o),
+    }
+}
+
 #[wasm_bindgen]
-impl Repo {
-    /// Verify the head and version records of a repository version.
-    /// `key_b64` is the link key of a private pin.
+impl Version {
+    /// Verify a version record of the access's pin.
     #[wasm_bindgen(constructor)]
-    pub fn new(pin_id: &str, key_b64: Option<String>, head_cid: &str, head: &[u8], version_cid: &str, version: &[u8]) -> R<Repo> {
-        let p = pin(pin_id)?;
-        let head = verify::verify_head(&p, &cid(head_cid)?, head).map_err(err)?;
-        let record = verify::verify_version(&p, &cid(version_cid)?, version).map_err(err)?;
-        if !record.is_tree() {
-            return Err(err("this version is a single file, not a repository"));
-        }
-        let key = key_b64.map(|k| key_from_b64url(&k)).transpose().map_err(err)?;
+    pub fn new(access: &Access, version_cid: &str, version: &[u8]) -> R<Version> {
+        let cid = cid(version_cid)?;
+        let record = verify::verify_version(&access.pin, &cid, version).map_err(err)?;
         let parent = if record.prev.is_none() { Some(None) } else { None };
-        Ok(Repo { pin: p, head, record, key, blocks: Default::default(), parent })
+        Ok(Version { pin: access.pin, access: access.access.clone(), cid, record, blocks: Default::default(), parent })
     }
 
     /// Give the previous version record, so the commit's parent is checked.
@@ -525,8 +590,11 @@ impl Repo {
         let c = cid(prev_cid)?;
         let pv = verify::verify_version(&self.pin, &c, prev).map_err(err)?;
         verify::verify_link(&self.record, &c, &pv).map_err(err)?;
-        let meta = verify::version_meta(&pv, &|e| self.content_key(e)).map_err(err)?;
-        self.parent = Some(Some(meta.git.id20().map_err(err)?));
+        // A link reaches back to the last re-key of the whole pin.
+        let locked = matches!(self.access, CoreAccess::Shared(_)) && pv.enc.epoch != self.record.enc.epoch;
+        if let Some(m) = if locked { None } else { self.access.meta(&pv).map_err(err)? } {
+            self.parent = Some(Some(m.git.id20().map_err(err)?));
+        }
         Ok(())
     }
 
@@ -538,117 +606,144 @@ impl Repo {
         Ok(())
     }
 
-    /// The name the version was given.
-    pub fn title(&self) -> R<Option<String>> {
-        Ok(verify::version_meta(&self.record, &|e| self.content_key(e)).map_err(err)?.title)
+    /// The version's name and language; nothing with a link to one path,
+    /// which cannot open them.
+    pub fn meta(&self) -> R<JsValue> {
+        js(&self.access.meta(&self.record).map_err(err)?.as_ref().map(meta_out))
     }
 
-    /// The root tree's CID.
-    pub fn root(&self) -> String {
-        self.record.tree.map(|c| c.to_string()).unwrap_or_default()
+    /// Possible secrets that the scans up to this version have found under
+    /// `path`, for its owner: `{n, path, line, kind}`.
+    pub fn findings(&self, path: &str) -> R<JsValue> {
+        let CoreAccess::Owner { seed, index } = &self.access else { return Err(err("only the owner reads this")) };
+        let note = verify::open_note(&self.record, &seed.owner_key(*index)).map_err(err)?;
+        let found = build::reached(&note.findings, path, None);
+        let out: Vec<_> = found.into_iter().map(|f| FindingOut { n: f.n, path: f.path.clone(), line: f.line, kind: f.kind.clone() }).collect();
+        js(&out)
     }
 
-    /// Resolve and verify a path. `{need}` or the verified directory or entry.
+    /// Resolve and verify a path below what the access covers: `{need}`,
+    /// the verified directory or entry, or nothing when the version does
+    /// not have what a link covers.
     pub fn resolve(&self, path: &str) -> R<JsValue> {
-        match self.with(|access, src| {
-            let root = self.record.tree.unwrap();
-            let r = kunai_core::tree::resolve(access, src, &root, self.epoch(), path)?;
-            let meta = verify::version_meta(&self.record, &|e| self.content_key(e))?;
-            let commit = match &self.parent {
-                Some(p) => {
-                    verify::check_tree_git(&self.record, &meta, &r.root_oid, p.as_ref())?;
-                    "checked"
-                }
-                None => "unchecked",
-            };
-            let segs = kunai_core::tree::segments(path)?;
-            let dirs = 1 + segs.len() - usize::from(r.dir.is_none());
-            let entries = match &r.dir {
-                Some(d) => Some(kunai_core::tree::list_dir(access, src, d)?.iter().map(entry_out).collect()),
-                None => None,
-            };
-            Ok(ResolvedOut {
+        answer(self.with(|src| {
+            let Some(f) = self.find(src, path)? else { return Ok(None) };
+            let commit = self.commit(&f)?;
+            let segs = tree::segments(path)?;
+            let entries = f.dir.as_ref().map(|d| tree::list_dir(src, d)).transpose()?;
+            Ok(Some(ResolvedOut {
                 path: segs.join("/"),
-                kind: r.child.as_ref().map(kind_name).unwrap_or("dir"),
-                entries,
-                entry: r.child.as_ref().map(entry_out),
-                root: root.to_string(),
-                root_git: kunai_core::git::hex(&r.root_oid),
+                kind: kind_name(&f.child),
+                entries: entries.map(|e| e.iter().map(entry_out).collect()),
+                entry: entry_out(&f.child),
+                top: entry_out(&f.top),
+                root_git: self.access.whole_pin().then(|| git::hex(&f.top.entry.git)),
                 commit,
-                dirs,
-            })
-        })? {
-            Step::Need(n) => js(&NeedOut { need: n.iter().map(|c| c.to_string()).collect() }),
-            Step::Done(o) => js(&o),
-        }
+                dirs: f.route.len() + usize::from(f.dir.is_some()),
+            }))
+        })?)
     }
 
     /// Read and verify a file (or symlink target). `{need}` lists every
     /// missing block it can name at once (all chunks once the chunk lists
     /// are here), so a large file is fetched in parallel.
     pub fn read(&self, path: &str) -> R<JsValue> {
-        use kunai_core::tree::{self, Kind};
-        let private = self.record.is_private();
-        match self.with(|access, src| {
-            let root = self.record.tree.unwrap();
-            let r = tree::resolve(access, src, &root, self.epoch(), path)?;
-            let c = r.child.ok_or_else(|| kunai_core::Error::Invalid("the root is a directory".into()))?;
+        let out = self.with(|src| {
+            let gone = || kunai_core::Error::Invalid("this version does not have what the link covers".into());
+            let f = self.find(src, path)?.ok_or_else(gone)?;
+            self.commit(&f)?;
+            let c = f.child;
             if c.entry.kind == Kind::Chunked {
-                let n = usize::try_from(c.entry.size.div_ceil(tree::chunk_size(private) as u64)).unwrap_or(usize::MAX);
-                let leaves = tree::chunk_leaves(src, &c.cid, n, 0, n, tree::FANOUT)?;
+                let n = usize::try_from(c.entry.size.div_ceil(tree::CHUNK as u64)).unwrap_or(usize::MAX);
+                let leaves = tree::chunk_leaves(src, &c.cid, c.entry.size, 0, n, tree::CHUNK, tree::FANOUT)?;
                 let missing: Vec<Cid> = leaves.into_iter().filter(|l| !self.blocks.contains_key(l)).collect();
                 if !missing.is_empty() {
                     return Ok(Err(missing));
                 }
             }
-            let bytes = tree::read_file(access, src, &c)?;
+            let bytes = tree::read_file(src, &c)?;
             let text = tree::is_text(c.entry.kind, &bytes);
-            let lang = if text { lang::for_file(&c.entry.name, std::str::from_utf8(&bytes).unwrap_or("")).to_string() } else { String::new() };
+            let lang = match self.access.meta(&self.record)? {
+                // A single-file pin says itself what it holds.
+                Some(m) if !self.record.is_tree() => lang::lang_of(&m).to_string(),
+                _ if text => lang::for_file(&c.entry.name, std::str::from_utf8(&bytes).unwrap_or("")).to_string(),
+                _ => String::new(),
+            };
             Ok(Ok(FileOut { name: c.entry.name.clone(), size: c.entry.size, bytes, text, lang }))
-        })? {
-            Step::Need(n) | Step::Done(Err(n)) => js(&NeedOut { need: n.iter().map(|c| c.to_string()).collect() }),
-            Step::Done(Ok(o)) => js(&o),
-        }
+        })?;
+        answer(match out {
+            Step::Need(n) | Step::Done(Err(n)) => Step::Need(n),
+            Step::Done(Ok(o)) => Step::Done(o),
+        })
+    }
+
+    /// Make a share link's grant for this path: `{need}`, or the request
+    /// body for `POST /api/v1/grants` with the token for the link.
+    pub fn share(&self, path: &str, ask: &Ask, origin: &str, now: f64) -> R<JsValue> {
+        let CoreAccess::Owner { seed, index } = &self.access else { return Err(err("only the owner makes links")) };
+        answer(self.with(|src| {
+            let segs = tree::segments(path)?.join("/");
+            // The whole pin needs no block: its key follows from the seed.
+            let (key, route) = if segs.is_empty() {
+                (self.access.root_key(&self.record)?, vec![])
+            } else {
+                let f = self.find(src, &segs)?.expect("the owner's access covers every version");
+                (f.child.key, f.route)
+            };
+            let token = Token::generate();
+            let terms = Terms {
+                key: &key,
+                path: &segs,
+                route: &route,
+                version: ask.fixed.then_some(self.cid),
+                label: ask.label.as_deref(),
+                expires: ask.expires,
+                window: ask.window,
+            };
+            let g = grant::prepare_grant(seed, *index, origin, &token, &terms, now as u64)?;
+            Ok(SharedOut { body: grant::grant_body(&g).encode(), token: token.text(), id: cids::cbor_cid(&g.encode()).to_string(), short: g.short_id() })
+        })?)
     }
 }
 
-impl Repo {
-    fn epoch(&self) -> Option<u64> {
-        self.record.enc.as_ref().map(|e| e.epoch)
+impl Version {
+    fn find(&self, src: &mut tree::Fetch, path: &str) -> kunai_core::Result<Option<Found>> {
+        self.access.find(src, &self.record, path)
     }
 
-    fn content_key(&self, e: u64) -> kunai_core::Result<[u8; 32]> {
-        match &self.key {
-            Some(k) => verify::unwrap_content_key(&self.head, k, e),
-            None => Err(kunai_core::Error::Decrypt("this repository is private and the link has no key")),
+    /// Check the signed commit where the access can open it.
+    fn commit(&self, f: &Found) -> kunai_core::Result<&'static str> {
+        let (Some(meta), true) = (self.access.meta(&self.record)?, self.record.is_tree()) else { return Ok("path") };
+        match &self.parent {
+            Some(p) => {
+                verify::check_tree_git(&self.record, &meta, &f.top.entry.oid(), p.as_ref())?;
+                Ok("checked")
+            }
+            None => Ok("unchecked"),
         }
     }
 
     /// Run `f` over the fetched blocks; a missing block becomes `Need`.
-    fn with<T>(&self, f: impl FnOnce(&kunai_core::tree::Access, &mut kunai_core::tree::Fetch) -> kunai_core::Result<T>) -> R<Step<T>> {
-        let need = std::cell::RefCell::new(Vec::new());
-        let mut src = |c: &Cid| match self.blocks.get(c) {
-            Some(b) => Ok(b.clone()),
-            None => {
-                need.borrow_mut().push(*c);
-                Err(kunai_core::Error::Invalid(format!("block {c} not fetched yet")))
-            }
-        };
-        let keys = |e: u64| self.content_key(e);
-        let access = if self.record.is_private() {
-            if self.key.is_none() {
-                return Err(err("this repository is private and the link has no key"));
-            }
-            kunai_core::tree::Access::Private { pin: *self.pin.public(), keys: &keys }
-        } else {
-            kunai_core::tree::Access::Public
-        };
-        let r = f(&access, &mut src);
-        let need = need.into_inner();
-        match r {
-            Ok(v) => Ok(Step::Done(v)),
-            Err(_) if !need.is_empty() => Ok(Step::Need(need)),
-            Err(e) => Err(err(e)),
+    fn with<T>(&self, f: impl FnOnce(&mut tree::Fetch) -> kunai_core::Result<T>) -> R<Step<T>> {
+        with_blocks(&self.blocks, f)
+    }
+}
+
+/// Run `f` over the blocks that are here; a missing one becomes `Need`.
+fn with_blocks<T>(blocks: &std::collections::HashMap<Cid, Vec<u8>>, f: impl FnOnce(&mut tree::Fetch) -> kunai_core::Result<T>) -> R<Step<T>> {
+    let need = std::cell::RefCell::new(Vec::new());
+    let mut src = |c: &Cid| match blocks.get(c) {
+        Some(b) => Ok(b.clone()),
+        None => {
+            need.borrow_mut().push(*c);
+            Err(kunai_core::Error::Invalid(format!("block {c} not fetched yet")))
         }
+    };
+    let r = f(&mut src);
+    let need = need.into_inner();
+    match r {
+        Ok(v) => Ok(Step::Done(v)),
+        Err(_) if !need.is_empty() => Ok(Step::Need(need)),
+        Err(e) => Err(err(e)),
     }
 }

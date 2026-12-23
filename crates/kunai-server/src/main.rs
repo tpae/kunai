@@ -37,7 +37,15 @@ enum Cmd {
     /// (incremental; safe while the server runs).
     Backup { dir: String },
     /// Restore a backup into the data directory and block store (server stopped).
-    Restore { dir: String, #[arg(long)] force: bool },
+    Restore {
+        dir: String,
+        #[arg(long)]
+        force: bool,
+        /// Keep the share links in the backup, also those revoked after it was
+        /// made. Without this they are dropped and owners make new ones.
+        #[arg(long)]
+        keep_grants: bool,
+    },
     /// Plans: assign one to an account, list them, or show usage.
     Plan {
         #[command(subcommand)]
@@ -61,11 +69,20 @@ enum PlanCmd {
     Usage { id: String },
 }
 
+/// The log on standard output, set by `RUST_LOG`. Libraries stay at `info`
+/// whatever it says: below that an HTML parser logs the text it parses and
+/// an HTTP library the paths it is sent, and those hold decrypted pins and
+/// the tokens of share links.
+fn log() {
+    use tracing_subscriber::{EnvFilter, filter::filter_fn, prelude::*};
+    let ours = filter_fn(|m| m.target().starts_with("kunai") || *m.level() <= tracing::Level::INFO);
+    let env = EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
+    tracing_subscriber::registry().with(env).with(ours).with(tracing_subscriber::fmt::layer()).init();
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
-        .init();
+    log();
     let cli = Cli::parse();
     match cli.cmd.unwrap_or(Cmd::Serve) {
         Cmd::Serve => kunai_server::run(cli.cfg).await,
@@ -77,7 +94,7 @@ async fn main() -> anyhow::Result<()> {
         Cmd::ResyncKubo => admin::resync_kubo(cli.cfg).await,
         Cmd::RestoreStore => admin::restore_store(cli.cfg).await,
         Cmd::Backup { dir } => admin::backup(cli.cfg, &dir).await,
-        Cmd::Restore { dir, force } => admin::restore(cli.cfg, &dir, force).await,
+        Cmd::Restore { dir, force, keep_grants } => admin::restore(cli.cfg, &dir, force, keep_grants).await,
         Cmd::Plan { cmd: PlanCmd::Set { account, plan } } => admin::plan_set(cli.cfg, &account, &plan).await,
         Cmd::Plan { cmd: PlanCmd::List } => admin::plan_list(cli.cfg).await,
         Cmd::Plan { cmd: PlanCmd::Usage { id } } => admin::plan_usage(cli.cfg, &id).await,

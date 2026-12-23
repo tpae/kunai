@@ -16,15 +16,13 @@ name = "git-remote-kunai"
 path = "src/bin/git-remote-kunai.rs"
 
 [dependencies]
-kunai-core.workspace = true
+kunai-core = { workspace = true, features = ["pick"] }
 anyhow.workspace = true
 clap.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-ignore = "0.4"
 bytes.workspace = true
-zstd = { version = "0.13", default-features = false }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 sha1 = "0.11"
 

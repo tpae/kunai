@@ -5,8 +5,7 @@
 # with Playwright, and the Python venv for the reference vectors
 # (KUNAI_VECTOR_PYTHON, see crates/kunai-core/vectors/gen_vectors.py).
 # KUNAI_KUBO_CONTAINER, KUNAI_KUBO_RPC_PORT and KUNAI_KUBO_GW_PORT move the
-# offline Kubo, for a machine where the default ports are taken. (Gate 2 and
-# scripts/scale-test.sh always use the default ports.)
+# offline Kubo, for a machine where the default ports are taken.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 step() { echo; echo "=== $*"; }

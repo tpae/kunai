@@ -2,7 +2,7 @@
 
 | Script | Where to run | What it does |
 | --- | --- | --- |
-| `kubo-offline.sh start\|stop` | Anywhere with Docker | Kubo in Docker, `--offline`, RPC on 127.0.0.1:5001, gateway on 127.0.0.1:8088. `KUNAI_KUBO_CONTAINER`, `KUNAI_KUBO_RPC_PORT` and `KUNAI_KUBO_GW_PORT` give it another name and ports, also in the scripts below that start it, except `m2-check.sh` and `scale-test.sh` |
+| `kubo-offline.sh start\|stop` | Anywhere with Docker | Kubo in Docker, `--offline`, RPC on 127.0.0.1:5001, gateway on 127.0.0.1:8088. `KUNAI_KUBO_CONTAINER`, `KUNAI_KUBO_RPC_PORT` and `KUNAI_KUBO_GW_PORT` give it another name and ports, also in the scripts below that start it |
 | `m1-offline.sh` | Anywhere with Docker | Milestone 1 without a network: vectors, wasm32 build, Kubo interop, a pin published straight to Kubo, then read back by its owner through Kubo's gateway |
 | `exit-test.sh` | **A server with a public IP** | The real exit test against public IPFS gateways |
 | `ipns-measure.sh` | **A server with a public IP**, for a week | Milestone 2: how fast and how reliably IPNS resolves from outside |

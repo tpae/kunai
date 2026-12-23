@@ -116,7 +116,8 @@ $BIN/kunai links "$LATE" | grep -q 'for the test' && fail "links still lists it"
 $BIN/kunai unshare "$REPO" "$(basename "$($BIN/kunai links "$REPO" | cut -f1)")" >/dev/null && [ "$(status "$DOCS")" = 404 ] && pass "unshare takes the ID from kunai links" || fail "unshare by ID"
 
 # --- Old key files (bare base64url, before the prefix) still work ------------------------------
-sed -i 's/^kunai-seed-v1://' "$KUNAI_CONFIG_DIR/seed"
+sed 's/^kunai-seed-v1://' "$KUNAI_CONFIG_DIR/seed" > "$KUNAI_CONFIG_DIR/bare" # no sed -i: BSD's differs
+cat "$KUNAI_CONFIG_DIR/bare" > "$KUNAI_CONFIG_DIR/seed"; rm "$KUNAI_CONFIG_DIR/bare"
 $BIN/kunai update "$PIN" - <<<'v3' >/dev/null && pass "bare base64url key file still owns its pins" || fail "bare seed"
 KUNAI_SEED="kunai-seed-v1:$(cat "$KUNAI_CONFIG_DIR/seed")" KUNAI_CONFIG_DIR=$WORK/none $BIN/kunai update "$PIN" - <<<'v4' >/dev/null && [ "$($BIN/kunai get "$PIN")" = v4 ] && pass "KUNAI_SEED accepts the prefixed form" || fail "env seed"
 

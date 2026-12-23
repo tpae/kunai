@@ -27,6 +27,7 @@ struct Srv {
     /// Every byte clients sent, when started with `record`.
     log: Option<Arc<Mutex<Vec<u8>>>>,
     _dir: tempfile::TempDir,
+    _turn: Option<std::sync::MutexGuard<'static, ()>>,
 }
 
 fn config_dir() -> PathBuf {
@@ -37,7 +38,17 @@ fn config_dir() -> PathBuf {
     d.path().to_path_buf()
 }
 
+/// Every server in this file shares the one Kubo that KUNAI_TEST_KUBO names,
+/// and one server's garbage collection there deletes blocks another has put
+/// but not pinned yet. An instance has its node to itself, so tests that use
+/// Kubo take turns; without it they run side by side.
+fn turn() -> Option<std::sync::MutexGuard<'static, ()>> {
+    static KUBO: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    std::env::var_os("KUNAI_TEST_KUBO").map(|_| KUBO.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
 fn start(record: bool, tweak: impl FnOnce(&mut Config)) -> Srv {
+    let _turn = turn();
     config_dir();
     let _ = tracing_subscriber::fmt().with_test_writer().with_max_level(tracing::Level::WARN).try_init();
     let dir = tempfile::tempdir().unwrap();
@@ -101,7 +112,7 @@ fn start(record: bool, tweak: impl FnOnce(&mut Config)) -> Srv {
         });
     });
     let state = rx.recv().unwrap();
-    Srv { base, _state: state, cfg, log, _dir: dir }
+    Srv { base, _state: state, cfg, log, _dir: dir, _turn }
 }
 
 fn no_progress(_: usize, _: usize, _: u64, _: u64) {}
@@ -766,15 +777,19 @@ fn refused_pushes_publish_nothing() {
     git(&d, &me, &["reset", "-q", "--hard", "origin/main"]);
     // An empty directory cannot round-trip... git never stores one, but a
     // non-NFC name can't either.
-    write(&d, "cafe\u{0301}.txt", b"not NFC\n");
-    git(&d, &me, &["add", "-A"]);
+    // Both names below go straight into the index: a Mac's file system and
+    // git's settings there would turn them into names that are allowed.
+    git(&d, &me, &["config", "core.precomposeunicode", "false"]);
+    git(&d, &me, &["config", "core.ignorecase", "false"]);
+    let blob = git(&d, &me, &["hash-object", "-w", ".git/HEAD"]);
+    let index = |name: &str| git(&d, &me, &["update-index", "--add", "--cacheinfo", &format!("100644,{blob},{name}")]);
+    index("cafe\u{0301}.txt");
     git(&d, &me, &["commit", "-q", "-m", "nfd"]);
     refused(&d, &["push", "origin", "main"], "NFC");
     git(&d, &me, &["reset", "-q", "--hard", "origin/main"]);
     // Two names that differ only in case.
-    write(&d, "Case.txt", b"1\n");
-    write(&d, "case.txt", b"2\n");
-    git(&d, &me, &["add", "-A"]);
+    index("Case.txt");
+    index("case.txt");
     git(&d, &me, &["commit", "-q", "-m", "case"]);
     refused(&d, &["push", "origin", "main"], "differ only in case");
     git(&d, &me, &["reset", "-q", "--hard", "origin/main"]);

@@ -13,9 +13,9 @@ find -L "$REG" -type f \( -name '*.rs' -o -name '*.js' -o -name '*.ts' -o -name 
   -o -name '*.toml' -o -name '*.json' -o -name '*.py' -o -name '*.yml' \) -size -1024k 2>/dev/null > "$TMP/files"
 N=$(wc -l < "$TMP/files")
 [ "$N" -gt 1000 ] || { echo "corpus too small ($N files): build the workspace first so the registry is populated"; exit 1; }
-xargs -d '\n' target/release/examples/scan-files < "$TMP/files" > "$TMP/hits"
+tr '\n' '\0' < "$TMP/files" | xargs -0 target/release/examples/scan-files > "$TMP/hits"
 FLAGGED=$(cut -f2 "$TMP/hits" | sort -u | wc -l)
-BYTES=$(xargs -d '\n' cat < "$TMP/files" | wc -c)
+BYTES=$(tr '\n' '\0' < "$TMP/files" | xargs -0 cat | wc -c)
 echo "scanned $N files ($((BYTES / 1000000)) MB); $FLAGGED flagged, $(wc -l < "$TMP/hits") findings:"
 cut -f1,2 "$TMP/hits" | sed "s#$REG/[^/]*/##" | sort | uniq -c | sort -rn | head -20
 awk -v f="$FLAGGED" -v n="$N" -v m="$MAX" 'BEGIN { p = 100 * f / n; printf "flagged %.3f%% of files (limit %s%%)\n", p, m; exit (p > m) }'

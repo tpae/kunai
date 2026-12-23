@@ -54,7 +54,7 @@ Kunai is one Rust binary next to one Kubo node on a single box, with Cloudflare 
 
 *Diagram: One box runs the server and Kubo, with Cloudflare in front (architecture · 2 clients, 1 box, 2 backing services)*
 
-Clients only speak HTTPS to Cloudflare. Kubo is the only part that talks to the IPFS network, and anyone can fetch the same ciphertext from that network without kunai.
+Clients only speak HTTPS to Cloudflare: to the server for records and links, to the block address for blocks. Kubo is the only part that talks to the IPFS network. It holds no content; it tells that network where the ciphertext is.
 
 This replaces the earlier Worker plus queue plus sidecar idea. Kubo needs a box anyway, so the server runs beside it and talks to Kubo over localhost. That removes two moving parts and makes self-hosting a single Compose file.
 
@@ -96,8 +96,8 @@ One `kunai-core` is used by the server, the CLI, and the browser. Hash and signa
 **Deployment**
 
 - **Box:** 2 vCPU, 2 GB RAM, small SSD. Runs `kunai-server` and Kubo 0.39 or newer.
-- **Kubo:** `server` profile, swarm port 4001 open on TCP and UDP, RPC and gateway bound to localhost.
-- **R2:** primary block store. Kubo’s local datastore is the second copy, moments behind it (see Kubo follows).
+- **Kubo:** `server` profile, swarm port 4001 open on TCP and UDP, RPC and gateway bound to localhost, Bitswap off, the block address announced.
+- **R2:** the block store, and the only copy of content. A public address with the CDN in front serves blocks (see [The block address](#the-block-address)).
 - **Cloudflare:** proxies HTTP to the box and caches ciphertext blocks, scripts and styles. It never caches an answer to a share link. It never sees libp2p traffic.
 
 A single box is a single point of failure for writes. The owner's reads survive an outage through IPFS; share links do not, because grants live on the box.
@@ -642,8 +642,9 @@ Writes are authenticated by the signed records themselves, so the API has no ses
 | `GET /p/<pin id>`, `/v/<version CID>` and below | That the pin is private; the owner's page in a browser |
 | `GET /api/v1/car/<version CID>` | One version's record, trees and blocks as a CAR stream of ciphertext (see One-stream fetch) |
 | `GET /api/v1/pins/<pin id>` | JSON: head and version list |
-| `GET /api/v1/blocks/<cid>` | Raw block bytes, ciphertext or signed records |
-| `GET /api/v1/ipns/<pin id>` | The signed IPNS record |
+| `GET /ipfs/<cid>` | Raw block bytes, ciphertext or signed records (see [The block address](#the-block-address)) |
+| `GET /ipns/<pin id>` | The signed IPNS record |
+| `GET /api/v1/ipns/<pin id>` | The same, never from a cache |
 | `GET` and `PUT /api/v1/keychain` | Fetch or store the passkey-encrypted keychain |
 | `GET /healthz` | Liveness, plus Kubo and block store status, the queue of work Kubo still has to do (`kubo_queue`: `depth`, `ipns`, `oldest_secs`) and its collections (`kubo_gc`: `last_finished`, `last_secs`, `last_removed_blocks`, `oldest_removal_secs`, `ceiling_secs`). 200 while kunai can serve and accept writes, 503 when the block store does not answer or the index takes no writes. `status` is `ok`, `degraded` or `down`; `degraded` lists what is not right but stops nothing: `kubo` (Kubo does not answer) and `disk` (over the high-water mark: new pins are refused) |
 
@@ -686,7 +687,7 @@ The body is the exact content bytes. Provenance goes in headers, so nothing is m
 
 **Caching and privacy rules**
 
-- A block (`/api/v1/blocks/<cid>`) never changes and is ciphertext: it is served as immutable, and purged from the edge when removed.
+- A block (`/ipfs/<cid>`) never changes and is ciphertext: it is served as immutable, and purged from the edge when removed.
 - An answer that holds decrypted content is `no-store`, everywhere. So is every answer to a link request or a grant request, whatever its status.
 - The access log has, for each request, the method, the route's pattern, the status and the time. Never the path, on any route: a link pasted into the wrong address would be in it. A request that matches no route is logged as `(no route)`. Query strings are never logged. Libraries log at `info` at most, whatever `RUST_LOG` says, because below that they write out what they parse. Every response sends `Referrer-Policy: no-referrer`.
 - A reverse proxy in front has its own log. [docs/self-hosting.md](docs/self-hosting.md) says how to keep `/s/` paths out of it. The shipped Compose file has no proxy.
@@ -722,23 +723,88 @@ This is what [Reading through the server](#reading-through-the-server) serves. A
 
 ## Storage and IPFS
 
-R2 serves reads, and Kubo makes the same blocks available to the rest of the IPFS network. Either one can rebuild the other.
+One store holds the content. It is object storage: R2, any S3-compatible store, or a directory of a small instance. Every block is served from it over HTTPS by its hash. Kubo holds no content: it announces where the content is, and publishes IPNS records.
 
-**Blocks**
+### The block store
 
-- **R2:** every block is stored under `blocks/<cid>`. The `object_store` crate also supports local disk, which is the self-host default.
-- **Kubo:** after a publish, the server puts each block with `block/put`, using the same codec and hash so the CIDs match. Records and single-file contents are pinned directly; a repository version's blocks are put in batches and its root tree is pinned recursively (see Storing a repository).
-- **Only what kunai pinned is served.** The server never fetches unknown CIDs from the network on demand.
+| Object | What it is | Reachable from outside |
+| --- | --- | --- |
+| `ipfs/<cid>` | One block: ciphertext, or a signed record. `<cid>` is the canonical CIDv1 in base32 | Yes |
+| `ipfs/bafkqaaa` | The empty identity block, which IPFS clients ask for to see if an address is a gateway | Yes |
+| `ipns/<pin id>` | The pin's latest signed IPNS record | Yes |
+| `removed/<pin id>/<n>` | A marker that version n was unpinned, for `reindex` | **No** |
 
-**Kubo follows**
+The names are the paths of IPFS's [trustless gateway specification](https://specs.ipfs.tech/http-gateways/trustless-gateway/), so a CDN or the store's own public address answers the same requests as the server, with no server in the path. Each object carries its `Content-Type` (`application/vnd.ipld.raw`, `application/vnd.ipfs.ipns-record`), its `Cache-Control` and, for a block, `Content-Disposition: attachment; filename="<cid>.bin"`.
+
+The index, grants, keychains and denylist are never in the store. A store with objects under `blocks/` was made by a kunai before this layout and is refused by name.
+
+### The block address
+
+`KUNAI_BLOCK_URL` is the address blocks are read from. Unset, it is the server itself (`KUNAI_PUBLIC_URL`). Set, it is a public address of the store, with a CDN in front.
+
+| Request | Answer |
+| --- | --- |
+| `GET`, `HEAD /ipfs/<cid>?format=raw`, or `Accept: application/vnd.ipld.raw` | The block. `Content-Type: application/vnd.ipld.raw`, `Content-Disposition`, `Etag: "<cid>.raw"`, `Cache-Control: public, max-age=31536000, immutable`, `X-Content-Type-Options: nosniff`, `X-Ipfs-Roots`, byte ranges |
+| `GET`, `HEAD /ipfs/<cid>?format=car` with `dag-scope=block` or `entity` | A CAR of that one block (server only). `dag-scope=all` is refused: a version record links to the whole history. `GET /api/v1/car/<version CID>` streams one version |
+| `GET`, `HEAD /ipns/<pin id>?format=ipns-record` | The signed IPNS record, `public, max-age=60` |
+
+The server adds what a plain store cannot: 410 for a removed block and 451 for a denied one, instead of 404. Without `format` and `Accept` it answers with the raw block, as a store does. Paths below a CID and other formats are 400.
+
+**What may be cached.** Everything under `/ipfs/`, for ever, whatever the query string says. A removed block is deleted from the store first and then purged from the CDN: from Cloudflare (`KUNAI_CF_ZONE`, `KUNAI_CF_TOKEN`) or by a hook (`KUNAI_PURGE_HOOK`, an address that gets `POST {"urls": [...]}`).
+
+**What must not be reachable.** Only `/ipfs/` and `/ipns/`. An S3 bucket policy can say so; a public address of an R2 bucket serves every object by name, so it needs the CDN rule in [docs/self-hosting.md](docs/self-hosting.md). `kunai-server check-block-url` tests the address from outside.
+
+**Clients learn it** from the header `Kunai-Blocks` on every answer of the API. They use it only if it is `https`, or if the instance itself is plain `http`. It need not be trusted: every block is checked against its hash by whoever fetches it.
+
+### Direct reads
+
+- `kunai get`, `kunai verify`, `git clone` and `fetch`, and the app ask the server for the signed IPNS record, the version list and a link's grant. Everything else is a block, fetched from the block address, a bounded number at a time (16; 6 in a browser), checked and decrypted on the device.
+- Where the block address is the server itself, the CLI may take a whole version as [one stream](#one-stream-fetch) instead. Where it is not, it never does.
+- A block that does not match its hash is an error. It is not asked for elsewhere.
+- A block that the address does not have (404) is asked for once at the server with `HEAD`, only for the reason: removed, denied, or lost.
+- **A range** of a file needs the trees on the way to it, the file's chunk lists that cover the range, and the chunks in it: `kunai get --range <first>-<last>`, and `read_range` in the library.
+- **Through a share link's address** (`curl`) the server decrypts and streams, with `Range`. It holds one chunk at a time. Above `KUNAI_LINK_MAX_BYTES` (default 1 GiB) a file or a bundle is answered with 413 and plain text: the `kunai get` command that reads it.
+
+### Big files
+
+- The tree format carries a file of 64 GiB unchanged: 65,537 chunks in five chunk lists under one, each at most 672 KiB.
+- **Upload.** The CLI reads a file of more than one chunk twice, and never holds it. The first pass computes the CIDs and the git ID; the second reads each missing chunk again, seals it again (sealing the same bytes at the same path gives the same block) and sends it. A chunk that changed in between is an error. Streams run in parallel; memory is bounded by the number of streams, not by the file.
+- **Resume.** Before sending, the client asks which blocks the pin already has or has staged (`have`). After a kill, the same command sends the rest.
+- Uploads pass through the server, which checks every block and passes it to the store. The server never holds more than a few groups of blocks per stream.
+
+### Finding a pin on the IPFS network
+
+**The question.** How does an operator make blocks that sit behind an HTTPS address findable on the public IPFS network today, without a node that stores them? Researched on Dec 22, 2026.
+
+**What stock clients can do.** Kubo fetches blocks over HTTPS from providers that announce an address such as `/dns/blocks.example/tcp/443/https`. This was opt-in in [Kubo 0.35](https://github.com/ipfs/kubo/blob/master/docs/changelogs/v0.35.md) and is on by default [since 0.36](https://github.com/ipfs/kubo/blob/master/docs/changelogs/v0.36.md) ([`HTTPRetrieval`](https://github.com/ipfs/kubo/blob/master/docs/config.md#httpretrieval)). It wants TLS and HTTP/2, follows no redirect, takes blocks of up to 2 MiB, asks for `/ipfs/bafkqaaa?format=raw` first, and then for `/ipfs/<cid>?format=raw`. ([boxo `httpnet`](https://github.com/ipfs/boxo/tree/main/bitswap/network/httpnet))
+
+| Route | Today | Verdict |
+| --- | --- | --- |
+| **IPNI** (`cid.contact`), an index of providers that stock clients ask through [delegated routing](https://specs.ipfs.tech/routing/http-routing-v1/) | The operator runs a [publisher](https://github.com/ipni/index-provider): a chain of signed advertisements that the indexer comes to fetch. No released Kubo makes one | Works, but not with stock software on the operator's side, and it depends on one service |
+| **Delegated routing, `PUT /routing/v1/providers`** | Kubo can send its announcements to a router that takes them ([IPIP-526](https://github.com/ipfs/specs/pull/526)). We found no public router that stock clients ask and that accepts them from everybody | Not today |
+| **A provider record on the DHT by a pure HTTP server** | A record can only come from a libp2p peer about itself (`handleAddProvider` in [go-libp2p-kad-dht](https://github.com/libp2p/go-libp2p-kad-dht)). Work in progress: [ipfs/specs#496](https://github.com/ipfs/specs/issues/496) | Not today |
+| **Kubo announces on kunai's behalf** | `Addresses.AppendAnnounce` adds the block address to the addresses Kubo announces for itself. `ipfs provide` and `ipfs routing provide` refuse a CID that is not in the local store, so Kubo can announce only what it holds | **Works, with released Kubo on both sides. Built** |
+
+**Why roots and records are enough.** A client walks from the block it asked for. Once it is connected to the provider of that block, it asks the same address for the blocks beneath. So kunai's Kubo holds, pins directly and announces three small blocks of a version: the version record, the head record and the root tree. The file blocks, chunk lists and lower trees are in the store only. (A single-file version's content block is reached from its record.)
+
+**What we tested** with stock nodes on a closed Docker network with its own DHT: node A pins one DAG-CBOR block that links to four raw blocks A does not have and announces `/dns/…/tcp/443/https`; node B, which knows nothing, runs `ipfs refs -r <root>`. With Kubo 0.41.0 and 0.43.2 on either side, B found A in the DHT, got all five blocks over HTTPS, and A sent none.
+
+**Bitswap has to be off on kunai's Kubo.** With Bitswap on, a 0.43.2 client that was already connected to A got the root from it over Bitswap, then asked A for the other blocks over Bitswap too, and never tried HTTPS. It got none of the four. The same happened with only `Bitswap.ServerEnabled` off. With `Bitswap.Libp2pEnabled` off as well, all eight combinations of versions and connections worked. So kunai's Kubo speaks no Bitswap at all.
+
+**What a stranger's node can and cannot do**
+
+- It can resolve a pin ID through IPNS, find and fetch the head record, the version records and everything beneath them. Kubo 0.36 or newer, defaults unchanged, if the block address has a certificate it trusts and speaks HTTP/2.
+- It can fetch any block by its CID over plain HTTPS from the block address, and check it, with any HTTP client.
+- It cannot find a lone inner block (one file's CID) through the DHT: only the announced blocks can be found.
+- A client that speaks only Bitswap (Kubo before 0.36, or `HTTPRetrieval` turned off) finds the provider and gets nothing.
+- Without `KUNAI_BLOCK_URL` set to an `https` address (or an `https` public URL of the server), there is no address to announce, and only IPNS works.
+- Everything it gets is ciphertext and signatures.
+
+### Kubo follows
 
 - Publish, update, unpin and deny answer from kunai's own store and index and never wait for Kubo. What Kubo has to be told is written to a queue in the index, in the same transaction as the change. The queue survives a restart or a crash at any point, is applied in order per pin, and is retried until it succeeds.
-- An unpin or a replaced record only removes the pin in Kubo. Its garbage collection deletes the blocks. kunai starts one after a removal, at least a minimum gap (default 10 minutes) after the last one and no later than a ceiling (default one hour) after the removal. An operator can run one at once with `kunai-server collect`. No collection runs while an import is half done.
-- **What removal promises.** Removed content is gone from the instance at once: its links and its blocks are refused as soon as the request has answered. It is gone from the instance's IPFS node within the ceiling, as long as that node is up and answering. Copies that others have already fetched, and the provider records on the IPFS network that say where the content was, are outside kunai's control.
-
-**Announcing to the network**
-
-Kubo announces pinned CIDs to the DHT. Kubo 0.39 made the sweep provider the default, which removes the old bottleneck of announcing one CID at a time. The provide strategy is `pinned`: every block under a pinned root is announced, so each file of a repository can be found by its CID. An instance with very large repositories can switch to `roots` (DECISIONS D81). Source: [Kubo releases](https://github.com/ipfs/kubo/releases).
+- For a new version Kubo gets the records and the root tree (`block/put`, then a direct pin). For a removal it loses the pin and the block (`pin/rm`, `block/rm`). There is nothing left for a garbage collection to find, so kunai starts none.
+- **What removal promises.** Removed content is gone from the instance at once: its links are refused as soon as the request has answered, and its blocks are deleted from the store, which is what the block address serves. (The blocks of a very large pin are deleted in the background, starting at once.) Then the CDN is purged. Copies that others have already fetched, and the provider records on the IPFS network, are outside kunai's control.
 
 **IPNS**
 
@@ -756,10 +822,10 @@ IPNS over the DHT can be slow and occasionally fails to resolve. Kunai does not 
 | Lost | Rebuilt from |
 | --- | --- |
 | Index database | Version and IPNS records in the block store |
-| R2 bucket | Kubo’s pinned blocks |
-| Kubo datastore | Re-put every block from R2 |
+| The block store | A backup. There is no second copy: Kubo holds none |
+| Kubo datastore | `resync-kubo`: records and root trees from the block store |
 | Grants | Nothing. Owners make new links |
-| The whole instance | Any IPFS node that still has the blocks, and the owner's seed |
+| The whole instance | A backup, or any IPFS node that fetched the blocks, and the owner's seed |
 
 ## Web client
 

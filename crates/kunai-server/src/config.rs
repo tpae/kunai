@@ -221,7 +221,8 @@ impl Config {
             rate_ip_bytes_per_min: 4_194_304.0,
             rate_pin_bytes_burst: 8_388_608.0,
             rate_pin_bytes_per_min: 2_097_152.0,
-            disk_high_water_pct: 90.0,
+            // A developer's disk may be fuller than an instance's should be.
+            disk_high_water_pct: std::env::var("KUNAI_DISK_HIGH_WATER_PCT").ok().and_then(|v| v.parse().ok()).unwrap_or(90.0),
             rate_pin_burst: 1000.0,
             rate_pin_per_min: 1000.0,
             max_versions: 10_000,

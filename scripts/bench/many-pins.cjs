@@ -150,7 +150,7 @@ async function inBrowser(label, seed) {
   await page.click('#publish');
   await page.waitForSelector('.landing');
   const out = Date.now() - t;
-  await page.waitForFunction(() => document.querySelector('#mine-count').textContent !== '');
+  await page.waitForFunction(() => document.querySelector('#to-mine .count').textContent !== '');
   await page.evaluate(async () => { const m = await import(document.querySelector('script[type=module]').src.replace(/app\.js$/, 'book.js')); await m.sync(true); });
   const own = p.sent.findIndex((x) => x.path === '/api/v1/publish');
   const all = p.sent.reduce((n, x) => n + x.bytes, 0);

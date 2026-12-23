@@ -2451,3 +2451,34 @@ are the choices behind it.
   list is the kind one (numbers and times in the same order), so it measures
   again after 200 old pins changed, which spreads the newest rows over most
   files.
+
+## Session 8: one block store
+
+Numbers start at D200: D193 and D194 are taken by the branch
+`claude/local-ui-and-setup`, which is not merged yet.
+
+### D200. The store's object names are the gateway's paths
+- Blocks are `ipfs/<cid>` and IPNS records `ipns/<pin id>`, with the content
+  type, caching and disposition stored on each object. A CDN or the store's own
+  address then answers what an IPFS client asks, with no rewriting. The probe
+  block `ipfs/bafkqaaa` is stored as an empty object, because
+  a store does not know that an identity CID needs none.
+- A plain store cannot tell staged blocks from published ones, so a staged
+  block can be read from a public store address by someone who knows its CID,
+  until its publish or its expiry (a day). It is ciphertext, uploaded under the
+  same limits. The server's own address still refuses it.
+
+### D201. Kubo announces; it speaks no Bitswap
+- What was found, and what was ruled out, is in SPEC.md, "Finding a pin on the
+  IPFS network". The version record, head record and root tree are the three
+  blocks Kubo keeps per version.
+- With Bitswap on, a client that is already connected to kunai's node asks it
+  over Bitswap and never tries the block address (seen with Kubo 0.43.2). So
+  both `Bitswap.ServerEnabled` and `Bitswap.Libp2pEnabled` are off.
+
+### D202. Tests on a nearly full disk
+- `Config::for_tests` had the high-water mark at 90%, so every test that makes a
+  pin fails on a developer's machine that is fuller. It now takes
+  `KUNAI_DISK_HIGH_WATER_PCT`, as the server does. The default did not change.
+- Portability fixes for scripts and one test on macOS come unchanged from
+  `claude/local-ui-and-setup`.

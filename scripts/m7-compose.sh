@@ -20,8 +20,7 @@ PORT=${KUNAI_COMPOSE_PORT:-18080}
 P=kunai-m7-test
 export KUNAI_CONFIG_DIR=$WORK/cli KUNAI_INSTANCE=http://127.0.0.1:$PORT
 unset KUNAI_SEED
-cp deploy/env.example "$WORK/.env"
-sed -i "s|^KUNAI_PUBLIC_URL=.*|KUNAI_PUBLIC_URL=http://127.0.0.1:$PORT|" "$WORK/.env"
+sed "s|^KUNAI_PUBLIC_URL=.*|KUNAI_PUBLIC_URL=http://127.0.0.1:$PORT|" deploy/env.example > "$WORK/.env"
 echo "KUNAI_KUBO_OFFLINE=true" >> "$WORK/.env"
 # Test override: no IPFS network here, so Kubo runs offline, and the ports
 # move out of the way of anything else on this machine.
@@ -101,6 +100,7 @@ up
 # after the volume was lost: use the links once more.)
 code "$KUNAI_INSTANCE/p/${LINK##*/s/}" >/dev/null; code "$KUNAI_INSTANCE/${LINK##*/s/}" >/dev/null; code "$LINK2" >/dev/null
 "${DC[@]}" logs > "$WORK/logs" 2>&1
+[ -s "$WORK/logs" ] || fail "no logs"
 for l in "$LINK" "$LINK2"; do grep -qF -- "${l##*/s/}" "$WORK/logs" && fail "a share link's token is in the logs"; done
 grep -q 'GET /s/{' "$WORK/logs" && pass "the logs have the route of a share link and never its token" || fail "no request log lines"
 echo "milestone 7 compose: all checks passed"

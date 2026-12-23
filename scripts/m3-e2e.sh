@@ -53,7 +53,7 @@ echo 'v2' | $BIN/kunai update "$PUB" - >/dev/null
 [ "$(curl -s "$PUBLINK")" = v2 ] && pass "a share link follows the new version" || fail latest
 [ "$(curl -s "$PUBLINK/v/1")" = v1 ] && [ "$($BIN/kunai get "$PUB/v/1")" = v1 ] && pass "version 1 stays readable by number" || fail "version 1"
 curl -sD - -o /dev/null "$PUBLINK" | grep -qi '^kunai-number: 2; latest' && pass "provenance headers" || fail headers
-[ "$($BIN/kunai history "$PUB" | wc -l)" = 2 ] && pass "history: 2 versions" || fail history
+[ "$($BIN/kunai history "$PUB" | wc -l)" -eq 2 ] && pass "history: 2 versions" || fail history
 kubo_done
 $BIN/kunai verify "$PUB" --gateway "$GW" | grep -q 'v2 of 2' && pass "the owner verifies through Kubo's gateway" || fail gateway
 curl -s "$GW/ipfs/$CONTENT1?format=raw" > "$WORK/block"

@@ -2,11 +2,14 @@
 // phone: each is reached the way a person reaches it, held against the
 // accessibility checks in lib.cjs, and, with KUNAI_SCREENS=<dir>, saved
 // under its artboard's name. Usage: node s5-screens.cjs <base-url> [dark|light]
-const { person, go, pin, newVersion, idOf, verdict, cliFor, folder, accessible, run, assert, fs, path, base } = require('./lib.cjs');
+const { person, go, pin, landed, copyShare, newLink, newVersion, verdict, cliFor, folder, accessible, run, assert, fs, path, base } = require('./lib.cjs');
 const zlib = require('zlib');
 
 const OUT = process.env.KUNAI_SCREENS;
 const THEMES = process.argv[3] ? [process.argv[3]] : ['dark', 'light'];
+
+/// Screens of session 6 that the canvas has no artboard for.
+const NO_BOARD = ['AppLandedLink', 'AppShare', 'AppShareSecret', 'MLinks', 'MShare'];
 
 const SPEC = (more) => `# Kunai v1 spec
 
@@ -18,7 +21,7 @@ Make it easy for people and agents to share context. Write it once, pin it, and 
 
 ## Pins
 
-- Private by default, with the key in the link
+- Encrypted with a key only you hold
 - Text, code, or a whole folder
 ${more}
 > No account. A pin is owned by a key you hold.
@@ -72,32 +75,31 @@ run('s5-screens', async (browser, ok) => {
   // its profile is copied into each theme and size.
   const owner = await person(browser, { signedIn: true });
   const p = owner.page;
-  const spec = await pin(p, 'spec.md', SPEC(''));
-  await newVersion(p, spec, SPEC('- Created from the site or the CLI\n'));
-  await newVersion(p, spec, SPEC('- Created from the site or the CLI\n- Every version kept until you unpin it\n'));
-  const code = await pin(p, 'pin.rs', PIN_RS);
-  const data = await pin(p, 'bench.csv', BENCH, { pub: true });
-  const html = await pin(p, 'counter.html', COUNTER, { pub: true });
+  const { pin: specPin, own: spec, link: specLink } = await pin(p, 'spec.md', SPEC(''));
+  await newVersion(p, specPin, SPEC('- Created from the site or the CLI\n'));
+  await newVersion(p, specPin, SPEC('- Created from the site or the CLI\n- Every version kept until you unpin it\n'));
+  const { own: code } = await pin(p, 'pin.rs', PIN_RS, { share: false });
+  const { own: data } = await pin(p, 'bench.csv', BENCH, { share: false });
+  const { own: html } = await pin(p, 'counter.html', COUNTER, { share: false });
   const dir = folder('kunai-cli', REPO);
   await go(p, '/');
   await p.setInputFiles('#dir', dir);
   await p.waitForSelector('#folder .picks');
   await p.click('#publish');
-  await p.waitForSelector('#share-link[data-status="live"]');
-  const repo = await p.getAttribute('#share-link', 'href');
+  const { own: repo, link: repoLink } = await landed(p, true, 60000);
   const cli = await cliFor(p);
   fs.writeFileSync(path.join(dir, 'src/main.rs'), 'mod pin;\n\nfn main() {\n    println!("pinned, and signed");\n}\n');
-  cli('update', repo, dir, '--title', 'kunai-cli');
-  const off = await pin(p, 'plan.md', '# Plan\n');
-  await go(p, off);
-  await p.click('#details-toggle');
-  await p.click('#turn-off');
-  await p.click('#really-turn-off');
-  await p.waitForFunction(() => document.querySelector('#link-box').dataset.state === 'off');
-  await go(p, `/p/${idOf(off)}`);
-  await p.click('#unpin');
-  const gone = await pin(p, 'gone.md', 'gone\n', { pub: true });
-  cli('unpin', gone);
+  cli('update', `${base}${repo}`, dir, '--title', 'kunai-cli');
+  // The links the panel shows: one more on the spec, with a label.
+  await go(p, spec);
+  const off = await newLink(p, { label: 'Old draft' });
+  await p.locator('#links li', { hasText: 'Old draft' }).locator('.revoke').click();
+  await p.click('#really-revoke');
+  await p.waitForFunction(() => document.querySelectorAll('#links li').length === 1);
+  await newLink(p, { label: 'For the design team', ends: 'Never' });
+  const { own: gone } = await pin(p, 'gone.md', 'gone\n', { share: false });
+  cli('unpin', `${base}${gone}`);
+  const leak = await pin(p, 'deploy.md', '# Deploy\n\n    AWS_ACCESS_KEY_ID=AKIAQQQQQQQQQQQQQQQQ\n', { share: false, anyway: true });
   const state = await profile(p);
   owner.clean('while pinning');
   ok('pinned a text with three versions, code, data, HTML and a folder with two versions');
@@ -155,8 +157,10 @@ run('s5-screens', async (browser, ok) => {
     await shot('App', '#rendered h1');
     await q.click('.side.shut [data-do="side"]');
     await q.click('#details-toggle');
-    await q.waitForFunction(() => document.querySelector('#history .diff').textContent !== '');
+    await q.waitForFunction(() => document.querySelector('#history .diff').textContent !== '' && document.querySelectorAll('#links li').length === 2);
     await shot('AppOpen');
+    await q.click('#new-link');
+    await shot('AppShare', '#make-link');
     await q.evaluate(() => { localStorage.removeItem('kunai-side'); localStorage.removeItem('kunai-rail'); });
     await go(q, code); await verdict(q);
     await shot('AppCode', '#rendered .ln');
@@ -165,17 +169,23 @@ run('s5-screens', async (browser, ok) => {
     await go(q, html); await verdict(q);
     assert.strictEqual(await q.locator('#content button', { hasText: 'Count' }).count(), 0, 'pin HTML is never part of the page');
     await shot('AppHtml', '#rendered .ln');
-    const files = (x) => `${repo.split('#')[0]}/files/${x}#${repo.split('#')[1]}`;
+    const files = (x) => `${repo}#/${x}`;
     await go(q, files('src/pin.rs')); await verdict(q);
     await shot('AppFile', '#rendered .ln');
     await go(q, files('assets/og-card.png')); await verdict(q);
     await shot('AppImage', '#picture');
     await go(q, files('tests/fixture.bin')); await verdict(q);
     await shot('AppBin', '#binary');
-    await go(q, `/#new-version=${idOf(spec)}`);
+    await go(q, `/#new-version=${specPin}`);
     await q.fill('#text', SPEC('- Created from the site, the CLI or git\n- Every version kept until you unpin it\n'));
     await q.waitForFunction(() => document.querySelector('#draft-diff').textContent === '+1 −1');
     await shot('AppEdit');
+    await go(q, leak.own); await verdict(q);
+    await newLink(q, {}, false);
+    await shot('AppShareSecret', '#share-secrets');
+    await q.evaluate(() => localStorage.removeItem('kunai-rail'));
+    await go(q, gone);
+    await shot('AppGone', '#unavailable[data-status="410"]');
     await go(q, '/');
     await q.fill('#text', '# Everything we logged\n\nPasting the rest below.\n');
     await q.evaluate(() => navigator.clipboard.writeText('a line of text that goes on\n'.repeat(1e6)));
@@ -202,20 +212,18 @@ run('s5-screens', async (browser, ok) => {
     await o.fill('#text', '# Deploy notes\n\n1. Build the release\n2. Set the key on the server:\n\n   API_KEY=sk_live_4f9a2c7e81b05d3a4f9a2c7e\n\n3. Restart the service\n');
     await o.fill('#fname', 'deploy.md');
     await them('AppSecret', '#note[data-note="secret"]');
-    await go(o, repo); await verdict(o);
+    await go(o, repoLink); await verdict(o);
     await o.waitForFunction(() => [...document.querySelectorAll('#listing .v')].every((v) => v.textContent));
     await them('AppRepo', '#listing');
-    await go(o, spec); await verdict(o);
+    await go(o, specLink); await verdict(o);
     await o.click('#verify-toggle');
     await them('AppVerify', '#verified:not([hidden])');
     await go(o, '/signin');
     await them('AppSignin');
-    await go(o, spec.split('#')[0]);
-    await them('AppLocked', '#locked[data-state="asked"]');
+    await go(o, spec);
+    await them('AppLocked', '#private-pin');
     await go(o, off);
     await them('AppOff', '#turned-off:not([hidden])');
-    await go(o, gone);
-    await them('AppGone', '#unavailable[data-status="410"]');
     const drop = folder('kunai-cli', { ...REPO, '.git/HEAD': 'ref: refs/heads/main\n', 'target/debug/kunai': Buffer.alloc(3_000_000), '.env': 'TOKEN=1\n', '.DS_Store': Buffer.alloc(6148) });
     await go(o, '/');
     await o.setInputFiles('#dir', drop);
@@ -233,9 +241,11 @@ run('s5-screens', async (browser, ok) => {
     await o.waitForFunction(() => { const t = document.querySelector('.track'); return t && Number(t.getAttribute('aria-valuenow')) > 30; });
     await them('AppUpload', '.upload');
     release();
-    await o.waitForSelector('#share-link[data-status="live"]');
+    await o.waitForSelector('.landing');
     await o.unroute('**/api/v1/stage/car');
     await them('AppLanded', '#keep-it');
+    await copyShare(o);
+    await them('AppLandedLink', '#share-link');
     out.clean(theme);
     await out.ctx.close();
 
@@ -250,6 +260,11 @@ run('s5-screens', async (browser, ok) => {
     await h.waitForFunction(() => document.querySelector('#history .diff').textContent !== '');
     await small('MVersions');
     await h.keyboard.press('Escape');
+    await h.click('[data-do="sheet-links"]');
+    await small('MLinks', '#links li');
+    await h.click('#new-link');
+    await small('MShare', '#make-link');
+    await h.keyboard.press('Escape');
     await go(h, code); await verdict(h);
     await small('MCode');
     await go(h, repo); await verdict(h);
@@ -263,18 +278,23 @@ run('s5-screens', async (browser, ok) => {
     await go(h, '/');
     await h.fill('#text', SPEC(''));
     await small('MNew');
-    await go(h, `/#new-version=${idOf(spec)}`);
+    await go(h, `/#new-version=${specPin}`);
     await accessible(h, 'a new version on a phone');
     await go(h, files('assets/logo.svg')); await verdict(h);
     await accessible(h, 'a picture on a phone');
-    await go(h, spec.split('#')[0]);
+    await go(h, specLink); await verdict(h);
+    await accessible(h, "a reader's page on a phone");
+    await h.goto('about:blank');
+    await go(h, off);
+    await accessible(h, 'a link that was turned off, on a phone');
     await go(h, data); await verdict(h);
     await accessible(h, 'a table on a phone');
     pocket.clean(theme);
     await pocket.ctx.close();
 
     const boards = fs.readdirSync(path.join(__dirname, '../../docs/design')).filter((f) => /^(App|M)[A-Z]?.*\.dc\.html$/.test(f) && !/Light\.dc/.test(f)).map((f) => f.replace('.dc.html', '')).sort();
-    assert.deepStrictEqual([...seen].sort(), boards, 'every artboard has its screen');
-    ok(`${theme}: ${seen.length} screens, each with names, contrast, no foreign request and no key in a request`);
+    assert.deepStrictEqual(seen.filter((x) => !NO_BOARD.includes(x)).sort(), boards, 'every artboard has its screen');
+    assert.deepStrictEqual(seen.filter((x) => NO_BOARD.includes(x)).sort(), NO_BOARD);
+    ok(`${theme}: ${seen.length} screens, each with names, contrast, no foreign request and no token in a request`);
   }
 });

@@ -2235,3 +2235,66 @@ are the choices behind it.
 ### D158. No compressed upload streams
 - Blocks are ciphertext, so `Content-Encoding: zstd` on `/api/v1/stage/car`
   saved nothing and needed a guard against bodies that expand. It is refused.
+
+### D159. One set of rules for what a folder leaves out
+- The chooser's rules moved from `kunai-pick-wasm` into `kunai-core::pick`,
+  and the CLI walks a folder with them. The browser and `kunai publish` give
+  the same folder the same git tree, by default and with everything included
+  (`tests/browser/s5-folder.cjs`).
+- The CLI says how many files it left out and why. `--include-all` takes them;
+  `--no-ignore` only ignores `.gitignore`. `.git` is never taken.
+
+### D160. A backup of another protocol is refused before anything is replaced
+- `restore --force` moved the good index away and then found the backup
+  unreadable. The backup is now opened and checked first.
+  Test: `a_backup_that_cannot_be_read_replaces_nothing`.
+
+### D161. A pin's own address is one page for everybody
+- The server answers `/p/…` with the same 403 page whatever follows, and does
+  not look the pin up. The page holds a blank owner's view; the owner's
+  browser finds the pin among its keys and fills it from ciphertext.
+- The path in a folder is after `#` there (`/p/<pin>#/src/main.rs`), because a
+  path in the address would send a file name to the server.
+
+### D162. No link before the button, and the link is there at the press
+- Browsers allow a copy only while a press still counts, so the version is
+  opened before the button is pressed, the token is made at the press, and the
+  copy starts then. The link is shown only when the server has the grant.
+- Before session 6 the link was copied while the pin was still uploading. That
+  link opened the pin for ever; now nothing exists until it is asked for.
+
+### D163. A link is shown once
+- The server never has the token and the browser does not keep it. The panel
+  names links by label, or by the start of the grant's ID. To send a link
+  again, make another: a stored list of tokens would be a list of live keys.
+
+### D164. A link made on an old version's page shows that version only
+- "What you see is what you share". The form says so. Everywhere else a link
+  follows the latest version.
+
+### D165. The secret warning counts older versions
+- A link that follows the pin opens its history, so a key removed in version 2
+  is still reachable. The warning names the version. For a link to one path,
+  only findings under it count.
+
+### D166. Lists in the browser have new names
+- `pins-2` and `next-2`. A browser that used protocol 1 keeps its seed, but
+  that list names pins the new derivation cannot open. It is left alone, not
+  misread.
+
+### D167. Official pins are read by their link
+- `/welcome`, `/cli` and `/about` lead to the link in the operator's file, and
+  only while it works; otherwise to the guide built into the server. The badge
+  goes to the pin the file names, by whatever link it is opened.
+
+### D168. The tests look for tokens, and into uploads
+- Every request of every browser test is searched for every token seen in that
+  test, as text and as bytes, in the address, headers and body. The link's own
+  address is the one exception.
+- Folder uploads are sent as Blobs, which Playwright does not record, so until
+  now no test had looked inside them. `lib.cjs` hands each one over first.
+
+### D169. The secret scan names share links
+- Whoever reads a pin that holds a share link can open the pin behind it, so
+  the scan warns, as it did for links with a key. Links with `?k=` open
+  nothing any more and are no longer named.

@@ -97,6 +97,25 @@ export function save(bytes, name, type = 'application/octet-stream') {
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
+/// The warning before a link is made that reaches what the scans found.
+/// Older versions count too: a link that follows the latest opens them.
+export function secretsIn(found) {
+  const where = (f) => `${f.path ? `${f.path}, line` : 'Line'} ${f.line} in v${f.n}: ${f.kind}`;
+  return el('div', { class: 'alert', id: 'share-secrets', role: 'alert' }, icon('alert', 20),
+    el('span', { class: 'said' }, el('strong', {}, found.length === 1 ? 'This link would show what looks like a secret key' : `This link would show ${found.length} lines that look like secret keys`),
+      el('ul', {}, ...found.slice(0, 5).map((f) => el('li', {}, where(f)))), found.length > 5 ? el('span', {}, `And ${found.length - 5} more.`) : null,
+      el('span', {}, `Whoever has the link can read ${found.length === 1 ? 'it' : 'them'}, in older versions too.`)));
+}
+
+/// `3 minutes`, `7 days`: about how long.
+export function span(secs) {
+  const n = (x, unit) => count(Math.floor(x), unit);
+  if (secs < 60) return 'less than a minute';
+  if (secs < 3600) return n(secs / 60, 'minute');
+  if (secs < 86400) return n(secs / 3600, 'hour');
+  return n(secs / 86400, 'day');
+}
+
 /// What the instance's default plan allows: the plan of a new pin.
 export const limits = () => JSON.parse(document.body.dataset.limits || '{}');
 export const planName = (p = document.body.dataset.plan || 'free') => p[0].toUpperCase() + p.slice(1);

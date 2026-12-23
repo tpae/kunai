@@ -1,73 +1,158 @@
-// A pin's page. The server renders public pins; this checks them against the
-// raw signed blocks, opens private ones with the key after the #, and gives
-// the owner the actions. The key is never put in a request.
+// A pin's page. At a share link the server renders the pin and this checks
+// it against the raw signed blocks. At a pin's own address the server's page
+// is blank, and this opens the pin with its owner's key, on the device. The
+// token of a link and the key are never put in a request.
 import * as kunai from './kunai.js';
-import { $, $$, el, icon, copy, flash, size, count, phone, save, fileIcon, KIND_ICON, wireView, wireLines } from './ui.js';
-import { openSheet } from './shell.js';
+import { $, $$, el, icon, copy, flash, size, count, day, short, span, phone, save, fileIcon, secretsIn, KIND_ICON, wireView, wireLines } from './ui.js';
+import { openSheet, openRail } from './shell.js';
 
 const SHOW_MAX = 25 * 1024 * 1024;
-
-/// The key in what somebody pasted: a whole link, `#k=…`, or the key alone.
-function keyIn(text) {
-  const t = text.trim();
-  const m = t.match(/[#?&]k=([A-Za-z0-9_-]+)/) || t.match(/^#?(?:k=)?([A-Za-z0-9_-]+)$/);
-  return m ? m[1] : null;
-}
-
-/// The page's key, from after the #. A link that came with ?k= has told
-/// the server its key already; from here on it is kept after the #, so no
-/// further request, and no link copied from the address bar, carries it.
-function pageKey() {
-  const u = new URL(location.href);
-  const asked = u.searchParams.get('k');
-  if (asked) {
-    u.searchParams.delete('k');
-    u.hash = `k=${asked}`;
-    history.replaceState(null, '', u.pathname + u.search + u.hash);
-    return asked;
-  }
-  return new URLSearchParams(location.hash.slice(1)).get('k');
-}
-
-function withKey(href, key) {
-  if (!key) return href;
-  const u = new URL(href, location.origin);
-  u.hash = `k=${key}`;
-  return u.pathname + u.search + u.hash;
-}
-
-/// Links that stay on this pin keep its key.
-export function carryKey(key = pageKey()) {
-  for (const a of $$('a.keep-key')) {
-    if (!a.dataset.href) a.dataset.href = a.getAttribute('href') || '';
-    if (a.dataset.href) a.setAttribute('href', withKey(a.dataset.href, key));
-  }
-  return key;
-}
-
 const encodePath = (p) => p.split('/').filter(Boolean).map(encodeURIComponent).join('/');
 const join = (a, b) => (a ? `${a}/${b}` : b);
+const utc = (ts) => `${new Date(ts * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 
+/// `/s/<token>` and below.
 export async function pinPage() {
-  const d = $('#pin').dataset;
-  const pin = d.pin;
-  const priv = d.private === 'true';
-  const repo = d.repo === 'true';
-  const locked = $('#locked');
-  let key = carryKey();
-  window.addEventListener('hashchange', () => { if (keyIn(location.hash) !== key) location.reload(); });
+  await kunai.ready;
+  const token = location.pathname.split('/')[2];
+  await page({
+    owner: false,
+    d: $('#pin').dataset,
+    href: (p) => `${$('#pin').dataset.base}/files/${encodePath(p)}`,
+    open: async (d) => {
+      const access = await kunai.sharedAccess(token);
+      if (access.pin() !== d.pin) throw new Error('the server described a different pin than the one this link opens');
+      const only = access.only();
+      if (only && only !== d.version) throw new Error('the server shows another version than the one this link is for');
+      const got = await kunai.openVersion(access, d.version);
+      if (!only && got.state.v.n > Number(d.latest)) got.note = `The newest version, v${got.state.v.n}, is not shown here: the server says that its author removed it`;
+      return { access, ...got };
+    },
+  });
+}
 
+/// `/p/<pin>`, `/p/<pin>/v/<n>` and `/v/<cid>`, in the browser of whoever
+/// owns the pin. The path in a folder is after the #, so that no file name
+/// is ever sent. For anybody else the page stays as the server sent it.
+export async function ownPage() {
   await kunai.ready;
   const K = kunai.K;
-  const index = await kunai.ownedIndex(pin);
-  const mine = index !== null;
+  const at = location.pathname.split('/').filter(Boolean);
+  let [pin, n, cid] = [at[1], at[2] === 'v' ? Number(at[3]) : null, null];
+  if (!(await kunai.getSeed())) return;
+  if (at[0] === 'v') {
+    cid = at[1];
+    try { const v = K.verify_version('', cid, await kunai.getBlock(cid)); [pin, n] = [v.pin, v.n]; } catch (_) { return; }
+  }
+  let index;
+  try { index = await kunai.ownedIndex(pin); } catch (_) { return; } // not a pin's address
+  if (index === null) return;
+
+  const before = new URLSearchParams(location.search).get('before');
+  let info;
+  try {
+    const from = before || (n ? n + 25 : null);
+    info = await kunai.getJSON(`/api/v1/pins/${pin}${from ? `?before=${from}` : ''}`);
+    // The newest that remains is what a link shows, and so does this.
+    let list = info.versions;
+    while (!n && list.length && list.every((v) => v.removed) && list[list.length - 1].n > 1) list = (await kunai.getJSON(`/api/v1/pins/${pin}?before=${list[list.length - 1].n}`)).versions;
+    const shown = n ? list.find((v) => v.n === n) : list.find((v) => !v.removed);
+    if (info.removed || !shown || shown.removed || shown.denied) throw Object.assign(new Error('gone'), { status: 410 });
+    cid = shown.cid;
+    n = shown.n;
+  } catch (e) {
+    if (e.status === 404 || e.status === 410 || e.status === 451) notHere(e.status); else trouble(e);
+    return;
+  }
+
+  const path = location.hash.startsWith('#/') ? location.hash.slice(2).split('/').map(decodeURIComponent).join('/') : '';
+  const newest = info.versions.find((v) => !v.removed);
+  const latest = before || at[2] === 'v' || at[0] === 'v' ? Math.max(n, info.latest) : n;
+  const old = n < latest && !(newest && newest.n === n && !before);
+  const base = old ? `/p/${pin}/v/${n}` : `/p/${pin}`;
+  let got;
+  try {
+    const access = await kunai.ownerAccess(index);
+    got = { access, ...(await kunai.openVersion(access, cid)) };
+  } catch (e) { trouble(e); return; }
+  window.addEventListener('hashchange', () => { delete document.documentElement.dataset.ready; location.reload(); });
+
+  const meta = got.version.meta();
+  const v = got.target.v;
+  const name = meta.title || (v.tree ? 'Untitled folder' : 'Untitled pin');
+  const box = $('#pin');
+  Object.assign(box.dataset, { pin, version: cid, content: v.content, n, latest: old ? latest : n, link: `/p/${pin}`, base, path, name, lang: meta.lang, repo: v.tree, whole: 'true', fixed: 'false' });
+  blanks({ pin, n, cid, v, name, old, info, latest, before, path });
+  document.dispatchEvent(new Event('pins-changed'));
+  await page({ owner: true, index, d: box.dataset, href: (p) => `${base}#/${encodePath(p)}`, open: async () => got, old });
+}
+
+function notHere(status) {
+  const box = $('#private-pin');
+  box.id = 'unavailable';
+  box.dataset.status = status;
+  $('.round', box).replaceChildren(icon('x', 30));
+  $('h1', box).textContent = 'This pin is not available';
+  $('p', box).textContent = 'It may have been unpinned by its owner, or removed under our content policy.';
+  document.title = 'This pin is not available · kunai';
+}
+
+function trouble(e) {
+  console.warn(e);
+  const box = $('#private-pin');
+  box.dataset.state = 'failed';
+  $('.round', box).replaceChildren(icon('alert', 30));
+  $('h1', box).textContent = 'This pin could not be opened';
+  $('p', box).textContent = `Your key is here, but the check failed: ${e.message}`;
+}
+
+/// Fill what the server left blank.
+function blanks({ pin, n, cid, v, name, old, info, latest, before, path }) {
+  const hash = path ? `#/${encodePath(path)}` : '';
+  document.title = `${name} · kunai`;
+  $('#pin-title').textContent = name;
+  $('#version-chip').textContent = `v${n}`;
+  $('#version-chip').classList.toggle('old', old);
+  const time = $('#version-label time');
+  time.dateTime = utc(v.created);
+  time.title = utc(v.created);
+  time.textContent = day(v.created);
+  $('#mby-key').textContent = 'You';
+  $('#author').textContent = 'You';
+  $('#author-sub').textContent = `v${n} · ${day(v.created)}`;
+  $('#signer').textContent = pin;
+  $('#fingerprint').textContent = v.content;
+  $('#newer').hidden = !old;
+  $('#newer').href = `/p/${pin}${hash}`;
+  $('#rail-n').textContent = `v${n}`;
+  $('#mnav-n').textContent = `v${n}`;
+  $('#version-count').textContent = String(info.latest);
+  $('#permalink span').textContent = short(cid);
+  $('#history ol').replaceChildren(...info.versions.map((x) => {
+    const gone = x.removed || x.denied;
+    const current = x.n === n;
+    const inner = gone ? el('span', { class: 'ver gone' }, el('span', { class: 'dot' }), el('span', {}, el('b', {}, `v${x.n}`), el('span', { class: 'mono' }, x.removed ? 'removed by you' : 'not served here')))
+      : el('a', { class: 'ver', href: `${x.n === latest || (current && !old) ? `/p/${pin}` : `/p/${pin}/v/${x.n}`}${hash}`, 'aria-current': current ? 'true' : null }, el('span', { class: `dot${x.n === latest || (current && !old) ? ' full' : ''}` }),
+        el('span', {}, el('span', {}, el('b', {}, `v${x.n}`), el('span', { class: 'mono diff' })), el('span', { class: 'mono' }, el('time', { datetime: utc(x.created), title: utc(x.created) }, day(x.created)))));
+    return el('li', { 'data-n': x.n, 'data-cid': x.cid, 'data-content': x.content_cid }, inner);
+  }));
+  $('#newer-page').hidden = !(before && Number(before) <= info.latest);
+  $('#newer-versions').href = `/p/${pin}`;
+  $('#older-page').hidden = !info.page.next;
+  if (info.page.next) $('#older-versions').href = `/p/${pin}?before=${info.versions[info.versions.length - 1].n}`;
+  $('#private-pin').remove();
+  for (const x of ['#view', '.rail.shut', '.rail.open', '.mnav']) $(x).hidden = false;
+}
+
+async function page({ owner, index, d, href, open, old }) {
+  const K = kunai.K;
+  const { pin } = d;
+  const repo = d.repo === 'true';
   const status = $$('.verify-words');
   const steps = $('#verified-steps');
   const panel = $('#verified');
   const list = el('ul', {});
-  let verified = null;
-  let download = null; // what Download hands over when the server cannot
-  let ownKey = null; // the current link key, for the owner
+  let got = null; // { access, state, target, version }, once verified
 
   // --- Signed and unchanged -------------------------------------------------------
 
@@ -75,8 +160,7 @@ export async function pinPage() {
     for (const w of status) w.textContent = words;
     $('#verify-toggle').dataset.state = state;
     panel.dataset.state = state === 'bad' ? 'failed' : state === 'ok' ? 'verified' : 'checking';
-    const m = $('.mby');
-    m.dataset.state = state;
+    $('.mby').dataset.state = state;
   };
   const failed = (e) => {
     console.warn(e);
@@ -86,10 +170,10 @@ export async function pinPage() {
     $('#verify-problem').replaceChildren(icon('alert', 18), el('span', {}, `Do not trust what this page shows: ${e.message}`));
     showVerified(true);
   };
-  const showVerified = (open) => {
-    panel.hidden = !open;
-    $('#verify-toggle').setAttribute('aria-expanded', String(open));
-    if (open && phone()) $('#scroll').scrollTop = 0;
+  const showVerified = (on) => {
+    panel.hidden = !on;
+    $('#verify-toggle').setAttribute('aria-expanded', String(on));
+    if (on && phone()) $('#scroll').scrollTop = 0;
   };
   document.addEventListener('click', (ev) => {
     if (ev.target.closest('[data-do="verify"]')) showVerified(panel.hidden);
@@ -103,34 +187,27 @@ export async function pinPage() {
 
   setVerdict('checking', 'Checking…');
   try {
-    if (!key && priv && mine) {
-      try { ownKey = await kunai.currentKey(pin); } catch (e) { console.warn(e); }
-    }
-    verified = await kunai.verifyAndOpen(pin, d.version, key || ownKey);
-    const t = verified.target;
+    got = await open(d);
+    const { state: s, target: t } = got;
     // What the server showed must be what was verified.
     if (t.cid !== d.version || t.v.content !== d.content || String(t.v.n) !== d.n) {
       throw new Error('the server described a different version than the one that verifies');
     }
-    for (const s of verified.steps) step(s);
+    step(`IPNS record signed by ${pin.slice(0, 12)}…, sequence ${s.info.sequence}`);
+    step(`Head record ${s.headCid.slice(0, 16)}… signed by the same key, naming version ${s.v.n} as the latest`);
+    step(`Version record ${t.cid.slice(0, 16)}… (version ${t.v.n}) signed by the same key`);
+    if (got.note) step(got.note);
     const walk = el('button', { type: 'button', class: 'linkish', id: 'verify-history', onclick: () => walkAll(walk, t) }, 'Check the full history');
     steps.replaceChildren(list, walk);
-    if (repo) await openFolder();
-    else if (verified.opened) await openFile(verified.opened);
-    if (!priv || verified.opened || repo) setVerdict('ok', 'Signed and unchanged');
-  } catch (e) {
-    if (e.key) badKey(); else failed(e);
-  }
-  if (locked && locked.dataset.state === 'opening') {
-    if (verified && verified.wrongKey) badKey(); else askForKey();
-  }
-  newerVersion();
+    await openPath();
+    setVerdict('ok', 'Signed and unchanged');
+  } catch (e) { failed(e); }
 
   async function walkAll(button, t) {
     button.disabled = true;
     const line = step('Walking the history…');
     try {
-      const n = await kunai.walkHistory(pin, verified.state, t, (k) => { line.textContent = `Walking the history… ${k} records so far`; });
+      const n = await kunai.walkHistory(pin, got.state, t, (k) => { line.textContent = `Walking the history… ${k} records so far`; });
       line.textContent = `${n} version records, each signed and linked to the one before; version ${t.v.n} is in this pin's history`;
       button.remove();
     } catch (e) {
@@ -139,130 +216,49 @@ export async function pinPage() {
     }
   }
 
-  function newerVersion() {
-    if (!verified || verified.state.v.n <= Number(d.n) || $('#newer')) return;
-    const at = repo && d.path ? `/files/${encodePath(d.path)}` : '';
-    const a = el('a', { class: 'back keep-key', id: 'newer', href: `/p/${pin}${at}` }, 'Back to latest');
-    $('#version-label').after(a);
-    $('#version-chip').classList.add('old');
-    carryKey(key);
-  }
-
-  // --- The key --------------------------------------------------------------------
-
-  function askForKey(problem) {
-    $('#opening').hidden = true;
-    locked.dataset.state = 'asked';
-    $('#key-problem').textContent = problem || '';
-    if (problem) $('#paste-key').focus();
-  }
-
-  /// The pin's records are in order but this key does not open them: either
-  /// the owner made a new one, or it was never a key of this pin.
-  function badKey() {
-    const g = verified ? Number(verified.state.h.generation || 0) : 0;
-    if (sessionStorage.getItem('kunai-typed') === pin || g === 0) {
-      askForKey('That key does not open this pin. Check that you copied all of it.');
-    } else {
-      $('#opening').hidden = true;
-      locked.hidden = true;
-      $('#turned-off').hidden = false;
-    }
-    sessionStorage.removeItem('kunai-typed');
-  }
-
-  const form = $('#key-form');
-  if (form) {
-    form.addEventListener('submit', (ev) => {
-      ev.preventDefault();
-      const k = keyIn($('#paste-key').value);
-      if (!k) { askForKey('Paste the full link, or the part after #k=.'); return; }
-      sessionStorage.setItem('kunai-typed', pin);
-      const u = new URL(location.href);
-      u.hash = `k=${k}`;
-      history.replaceState(null, '', u);
-      location.reload();
-    });
-  }
-
-  function reveal() {
-    if (!locked) return;
-    sessionStorage.removeItem('kunai-typed');
-    $('#opening').hidden = true;
-    locked.dataset.state = 'open';
-    locked.remove();
-    $('#turned-off').remove();
-    $('#view').hidden = false;
-  }
-
-  function setTitle(name) {
-    $('#pin-title').textContent = name;
-    document.title = `${name} · kunai`;
-    d.name = name;
-  }
-
   function setKind(kind) {
     $('#content').dataset.kind = kind;
     $('#kind-icon').replaceChildren(icon(KIND_ICON[kind], 20));
   }
 
-  // --- One file ---------------------------------------------------------------------
+  // --- What the page shows ------------------------------------------------------------
 
-  async function openFile(opened) {
-    const name = opened.meta.title || 'Untitled pin';
-    if (locked) {
-      const r = await kunai.renderer();
-      const [kind, html] = r.view(name, opened.meta.lang, opened.text);
-      const div = el('div', { id: 'rendered', 'data-source': 'browser' });
-      div.innerHTML = html; // sanitized by kunai-render, as on the server
-      $('#content').replaceChildren(div);
-      setKind(kind);
-      setTitle(name);
-      reveal();
-    } else {
-      const pre = el('pre', { class: 'plain', id: 'verified-text', hidden: true }, opened.text);
-      $('#content').append(pre);
-      steps.append(el('button', { type: 'button', class: 'linkish', id: 'show-verified', onclick: (ev) => {
-        const checked = pre.hidden;
-        pre.hidden = !checked;
-        $('#rendered').hidden = checked;
-        ev.currentTarget.textContent = checked ? 'Show the page again' : 'Show the text that was checked';
-      } }, 'Show the text that was checked'));
-    }
-    const bytes = new TextEncoder().encode(opened.text);
-    $('#pin-size').textContent = size(bytes.length);
-    if (priv) download = { name: opened.meta.title || 'pin.txt', bytes };
-  }
-
-  // --- A folder ---------------------------------------------------------------------
-
-  async function openFolder() {
-    const k = key || ownKey;
-    if (priv && !k) return;
-    const r = await kunai.openRepo(verified, k);
-    if (priv) {
-      try { setTitle(r.title() || 'Untitled folder'); } catch (_) { throw Object.assign(new Error('wrong key'), { key: true }); }
-      $('#root-crumb').textContent = d.name;
-      $('#clone-url')?.append(`#k=${k}`);
-    }
+  async function openPath() {
+    const { version, target } = got;
     const path = d.path || '';
-    const { result: at, fetched } = await kunai.repoResolve(r, path);
-    if (at.root !== d.tree) throw new Error('the server described a different root tree than the signed version names');
-    step(`Root tree ${at.root.slice(0, 16)}… named by the signed version; its git tree ID ${at.root_git.slice(0, 12)}… `
-      + (at.commit === 'checked' ? 'gives the signed commit, with the previous version as its parent' : 'gives the signed commit (the previous record is gone, so its parent is not checked)'));
-    step(`Path /${at.path}: ${count(at.dirs, 'directory', 'directories')} checked from the root down, each against the git tree ID and size its parent names (${count(fetched, 'block')} fetched)`, 'verified-path-step');
-    if (priv) {
-      const { result: root } = await kunai.repoResolve(r, '');
-      $('#pin-size').textContent = size(root.entries.reduce((n, e) => n + e.size, 0));
+    const { result: at, fetched } = await kunai.resolvePath(version, path);
+    if (!at) throw new Error('this version does not have what the link covers');
+    if (target.v.tree) {
+      step(at.commit === 'path' ? `What this link covers, ${at.top.cid.slice(0, 16)}…, follows by its hashes from the signed version's root tree`
+        : `Root tree ${target.v.content.slice(0, 16)}… named by the signed version; its git tree ID ${at.root_git.slice(0, 12)}… ${at.commit === 'checked' ? 'gives the signed commit, with the previous version as its parent' : 'gives the signed commit (the previous record is gone, so its parent is not checked)'}`);
+      if (repo) step(`Path /${at.path}: ${count(at.dirs, 'directory', 'directories')} checked from the root down, each against the git tree ID and size its parent names (${count(fetched, 'block')} fetched)`, 'verified-path-step');
     }
-    if (at.entries) await showDirectory(r, at.entries, path);
-    else await showEntry(r, at.entry, path);
-    if (locked) reveal();
-    lastChanged(at.entries, path, k).catch((e) => console.warn(e));
+    if (!repo) { await showFile(at.entry, '', $('#content')); return; }
+    if (owner) {
+      const top = await kunai.resolvePath(version, '');
+      $('#pin-size').textContent = size(top.result.entry.size);
+      setKind('folder');
+      if (!path) {
+        $('#clone-url').textContent = `${$('#clone-url').dataset.base}/${pin}`;
+        $('#clone').hidden = false;
+      }
+      crumbs(path, !at.entries);
+      $('#files').hidden = false;
+    }
+    if (at.entries) await showDirectory(at.entries, path);
+    else await showFile(at.entry, path, $('#at-path'));
+    lastChanged(at.entries, path).catch((e) => console.warn(e));
   }
 
-  async function showDirectory(r, entries, path) {
-    if (!priv) {
+  function crumbs(path, file) {
+    const segs = path.split('/').filter(Boolean);
+    $('#crumbs').replaceChildren(el('a', { id: 'root-crumb', href: segs.length ? href('') : d.base, 'aria-current': segs.length ? null : 'page' }, d.name),
+      ...segs.flatMap((s, i) => [icon('chev', 14), i + 1 === segs.length ? el('span', { 'aria-current': 'page' }, s) : el('a', { href: href(segs.slice(0, i + 1).join('/')) }, s)]),
+      el('span', { class: 'filemeta', id: 'file-meta', hidden: !file }));
+  }
+
+  async function showDirectory(entries, path) {
+    if (!owner) {
       const shown = $$('#listing > li').map((li) => `${li.dataset.name} ${li.dataset.cid}`);
       if (shown.join('\n') !== entries.map((e) => `${e.name} ${e.cid}`).join('\n')) throw new Error('the server listed different entries than the verified directory');
       step(`The listing shows the verified directory's ${count(entries.length, 'entry', 'entries')}`);
@@ -272,7 +268,7 @@ export async function pinPage() {
       : el('p', { class: 'none' }, 'This folder is empty.'));
     const readme = entries.find((e) => (e.kind === 'file' || e.kind === 'exec') && K.is_readme(e.name) && e.size <= 1 << 20);
     if (!readme) return;
-    const { result: f } = await kunai.repoRead(r, join(path, readme.name));
+    const { result: f } = await kunai.readPath(got.version, join(path, readme.name));
     if (!f.text) return;
     const div = el('div', { class: 'box', id: 'readme' }, el('p', { class: 'boxname' }, icon('doc', 16), readme.name));
     const body = el('div', {});
@@ -287,49 +283,74 @@ export async function pinPage() {
       e.kind === 'symlink' ? el('span', { class: 'tag' }, 'link') : e.kind === 'gitlink' ? el('span', { class: 'tag' }, 'submodule') : null,
       el('span', { class: 'size' }, dir || e.kind === 'gitlink' ? '' : size(e.size)), el('span', { class: 'v' }), el('span', { class: 'go' }, icon('chev', 16))];
     return el('li', { 'data-kind': e.kind, 'data-name': e.name, 'data-cid': e.cid }, e.kind === 'gitlink' ? el('span', { class: 'row' }, ...inner)
-      : el('a', { class: 'row', href: withKey(`${d.base}/files/${encodePath(join(path, e.name))}`, key) }, ...inner));
+      : el('a', { class: 'row', href: href(join(path, e.name)) }, ...inner));
   }
 
-  async function showEntry(r, e, path) {
-    const at = $('#at-path');
+  /// One file: in the box of a folder, or the whole page of a pin of one
+  /// file. A reader has it from the server and this checks it; for the
+  /// owner this shows it.
+  async function showFile(e, path, at) {
+    const whole = !repo;
+    const name = whole ? d.name : e.name;
+    const say = (words) => { const m = whole ? $('#pin-size') : $('#file-meta'); if (m) m.textContent = words; };
     if (e.kind === 'gitlink') {
-      if (priv) at.replaceChildren(el('p', { class: 'none' }, 'A submodule. Its content is not part of this pin.'));
+      if (owner) at.replaceChildren(el('p', { class: 'none' }, 'A submodule. Its content is not part of this pin.'));
       return;
     }
-    const picture = fileIcon(e.name) === 'img';
-    if (e.size > SHOW_MAX || (!priv && !picture && e.size > 1 << 20)) {
+    if (owner) say(size(e.size));
+    const picture = fileIcon(name) === 'img';
+    if (e.size > SHOW_MAX || (!owner && !picture && e.size > 1 << 20)) {
       step(`Entry ${e.name}: ${size(e.size)}, ${e.cid.slice(0, 16)}…; \`kunai get\` checks the whole file`);
-      if (priv) at.replaceChildren(noPreview(e.name, e.size, () => readAll(r, path)));
+      if (owner) at.replaceChildren(noPreview(name, e.size, async () => (await kunai.readPath(got.version, path)).result.bytes));
       return;
     }
     const progress = el('p', { class: 'none', id: 'file-progress', role: 'status' }, 'Opening…');
-    if (priv) at.replaceChildren(progress);
-    const { result: f } = await kunai.repoRead(r, path, (n, of) => { progress.textContent = `Fetching and checking ${n} of ${count(of, 'block')}…`; });
-    step(`File ${f.name}: ${size(f.size)}, every block and its git blob ID checked`, 'verified-file-step');
-    if (priv) fileButton(f);
-    if (e.kind === 'symlink') {
-      if (priv) at.replaceChildren(el('p', { class: 'none', id: 'symlink' }, 'A symbolic link to ', el('code', {}, new TextDecoder().decode(f.bytes))));
+    if (owner) at.replaceChildren(progress);
+    let f;
+    try {
+      f = (await kunai.readPath(got.version, path, (n, of) => { progress.textContent = `Fetching and checking ${n} of ${count(of, 'block')}…`; })).result;
+    } catch (x) {
+      if (x.status !== 404 && x.status !== 410) throw x;
+      step('Its content was removed by its author');
+      progress.textContent = 'Its content was removed.';
       return;
     }
-    const type = K.image_type(f.name, f.bytes);
-    if (type) {
-      const shown = await showPicture(f, type, at);
-      if (shown) return;
+    if (got.target.v.tree) step(`File ${f.name}: ${size(f.size)}, every block and its git blob ID checked`, 'verified-file-step');
+    else step(`Content ${got.target.v.content.slice(0, 16)}… matches its hash and opens with ${owner ? 'your key' : "this link's key"}`, 'verified-file-step');
+    if (owner) downloads(f, name, whole);
+    if (e.kind === 'symlink') {
+      if (owner) at.replaceChildren(el('p', { class: 'none', id: 'symlink' }, 'A symbolic link to ', el('code', {}, new TextDecoder().decode(f.bytes))));
+      return;
     }
-    if (!priv) return;
+    const type = got.target.v.tree ? K.image_type(f.name, f.bytes) : null;
+    if (type && await showPicture(f, type, at, say)) return;
     if (!f.text) {
-      at.replaceChildren(noPreview(f.name, f.size, async () => f.bytes));
+      if (owner) at.replaceChildren(noPreview(name, f.size, async () => f.bytes));
       return;
     }
     const text = new TextDecoder().decode(f.bytes);
-    const div = el('div', { id: 'rendered', 'data-source': 'browser', 'data-lang': f.lang });
-    div.innerHTML = (await kunai.renderer()).view(f.name, f.lang, text)[1]; // sanitized by kunai-render
-    at.replaceChildren(div);
-    const n = $$('.ln', div).length;
-    $('#file-meta').textContent = `${n ? `${count(n, 'line')} · ` : ''}${size(f.size)}`;
+    if (owner) {
+      const [kind, html] = (await kunai.renderer()).view(name, f.lang, text);
+      const div = el('div', { id: 'rendered', 'data-source': 'browser', 'data-lang': f.lang });
+      div.innerHTML = html; // sanitized by kunai-render, as on the server
+      at.replaceChildren(div);
+      if (whole) setKind(kind);
+      const n = $$('.ln', div).length;
+      if (!whole) say(`${n ? `${count(n, 'line')} · ` : ''}${size(f.size)}`);
+    }
+    if (whole) offerText(text);
   }
 
-  const readAll = async (r, path) => (await kunai.repoRead(r, path)).result.bytes;
+  function offerText(text) {
+    const pre = el('pre', { class: 'plain', id: 'verified-text', hidden: true }, text);
+    $('#content').append(pre);
+    steps.append(el('button', { type: 'button', class: 'linkish', id: 'show-verified', onclick: (ev) => {
+      const checked = pre.hidden;
+      pre.hidden = !checked;
+      $('#rendered').hidden = checked;
+      ev.currentTarget.textContent = checked ? 'Show the page again' : 'Show the text that was checked';
+    } }, 'Show the text that was checked'));
+  }
 
   function noPreview(name, bytes, read) {
     return el('div', { class: 'nopreview', id: 'binary' }, el('span', { class: 'round' }, icon('doc', 24)),
@@ -343,16 +364,15 @@ export async function pinPage() {
       } }, icon('dwn', 18), el('span', {}, `Download ${size(bytes)}`)));
   }
 
-  /// The button beside the path, for a file only this browser can open.
-  function fileButton(f) {
-    $('#file-meta').textContent = size(f.size);
-    if ($('#download')) return;
-    $('#file-meta').after(el('button', { type: 'button', class: 'ib', id: 'download', 'aria-label': 'Download this file', title: 'Download this file', onclick: () => save(f.bytes, f.name) }, icon('dwn', 18)));
+  /// The owner's download buttons hand over bytes this browser opened.
+  function downloads(f, name, whole) {
+    const button = (id, i) => el('button', { type: 'button', class: 'ib', id, 'aria-label': whole ? 'Download' : 'Download this file', title: whole ? 'Download' : 'Download this file', onclick: () => save(f.bytes, name) }, icon(i, 18));
+    if (whole) $('#raw-link').replaceWith(button('raw-link', 'down')); else $('#file-meta').after(button('download', 'dwn'));
   }
 
   /// A picture from the bytes just checked. No element ever points at a URL
   /// that serves a pin's bytes; an SVG in an <img> runs and loads nothing.
-  async function showPicture(f, type, at) {
+  async function showPicture(f, type, at, say) {
     const url = URL.createObjectURL(new Blob([f.bytes], { type }));
     const img = el('img', { alt: f.name, id: 'picture' });
     const loaded = new Promise((resolve) => { img.onload = () => resolve(true); img.onerror = () => resolve(false); });
@@ -362,7 +382,7 @@ export async function pinPage() {
     if (!good) return false;
     const box = el('div', { class: 'picture' }, img);
     const dims = type === 'image/svg+xml' && !/\swidth=/.test(new TextDecoder().decode(f.bytes.slice(0, 2048))) ? '' : `${img.naturalWidth} × ${img.naturalHeight} · `;
-    $('#file-meta').textContent = `${dims}${size(f.size)}`;
+    say(`${dims}${size(f.size)}`);
     const source = $('#rendered', at);
     if (type !== 'image/svg+xml') { at.replaceChildren(box); return true; }
     // An SVG is a picture and a text: the source stays one press away.
@@ -378,11 +398,12 @@ export async function pinPage() {
   }
 
   /// Which version last changed each row: walk back through the versions
-  /// this page lists until every row's block is accounted for.
-  async function lastChanged(entries, path, k) {
+  /// this page lists until every row's block is accounted for. A file keeps
+  /// its block while it does not change.
+  async function lastChanged(entries, path) {
     if (!entries || !entries.length) return;
     const cells = new Map($$('#listing > li').map((li) => [li.dataset.name, $('.v', li)]));
-    let open = new Map(entries.map((e) => [e.name, e.cid]));
+    const open = new Map(entries.map((e) => [e.name, e.cid]));
     const older = $$('#history li').filter((li) => Number(li.dataset.n) < Number(d.n)).slice(0, 20);
     let n = Number(d.n);
     const settle = (names) => { for (const x of names) { cells.get(x).textContent = `v${n}`; open.delete(x); } };
@@ -391,10 +412,8 @@ export async function pinPage() {
       if (Number(li.dataset.n) !== n - 1 || $('.gone', li)) return;
       let was;
       try {
-        const cid = li.dataset.cid;
-        const bytes = await kunai.getBlock(cid);
-        const prev = new K.Repo(pin, k || undefined, verified.state.headCid, verified.state.head, cid, bytes);
-        was = new Map(((await kunai.repoResolve(prev, path)).result.entries || []).map((e) => [e.name, e.cid]));
+        const at = (await kunai.resolvePath(await kunai.olderVersion(got.access, li.dataset.cid), path)).result;
+        was = new Map(((at && at.entries) || []).map((e) => [e.name, e.cid]));
       } catch (e) {
         if (!/no such path/.test(e.message)) return;
         was = new Map();
@@ -409,49 +428,18 @@ export async function pinPage() {
 
   wireView($('#content'));
   const lines = $('#rendered') ? wireLines($('#rendered'), () => labelCopy()) : null;
-  const middle = $('.mnav [data-do="copy-link"]');
+  const middle = $(`.mnav [data-do="${owner ? 'sheet-links' : 'copy-link'}"]`);
   const codePage = lines && (repo ? $('#files #rendered') : $('#content').dataset.kind === 'code');
   function labelCopy() {
-    if (!codePage) return;
-    $('.upto', middle).textContent = lines.label();
+    if (codePage) $('.upto', middle).textContent = lines.label();
   }
   if (codePage) {
+    middle.dataset.do = 'copy-code';
     middle.replaceChild(icon('copy', 22), $('svg', middle));
     middle.setAttribute('aria-label', 'Copy the code');
     labelCopy();
+    middle.addEventListener('click', async () => { flash($('.upto', middle), (await copy(lines.text())) ? 'Copied' : 'Copy failed'); });
   }
-
-  // --- The link -----------------------------------------------------------------------
-
-  const linkKey = () => ownKey || key;
-  const link = () => kunai.linksFor(pin, d.version, linkKey()).share;
-  const entry = mine ? await kunai.localPin(pin) : null;
-  let off = !!(entry && entry.off && verified && Number(verified.state.h.generation) === entry.off);
-  if (mine && priv && !ownKey) { try { ownKey = await kunai.currentKey(pin); } catch (e) { console.warn(e); } }
-
-  function showLink() {
-    const k = linkKey();
-    $('#link-b').textContent = priv && k && !off ? `#k=${k}` : '';
-    $('#link-box').dataset.state = off ? 'off' : 'on';
-    const note = $('#link-note');
-    note.hidden = !off && !(priv && !k);
-    note.textContent = off ? 'This link is turned off. Only you can open the pin. Make a new key to share it again.' : 'This link is missing its key.';
-    $('#turn-off').hidden = off;
-    for (const b of [$('#copy-link'), codePage ? null : middle]) if (b) b.disabled = off;
-  }
-  showLink();
-
-  const doCopy = async (button) => {
-    const good = await copy(link());
-    const words = $('span', button);
-    if (words && words.textContent !== '') flash(words, good ? 'Copied' : 'Copy failed');
-    else { button.setAttribute('aria-label', good ? 'Copied' : 'Copy failed'); button.replaceChild(icon(good ? 'check' : 'x', 22), $('svg', button)); setTimeout(() => { button.setAttribute('aria-label', 'Copy link'); button.replaceChild(icon('link', 22), $('svg', button)); }, 1400); }
-  };
-  $('#copy-link').addEventListener('click', (ev) => doCopy(ev.currentTarget));
-  middle.addEventListener('click', async () => {
-    if (!codePage) { doCopy(middle); return; }
-    flash($('.upto', middle), (await copy(lines.text())) ? 'Copied' : 'Copy failed');
-  });
   const clone = $('#copy-clone');
   if (clone) {
     clone.addEventListener('click', async () => {
@@ -464,75 +452,48 @@ export async function pinPage() {
     });
   }
 
-  if (download) {
-    const old = $('#raw-link');
-    old.replaceWith(el('button', { type: 'button', class: 'ib', id: 'raw-link', 'aria-label': 'Download', title: 'Download', onclick: () => save(download.bytes, download.name) }, icon('down', 18)));
+  // --- A reader's link ------------------------------------------------------------------
+
+  const link = `${location.origin}${d.link}`;
+  if (!owner) {
+    $('#copy-link').addEventListener('click', async (ev) => { flash($('span', ev.currentTarget), (await copy(link)) ? 'Copied' : 'Copy failed'); });
+    if (!codePage) {
+      middle.addEventListener('click', async () => {
+        const good = await copy(link);
+        middle.setAttribute('aria-label', good ? 'Copied' : 'Copy failed');
+        middle.replaceChild(icon(good ? 'check' : 'x', 22), $('svg', middle));
+        setTimeout(() => { middle.setAttribute('aria-label', 'Copy link'); middle.replaceChild(icon('link', 22), $('svg', middle)); }, 1400);
+      });
+    }
   }
 
   // --- The owner ------------------------------------------------------------------------
 
-  /// One question at a time, where the button was.
-  function ask(where, words, buttons) {
-    $('#ask')?.remove();
-    const back = document.activeElement;
-    const box = el('div', { class: 'confirm', id: 'ask', role: 'group', 'aria-label': 'Are you sure?' }, el('p', { role: 'alert' }, words));
-    const close = () => { box.remove(); if (back) back.focus(); };
-    const problem = el('p', { class: 'strong', role: 'alert' });
-    box.append(el('div', { class: 'two' }, ...buttons.map(([label, id, run]) => el('button', { type: 'button', id, class: 'sure', onclick: async (ev) => {
-      const b = ev.currentTarget;
-      b.disabled = true;
-      try { await run(); close(); } catch (e) { problem.textContent = `Not done: ${e.message}`; b.disabled = false; }
-    } }, label)), el('button', { type: 'button', onclick: close }, 'Cancel')), problem);
-    where.after(box);
-    $('button', box).focus();
-  }
-
-  if (mine) {
-    $('#author').textContent = 'You';
-    if (!repo) $('#new-version-link').hidden = false;
+  if (owner) {
+    if (!repo) {
+      $('#new-version-link').hidden = false;
+      $('#new-version-link').href = `/#new-version=${pin}`;
+    }
     const unpin = $('#unpin');
-    unpin.hidden = false;
     unpin.addEventListener('click', () => {
       const all = ['Unpin it', 'unpin-pin', async () => { await kunai.unpin(pin); location.href = '/pins'; }];
-      const many = verified && verified.state.v.n > 1;
-      const one = [`Only v${d.n}`, 'unpin-version', async () => { await kunai.unpin(pin, d.version); location.href = withKey(`/p/${pin}`, key); }];
+      const many = got && got.state.v.n > 1;
+      const one = [`Only v${d.n}`, 'unpin-version', async () => { await kunai.unpin(pin, d.version); location.href = `/p/${pin}`; }];
       ask(unpin, many
-        ? `Every link to this pin stops working here. Or take out only v${d.n}: its record stays in the history and its content is deleted here. Copies on other IPFS nodes are not in kunai's hands.`
-        : "Every link to this pin stops working here, and its content is deleted here. Copies on other IPFS nodes are not in kunai's hands.", many ? [all, one] : [all]);
+        ? `Every share link of this pin stops working. Or take out only v${d.n}: its record stays in the history and its content is deleted here. Copies on other IPFS nodes are not in kunai's hands; they stay encrypted.`
+        : "Every share link of this pin stops working, and its content is deleted here. Copies on other IPFS nodes are not in kunai's hands; they stay encrypted.", many ? [all, one] : [all]);
     });
-    if (priv) {
-      const actions = $('#link-actions');
-      actions.hidden = false;
-      const renew = async (turn) => {
-        const r = turn ? await kunai.turnOff(pin) : await kunai.revoke(pin);
-        ownKey = r.link_key;
-        off = turn;
-        showLink();
-        const note = $('#link-note');
-        if (!turn) {
-          note.hidden = false;
-          note.textContent = 'New link. The old one no longer opens this pin.';
-        }
-        // The page's own key, if it had one, is spent.
-        if (key) {
-          key = off ? null : ownKey;
-          history.replaceState(null, '', location.pathname + location.search + (key ? `#k=${key}` : ''));
-          carryKey(key);
-        }
-      };
-      const kept = 'Whoever opened it before may have kept what they read, and a saved copy of the old head record still opens the versions pinned before now.';
-      $('#new-key').addEventListener('click', () => ask(actions, `Every link you have shared stops working, and you get a new one to send. ${kept}`, [['Make a new key', 'really-new-key', () => renew(false)]]));
-      $('#turn-off').addEventListener('click', () => ask(actions, `Nobody but you can open this pin until you make a new key. ${kept}`, [['Turn off', 'really-turn-off', () => renew(true)]]));
-    }
+    if (got) linkPanel({ pin, index, d, version: got.version, old });
   }
 
   // --- The phone's "More" -------------------------------------------------------------------
 
   const more = el('section', { class: 'sheet-only' });
-  if (mine && !repo) more.append(el('a', { href: `/#new-version=${pin}` }, icon('pen', 20), 'New version'));
+  if (owner && !repo) more.append(el('a', { href: `/#new-version=${pin}` }, icon('pen', 20), 'New version'));
   const raw = $('#raw-link');
   if (raw && !raw.hidden) more.append(el('button', { type: 'button', onclick: () => raw.click() }, icon('down', 20), 'Download'));
-  if (codePage) more.append(el('button', { type: 'button', id: 'sheet-copy-link', onclick: async (ev) => { flash(ev.currentTarget.lastChild, (await copy(link())) ? 'Copied' : 'Copy failed'); } }, icon('link', 20), el('span', {}, 'Copy link')));
+  if (codePage && !owner) more.append(el('button', { type: 'button', id: 'sheet-copy-link', onclick: async (ev) => { flash(ev.currentTarget.lastChild, (await copy(link)) ? 'Copied' : 'Copy failed'); } }, icon('link', 20), el('span', {}, 'Copy link')));
+  if (codePage && owner) more.append(el('button', { type: 'button', id: 'sheet-share', onclick: () => { openSheet(null); openSheet('links'); } }, icon('link', 20), 'Share links'));
   more.append(el('button', { type: 'button', onclick: () => { openSheet(null); showVerified(true); } }, icon('shield', 20), 'Signature'));
   $('#link-panel').before(more);
 
@@ -540,12 +501,16 @@ export async function pinPage() {
 
   let counted = false;
   async function countChanges() {
-    if (counted || repo || !verified || (priv && !linkKey() && !mine)) return;
+    if (counted || repo || !got || !$('#rendered')) return;
     counted = true;
     const rows = $$('#history li').filter((li) => !$('.gone', li)).slice(0, 11);
     const texts = new Map();
     const textOf = async (li) => {
-      if (!texts.has(li)) texts.set(li, (await kunai.openVersion(verified.state, li.dataset.cid, linkKey(), index)).text);
+      if (!texts.has(li)) {
+        const { result: f } = await kunai.readPath(await kunai.olderVersion(got.access, li.dataset.cid), '');
+        if (!f.text) throw new Error('not text');
+        texts.set(li, new TextDecoder().decode(f.bytes));
+      }
       return texts.get(li);
     };
     for (let i = 0; i < Math.min(rows.length, 10); i++) {
@@ -566,12 +531,154 @@ export async function pinPage() {
   if (document.documentElement.dataset.rail) countChanges();
 
   // The list of pins learns what this page found out about an own pin.
-  if (mine && verified && Number(d.n) === verified.state.v.n && d.name && (!priv || download || repo)) {
+  if (owner && got && !old) {
+    const entry = await kunai.localPin(pin);
     const kind = repo ? 'folder' : $('#content').dataset.kind;
-    const v = verified.state.v;
-    if (!entry || entry.n !== v.n || entry.kind !== kind || !entry.title) {
-      await kunai.rememberPin({ pin, index, private: priv, title: /^Untitled (pin|folder)$/.test(d.name) ? null : d.name, kind, n: v.n, updated: v.created });
+    const { title } = got.version.meta();
+    const { v } = got.state;
+    if (!entry || entry.n !== v.n || entry.kind !== kind || entry.title !== (title || null)) {
+      await kunai.rememberPin({ pin, index, title: title || null, kind, n: v.n, updated: v.created });
       document.dispatchEvent(new Event('pins-changed'));
     }
   }
+}
+
+/// One question at a time, where the button was.
+function ask(where, words, buttons) {
+  $('#ask')?.remove();
+  const back = document.activeElement;
+  const box = el('div', { class: 'confirm', id: 'ask', role: 'group', 'aria-label': 'Are you sure?' }, el('p', { role: 'alert' }, words));
+  const close = () => { box.remove(); if (back && back.isConnected) back.focus(); };
+  const problem = el('p', { class: 'strong', role: 'alert' });
+  box.append(el('div', { class: 'two' }, ...buttons.map(([label, id, run]) => el('button', { type: 'button', id, class: 'sure', onclick: async (ev) => {
+    const b = ev.currentTarget;
+    b.disabled = true;
+    try { await run(); close(); } catch (e) { problem.textContent = `Not done: ${e.message}`; b.disabled = false; }
+  } }, label)), el('button', { type: 'button', onclick: close }, 'Cancel')), problem);
+  where.after(box);
+  $('button', box).focus();
+}
+
+// --- The owner's share links ----------------------------------------------------------------
+
+const ENDS = [['1 hour', 3600], ['1 day', 86400], ['7 days', 7 * 86400], ['Never', null]];
+
+function linkPanel({ index, d, version, old }) {
+  const form = $('#link-form');
+  const add = $('#new-link');
+  const note = $('#links-note');
+  const path = d.path || '';
+  const inView = path.split('/').pop();
+  let rows = [];
+
+  async function refresh() {
+    try {
+      const { links, limit } = await kunai.shareLinks(index);
+      rows = links;
+      $('#link-count').textContent = limit === null ? String(rows.length) : `${rows.length} of ${limit}`;
+      $('#rail-links').textContent = rows.length ? String(rows.length) : '';
+      $('#links-none').hidden = rows.length > 0;
+      $('#links').replaceChildren(...rows.map(row));
+      note.textContent = '';
+    } catch (e) {
+      note.textContent = `The share links could not be read: ${e.message}`;
+    }
+  }
+
+  function row(l) {
+    const t = kunai.now();
+    const what = l.path || 'The whole pin';
+    const li0 = l.version ? $$('#history li').find((li) => li.dataset.cid === l.version) : null;
+    const only = l.version ? `${li0 ? `v${li0.dataset.n}` : 'one version'} only` : null;
+    const ends = l.ends ? `Ends in ${span(l.ends - t)}` : 'No end';
+    const opened = l.window && !l.first_used ? `, or ${span(l.window)} after it is first opened` : '';
+    const used = l.last_used ? `Last used ${t - l.last_used < 60 ? 'just now' : `${span(t - l.last_used)} ago`}` : 'Not used yet';
+    const li = el('li', { 'data-id': l.id, 'data-short': l.short },
+      el('div', { class: 'l' }, el('strong', { class: 'label' }, l.label || `Link ${l.short}`), el('button', { type: 'button', class: 'linkish revoke', 'aria-label': `Revoke ${l.label || `link ${l.short}`}` }, 'Revoke')),
+      el('span', { class: 'covers' }, [what, only].filter(Boolean).join(', ')),
+      el('span', { class: 'ends', title: l.ends ? utc(l.ends) : null }, ends + opened),
+      el('span', { class: 'used' }, used));
+    $('.revoke', li).addEventListener('click', () => ask($('.used', li),
+      'This link stops working for everybody. Whoever opened it may have kept what they read, and a key they kept still opens this part of the pin wherever its encrypted blocks are.',
+      [['Revoke it', 'really-revoke', async () => {
+        await kunai.unshare(index, l.id);
+        await refresh();
+        note.textContent = 'Revoked. That link no longer opens anything.';
+        add.focus();
+      }]]));
+    return li;
+  }
+
+  const seg = (label, id, options, on) => {
+    const g = el('div', { class: 'seg', role: 'group', 'aria-label': label, id }, ...options.map(([words, value], i) => el('button', { type: 'button', 'data-value': value === null ? '' : value, 'aria-pressed': String(i === on), title: words }, el('span', {}, words))));
+    g.addEventListener('click', (ev) => {
+      const b = ev.target.closest('button');
+      if (!b) return;
+      for (const x of $$('button', g)) x.setAttribute('aria-pressed', String(x === b));
+      form.dispatchEvent(new Event('changed'));
+    });
+    return g;
+  };
+  const chosen = (id) => $(`#${id} [aria-pressed="true"]`).dataset.value;
+
+  function showForm(open) {
+    form.hidden = !open;
+    add.hidden = open;
+    add.setAttribute('aria-expanded', String(open));
+    if (!open) { form.replaceChildren(); return; }
+    let anyway = false;
+    const make = el('button', { type: 'submit', class: 'solid', id: 'make-link' }, icon('link', 16), el('span', {}, 'Copy new link'));
+    const problem = el('p', { class: 'strong', id: 'link-problem', role: 'alert' });
+    form.replaceChildren(
+      ...(path ? [el('p', { class: 'ask' }, 'What it shows'), seg('What it shows', 'link-what', [['The whole pin', ''], [inView, path]], 1)] : []),
+      el('p', { class: 'ask' }, 'When it ends'), seg('When it ends', 'link-ends', ENDS, 2),
+      el('label', { class: 'tickline' }, el('input', { type: 'checkbox', id: 'link-window' }), el('span', {}, 'Ends 10 minutes after it is first opened')),
+      el('label', { class: 'ask', for: 'link-label' }, 'Label, which only you can read'),
+      el('input', { type: 'text', id: 'link-label', maxlength: 100, autocomplete: 'off', placeholder: 'Who is it for?' }),
+      ...(old ? [el('p', { class: 'small', id: 'link-old' }, `This link will show v${d.n} only. To share the latest version, go back to it first.`)] : []),
+      problem,
+      el('div', { class: 'two' }, make, el('button', { type: 'button', id: 'link-cancel', onclick: () => { showForm(false); add.focus(); } }, 'Cancel')));
+    const reach = () => version.findings(path ? chosen('link-what') : '');
+    form.addEventListener('changed', () => { anyway = false; $('#share-secrets')?.remove(); $('span', make).textContent = 'Copy new link'; });
+    form.onsubmit = async (ev) => {
+      ev.preventDefault();
+      if (make.disabled) return;
+      problem.textContent = '';
+      try {
+        const found = reach();
+        if (found.length && !anyway) {
+          anyway = true;
+          problem.before(secretsIn(found));
+          $('span', make).textContent = 'Share anyway';
+          return;
+        }
+        make.disabled = true;
+        const ends = chosen('link-ends');
+        const l = kunai.share(version, path ? chosen('link-what') : '', {
+          label: $('#link-label').value.trim(), expires: ends ? Number(ends) : null, window: $('#link-window').checked ? 600 : null, fixed: old,
+        });
+        const copied = copy(l.link);
+        await l.made;
+        made(l.link, await copied);
+        await refresh();
+      } catch (e) {
+        make.disabled = false;
+        problem.textContent = `No link was made: ${e.message}`;
+      }
+    };
+    $('button', form).focus();
+  }
+
+  function made(link, good) {
+    showForm(false);
+    $('#made-link')?.remove();
+    const b = el('button', { type: 'button', class: 'ghost strong', id: 'copy-made' }, icon(good ? 'check' : 'copy', 16), el('span', {}, good ? 'Copied' : 'Copy'));
+    b.addEventListener('click', async () => { const ok = await copy(link); $('span', b).textContent = ok ? 'Copied' : 'Copy failed'; });
+    add.after(el('div', { class: 'made', id: 'made-link', role: 'status' }, el('span', { class: 'linkbox', id: 'made-text' }, link), b, el('p', { class: 'small' }, 'This is the only time it is shown.')));
+    b.focus();
+  }
+
+  add.addEventListener('click', () => showForm(true));
+  $('#share-link').addEventListener('click', () => { openRail(true); showForm(true); });
+  refresh();
 }

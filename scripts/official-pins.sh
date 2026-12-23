@@ -2,7 +2,8 @@
 # Publish an instance's official pins: the welcome page, the CLI guide and
 # About, from docs/official/, filled in for that instance. Writes the file
 # that KUNAI_OFFICIAL names. Run it again after the guides change: pins whose
-# text differs get a new version, the others are left alone.
+# text differs get a new version, the others are left alone. Each has a share
+# link with no end, which the file keeps and visitors read it by.
 #
 #   KUNAI_PUBLIC_URL=https://pins.example KUNAI_CONTACT_EMAIL=... \
 #     scripts/official-pins.sh /etc/kunai/official.toml
@@ -23,17 +24,18 @@ DIR=$(mktemp -d)
 trap 'rm -rf "$DIR"' EXIT
 "$SERVER" guides "$DIR"
 
-# The pin a slug already has in the file, if any.
-pin_of() {
+# The value of a key ("pin" or "link") that a slug has in the file, if any.
+value_of() {
   [ -f "$FILE" ] || return 0
-  awk -v want="$1" -F'"' '/^\[\[pin\]\]/ {slug=""} /^slug/ {slug=$2} /^pin *=/ {if (slug == want) print $2}' "$FILE"
+  awk -v want="$1" -v key="$2" -F'"' '/^\[\[pin\]\]/ {slug=""} /^slug/ {slug=$2} $1 ~ "^" key " *= *$" {if (slug == want) print $2}' "$FILE"
 }
 
 for slug in welcome cli about; do
   text=$DIR/$slug.md
-  pin=$(pin_of "$slug")
+  pin=$(value_of "$slug" pin)
+  link=$(value_of "$slug" link)
   if [ -z "$pin" ]; then
-    pin=$("$CLI" --json publish --public --lang markdown --title "$slug.md" "$text" | sed -n 's/.*"pin": *"\([^"]*\)".*/\1/p')
+    pin=$("$CLI" --json publish --lang markdown --title "$slug.md" "$text" | sed -n 's/.*"pin": *"\([^"]*\)".*/\1/p')
     [ -n "$pin" ] || { echo "$slug: not published" >&2; exit 1; }
     echo "$slug.md: published $pin" >&2
   elif [ "$("$CLI" get "$KUNAI_INSTANCE/p/$pin"; echo x)" = "$(cat "$text"; echo x)" ]; then
@@ -42,7 +44,12 @@ for slug in welcome cli about; do
     "$CLI" update --lang markdown --title "$slug.md" "$KUNAI_INSTANCE/p/$pin" "$text" >/dev/null
     echo "$slug.md: new version of $pin" >&2
   fi
-  printf '[[pin]]\nslug = "%s"\nname = "%s.md"\npin = "%s"\nauthor = "%s"\n\n' "$slug" "$slug" "$pin" "$AUTHOR" >> "$DIR/out.toml"
+  # A link that was revoked, or that a file from before links lacks, is made anew.
+  if [ -z "$link" ] || ! "$CLI" get "$link" >/dev/null 2>&1; then
+    link=$("$CLI" --json share --expires never --label "Official: $slug.md" "$KUNAI_INSTANCE/p/$pin" | sed -n 's/.*"link": *"\([^"]*\)".*/\1/p')
+    [ -n "$link" ] || { echo "$slug: no share link" >&2; exit 1; }
+  fi
+  printf '[[pin]]\nslug = "%s"\nname = "%s.md"\npin = "%s"\nlink = "%s"\nauthor = "%s"\n\n' "$slug" "$slug" "$pin" "$link" "$AUTHOR" >> "$DIR/out.toml"
 done
 # Pins the operator added by hand, under no slug, are kept.
 if [ -f "$FILE" ]; then

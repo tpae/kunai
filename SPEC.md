@@ -604,7 +604,7 @@ The body is the exact content bytes. Provenance goes in headers, so nothing is m
 - A block (`/api/v1/blocks/<cid>`) never changes and is ciphertext: it is served as immutable, and purged from the edge when removed.
 - An answer that holds decrypted content is `no-store`, everywhere. So is every answer to a link request or a grant request, whatever its status.
 - The access log has, for each request, the method, the route's pattern, the status and the time. Never the path, on any route: a link pasted into the wrong address would be in it. A request that matches no route is logged as `(no route)`. Query strings are never logged. Libraries log at `info` at most, whatever `RUST_LOG` says, because below that they write out what they parse. Every response sends `Referrer-Policy: no-referrer`.
-- A reverse proxy in front has its own log. [docs/self-hosting.md](docs/self-hosting.md) says how to keep `/s/` paths out of it, and the shipped Compose file does.
+- A reverse proxy in front has its own log. [docs/self-hosting.md](docs/self-hosting.md) says how to keep `/s/` paths out of it. The shipped Compose file has no proxy.
 
 ## One-stream fetch
 

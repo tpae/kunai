@@ -38,7 +38,7 @@ export function openSheet(which) {
     root.dataset.sheet = which;
     d.setAttribute('role', 'dialog');
     d.setAttribute('aria-modal', 'true');
-    d.setAttribute('aria-label', which === 'versions' ? 'Versions' : 'More');
+    d.setAttribute('aria-label', { versions: 'Versions', links: 'Share links', more: 'More' }[which]);
     d.tabIndex = -1;
     d.focus();
     document.dispatchEvent(new Event('details-open'));
@@ -111,11 +111,11 @@ let listed = [];
 
 function showMine() {
   const words = $('#q').value;
-  const here = document.body.dataset.page === 'pin' && $('#pin') ? $('#pin').dataset.pin : null;
+  const here = $('#pin') ? $('#pin').dataset.pin : null;
   const some = matching(listed, words);
   $('#mine-list').replaceChildren(...some.map((p) => el('li', {},
     el('a', { href: `/p/${p.pin}`, 'aria-current': p.pin === here ? 'page' : null, title: pinName(p) },
-      icon(pinIcon(p), 18), el('span', { class: 'name' }, pinName(p)), p.private ? null : icon('globe', 14, 'Public')))));
+      icon(pinIcon(p), 18), el('span', { class: 'name' }, pinName(p))))));
   $('#mine-count').textContent = String(listed.length);
   $('#mine-empty').hidden = listed.length > 0;
   $('#mine-none').hidden = !(listed.length && !some.length);
@@ -204,6 +204,7 @@ const DO = {
   theme: switchTheme,
   'sheet-close': () => openSheet(null),
   'sheet-versions': () => openSheet('versions'),
+  'sheet-links': () => openSheet('links'),
   'sheet-more': () => openSheet('more'),
 };
 

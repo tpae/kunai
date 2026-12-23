@@ -9,6 +9,11 @@ export const ready = init({ module_or_path: new URL('./kunai_wasm_bg.wasm', impo
 export const now = () => Math.floor(Date.now() / 1000);
 export const GAP_LIMIT = 20;
 
+/// Where the list of pins and the next free index are kept. The numbers are
+/// the protocol's: a list of protocol 1 pins is left alone, never misread.
+const PINS = 'pins-2';
+const NEXT = 'next-2';
+
 // --- IndexedDB key-value store ------------------------------------------------
 
 function idb() {
@@ -97,14 +102,14 @@ export async function ensureSeed() {
 }
 
 export async function localPins() {
-  return (await kvGet('pins')) || [];
+  return (await kvGet(PINS)) || [];
 }
 
 export async function rememberPin(entry) {
   const pins = await localPins();
   const i = pins.findIndex((p) => p.pin === entry.pin);
   if (i >= 0) pins[i] = { ...pins[i], ...entry }; else pins.push(entry);
-  await kvSet('pins', pins);
+  await kvSet(PINS, pins);
 }
 
 /// The entry of one pin this browser knows.
@@ -113,14 +118,14 @@ export async function localPin(pin) {
 }
 
 export async function forgetPin(pin) {
-  await kvSet('pins', (await localPins()).filter((p) => p.pin !== pin));
+  await kvSet(PINS, (await localPins()).filter((p) => p.pin !== pin));
 }
 
 /// The index of a pin this seed owns.
 export async function indexOf(seed, pin) {
   const local = (await localPins()).find((p) => p.pin === pin);
   if (local) return local.index;
-  const next = (await kvGet('next')) || 0;
+  const next = (await kvGet(NEXT)) || 0;
   const i = K.find_index(seed, pin, next + 4096);
   if (i === undefined || i === null) throw new Error('This pin was not made with the key in this browser.');
   return i;
@@ -151,8 +156,7 @@ export function checkFresh(pin, seq) {
   }
 }
 
-/// Remember a head sequence this browser just wrote (publish, new version,
-/// replace share link): the server accepted it, so it is the newest known.
+/// Remember a head sequence this browser just wrote (publish, new version): the server accepted it, so it is the newest known.
 export function recordSeq(pin, seq) {
   const k = `kunai-seen-seq:${pin}`;
   try {
@@ -191,34 +195,23 @@ export async function fetchState(pin) {
 /// The next unused pin of this key, set aside for the caller.
 export async function takeIndex() {
   const seed = await ensureSeed();
-  let index = (await kvGet('next')) || 0;
+  let index = (await kvGet(NEXT)) || 0;
   while (await pinExists(K.pin_id(seed, index))) index++;
-  await kvSet('next', index + 1);
+  await kvSet(NEXT, index + 1);
   return { seed, index, pin: K.pin_id(seed, index) };
 }
 
 /// Give back an index nothing was published at, if it was the last taken.
 export async function returnIndex(index) {
-  if ((await kvGet('next')) === index + 1) await kvSet('next', index);
+  if ((await kvGet(NEXT)) === index + 1) await kvSet(NEXT, index);
 }
 
-/// Prepare a new pin. Links are known before anything is uploaded.
-export async function prepareNew(text, lang, title, priv) {
+/// Prepare a new pin.
+async function prepareNew(text, lang, title) {
   const { seed, index } = await takeIndex();
   const empty = new Uint8Array();
-  const p = K.prepare_publish(seed, index, text, lang, title || undefined, priv, empty, empty, empty, now());
-  return { ...p, index, private: priv, title: title || null, kind: K.kind_of(title || '', lang), links: linksFor(p.pin, p.version, p.link_key) };
-}
-
-export function linksFor(pin, version, key) {
-  const base = location.origin;
-  return {
-    // The key goes after the #: browsers do not send that part, so opening
-    // the link never gives kunai the key.
-    share: K.format_link(base, pin, key || undefined, true),
-    latest: `${base}/p/${pin}`,
-    permanent: `${base}/v/${version}` + (key ? `#k=${key}` : ''),
-  };
+  const p = K.prepare_publish(seed, index, text, lang, title || undefined, empty, empty, empty, now());
+  return { ...p, index, title: title || null, kind: K.kind_of(title || '', lang) };
 }
 
 /// Upload a prepared publish. Retries network failures and 5xx/429;
@@ -238,13 +231,11 @@ export async function upload(p, { retries = 3, onRetry } = {}) {
   }
 }
 
-/// Publish a new pin. The link is known, shown and copied (`onPrepared`)
-/// before the upload starts. On failure the error carries `prepared`, so
-/// the same pin can be retried with `retryNew` and the shown link stays valid.
-export async function publishNew(text, lang, title, priv, { onPrepared, onRetry } = {}) {
+/// Publish a new pin. On failure the error carries `prepared`, so the same
+/// pin can be retried with `retryNew`.
+export async function publishNew(text, lang, title, { onRetry } = {}) {
   for (let i = 0; i < 16; i++) {
-    const p = await prepareNew(text, lang, title, priv);
-    if (onPrepared) onPrepared(p);
+    const p = await prepareNew(text, lang, title);
     try {
       return await retryNew(p, { onRetry });
     } catch (e) {
@@ -265,7 +256,7 @@ export async function retryNew(p, { onRetry } = {}) {
 /// Keep what a list of pins shows about a pin that was just published.
 async function remembered(p) {
   const at = now();
-  const entry = { pin: p.pin, index: p.index, private: p.private, title: p.title || null, kind: p.kind, n: p.n, updated: at };
+  const entry = { pin: p.pin, index: p.index, title: p.title || null, kind: p.kind, n: p.n, updated: at };
   if (p.n === 1) entry.created = at;
   await rememberPin(entry);
   await kvSet('usage', null);
@@ -273,9 +264,9 @@ async function remembered(p) {
 
 /// Publish a folder whose blocks are all staged: `sign(title, now)` gives
 /// its signed publish. `at` is what `takeIndex` returned.
-export async function publishFolder(sign, at, title, priv, { onRetry } = {}) {
+export async function publishFolder(sign, at, title, { onRetry } = {}) {
   const p = await sign(title || undefined, now());
-  const out = { ...p, index: at.index, private: priv, title: title || null, kind: 'folder', links: linksFor(p.pin, p.version, p.link_key) };
+  const out = { ...p, index: at.index, title: title || null, kind: 'folder' };
   return retryNew(out, { onRetry });
 }
 
@@ -284,11 +275,11 @@ export async function publishVersion(pin, text, lang, title, { onRetry } = {}) {
   const index = await indexOf(seed, pin);
   for (let i = 0; i < 3; i++) {
     const s = await fetchState(pin);
-    const p = K.prepare_publish(seed, index, text, lang, title || undefined, s.h.private, s.ipns, s.head, s.version, now());
+    const p = K.prepare_publish(seed, index, text, lang, title || undefined, s.ipns, s.head, s.version, now());
     try {
       await upload(p, { onRetry });
       recordSeq(pin, p.seq);
-      const out = { ...p, index, private: s.h.private, title: title || null, kind: K.kind_of(title || '', lang), links: linksFor(pin, p.version, p.link_key) };
+      const out = { ...p, index, title: title || null, kind: K.kind_of(title || '', lang) };
       await remembered(out);
       return out;
     } catch (e) {
@@ -296,25 +287,6 @@ export async function publishVersion(pin, text, lang, title, { onRetry } = {}) {
     }
   }
   throw new Error('The pin kept changing. Try again.');
-}
-
-export async function revoke(pin) {
-  const seed = await ensureSeed();
-  const index = await indexOf(seed, pin);
-  const s = await fetchState(pin);
-  const p = K.prepare_revoke(seed, index, s.ipns, s.head, s.version, now());
-  await postCBOR('/api/v1/revoke', p.body);
-  recordSeq(pin, p.seq);
-  await rememberPin({ pin, index, off: null });
-  return { ...p, links: linksFor(pin, s.h.version, p.link_key) };
-}
-
-/// Turn a pin's link off: a new key that nobody is given. The owner still
-/// opens the pin, from the seed.
-export async function turnOff(pin) {
-  const r = await revoke(pin);
-  await rememberPin({ pin, off: Number(r.generation) });
-  return r;
 }
 
 export async function unpin(pin, versionCid) {
@@ -367,37 +339,91 @@ export async function usage() {
   return out;
 }
 
-/// The current share key of a pin this device owns, read from its head record.
-export async function currentKey(pin) {
-  const seed = await ensureSeed();
-  const index = await indexOf(seed, pin);
-  const s = await fetchState(pin);
-  return s.h.private ? K.link_key(seed, index, s.h.generation) : null;
+// --- Share links, for the owner -------------------------------------------------------
+
+/// Make a share link for `path` of a version this seed opens: whatever the
+/// link covers must have been resolved already, so that nothing is waited
+/// for. Returns the link at once, to copy while the press still counts, and
+/// `made`, which settles when the server has the grant. The token is in
+/// this answer only; the request carries the wrapped key.
+export function share(version, path, { label, expires, window, fixed } = {}) {
+  const ask = new K.Ask(label || undefined, expires === undefined || expires === null ? undefined : now() + expires, window || undefined, !!fixed);
+  const g = version.share(path, ask, location.origin, now());
+  if (g.need) throw new Error('This part of the pin has not been opened yet.');
+  const send = async () => {
+    // The same request twice makes one link, so a broken connection is
+    // simply tried again.
+    for (let tries = 0; ; tries++) {
+      try {
+        await postCBOR('/api/v1/grants', g.body);
+        return;
+      } catch (e) {
+        if ((e.status && e.status < 500) || tries >= 2) throw e;
+        await new Promise((done) => setTimeout(done, 700 * 2 ** tries));
+      }
+    }
+  };
+  return { link: K.share_link(location.origin, g.token), id: g.id, short: g.short, made: send() };
 }
 
-/// Read a version of an owned pin (for "New version": prefill and diff).
-export async function openOwn(pin, versionCid) {
-  const seed = await ensureSeed();
-  const index = await indexOf(seed, pin);
-  const s = await fetchState(pin);
-  const cid = versionCid || s.h.version;
-  const vbytes = cid === s.h.version ? s.version : await getBytes(`/api/v1/blocks/${cid}`);
-  const v = K.verify_version(pin, cid, vbytes);
-  if (v.tree) throw new Error('This pin is a folder. Its new versions come from the terminal: kunai update <link> ., or git push.');
-  const content = await getBytes(`/api/v1/blocks/${v.content}`);
-  return K.open_own(seed, index, cid, vbytes, content);
+/// The live links of an own pin, newest first: `{links, limit}`.
+export async function shareLinks(index) {
+  const seed = await getSeed();
+  const r = await postCBOR('/api/v1/grants/list', K.prepare_grants(seed, index, location.origin, now()));
+  const links = r.grants.map((g) => ({ ...K.read_grant(seed, index, K.b64url_decode(g.grant)), ends: g.ends, first_used: g.first_used, last_used: g.last_used }));
+  return { links, limit: r.limit };
 }
 
-/// The text of any version of a pin whose state is verified, with the
-/// link's key or, for its owner, from the seed.
-export async function openVersion(state, cid, key, index) {
-  const pin = state.h.pin;
-  const vbytes = cid === state.h.version ? state.version : await getBlock(cid);
-  const v = K.verify_version(pin, cid, vbytes);
-  const content = await getBlock(v.content);
-  if (!v.private) return K.open_public(cid, vbytes, content);
-  if (key) return K.open_private(pin, key, state.headCid, state.head, cid, vbytes, content);
-  return K.open_own(await getSeed(), index, cid, vbytes, content);
+export async function unshare(index, id) {
+  await postCBOR('/api/v1/grants/revoke', K.prepare_unshare(await getSeed(), index, location.origin, id, now()));
+}
+
+// --- Opening a pin ----------------------------------------------------------------------
+
+export async function ownerAccess(index) {
+  return K.Access.owner(await getSeed(), index);
+}
+
+/// What a share link opens. Only the lookup ID is sent, and the answer is
+/// opened with the token here.
+export async function sharedAccess(token) {
+  return K.Access.shared(await getBytes(`/api/v1/grants/${K.token_lookup(token)}`), token);
+}
+
+/// Verify a version of a pin from its raw records, and get it ready to be
+/// opened with `access`. Without `cid` the latest one.
+export async function openVersion(access, cid) {
+  const pin = access.pin();
+  const state = await fetchState(pin);
+  const at = cid || state.h.version;
+  const bytes = at === state.h.version ? state.version : await getBlock(at);
+  const v = K.verify_version(pin, at, bytes);
+  if (v.n > state.v.n || (v.n === state.v.n && at !== state.h.version)) throw new Error('This version is not in the history that the latest one ends.');
+  const version = await versionAt(access, at, bytes, v);
+  return { state, target: { cid: at, bytes, v }, version };
+}
+
+async function versionAt(access, cid, bytes, v) {
+  const version = new K.Version(access, cid, bytes);
+  // For the commit's parent, when the previous record is still stored.
+  if (v.prev && v.tree) {
+    try { version.set_prev(v.prev, await getBlock(v.prev)); } catch (e) { if (!(e.status === 404 || e.status === 410)) throw e; }
+  }
+  return version;
+}
+
+/// Another version of the same pin, by its record's CID.
+export async function olderVersion(access, cid) {
+  return new K.Version(access, cid, await getBlock(cid));
+}
+
+/// The newest text of an owned pin, for a new version of it.
+export async function openOwn(pin) {
+  const index = await indexOf(await ensureSeed(), pin);
+  const { state, version } = await openVersion(await ownerAccess(index));
+  if (state.v.tree) throw new Error('This pin is a folder. Its new versions come from the terminal: kunai update <address> ., or git push.');
+  const { result } = await readPath(version, '');
+  return { n: state.v.n, text: new TextDecoder().decode(result.bytes), meta: version.meta() };
 }
 
 /// The derivation index of `pin` if the key on this device made it, else
@@ -407,8 +433,8 @@ export async function ownedIndex(pin) {
   if (!seed) return null;
   await ready;
   const local = (await localPins()).find((p) => p.pin === pin);
-  if (local) return local.index;
-  const next = (await kvGet('next')) || 0;
+  if (local && K.pin_id(seed, local.index) === pin) return local.index;
+  const next = (await kvGet(NEXT)) || 0;
   const i = K.find_index(seed, pin, next + GAP_LIMIT);
   return i === undefined ? null : i;
 }
@@ -443,7 +469,7 @@ export async function discoverPins(seed) {
     gap = 0;
     if (r.ok) {
       const info = await r.json();
-      if (!info.removed) found.push({ ...known.get(pin), pin, index: i, private: info.private, created: info.created, updated: info.updated, ...(await listed(seed, i, pin, info)) });
+      if (!info.removed) found.push({ ...known.get(pin), pin, index: i, created: info.created, updated: info.updated, ...(await listed(seed, i, pin, info)) });
     }
   }
   const next = found.length ? Math.max(...found.map((p) => p.index)) + 1 : 0;
@@ -453,10 +479,12 @@ export async function discoverPins(seed) {
 /// The name and kind of a pin's newest version, from its signed record.
 async function listed(seed, index, pin, info) {
   try {
-    const m = K.own_meta(seed, index, info.version, await getBlock(info.version));
-    return { title: m.title || null, kind: m.tree ? 'folder' : K.kind_of(m.title || '', m.lang), n: m.n };
+    const v = new K.Version(K.Access.owner(seed, index), info.version, await getBlock(info.version));
+    const m = v.meta();
+    const tree = info.versions?.[0]?.tree;
+    return { title: m.title || null, kind: tree ? 'folder' : K.kind_of(m.title || '', m.lang), n: info.latest };
   } catch (_) {
-    return { title: info.versions?.[0]?.title || null, kind: 'text', n: info.latest };
+    return { title: null, kind: 'text', n: info.latest };
   }
 }
 
@@ -470,64 +498,12 @@ export async function syncPins() {
   if (now() - last < 300) return false;
   await kvSet('synced', now());
   const { found, next } = await discoverPins(await getSeed());
-  await kvSet('pins', found);
-  await kvSet('next', Math.max(next, (await kvGet('next')) || 0));
+  await kvSet(PINS, found);
+  await kvSet(NEXT, Math.max(next, (await kvGet(NEXT)) || 0));
   return true;
 }
 
-// --- Verification for the verified panel and browser-only links ---------------------------
-
-/// Verify a pin from raw blocks: IPNS → head → version chain → content hash.
-/// With `key` (from #k=), decrypt the selected version locally.
-export async function verifyAndOpen(pin, versionCid, key) {
-  const s = await fetchState(pin);
-  const steps = [];
-  steps.push(`IPNS record signed by ${pin.slice(0, 12)}…, sequence ${s.info.sequence}`);
-  steps.push(`Head record ${s.headCid.slice(0, 16)}… signed by the same key, naming version ${s.v.n} as the latest`);
-  // The shown version first: its own record, signed by the pin's key. The
-  // links back through the history are walked on demand (walkHistory), so
-  // a long history costs nothing until asked for.
-  const cid = versionCid || s.h.version;
-  let target;
-  if (cid === s.h.version) {
-    target = { cid, bytes: s.version, v: s.v };
-  } else {
-    const bytes = await getBytes(`/api/v1/blocks/${cid}`);
-    target = { cid, bytes, v: K.verify_version(pin, cid, bytes) };
-    if (target.v.n >= s.v.n) throw new Error('This version is not older than the latest one.');
-  }
-  steps.push(`Version record ${cid.slice(0, 16)}… (version ${target.v.n}) signed by the same key`);
-  let opened = null;
-  let contentOk = false;
-  let wrongKey = false;
-  try {
-    const content = await getBytes(`/api/v1/blocks/${target.v.content}`);
-    K.check_block(target.v.content, content);
-    contentOk = true;
-    steps.push(`Content ${target.v.content.slice(0, 16)}… matches its hash`);
-    if (target.v.tree) {
-      steps.push('A repository: its root tree is checked path by path below');
-    } else if (target.v.private) {
-      if (key) {
-        // Everything above is checked already, so what fails here is the key.
-        try {
-          opened = K.open_private(pin, key, s.headCid, s.head, target.cid, target.bytes, content);
-          steps.push('Decrypted in this browser');
-        } catch (_) {
-          wrongKey = true;
-        }
-      }
-    } else {
-      opened = K.open_public(target.cid, target.bytes, content);
-    }
-  } catch (e) {
-    if (e.status === 404 || e.status === 410) steps.push('Content was removed by its author');
-    else throw e;
-  }
-  return { state: s, target, opened, contentOk, wrongKey, steps };
-}
-
-// --- Repositories ----------------------------------------------------------------------
+// --- Paths ------------------------------------------------------------------------------
 
 /// A block by CID. Blocks are immutable, so the browser's cache may keep them.
 export async function getBlock(cid) {
@@ -535,46 +511,34 @@ export async function getBlock(cid) {
   return new Uint8Array(await r.arrayBuffer());
 }
 
-/// A verified repository version, from `verifyAndOpen`'s result: the head
-/// and version records are checked by the wasm module, and so is the
-/// previous record (for the commit's parent) when it is still stored.
-export async function openRepo(verified, key) {
-  const s = verified.state;
-  const t = verified.target;
-  const repo = new K.Repo(t.v.pin, key || undefined, s.headCid, s.head, t.cid, t.bytes);
-  if (t.v.prev) {
-    try { repo.set_prev(t.v.prev, await getBlock(t.v.prev)); } catch (e) { if (!(e.status === 404 || e.status === 410)) throw e; }
-  }
-  return repo;
-}
-
-/// Run a repository step until it has every block it needs: each round
+/// Run a step of a version until it has every block it needs: each round
 /// fetches the blocks it names, in parallel, and hands them over for
 /// checking.
-async function untilDone(repo, step, onFetch) {
+async function untilDone(version, step, onFetch) {
   let fetched = 0;
   for (;;) {
     const r = step();
-    if (!r.need) return { result: r, fetched };
+    if (!r || !r.need) return { result: r, fetched };
     const need = r.need;
     for (let i = 0; i < need.length; i += 8) {
       const batch = need.slice(i, i + 8);
       const bytes = await Promise.all(batch.map(getBlock));
-      batch.forEach((c, j) => repo.put(c, bytes[j]));
+      batch.forEach((c, j) => version.put(c, bytes[j]));
       fetched += batch.length;
       if (onFetch) onFetch(fetched, need.length);
     }
   }
 }
 
-/// Verify one path of a repository version: `{result, fetched}`.
-export function repoResolve(repo, path) {
-  return untilDone(repo, () => repo.resolve(path));
+/// Verify one path below what the access covers: `{result, fetched}`. The
+/// result is null when the version does not have what a link covers.
+export function resolvePath(version, path) {
+  return untilDone(version, () => version.resolve(path));
 }
 
-/// Read and verify one file of a repository version.
-export function repoRead(repo, path, onFetch) {
-  return untilDone(repo, () => repo.read(path), onFetch);
+/// Read and verify one file.
+export function readPath(version, path, onFetch) {
+  return untilDone(version, () => version.read(path), onFetch);
 }
 
 /// Walk the chain from the latest version back to version 1, verifying
@@ -648,7 +612,7 @@ export async function passkeyCreate() {
   const id = new Uint8Array(cred.rawId);
   // Some browsers return the PRF output at creation; others only on use.
   const prf = ext.prf.results && ext.prf.results.first ? new Uint8Array(ext.prf.results.first) : (await prfFor(id)).prf;
-  const next = (await kvGet('next')) || 0;
+  const next = (await kvGet(NEXT)) || 0;
   const body = K.keychain_put(prf, id, seed, next, 0, now());
   const r = await ok(await fetch('/api/v1/keychain', { method: 'PUT', body }));
   const { version } = await r.json();
@@ -683,8 +647,8 @@ export async function passkeyRestore() {
   await kvSet('passkey', { credential: K.b64url_encode(id), version, restored: now() });
   await kvSet('usage', null);
   const { found, next } = await discoverPins(kc.seed);
-  await kvSet('next', Math.max(next, kc.next));
-  await kvSet('pins', found);
+  await kvSet(NEXT, Math.max(next, kc.next));
+  await kvSet(PINS, found);
   return { pins: found.length };
 }
 
@@ -727,7 +691,7 @@ export async function importSeed(text) {
   await kvSet('keyfile', now());
   await kvSet('usage', null);
   const { found, next } = await discoverPins(seed);
-  await kvSet('next', next);
-  await kvSet('pins', found);
+  await kvSet(NEXT, next);
+  await kvSet(PINS, found);
   return { pins: found.length };
 }

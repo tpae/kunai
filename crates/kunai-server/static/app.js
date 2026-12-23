@@ -8,7 +8,7 @@ kunai.setRollbackHandler((question) => confirm(question));
 const pages = {
   editor: () => import('./compose.js').then((m) => m.editorPage()),
   pin: () => import('./pin.js').then((m) => m.pinPage()),
-  removed: () => import('./pin.js').then((m) => m.carryKey()),
+  own: () => import('./pin.js').then((m) => m.ownPage()),
   me: () => import('./account.js').then((m) => m.mePage()),
   signin: () => import('./account.js').then((m) => m.signinPage()),
   pins: () => import('./account.js').then((m) => m.pinsPage()),

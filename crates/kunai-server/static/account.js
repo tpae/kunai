@@ -220,8 +220,7 @@ export async function pinsPage() {
     $('#pinlist').replaceChildren(...some.map((p) => el('li', {}, el('a', { href: `/p/${p.pin}` },
       icon(pinIcon(p), 22),
       el('span', { class: 'words' }, el('span', { class: 'name' }, pinName(p)),
-        el('span', { class: 'sub' }, el('span', {}, `v${p.n || 1}`), el('span', {}, day(p.updated || p.created || 0)))),
-      icon(p.private ? 'lock' : 'globe', 18, p.private ? 'Private' : 'Public')))));
+        el('span', { class: 'sub' }, el('span', {}, `v${p.n || 1}`), el('span', {}, day(p.updated || p.created || 0))))))));
     $('#pins-empty').hidden = pins.length > 0;
     $('#pins-none').hidden = !pins.length || some.length > 0;
   };

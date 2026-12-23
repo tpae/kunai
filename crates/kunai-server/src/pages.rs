@@ -98,6 +98,9 @@ pub async fn asset_unversioned(Path(name): Path<String>) -> Response {
 /// The icons of the app, as one hidden sprite: `<use href="#i-plus">`.
 const SPRITE: &str = include_str!("../static/icons.svg");
 
+/// What the app says about who can read a pin, word for word.
+pub const PROMISE: &str = "Your pins are encrypted with a key only you hold. We can read one only while a share link for it exists, and only when that link is used.";
+
 pub const SOURCE_URL: &str = "https://github.com/tpae/kunai";
 
 fn icon(name: &str, size: u32) -> Markup {
@@ -212,7 +215,7 @@ fn side_open(s: &AppState) -> Markup {
                         h2.cap { "Official" }
                         ul {
                             @for p in &s.official.pins {
-                                li { a href={ "/p/" (p.pin) } { (icon("mk", 18)) span.name { (p.name) } (badge()) } }
+                                li { a href=(p.href()) data-pin=(p.pin) { (icon("mk", 18)) span.name { (p.name) } (badge()) } }
                             }
                         }
                     }
@@ -279,26 +282,22 @@ pub async fn editor(State(s): State<AppState>) -> Response {
                         div #diff hidden {}
                         div #note hidden {}
                         div.pinrow {
-                            div.seg #who role="group" aria-label="Who can open it" {
-                                button #private type="button" aria-pressed="true" { (icon("lock", 16)) span { "Private" } }
-                                button #public type="button" aria-pressed="false" { (icon("globe", 16)) span { "Public" } }
-                            }
                             div.seg #write-preview role="group" aria-label="View" {
                                 button #write type="button" aria-label="Write" title="Write" aria-pressed="true" { (icon("pen", 20)) }
                                 button #show-preview type="button" aria-label="Preview" title="Preview" aria-pressed="false" { (icon("doc", 20)) }
                             }
-                            span.hint #who-hint { "Only people you send the link to can open it." }
+                            span.hint { (icon("lock", 15)) "Only you can open it until you share it." }
                             kbd data-key="pin" {}
                             button.pin #publish type="submit" { (icon("mk", 22)) span { "Pin it" } }
                         }
                     }
-                    (note_noscript("Making a pin needs JavaScript: your browser makes the key, encrypts and signs, so that kunai never holds any of it. Reading public pins works without it."))
+                    (note_noscript("Making a pin needs JavaScript: your browser makes the key, encrypts and signs, so that kunai never holds any of it. Opening a share link works without it."))
                     p.terminal #terminal-tip {
                         (icon("folder", 18)) span { "Pinning a whole repo or folder? Do it from your terminal:" }
                         code { "kunai publish ." } a href="/cli" { "Set up in a minute" }
                     }
                     p.facts {
-                        span { (icon("lock", 15)) "Encrypted by default" } span { (icon("hist", 15)) "Every version kept until you unpin it" } span { (icon("branch", 15)) "Open source" }
+                        span { (icon("lock", 15)) (PROMISE) } span { (icon("hist", 15)) "Every version kept until you unpin it" } span { (icon("branch", 15)) "Open source" }
                     }
                     input #files type="file" multiple hidden;
                     input #dir type="file" webkitdirectory hidden;
@@ -406,10 +405,10 @@ pub async fn plans(State(s): State<AppState>) -> Response {
             div.scroll { article.doc {
                 h1 { "What a plan holds" }
                 p { "Every pin starts on the " strong { (s.plans.default) } " plan. The people who run this instance assign the others by hand; there is nothing to buy here." }
-                table { thead { tr { th { "Plan" } th { "Largest file" } th { "Files in a version" } th { "One version" } th { "One pin, all versions" } th { "One account" } } }
+                table { thead { tr { th { "Plan" } th { "Largest file" } th { "Files in a version" } th { "One version" } th { "One pin, all versions" } th { "One account" } th { "Share links of a pin" } } }
                     tbody { @for (name, p) in &s.plans.plans { tr {
                         td { strong { (name) } } td { (size(p.file_size)) } td { (p.files_per_version.map(|n| n.to_string()).unwrap_or_else(|| "no limit".into())) }
-                        td { (size(p.bytes_per_version)) } td { (size(p.live_bytes_per_pin)) } td { (size(p.live_bytes_per_account)) }
+                        td { (size(p.bytes_per_version)) } td { (size(p.live_bytes_per_pin)) } td { (size(p.live_bytes_per_account)) } td { (p.grants_per_pin.map(|n| n.to_string()).unwrap_or_else(|| "no limit".into())) }
                     } } } }
                 p { "A single text or code pin holds up to 1 MiB. Anything larger is pinned as files." }
             } }
@@ -419,11 +418,11 @@ pub async fn plans(State(s): State<AppState>) -> Response {
 }
 
 /// `/welcome`, `/cli`, `/about`: the official pin of that name, or, on an
-/// instance that names none, the same text from this build, unsigned.
+/// instance that names none or whose link no longer works, the same text from this build, unsigned.
 pub async fn guide(State(s): State<AppState>, axum::extract::OriginalUri(uri): axum::extract::OriginalUri) -> Response {
     let slug = uri.path().trim_matches('/');
-    if let Some(p) = s.official.by_slug(slug) {
-        let mut r = (StatusCode::FOUND, [(header::LOCATION, format!("/p/{}", p.pin))]).into_response();
+    if let Some(p) = s.official.by_slug(slug).filter(|p| p.works(&s)) {
+        let mut r = (StatusCode::FOUND, [(header::LOCATION, p.href())]).into_response();
         r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
         return r;
     }
@@ -504,12 +503,29 @@ pub fn size(n: u64) -> String {
 /// The page at a pin's own address: fixed, and the same for every address.
 /// In the owner's browser the scripts open the pin on it.
 pub fn own_page(s: &AppState) -> Response {
+    let f = Frame { owner: true, kind: "text", ..Default::default() };
     let main = html! {
         main.pane #main tabindex="-1" {
             div.scroll.center #private-pin {
                 (notice("lock", 30, "This pin is private", html! { "Its owner can create a share link for it." }, make_your_own()))
             }
+            // Blank here; the owner's browser fills it.
+            div.view #view hidden {
+                (f.bar())
+                div.scroll #scroll {
+                    (f.byline())
+                    section #content {
+                        div.clone #clone hidden {
+                            div { (icon("term", 18)) span.mono #clone-line { "git clone " span #clone-url data-base=(crate::official::clone_base(&s.cfg.public_url)) {} } button.js #copy-clone type="button" aria-label="Copy the clone command" { span { "Copy" } (icon("link", 18)) } }
+                            p { span { "This address opens with your key. Anyone else clones with a share link." } a href="/cli" { "How it works" } }
+                        }
+                        div.box #files hidden { nav #crumbs aria-label="Path" {} div #at-path {} }
+                    }
+                }
+            }
         }
+        div #pin hidden {}
+        (f.rail())
     };
     page(shell(s, "Private pin · kunai", "own", main))
 }
@@ -672,7 +688,7 @@ impl Frame<'_> {
                         ul.links #links {}
                         p.small #links-none hidden { "Nobody else can open this pin. A share link lets whoever has it read what it covers." }
                         p.small role="status" #links-note {}
-                        button.two-wide #new-link type="button" aria-expanded="false" aria-controls="link-form" { (icon("plus", 16)) "New link" }
+                        button.ghost.strong #new-link type="button" aria-expanded="false" aria-controls="link-form" { (icon("plus", 16)) "New link" }
                         form #link-form hidden {}
                     }
                 } @else {
@@ -689,7 +705,7 @@ impl Frame<'_> {
             }
             nav.mnav.js aria-label="Pin" hidden[self.owner] {
                 button type="button" data-do="sheet-versions" aria-label="Versions" { (icon("hist", 22)) span #mnav-n { "v" (self.n) } }
-                @if self.owner { button type="button" data-do="sheet-links" aria-label="Share" { (icon("link", 22)) span.upto {} } }
+                @if self.owner { button type="button" data-do="sheet-links" aria-label="Share" { (icon("link", 22)) span.upto { "Share" } } }
                 @else { button type="button" data-do="copy-link" aria-label="Copy link" { (icon("link", 22)) span.upto {} } }
                 button type="button" data-do="sheet-more" aria-label="More" { (icon("dots", 22)) }
             }

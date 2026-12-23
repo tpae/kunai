@@ -414,13 +414,15 @@ pub fn read_grant(s: &[u8], index: u32, record: &[u8]) -> R<JsValue> {
 pub struct Access {
     pin: PinId,
     access: CoreAccess,
+    /// The one version a grant names.
+    only: Option<Cid>,
 }
 
 #[wasm_bindgen]
 impl Access {
     pub fn owner(s: &[u8], index: u32) -> R<Access> {
         let sd = seed(s)?;
-        Ok(Access { pin: sd.pin_key(index as u64).pin_id(), access: CoreAccess::Owner { seed: sd, index: index as u64 } })
+        Ok(Access { pin: sd.pin_key(index as u64).pin_id(), access: CoreAccess::Owner { seed: sd, index: index as u64 }, only: None })
     }
 
     /// Open a grant record with its token.
@@ -430,11 +432,16 @@ impl Access {
         if g.lookup != t.lookup() {
             return Err(err("the instance answered with another link's grant"));
         }
-        Ok(Access { pin: g.pin_id().map_err(err)?, access: g.open(&t.wrap()).map_err(err)? })
+        Ok(Access { pin: g.pin_id().map_err(err)?, access: g.open(&t.wrap()).map_err(err)?, only: g.version })
     }
 
     pub fn pin(&self) -> String {
         self.pin.to_string()
+    }
+
+    /// The one version a link shows; nothing when it follows the latest.
+    pub fn only(&self) -> Option<String> {
+        self.only.map(|c| c.to_string())
     }
 
     /// The last name of the one path this opens; nothing for a whole pin.
@@ -601,12 +608,13 @@ impl Version {
         js(&self.access.meta(&self.record).map_err(err)?.as_ref().map(meta_out))
     }
 
-    /// Possible secrets that the scans of this pin have found so far, for
-    /// its owner: `{n, path, line, kind}`.
-    pub fn findings(&self) -> R<JsValue> {
+    /// Possible secrets that the scans up to this version have found under
+    /// `path`, for its owner: `{n, path, line, kind}`.
+    pub fn findings(&self, path: &str) -> R<JsValue> {
         let CoreAccess::Owner { seed, index } = &self.access else { return Err(err("only the owner reads this")) };
         let note = verify::open_note(&self.record, &seed.owner_key(*index)).map_err(err)?;
-        let out: Vec<_> = note.findings.into_iter().map(|f| FindingOut { n: f.n, path: f.path, line: f.line, kind: f.kind }).collect();
+        let found = build::reached(&note.findings, path, None);
+        let out: Vec<_> = found.into_iter().map(|f| FindingOut { n: f.n, path: f.path.clone(), line: f.line, kind: f.kind.clone() }).collect();
         js(&out)
     }
 

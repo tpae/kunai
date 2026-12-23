@@ -1,16 +1,16 @@
 // The frame around every page: your pins, search, shortcuts, the theme,
 // what works with scripts off, and the whole app from the keyboard alone.
 // Usage: node s5-shell.cjs <base-url>
-const { base, person, go, ready, pin, verdict, cli, folder, text, run, assert, fs } = require('./lib.cjs');
+const { base, person, go, ready, pin, verdict, publish, folder, text, run, assert, fs } = require('./lib.cjs');
 
 run('s5-shell', async (browser, ok) => {
   const dir = folder('demo', { 'README.md': '# Demo\n', 'src/main.rs': 'fn main() {}\n' });
-  const pub = JSON.parse(cli(['publish', dir, '--public', '--title', 'demo'])).latest;
+  const pub = publish(dir, undefined, '--title', 'demo').link;
   const u = await person(browser, { signedIn: true });
   const { page } = u;
-  const note = await pin(page, 'notes.md', '# Notes\n\nhello\n', { pub: true });
-  const csv = await pin(page, 'rows.csv', 'name,n\nb,10\na,9\n', { pub: true });
-  const priv = await pin(page, 'deploy-plan.md', '# Plan\n\nhush\n');
+  const { link: note } = await pin(page, 'notes.md', '# Notes\n\nhello\n');
+  const { link: csv, own: csvOwn } = await pin(page, 'rows.csv', 'name,n\nb,10\na,9\n');
+  const { own: priv } = await pin(page, 'deploy-plan.md', '# Plan\n\nhush\n', { share: false });
 
   // --- Scripts off
   const off = await browser.newContext({ javaScriptEnabled: false });
@@ -25,16 +25,16 @@ run('s5-shell', async (browser, ok) => {
   await o.click('#listing a >> text=src');
   await o.click('#listing a >> text=main.rs');
   assert.match(await o.textContent('#rendered'), /fn main/);
-  await o.goto(priv.split('#')[0]);
-  assert(await o.isVisible('#locked') && !(await o.content()).includes('hush'));
+  await o.goto(`${base}${priv}`);
+  assert(await o.isVisible('#private-pin') && !(await o.content()).includes('hush'));
   // No control that needs a script is offered.
-  for (const url of [note, pub, `${base}/`, `${base}/pins`, `${base}/signin`, `${base}/me`]) {
+  for (const url of [note, pub, `${base}${priv}`, `${base}/`, `${base}/pins`, `${base}/signin`, `${base}/me`]) {
     await o.goto(url);
     const dead = await o.$$eval('button', (bs) => bs.filter((b) => b.checkVisibility()).map((b) => b.id || b.textContent));
     assert.deepStrictEqual(dead, [], `buttons without scripts at ${url}`);
   }
   await off.close();
-  ok('with scripts off: public text, table and folder pages show their content, private ones say why not, and no dead buttons');
+  ok('with scripts off: a link to a text, a table or a folder shows its content, a pin without one says that it is private, and no dead buttons');
   assert.strictEqual(await text(note), '# Notes\n\nhello\n');
   const curl = await fetch(note, { headers: { accept: '*/*' } });
   assert.match(curl.headers.get('content-type'), /^text\/plain/);
@@ -65,7 +65,7 @@ run('s5-shell', async (browser, ok) => {
   assert.strictEqual(u.requests.length, before, 'searching sent a request');
   await page.fill('#q', 'csv');
   await page.keyboard.press('Enter');
-  await page.waitForURL(csv);
+  await page.waitForURL(`${base}${csvOwn}`);
   await ready(page);
   ok('search filters your own pins in the browser and sends nothing; Enter opens the first');
   assert(await page.isVisible('#sidebar'), 'the panel stays open on the next page');
@@ -136,22 +136,24 @@ run('s5-shell', async (browser, ok) => {
   };
   await go(p, '/');
   await p.keyboard.type('# By hand\n\nNo mouse.\n');
-  await tabTo((f) => f.id === 'public');
-  await p.keyboard.press('Enter');
   await tabTo((f) => f.id === 'publish');
   await p.keyboard.press('Enter');
-  await p.waitForSelector('#share-link');
+  await p.waitForSelector('.landing');
   assert.strictEqual(await p.evaluate(() => document.activeElement.tagName), 'H1', 'the result is announced');
+  await tabTo((f) => f.id === 'copy-share');
+  await p.keyboard.press('Enter');
+  await p.waitForSelector('#share-link');
+  assert.strictEqual((await focus()).id, 'copy-landed');
   await tabTo((f) => f.id === 'keep-passkey');
   await p.keyboard.press('Enter');
   await p.waitForFunction(() => /This pin is yours/.test(document.querySelector('#keep-it').textContent));
   await p.focus('#landed h1');
-  await tabTo((f) => f.id === 'open-link');
+  await tabTo((f) => f.id === 'open-pin');
   await p.keyboard.press('Enter');
   await p.waitForURL(/\/p\//);
   await ready(p);
   await verdict(p);
-  ok('a new pin, its passkey and opening it, from the keyboard alone');
+  ok('a new pin, its link, its passkey and opening it, from the keyboard alone');
 
   // Every control on the page is reached, in both directions.
   const missed = await p.evaluate(() => [...document.querySelectorAll('a[href],button,input,textarea,summary')].filter((e) => e.checkVisibility() && !e.disabled && e.tabIndex >= 0 && !e.closest('[inert]')).map((e, i) => { e.dataset.reach = i; return i; }));
@@ -165,6 +167,22 @@ run('s5-shell', async (browser, ok) => {
   }
   const lost = missed.filter((i) => !reached.has(i));
   assert.deepStrictEqual(await p.evaluate((l) => l.map((i) => document.querySelector(`[data-reach="${i}"]`).outerHTML.slice(0, 100)), lost), []);
+  await tabTo((f) => f.id === 'share-link');
+  await p.keyboard.press('Enter');
+  assert.match((await focus()).words, /^1 hour/);
+  await tabTo((f) => f.id === 'link-label');
+  await p.keyboard.type('By hand');
+  await tabTo((f) => f.id === 'make-link');
+  await p.keyboard.press('Enter');
+  await p.waitForSelector('#made-text');
+  await tabTo((f) => f.words === 'Revoke By hand');
+  await p.keyboard.press('Enter');
+  assert.strictEqual((await focus()).id, 'really-revoke');
+  await p.keyboard.press('Enter');
+  await p.waitForFunction(() => /^Revoked/.test(document.querySelector('#links-note').textContent));
+  ok('a link is made, copied and revoked from the keyboard alone');
+  await go(p, p.url());
+  await verdict(p);
   await tabTo((f) => f.id === 'verify-toggle');
   await p.keyboard.press('Enter');
   assert(await p.isVisible('#verified'));
@@ -184,6 +202,7 @@ run('s5-shell', async (browser, ok) => {
   ok('signing out and in with a passkey, from the keyboard alone');
 
   await go(p, '/');
+  p.on('filechooser', () => {}); // catches it from here on, not only once Enter is on its way
   await tabTo((f) => f.id === 'add-files', 'Shift+Tab');
   await p.keyboard.press('Enter');
   await p.keyboard.press('ArrowDown');
@@ -197,8 +216,8 @@ run('s5-shell', async (browser, ok) => {
   await p.waitForFunction(() => /^1 file selected/.test(document.querySelector('.folderbar .count').textContent.trim()));
   await tabTo((f) => f.id === 'publish');
   await p.keyboard.press('Enter');
-  await p.waitForSelector('#share-link');
-  await go(p, await p.getAttribute('#share-link', 'href'));
+  await p.waitForSelector('#open-pin');
+  await go(p, await p.getAttribute('#open-pin', 'href'));
   await verdict(p);
   assert.deepStrictEqual(await p.$$eval('#listing > li', (l) => l.map((x) => x.dataset.name)), ['src']);
   ok('a folder is picked, a file unticked and the rest uploaded, from the keyboard alone');

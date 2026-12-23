@@ -164,6 +164,13 @@ pub fn find(s: &AppState, lookup: &[u8; 32]) -> ApiResult<Option<Grant>> {
     Ok(Some(g))
 }
 
+/// Whether a link of this pin would work now. Does not count as a use.
+pub fn is_live(s: &AppState, lookup: &[u8; 32], pin: &str) -> bool {
+    let c = s.db.conn();
+    let r = c.prepare_cached("SELECT 1 FROM grants WHERE lookup = ?1 AND pin = ?2 AND (ends IS NULL OR ends > ?3)");
+    r.and_then(|mut q| q.exists(params![&lookup[..], pin, now()])).unwrap_or(false)
+}
+
 // ---------------------------------------------------------------------- API
 
 /// `POST /api/v1/grants`.

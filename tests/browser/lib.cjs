@@ -15,22 +15,63 @@ const EXPECTED = /status of (404|403|410|429|503)/;
 
 const people = [];
 
+/// Every token a test has seen, in any browser: as text and as its bytes.
+const tokens = new Set();
+const TOKEN = /\/s\/([A-Za-z0-9_-]{43})(?=[/?#\s"]|$)/g;
+const learn = (s) => { for (const m of String(s).matchAll(TOKEN)) tokens.add(m[1]); };
+
+/// Where the requests of a person carry a token they must not.
+function leaks(requests) {
+  const bad = [];
+  for (const t of tokens) {
+    const forms = [Buffer.from(t), Buffer.from(t, 'base64url')];
+    for (const r of requests) if (forms.some((f) => r.rest.includes(f))) bad.push(`a token in ${r.what}`);
+  }
+  return bad;
+}
+
 /// A person: a browser profile of their own. `watch` collects what no page
 /// may do: console errors, broken content policy, requests to other hosts,
-/// and a link key in a request.
-async function person(browser, { signedIn = false, theme = null, viewport = { width: 1440, height: 900 }, scale = 1, phone = false, expected = null } = {}) {
+/// and the token of a share link in any request but one to the link's own
+/// address.
+async function person(browser, { signedIn = false, theme = null, viewport = { width: 1440, height: 900 }, scale = 1, phone = false, expected = null, bodies = true } = {}) {
   const ctx = await browser.newContext({ viewport, deviceScaleFactor: scale, hasTouch: phone, acceptDownloads: true, colorScheme: 'dark' });
   await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
   const bad = [];
-  const me = { ctx, bad, requests: [], keysAllowed: false };
+  const me = { ctx, bad, requests: [], sent: [] };
+  // Playwright does not see a body that is sent as a Blob, which is how a
+  // folder goes up: each is handed over here before it is sent.
+  if (bodies) {
+    await ctx.exposeBinding('sentBlob', (_, url, b64) => {
+      const b = Buffer.from(b64, 'base64');
+      me.requests.push(b);
+      me.sent.push({ what: `the body of ${url}`, rest: b });
+    });
+    await ctx.addInitScript(() => {
+      const real = window.fetch;
+      window.fetch = async (url, o) => {
+        if (o && o.body instanceof Blob) {
+          const text = await new Promise((done) => { const r = new FileReader(); r.onload = () => done(r.result); r.readAsDataURL(o.body); });
+          await window.sentBlob(String(url), text.slice(text.indexOf(',') + 1));
+        }
+        return real(url, o);
+      };
+    });
+  }
   ctx.on('request', (r) => {
     const u = r.url();
     me.requests.push(Buffer.concat([Buffer.from(`${u} `), r.postDataBuffer() || Buffer.alloc(0)]));
     if (/^(data|blob):/.test(u)) return;
     if (new URL(u).origin !== base) bad.push(`request to another host: ${u}`);
-    if (/[?&]k=/.test(u) && !me.keysAllowed) bad.push(`a link key in a request: ${u}`);
+    if (/[?&#]k=/.test(u)) bad.push(`a key in an address: ${u}`);
+    const { pathname } = new URL(u);
+    learn(pathname);
     const ref = r.headers().referer;
-    if (ref && /k=/.test(ref)) bad.push(`a link key in a referrer: ${ref}`);
+    if (ref) bad.push(`a referrer: ${ref}`);
+    // What is left of a request to a link's own address must not repeat it.
+    const own = pathname.match(/^\/s\/[^/]*/)?.[0];
+    const rest = own ? u.replace(own, '') : u;
+    me.sent.push({ what: `${r.method()} ${rest}`, rest: Buffer.concat([Buffer.from(`${rest} ${JSON.stringify(r.headers())} `), r.postDataBuffer() || Buffer.alloc(0)]) });
   });
   ctx.on('page', (p) => {
     p.on('console', (m) => { if (m.type() === 'error' && !EXPECTED.test(m.text()) && !(expected && expected.test(m.text()))) bad.push(m.text()); });
@@ -44,7 +85,7 @@ async function person(browser, { signedIn = false, theme = null, viewport = { wi
   people.push({ page, bad });
   page.setDefaultTimeout(15000);
   const auth = await passkeys(ctx, page);
-  Object.assign(me, { page, auth, clean: (what) => assert.deepStrictEqual(bad, [], what || 'no console errors, broken policy, foreign requests or keys in requests') });
+  Object.assign(me, { page, auth, clean: (what) => assert.deepStrictEqual([...bad, ...leaks(me.sent)], [], what || 'no console errors, broken policy, foreign requests or tokens in requests') });
   if (signedIn) {
     await go(page, '/signin');
     await page.click('#passkey-new');
@@ -74,30 +115,65 @@ async function go(page, to) {
   await ready(page);
 }
 
-/// Pin a text from the page, as a person would. Returns the link.
-async function pin(page, name, text, { pub = false } = {}) {
+/// Pin a text from the page, as a person would, and press "Copy share link"
+/// unless `share` is false: `{ pin, own, link }`.
+async function pin(page, name, text, { share = true, anyway = false } = {}) {
   await go(page, '/');
   await page.fill('#fname', name);
   await page.fill('#text', text);
-  if (pub) await page.click('#public');
   await page.click('#publish');
-  await page.waitForSelector('#share-link[data-status="live"]');
-  return page.getAttribute('#share-link', 'href');
+  if (anyway) {
+    await page.waitForSelector('#note[data-note="secret"]');
+    await page.click('#publish');
+  }
+  return landed(page, share);
 }
 
-async function newVersion(page, link, text) {
-  await go(page, `/#new-version=${idOf(link)}`);
+/// The screen after pinning: what was pinned, and its link once asked for.
+async function landed(page, share = true, timeout = 15000) {
+  await page.waitForSelector('.landing', { timeout });
+  const id = await page.getAttribute('.landing', 'data-pin');
+  return { pin: id, own: `/p/${id}`, link: share ? await copyShare(page) : null };
+}
+
+async function copyShare(page) {
+  await page.click('#copy-share');
+  await page.waitForSelector('#share-link[data-status="live"]');
+  const link = await page.getAttribute('#share-link', 'href');
+  learn(link);
+  return link;
+}
+
+/// Make a link in the owner's panel, on a pin's page that is open.
+async function newLink(page, { whole = false, ends = '7 days', window = false, label = '' } = {}, wait = true) {
+  await details(page);
+  if (!(await page.isVisible('#link-form'))) await page.click('#new-link');
+  if (whole && await page.locator('#link-what').count()) await page.click('#link-what button >> nth=0');
+  await page.click(`#link-ends button:has-text("${ends}")`);
+  if (window) await page.check('#link-window');
+  await page.fill('#link-label', label);
+  await page.click('#make-link');
+  if (!wait) return null;
+  await page.waitForSelector('#made-text');
+  const link = await page.textContent('#made-text');
+  learn(link);
+  return link;
+}
+
+async function newVersion(page, pin, text) {
+  await go(page, `/#new-version=${pin}`);
   await page.waitForSelector('#compose-versions:not([hidden])');
   await page.fill('#text', text);
   await page.click('#publish');
-  await page.waitForSelector('#share-link[data-status="live"]');
+  await page.waitForSelector('.landing');
 }
-
-const idOf = (link) => new URL(link).pathname.split('/')[2];
 
 /// The page's verdict on the pin it shows.
 async function verdict(page) {
-  await page.waitForFunction(() => ['verified', 'failed'].includes(document.querySelector('#verified').dataset.state), null, { timeout: 30000 });
+  // An own pin that fails before anything can be shown stays a notice.
+  await page.waitForFunction(() => document.querySelector('#private-pin[data-state="failed"]') || ['verified', 'failed'].includes(document.querySelector('#verified').dataset.state), null, { timeout: 30000 });
+  const notice = page.locator('#private-pin');
+  if (await notice.count()) return { state: 'failed', words: await notice.locator('h1').textContent(), problem: await notice.locator('p').first().textContent() };
   return page.$eval('#verified', (v) => ({ state: v.dataset.state, words: document.querySelector('#verified-status').textContent, problem: document.querySelector('#verify-problem').textContent }));
 }
 
@@ -126,7 +202,16 @@ function cliIn(dir) {
 }
 
 /// The CLI with the key scripts/browser-test.sh gave it.
-const cli = (args, input) => execFileSync(process.env.KUNAI_CLI, ['--json', '--instance', base, ...args], { input, encoding: 'utf8', maxBuffer: 1 << 28 });
+const cli = (args, input) => {
+  const out = execFileSync(process.env.KUNAI_CLI, ['--json', '--instance', base, ...args], { input, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['pipe', 'pipe', 'ignore'] });
+  learn(out);
+  return out;
+};
+/// Publish with that key and make a link: `{ pin, own, link, ... }`.
+const publish = (what, input, ...more) => {
+  const p = JSON.parse(cli(['publish', '--share', '7d', '--allow-secrets', ...more, what], input));
+  return { ...p, own: `/p/${p.pin}`, link: p.share.link };
+};
 
 /// A module of the page, to call what the page calls.
 const kunai = (page) => page.evaluateHandle(() => import(document.querySelector('script[type=module]').src.replace(/app\.js$/, 'kunai.js')));
@@ -208,4 +293,4 @@ function run(name, body) {
   });
 }
 
-module.exports = { base, person, passkeys, ready, go, pin, newVersion, idOf, verdict, details, cli, kunai, text, seen, cliFor, cliIn, folder, accessible, run, assert, fs, os, path, execFileSync };
+module.exports = { base, person, passkeys, ready, go, pin, landed, copyShare, newLink, newVersion, publish, learn, tokens, verdict, details, cli, kunai, text, seen, cliFor, cliIn, folder, accessible, run, assert, fs, os, path, execFileSync };

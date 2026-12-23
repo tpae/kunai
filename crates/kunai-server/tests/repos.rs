@@ -140,9 +140,9 @@ fn gc(srv: &Srv) {
     rt().block_on(async { while kunai_server::gc::run(&srv.state, 100_000).await.unwrap() {} });
 }
 
-/// Have Kubo told everything, and its garbage collected.
+/// Have Kubo told everything.
 fn collect(srv: &Srv) {
-    rt().block_on(kunai_server::admin::collect(srv.cfg.clone())).unwrap();
+    rt().block_on(kunai_server::kubo_queue::settle(&srv.state)).unwrap();
 }
 
 fn all_cids(d: &TreeDraft) -> HashSet<String> {
@@ -236,7 +236,7 @@ fn versions_cost_what_changed() {
     if let Some(k) = kubo() {
         collect(&srv);
         rt().block_on(async {
-            assert_eq!(k.pin_type(&d3.root.cid.to_string()).await.unwrap().as_deref(), Some("recursive"));
+            assert_eq!(k.pin_type(&d3.root.cid.to_string()).await.unwrap().as_deref(), Some("direct"));
             assert_eq!(k.pin_type(&d2.root.cid.to_string()).await.unwrap(), None, "version 2's root is unpinned");
             for c in &only_v2 {
                 assert!(!k.has_block(c).await, "{c} removed from Kubo");

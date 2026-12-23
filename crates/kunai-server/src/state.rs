@@ -40,9 +40,6 @@ pub struct Inner {
     pub gc_wake: tokio::sync::Notify,
     /// Wakes the worker on the Kubo queue (see `kubo_queue`).
     pub kubo_wake: tokio::sync::Notify,
-    /// Held for reading by operations on Kubo's blocks and pins, for
-    /// writing by a collection.
-    pub kubo_ops: tokio::sync::RwLock<()>,
     /// Write locks per pin and per block (D65).
     pub locks: crate::locks::KeyedLocks,
     pub http: reqwest::Client,
@@ -68,13 +65,6 @@ impl AppState {
         kunai_core::util::origin(&cfg.public_url).map_err(|e| anyhow::anyhow!("KUNAI_PUBLIC_URL: {e}"))?;
         if let Some(u) = &cfg.block_url {
             check_block_url(u)?;
-        }
-        if cfg.kubo_gc_min_gap_secs * 2 > cfg.kubo_gc_ceiling_secs {
-            anyhow::bail!(
-                "KUNAI_KUBO_GC_CEILING_SECS ({}) must be at least twice KUNAI_KUBO_GC_MIN_GAP_SECS ({})",
-                cfg.kubo_gc_ceiling_secs,
-                cfg.kubo_gc_min_gap_secs
-            );
         }
         std::fs::create_dir_all(&cfg.data)?;
         let db = Db::open(&format!("{}/kunai.db", cfg.data))?;
@@ -107,7 +97,6 @@ impl AppState {
             official,
             gc_wake: Default::default(),
             kubo_wake: Default::default(),
-            kubo_ops: Default::default(),
             locks: Default::default(),
             http: reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?,
             requests: Default::default(),

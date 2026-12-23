@@ -20,19 +20,14 @@ enum Cmd {
         #[arg(long, default_value = "")]
         reason: String,
     },
-    /// Have Kubo delete the blocks of everything removed or denied so far
-    /// now, instead of within KUNAI_KUBO_GC_CEILING_SECS.
-    Collect,
     /// Remove a pin ID or CID from the denylist.
     Allow { target: String },
     /// List the denylist.
     Denylist,
     /// Rebuild pins and versions in the index from the block store.
     Reindex,
-    /// Re-put every block and IPNS record into Kubo (after losing Kubo's datastore).
+    /// Re-put every record, tree root and IPNS record into Kubo (after losing Kubo's datastore).
     ResyncKubo,
-    /// Copy every indexed block from Kubo into the block store (after losing the bucket).
-    RestoreStore,
     /// Back up the index database, blocks and IPNS records into a directory
     /// (incremental; safe while the server runs).
     Backup { dir: String },
@@ -91,12 +86,10 @@ async fn main() -> anyhow::Result<()> {
     match cli.cmd.unwrap_or(Cmd::Serve) {
         Cmd::Serve => kunai_server::run(cli.cfg).await,
         Cmd::Deny { target, reason } => admin::deny(cli.cfg, &target, &reason).await,
-        Cmd::Collect => admin::collect(cli.cfg).await,
         Cmd::Allow { target } => admin::allow(cli.cfg, &target).await,
         Cmd::Denylist => admin::list_denied(cli.cfg).await,
         Cmd::Reindex => admin::reindex(cli.cfg).await,
         Cmd::ResyncKubo => admin::resync_kubo(cli.cfg).await,
-        Cmd::RestoreStore => admin::restore_store(cli.cfg).await,
         Cmd::Backup { dir } => admin::backup(cli.cfg, &dir).await,
         Cmd::Restore { dir, force, keep_grants } => admin::restore(cli.cfg, &dir, force, keep_grants).await,
         Cmd::Plan { cmd: PlanCmd::Set { account, plan } } => admin::plan_set(cli.cfg, &account, &plan).await,

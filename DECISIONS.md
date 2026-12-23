@@ -2510,3 +2510,26 @@ The suite's fixtures are UnixFS blocks and other people's records. The server
 does not accept such a publish, and it should not learn to for a test. An
 example program puts them into the store and the index and then runs the
 ordinary router.
+
+### D207: Kubo holds records and root trees; the machinery for content is gone
+
+Removed, because nothing is left for it to do: recursive pins and moving them
+with `pin/update`, garbage collections with their gap and ceiling,
+`kunai-server collect`, `restore-store` (Kubo was the second copy; a backup is
+now the only one), `kubo_withheld` (a denied block no longer has to break a
+recursive pin), and `kubo_gc` in `/healthz`. The queue stays: a write must not
+wait for Kubo, and it carries records, roots and IPNS puts. A removal is
+`pin/rm` and `block/rm` of the few blocks concerned.
+
+### D208: the empty block `bafkqaaa` is in every store
+
+IPFS nodes ask an HTTPS address for it before they use the address. The S3
+store had it as an object; the local store did not, and a web server in front of
+the directory was then ignored by both Kubo versions (found by
+`scripts/stranger.sh`). Now both have it.
+
+### D209: a provider with Bitswap turned off
+
+Kubo's node announces an HTTPS address it does not serve itself, and speaks no
+Bitswap. This is stock configuration, not a patch. See SPEC.md for what was
+tried and what fails with Bitswap on.

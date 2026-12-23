@@ -430,6 +430,22 @@ fn a_bad_stream_brings_nothing_bad() {
     assert!(got.is_none() && r.is_none());
 }
 
+/// Give a node every block an instance has: some other IPFS node that has
+/// fetched the pins, and whose gateway a reader may use. (The instance's own
+/// node holds no content.)
+fn fetched_by(kubo: &str, cfg: &Config) {
+    let db = kunai_server::db::Db::open(&format!("{}/kunai.db", cfg.data)).unwrap();
+    let store = kunai_server::store::Store::open(cfg).unwrap();
+    let k = kunai_server::kubo::Kubo::new(kubo, true);
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        for cid in db.live_cids().unwrap() {
+            let b = store.get_block(&cid).await.unwrap().unwrap();
+            let codec = if cid.starts_with("bafk") { "raw" } else { "dag-cbor" };
+            k.put_blocks(codec, &[(cid, &b[..])]).await.unwrap();
+        }
+    });
+}
+
 /// Any IPFS gateway that serves CAR is a source of streams: Kubo's.
 #[test]
 fn kubo_gateway_streams() {
@@ -445,6 +461,7 @@ fn kubo_gateway_streams() {
     files.insert("new.txt".into(), file("new\n"));
     update(&inst, &seed, &pin, &files);
     kubo_done(&srv.base);
+    fetched_by(&std::env::var("KUNAI_TEST_KUBO").unwrap(), &srv.cfg);
     let (v, root) = version(&inst, &pin, 2);
     let want = set(&decode(&get(&format!("{}/api/v1/car/{v}", srv.base), "").bytes().unwrap()).1);
     let dir = tempfile::tempdir().unwrap();

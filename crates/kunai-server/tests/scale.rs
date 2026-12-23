@@ -369,12 +369,11 @@ fn scale_repository() {
     assert!(others.iter().all(|c| stored(&srv, c)), "every block another version uses stays");
     if let Some(k) = std::env::var("KUNAI_TEST_KUBO").ok().map(|u| kunai_server::kubo::Kubo::new(&u, true)) {
         let t = Instant::now();
-        let gc = rt().block_on(kunai_server::kubo_queue::force(&srv.state)).unwrap();
-        println!("Kubo: queue worked off and collected in {:.2}s, {gc}", t.elapsed().as_secs_f64());
-        report["kubo_collection"] = gc;
+        rt().block_on(kunai_server::kubo_queue::settle(&srv.state)).unwrap();
+        println!("Kubo: queue worked off in {:.2}s", t.elapsed().as_secs_f64());
         rt().block_on(async {
             assert_eq!(k.pin_type(&root_of(11).to_string()).await.unwrap(), None, "version 11's root is unpinned");
-            assert_eq!(k.pin_type(&root_of(21).to_string()).await.unwrap().as_deref(), Some("recursive"));
+            assert_eq!(k.pin_type(&root_of(21).to_string()).await.unwrap().as_deref(), Some("direct"));
             for c in &only11 {
                 assert!(!k.has_block(&c.to_string()).await, "{c} left Kubo");
             }

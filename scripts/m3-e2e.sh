@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Milestone 3, with the real binaries: kunai-server next to offline Kubo in
 # Docker, and the kunai CLI used the way an agent would use it. Also
-# exercises the recovery commands: losing Kubo's datastore, losing the
-# block store and losing the index.
+# exercises the recovery commands: losing Kubo's datastore and losing the
+# index.
 # KUNAI_KUBO_CONTAINER, KUNAI_KUBO_RPC_PORT and KUNAI_KUBO_GW_PORT move Kubo.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -55,9 +55,19 @@ echo 'v2' | $BIN/kunai update "$PUB" - >/dev/null
 curl -sD - -o /dev/null "$PUBLINK" | grep -qi '^kunai-number: 2; latest' && pass "provenance headers" || fail headers
 [ "$($BIN/kunai history "$PUB" | wc -l)" -eq 2 ] && pass "history: 2 versions" || fail history
 kubo_done
-$BIN/kunai verify "$PUB" --gateway "$GW" | grep -q 'v2 of 2' && pass "the owner verifies through Kubo's gateway" || fail gateway
+# Kubo holds the records and no content. `fetched` makes it the node of
+# somebody who has read the pins.
+RPC=$KUNAI_KUBO_API/api/v0
+curl -s -X POST "$RPC/block/stat?offline=true&arg=$CONTENT1" | grep -q '"Size"' && fail "Kubo holds content" || pass "Kubo holds no content"
+fetched() {
+  for f in "$KUNAI_DATA"/store/ipfs/bafk*; do
+    curl -sf -X POST -F "data=@$f" "$RPC/block/put?cid-codec=raw&mhtype=sha2-256" >/dev/null
+  done
+}
+fetched
+$BIN/kunai verify "$PUB" --gateway "$GW" | grep -q 'v2 of 2' && pass "the owner verifies through the gateway of a node that fetched the pin" || fail gateway
 curl -s "$GW/ipfs/$CONTENT1?format=raw" > "$WORK/block"
-[ -s "$WORK/block" ] && ! grep -qx 'v1' "$WORK/block" && pass "Kubo holds ciphertext" || fail "the block in Kubo"
+[ -s "$WORK/block" ] && ! grep -qx 'v1' "$WORK/block" && pass "what an IPFS node gets is ciphertext" || fail "the block in Kubo"
 
 # Turn a link off.
 NEW=$($BIN/kunai share "$ADDR" --expires never 2>/dev/null)
@@ -71,18 +81,12 @@ kubo_done
 scripts/kubo-offline.sh start >/dev/null
 $BIN/kunai verify "$PUB" --gateway "$GW" >/dev/null 2>&1 && fail "fresh Kubo should be empty"
 $BIN/kunai-server resync-kubo >/dev/null
+fetched
 stop_server
-$BIN/kunai verify "$PUB" --gateway "$GW" >/dev/null && pass "resync-kubo restores blocks and IPNS in a fresh Kubo; verified with no kunai server running" || fail resync
+$BIN/kunai verify "$PUB" --gateway "$GW" >/dev/null && pass "resync-kubo restores the records and IPNS in a fresh Kubo; verified with no kunai server running" || fail resync
 
-# Recovery 2: the block store is lost; Kubo still has every block.
-rm -rf "$KUNAI_DATA/store"
-$BIN/kunai-server restore-store >/dev/null
-start_server
-[ "$(curl -s "$PUBLINK/v/1")" = v1 ] && pass "restore-store rebuilds the block store from Kubo" || fail restore
-
-# Recovery 3: the index database is lost; the block store has everything
+# Recovery 2: the index database is lost; the block store has everything
 # but the share links, which are in the index alone.
-stop_server
 rm -f "$KUNAI_DATA"/kunai.db*
 $BIN/kunai-server reindex >/dev/null
 start_server

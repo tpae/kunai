@@ -48,17 +48,12 @@ rather than kunai. It answers 503 only when kunai cannot serve or cannot
 accept writes: the block store does not answer, or the index takes no writes.
 
 ```json
-"kubo_queue": { "depth": 3, "ipns": 1, "oldest_secs": 12 },
-"kubo_gc": { "last_finished": 1766300000, "last_secs": 0.2, "last_removed_blocks": 214,
-             "oldest_removal_secs": 95, "ceiling_secs": 3600 }
+"kubo_queue": { "depth": 3, "ipns": 1, "oldest_secs": 12 }
 ```
 
 - `kubo_queue.depth`: operations Kubo still has to do (`ipns` of them are
   IPNS puts), and the age of the oldest. If `oldest_secs` keeps growing
   while Kubo is up, look in kunai's log.
-- `kubo_gc`: Kubo's last garbage collection, and the age of the oldest
-  removal it has not collected yet (`null`: none). `oldest_removal_secs` over
-  `ceiling_secs` means the promise below is not being kept.
 
 ## What is exposed
 
@@ -72,11 +67,42 @@ accept writes: the block store does not answer, or the index takes no writes.
 kunai runs in Kubo's network namespace (`network_mode: service:kubo`), so
 Kubo's RPC can listen on 127.0.0.1 and still be reachable by kunai. Nothing
 else, including other containers, can reach it. `deploy/kubo-init/001-kunai.sh`
-sets this on every start. It also sets the provide strategy to pinned content
-and stops Kubo's gateway from fetching anything it does not already have.
+sets this on every start, together with what [the IPFS network](#the-ipfs-network)
+needs.
 
 kunai runs as uid 10001. Its data is in the `kunai` volume, and Kubo's is in
 the `kubo` volume.
+
+## The IPFS network
+
+Kubo holds no content. It holds the records and root trees of each pin (a few
+hundred bytes to a megabyte per version), announces those on the IPFS network,
+and publishes the pins' IPNS records. A small disk is enough.
+
+`deploy/kubo-init/001-kunai.sh` sets on every start:
+
+| Kubo setting | Value | Why |
+| --- | --- | --- |
+| `Addresses.AppendAnnounce` | `/dns/<host>/tcp/443/https`, from `KUNAI_BLOCK_URL`, else `KUNAI_PUBLIC_URL` | Tells other nodes to fetch blocks from the block address |
+| `Bitswap.ServerEnabled`, `Bitswap.Libp2pEnabled` | `false` | With Bitswap on, a node that is connected to this one asks it for content it does not have, and may never try the block address |
+| `Provide.Strategy` | `pinned` | Announces records and roots, not every block |
+| `Gateway.NoFetch` | `true` | Kubo's gateway fetches nothing |
+
+What other nodes need from you:
+
+- The block address is `https` on a public name, with a certificate they trust,
+  and speaks **HTTP/2**. Kubo does not use an HTTP/1.1 address. It has no path:
+  blocks are at `/ipfs/<cid>` of the host.
+- Port 4001 is open, so that this node takes part in the DHT.
+- They run Kubo 0.36 or newer, or another client that fetches over HTTPS.
+
+If the address is missing or not `https`, the container's log says so, and
+other nodes can resolve a pin's name but not fetch it. `scripts/stranger.sh`
+runs the whole route on a private network with stock nodes.
+
+Coming from an earlier version, start with an empty `kubo` volume and run
+`resync-kubo`: an old one is full of blocks that nothing will remove. Removing
+the volume changes the node's peer ID, which nothing depends on.
 
 ## Share links and the proxy's log
 
@@ -278,13 +304,12 @@ Run these with `docker compose -f deploy/compose.yaml exec kunai kunai-server <c
 
 | Command | What it does |
 | --- | --- |
-| `deny <pin or CID> --reason "..."` | Stops serving it, refuses re-publishing, queues its removal from Kubo, and purges the CDN. Run `collect` afterwards for a takedown that cannot wait. Denying a pin deletes its share links, denying a version deletes the links to that version. You can only judge what someone shows you through a link: `/s/<token>` answers with the pin and version in the `kunai-pin` and `kunai-version` headers. Its blocks are deleted from the block store before the command ends, but for those another pin still uses |
+| `deny <pin or CID> --reason "..."` | Stops serving it, refuses re-publishing, queues its removal from Kubo, and purges the CDN. Denying a pin deletes its share links, denying a version deletes the links to that version. You can only judge what someone shows you through a link: `/s/<token>` answers with the pin and version in the `kunai-pin` and `kunai-version` headers. Its blocks are deleted from the block store before the command ends, but for those another pin still uses |
 | `allow <pin or CID>` | Takes a pin or CID off the denylist. The deny deleted the blocks, so restore them from a backup and run `resync-kubo` afterwards |
 | `check-block-url [<url>]` | Tests the public block address from outside (see [The CDN rule](#the-cdn-rule)) |
-| `collect` | Deletes everything removed so far from Kubo now, without waiting for the minimum gap, and says how many blocks went |
 | `denylist` | Lists denied targets and reasons |
 | `backup <dir>` | See below |
-| `reindex`, `resync-kubo`, `restore-store` | Recovery. See below |
+| `reindex`, `resync-kubo` | Recovery. See below |
 
 Every option is listed by `kunai-server --help`. Each one also has an
 environment variable, and the defaults suit one small box. Limits that
@@ -313,8 +338,6 @@ protect the server:
 | `KUNAI_STATS` | off | `true` adds `GET /api/v1/stats`: request counts, times and Kubo calls, for benchmarks. It is public, so leave it off on a real instance |
 | `KUNAI_MAX_CONNECTIONS` | 1024 | Open connections. More are closed on accept |
 | `KUNAI_KUBO_WRITE_TIMEOUT_SECS` | 15 | First time limit of a Kubo call in the background; each retry gets twice as long. No request waits for these calls |
-| `KUNAI_KUBO_GC_MIN_GAP_SECS` | 600 | Least time between two garbage collections in Kubo. While one runs, Kubo keeps its own pin calls waiting |
-| `KUNAI_KUBO_GC_CEILING_SECS` | 3600 | Removed content leaves Kubo no later than this. At least twice the gap |
 
 A block is capped at 1 MiB, and a pin of one text is one block. That cap is
 fixed in `kunai-core`. A folder may hold any files, within the pin's plan.
@@ -367,24 +390,16 @@ When someone unpins a version or a pin, or you `deny` one:
 - **The CDN** is then asked to purge its copies (see [Purging](#purging)).
   Without `KUNAI_CF_ZONE` or `KUNAI_PURGE_HOOK` they live on until they expire,
   which for a block is a year.
-- **It is gone from the instance's IPFS node within the ceiling**
-  (`KUNAI_KUBO_GC_CEILING_SECS`, one hour by default), as long as Kubo is
-  up and answering. Until then an IPFS peer that knows a block's CID can still
-  get it from your node. To do it now:
-
-```bash
-docker compose -f deploy/compose.yaml exec kunai kunai-server collect
-```
-
+- **Kubo never had the content.** It has the pin's records and root trees, and
+  is told to drop those in the background: within seconds, or once it is back
+  if it is down.
 - **What others have is outside kunai's control.** Copies that other nodes,
   gateways, caches or people have already fetched stay where they are. So do the
   provider records on the IPFS network that say your node had the
   content, until they expire.
 
-A collection deletes everything on the node that nothing pins, also what
-you put there yourself without pinning it. Keep the node for kunai alone, and
-leave Kubo's own `--enable-gc` off: kunai runs collections when no
-publish is half imported, and Kubo does not know when that is.
+Keep the Kubo node for kunai alone, and leave its `--enable-gc` off: there is
+nothing for it to collect.
 
 ## Official pins
 
@@ -471,8 +486,8 @@ signature before writing it. **Share links are not restored:** a link that was
 turned off after the backup would work again. Owners make new ones.
 `--keep-grants` brings them back, for a move to another box in which nothing
 happened since the backup. `--force` is needed when an index database
-already exists. `resync-kubo` pins everything in Kubo again and re-publishes
-the IPNS records; it skips denied content. Run it after `reindex` or `restore` too: the
+already exists. `resync-kubo` pins every record and tree root in Kubo again and
+re-publishes the IPNS records; it skips denied content. Run it after `reindex` or `restore` too: the
 queue of work for Kubo is part of the index.
 
 `scripts/m7-compose.sh` runs this whole cycle: back up from the running
@@ -484,8 +499,8 @@ owner, that share links are gone, and that `--keep-grants` brings them back.
 | Lost | Command | Comes back | Does not come back |
 | --- | --- | --- | --- |
 | Index database | `reindex` | Pins and versions, from the records in the block store | Share links, keychains, denylist, account plans and claims |
-| Block store | `restore-store` | Every block Kubo still holds. It reads only Kubo's local copy and never fetches from the network | Blocks Kubo lost too |
-| Kubo datastore | `resync-kubo` | Every block and IPNS record, from the block store | Nothing |
+| Block store | none | Nothing. It is the only copy of the content, so back it up. (A block that some other IPFS node fetched can be read from there, by whoever has the key) | Every block |
+| Kubo datastore | `resync-kubo` | Every record, tree root and IPNS record, from the block store | Nothing |
 
 ## Upgrading
 

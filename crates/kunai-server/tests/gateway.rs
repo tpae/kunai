@@ -125,6 +125,9 @@ fn a_block_by_its_hash() {
         assert_eq!(get(&format!("{base}/ipfs/{none}?format=raw"), &[]).status(), 404);
     }
 
+    // Also where a web server hands out a local store.
+    assert!(rt().block_on(Store::open(&srv.cfg).unwrap().get_block("bafkqaaa")).unwrap().is_some_and(|b| b.is_empty()));
+
     // What only the server says.
     let url = format!("{}/ipfs/{}", srv.base, p.version);
     let r = get(&url, &[]);

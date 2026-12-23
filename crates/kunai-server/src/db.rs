@@ -30,8 +30,7 @@ pub struct Db(Arc<Mutex<Connection>>);
 /// `kubo_queue` holds what Kubo has still to be told, written in the same
 /// transaction as the change it follows from (D122); see `kubo_queue` (the
 /// module) for the operations. `next` is when a failed one is tried again,
-/// in milliseconds. `kubo_withheld` names repository roots kunai does not
-/// pin in Kubo because a denied block is somewhere below them (D125).
+/// in milliseconds.
 ///
 /// `staged_usage` is the count and size of each pin's staged blocks, kept
 /// by triggers so that no code path can forget it: adding them up anew for
@@ -157,21 +156,12 @@ CREATE TABLE IF NOT EXISTS kubo_queue (
     cid      TEXT NOT NULL DEFAULT '',
     first    INTEGER NOT NULL DEFAULT 0,
     last     INTEGER NOT NULL DEFAULT -1,
-    blocks   BLOB,
-    whole    INTEGER NOT NULL DEFAULT 0,
     created  INTEGER NOT NULL,
     attempts INTEGER NOT NULL DEFAULT 0,
     next     INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS kubo_queue_pin ON kubo_queue(pin, id) WHERE op != 'ipns';
 CREATE INDEX IF NOT EXISTS kubo_queue_ipns ON kubo_queue(pin, id) WHERE op = 'ipns';
-CREATE INDEX IF NOT EXISTS kubo_queue_removals ON kubo_queue(created) WHERE op IN ('unpin', 'drop');
-CREATE TABLE IF NOT EXISTS kubo_withheld (
-    root   TEXT NOT NULL,
-    target TEXT NOT NULL,
-    PRIMARY KEY (root, target)
-);
-CREATE INDEX IF NOT EXISTS kubo_withheld_target ON kubo_withheld(target);
 CREATE TABLE IF NOT EXISTS staged_usage (
     pin    TEXT PRIMARY KEY,
     blocks INTEGER NOT NULL,
@@ -634,21 +624,18 @@ impl Db {
             .unwrap_or((0, 0)))
     }
 
-    /// Whether kunai wants `cid` pinned in Kubo on its own account: the
-    /// record of a live pin, or the content or root tree of a live version;
-    /// still served, and not withheld. Blocks inside a repository are kept
-    /// by the recursive pin on their root and are not wanted themselves.
+    /// Whether kunai wants `cid` in Kubo: a record of a live pin, or the
+    /// root tree of a live version, and still served. Content never is.
     pub fn wanted_in_kubo(&self, cid: &str) -> Result<bool> {
         let named = {
             let c = self.conn();
             c.prepare_cached("SELECT 1 FROM held h JOIN pins p ON p.id = h.pin WHERE h.cid = ?1 AND h.data = 0 AND p.removed = 0")?
                 .exists([cid])?
-                || (c
-                    .prepare_cached(
-                        "SELECT 1 FROM versions v JOIN pins p ON p.id = v.pin WHERE v.content_cid = ?1 AND v.removed = 0 AND p.removed = 0",
-                    )?
-                    .exists([cid])?
-                    && !c.prepare_cached("SELECT 1 FROM kubo_withheld WHERE root = ?1")?.exists([cid])?)
+                || c.prepare_cached(
+                    "SELECT 1 FROM versions v JOIN pins p ON p.id = v.pin
+                     WHERE v.content_cid = ?1 AND v.tree = 1 AND v.removed = 0 AND p.removed = 0",
+                )?
+                .exists([cid])?
         };
         Ok(named && self.block_servable(cid)? == Some(true))
     }

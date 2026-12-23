@@ -45,15 +45,6 @@ pub struct Config {
     /// again, with more time. Nothing a client asks for waits on Kubo.
     #[arg(long, env = "KUNAI_KUBO_WRITE_TIMEOUT_SECS", default_value_t = 15)]
     pub kubo_write_timeout_secs: u64,
-    /// Least seconds between two garbage collections in Kubo. A collection
-    /// walks every pin and every block of the node.
-    #[arg(long, env = "KUNAI_KUBO_GC_MIN_GAP_SECS", default_value_t = 600)]
-    pub kubo_gc_min_gap_secs: u64,
-    /// Most seconds from a removal (an unpin, a denial, a replaced record)
-    /// until the blocks are gone from Kubo, while Kubo is up. At least
-    /// twice the least gap.
-    #[arg(long, env = "KUNAI_KUBO_GC_CEILING_SECS", default_value_t = 3600)]
-    pub kubo_gc_ceiling_secs: u64,
     /// Seconds between IPNS re-puts. DHT nodes drop records after 48 hours.
     #[arg(long, env = "KUNAI_REPUBLISH_SECS", default_value_t = 43_200)]
     pub republish_secs: u64,
@@ -215,8 +206,6 @@ impl Config {
             purge_hook: None,
             kubo_offline: true,
             kubo_write_timeout_secs: 15,
-            kubo_gc_min_gap_secs: 600,
-            kubo_gc_ceiling_secs: 3600,
             kubo_api: kubo,
             republish_secs: 43_200,
             republish_concurrency: 32,

@@ -181,7 +181,7 @@ i2m0() {
 # Iteration 2, milestone B: staged uploads, held counts, GC, plans and accounts.
 i2b() {
   step "I2 B: staged uploads, tree checks, held counts that follow links, unpin and GC, plans, claims, deny/reindex/backup with trees"
-  step "    (against offline Kubo: batched puts, recursive root pins, removal of unused blocks)"
+  step "    (against offline Kubo: records and roots pinned, removal of unused blocks)"
   t -p kunai-server --lib -- plans
   scripts/kubo-offline.sh start
   k -p kunai-server --test repos -- \
@@ -318,6 +318,8 @@ s8() {
   step "S8 A: IPFS's gateway conformance tests, against the server and against the store's own address"
   (eval "$(scripts/minio.sh env)"; scripts/gateway-conformance.sh)
   scripts/minio.sh stop
+  step "S8 B: a stock Kubo told only a pin's name fetches every block from the block address; kunai's Kubo sends and keeps none"
+  scripts/stranger.sh
 }
 # The same with the blocks in the S3 store that scripts/minio.sh started.
 s3store() { (eval "$(scripts/minio.sh env)"; t "$@"); }

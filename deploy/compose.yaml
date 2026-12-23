@@ -3,7 +3,8 @@
 #   docker compose -f deploy/compose.yaml up -d
 # Published ports: kunai's HTTP on 127.0.0.1:8080 (put TLS in front of it:
 # a reverse proxy or a Cloudflare tunnel), and Kubo's swarm port 4001
-# (TCP and UDP) so other IPFS nodes can fetch pinned blocks. Kubo's RPC
+# (TCP and UDP) for the IPFS network's routing. Kubo stores no content: it
+# announces where kunai's blocks are and publishes IPNS records. Kubo's RPC
 # (5001) and gateway (8081) listen on 127.0.0.1 inside the shared network
 # namespace and are not published.
 name: kunai
@@ -13,6 +14,9 @@ services:
     restart: unless-stopped
     environment:
       IPFS_PROFILE: server
+      # The address kubo-init announces: where every block can be read.
+      KUNAI_BLOCK_URL: ${KUNAI_BLOCK_URL:-}
+      KUNAI_PUBLIC_URL: ${KUNAI_PUBLIC_URL:-}
     volumes:
       - kubo:/data/ipfs
       - ./kubo-init:/container-init.d:ro
@@ -30,7 +34,7 @@ services:
 
   kunai:
     build: { context: .., dockerfile: Dockerfile }
-    image: kunai:local
+    image: ${KUNAI_IMAGE:-kunai:local}
     restart: unless-stopped
     network_mode: "service:kubo"
     depends_on:

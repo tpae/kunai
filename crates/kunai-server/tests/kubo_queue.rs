@@ -1,12 +1,12 @@
-//! Kubo off the request path (D122) and its garbage collection (D124): the
-//! real server binary behind a proxy that can refuse, hold or delay Kubo's
-//! calls, or kill the server at any one of them. Needs KUNAI_TEST_KUBO.
+//! Kubo off the request path (D122), holding signed records and tree roots
+//! and no content (D207): the real server binary behind a proxy that can
+//! refuse, hold or delay Kubo's calls, or kill the server at any one of
+//! them. Needs KUNAI_TEST_KUBO.
 
 use kunai_cli::Instance;
 use kunai_cli::repo::{self, FileNode};
 use kunai_core::keys::Seed;
 use kunai_core::pinid::PinId;
-use rusqlite::params;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
@@ -37,8 +37,6 @@ enum Kill {
 
 struct ProxyState {
     mode: Mode,
-    /// Milliseconds added to calls of one path.
-    delay: BTreeMap<String, u64>,
     kill: Option<Kill>,
     pid: Option<i32>,
     /// Calls that change something, since the kill was set.
@@ -56,14 +54,13 @@ struct Proxy {
     st: Arc<Mutex<ProxyState>>,
 }
 
-const CHANGES: [&str; 6] = ["block/put", "pin/add", "pin/update", "pin/rm", "routing/put", "repo/gc"];
+const CHANGES: [&str; 5] = ["block/put", "pin/add", "pin/rm", "block/rm", "routing/put"];
 
 fn proxy(to: &str) -> Proxy {
     use axum::extract::{Request, State};
     use axum::response::{IntoResponse, Response};
     let st = Arc::new(Mutex::new(ProxyState {
         mode: Mode::Pass,
-        delay: BTreeMap::new(),
         kill: None,
         pid: None,
         changes: 0,
@@ -77,14 +74,13 @@ fn proxy(to: &str) -> Proxy {
         let path = req.uri().path().trim_start_matches("/api/v0/").to_string();
         let full = req.uri().path_and_query().unwrap().to_string();
         let change = CHANGES.contains(&path.as_str());
-        let (mode, delay, kill) = {
+        let (mode, kill) = {
             let mut s = st.lock().unwrap();
-            let delay = s.delay.get(&path).copied().unwrap_or(0);
             if change && s.mode == Mode::Pass {
                 s.changes += 1;
             }
             let n = s.changes;
-            (s.mode, delay, s.kill.filter(|k| change && !s.killed && matches!(k, Kill::Before(x) | Kill::After(x) if *x == n)))
+            (s.mode, s.kill.filter(|k| change && !s.killed && matches!(k, Kill::Before(x) | Kill::After(x) if *x == n)))
         };
         let die = || {
             let mut s = st.lock().unwrap();
@@ -97,7 +93,6 @@ fn proxy(to: &str) -> Proxy {
             Mode::Slow(ms) => tokio::time::sleep(Duration::from_millis(ms)).await,
             Mode::Pass => {}
         }
-        tokio::time::sleep(Duration::from_millis(delay)).await;
         if let Some(Kill::Before(_)) = kill {
             die();
             std::future::pending::<()>().await;
@@ -154,12 +149,6 @@ fn proxy(to: &str) -> Proxy {
 impl Proxy {
     fn set(&self, mode: Mode) {
         self.st.lock().unwrap().mode = mode;
-    }
-    fn delay(&self, path: &str, ms: u64) {
-        self.st.lock().unwrap().delay.insert(path.into(), ms);
-    }
-    fn calls(&self, path: &str) -> usize {
-        self.st.lock().unwrap().log.iter().filter(|l| l.2 == path).count()
     }
 }
 
@@ -293,12 +282,13 @@ impl Server {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
-    /// What Kubo should pin by the index, and what it must not: every
-    /// record and body of every version there ever was, sorted into two.
+    /// What Kubo should hold by the index: the records and tree roots of
+    /// every live version and head, each pinned directly. Everything else
+    /// there is or was, content above all, must not be in Kubo.
     fn check_kubo(&self) {
         let k = real_kubo();
         let db = self.db();
-        let (mut want, mut gone): (HashSet<(String, bool)>, HashSet<String>) = Default::default();
+        let (mut want, mut others): (HashSet<String>, HashSet<String>) = Default::default();
         {
             let c = db.conn();
             let mut st =
@@ -310,40 +300,24 @@ impl Server {
                 .unwrap()
             {
                 let (v, content, tree, removed, pin_removed) = r.unwrap();
-                if pin_removed {
-                    gone.insert(v);
-                } else {
-                    want.insert((v, false));
-                }
-                if removed || pin_removed {
-                    gone.insert(content);
-                } else {
-                    want.insert((content, tree));
-                }
+                if pin_removed { &mut others } else { &mut want }.insert(v);
+                if tree && !removed && !pin_removed { &mut want } else { &mut others }.insert(content);
             }
             let mut st = c.prepare("SELECT head_cid, removed FROM pins").unwrap();
             for r in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))).unwrap() {
                 let (h, removed) = r.unwrap();
-                if removed {
-                    gone.insert(h);
-                } else {
-                    want.insert((h, false));
-                }
+                if removed { &mut others } else { &mut want }.insert(h);
             }
         }
-        want.retain(|(c, _)| db.block_servable(c).unwrap() == Some(true));
+        others.extend(db.live_cids().unwrap());
+        want.retain(|c| db.block_servable(c).unwrap() == Some(true));
         rt().block_on(async {
-            for (c, tree) in &want {
-                let t = k.pin_type(c).await.unwrap();
-                assert_eq!(t.as_deref(), Some(if *tree { "recursive" } else { "direct" }), "{c} should be pinned in Kubo");
+            for c in &want {
+                assert_eq!(k.pin_type(c).await.unwrap().as_deref(), Some("direct"), "{c} should be pinned in Kubo");
+                assert!(k.has_block(c).await, "{c} is missing from Kubo");
             }
-            for c in gone.iter().filter(|c| !want.iter().any(|w| &w.0 == *c)) {
-                assert_eq!(k.pin_type(c).await.unwrap(), None, "{c} is still pinned in Kubo");
-            }
-            for c in db.live_cids().unwrap() {
-                if db.block_servable(&c).unwrap() == Some(true) {
-                    assert!(k.has_block(&c).await, "{c} is missing from Kubo");
-                }
+            for c in others.difference(&want) {
+                assert!(!k.has_block(c).await, "{c} is in Kubo");
             }
         });
     }
@@ -408,19 +382,6 @@ fn within<T>(ms: u64, what: &str, f: impl FnOnce() -> T) -> T {
     r
 }
 
-/// All servers here share one Kubo node, and a collection one of them
-/// starts takes the garbage of all. Tests that look at when garbage goes,
-/// or at what a collection interrupts, need the node to themselves.
-static NODE: std::sync::RwLock<()> = std::sync::RwLock::new(());
-
-fn alone() -> std::sync::RwLockWriteGuard<'static, ()> {
-    NODE.write().unwrap_or_else(|e| e.into_inner())
-}
-
-fn shared() -> std::sync::RwLockReadGuard<'static, ()> {
-    NODE.read().unwrap_or_else(|e| e.into_inner())
-}
-
 // ------------------------------------------------------------------- tests
 
 /// With Kubo stopped, paused or slow, every kind of write succeeds and
@@ -428,7 +389,6 @@ fn shared() -> std::sync::RwLockReadGuard<'static, ()> {
 /// is waiting, and once Kubo is back it ends up with exactly the right pins.
 #[test]
 fn writes_do_not_wait_for_kubo() {
-    let _node = shared();
     for mode in [Mode::Down, Mode::Hold, Mode::Slow(4000)] {
         // A held call is given up after two seconds, so the test ends.
         let Some(srv) = Server::start(&[("KUNAI_KUBO_WRITE_TIMEOUT_SECS", "2")]) else {
@@ -475,7 +435,7 @@ fn writes_do_not_wait_for_kubo() {
 
         srv.kubo.set(Mode::Pass);
         println!("Kubo caught up {:?} after it was back", srv.drained(60));
-        assert_eq!(rt().block_on(real_kubo().pin_type(&old_deny.content)).unwrap(), None, "denied content is still pinned");
+        assert!(!has(&old_deny.version), "a denied record is still in Kubo");
         srv.check_kubo();
     }
 }
@@ -485,7 +445,6 @@ fn writes_do_not_wait_for_kubo() {
 /// it always finishes: the right pins, no block missing, nothing queued.
 #[test]
 fn a_kill_at_any_step_loses_nothing() {
-    let _node = shared();
     if std::env::var("KUNAI_TEST_KUBO").is_err() {
         eprintln!("skipped: set KUNAI_TEST_KUBO");
         return;
@@ -525,7 +484,7 @@ fn a_kill_at_any_step_loses_nothing() {
             }
             // Finished without reaching the call: there were fewer.
             let depth: i64 = srv.db().conn().query_row("SELECT count(*) FROM kubo_queue", [], |r| r.get(0)).unwrap();
-            if depth == 0 && srv.kubo.calls("repo/gc") > 0 {
+            if depth == 0 {
                 srv.check_kubo();
                 return false;
             }
@@ -555,60 +514,11 @@ fn a_kill_at_any_step_loses_nothing() {
     assert!(steps >= 20, "only {steps} kills: the queue did less than expected");
 }
 
-/// Publishing while collections run all the time: no import is ever cut in
-/// two by a collection, no pin fails, and no block goes missing. Uploads to
-/// Kubo are slowed down so that an import is half applied most of the time.
-#[test]
-fn a_publish_racing_a_collection_loses_no_block() {
-    let _node = alone();
-    let Some(srv) = Server::start(&[("KUNAI_KUBO_GC_MIN_GAP_SECS", "0"), ("KUNAI_KUBO_GC_CEILING_SECS", "1")]) else {
-        return;
-    };
-    srv.kubo.delay("block/put", 60);
-    srv.kubo.delay("pin/add", 60);
-    srv.kubo.delay("pin/update", 60);
-    let stop = Instant::now() + Duration::from_secs(12);
-    std::thread::scope(|s| {
-        for _ in 0..3 {
-            s.spawn(|| {
-                let inst = Instance::new(&srv.base);
-                let seed = Seed::generate();
-                let mut f = files(12);
-                let pin = new_repo(&inst, &seed, &f);
-                let mut n = 1;
-                while Instant::now() < stop {
-                    change(&mut f, "d1/f1.txt");
-                    update_repo(&inst, &seed, &pin, &f);
-                    n += 1;
-                    if n % 2 == 0 {
-                        kunai_cli::unpin(&inst, &seed, &pin, Some(n - 1)).unwrap();
-                    }
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-            });
-        }
-    });
-    srv.drained(60);
-    srv.check_kubo();
-    let log = std::mem::take(&mut srv.kubo.st.lock().unwrap().log);
-    let gcs: Vec<_> = log.iter().filter(|l| l.2 == "repo/gc").collect();
-    let puts = log.iter().filter(|l| l.2 == "block/put").count();
-    println!("{} collections among {puts} uploads", gcs.len());
-    assert!(gcs.len() >= 5, "only {} collections ran", gcs.len());
-    assert!(log.iter().filter(|l| l.2 == "pin/add" || l.2 == "pin/update").all(|l| l.3), "a pin failed: its blocks had been collected");
-    for g in &gcs {
-        for l in log.iter().filter(|l| CHANGES.contains(&l.2.as_str()) && l.2 != "repo/gc" && l.2 != "routing/put") {
-            assert!(l.1 <= g.0 || l.0 >= g.1, "{} ran during a collection", l.2);
-        }
-    }
-}
-
 /// A collection kunai did not start (an operator's `ipfs repo gc`) lands
 /// between an import's upload and its pin: the import starts over from the
 /// block store, and nothing is missing.
 #[test]
 fn a_foreign_collection_in_the_middle_of_an_import_is_repaired() {
-    let _node = shared();
     let Some(srv) = Server::start(&[]) else {
         return;
     };
@@ -626,104 +536,12 @@ fn a_foreign_collection_in_the_middle_of_an_import_is_repaired() {
     }
 }
 
-/// Removed content leaves Kubo within the ceiling even though imports
-/// never stop, and /healthz reports the collection.
+/// What an operator denies leaves Kubo by the time the queue is empty, with
+/// the server running or not, and a denied file inside a repository was
+/// never there.
 #[test]
-fn removed_blocks_leave_kubo_within_the_ceiling() {
-    let _node = alone();
-    let Some(srv) = Server::start(&[("KUNAI_KUBO_GC_MIN_GAP_SECS", "2"), ("KUNAI_KUBO_GC_CEILING_SECS", "8")]) else {
-        return;
-    };
-    srv.kubo.delay("block/put", 400);
-    let inst = Instance::new(&srv.base);
-    let seed = Seed::generate();
-    let p1 = kunai_cli::publish_new(&inst, &seed, unique().as_bytes(), meta(), &[]).unwrap();
-    let pin = PinId::parse(&p1.pin).unwrap();
-    kunai_cli::update(&inst, &seed, &pin, unique().as_bytes(), None, &[]).unwrap();
-    srv.drained(30);
-    assert!(has(&p1.content));
-    let stop = std::sync::atomic::AtomicBool::new(false);
-    std::thread::scope(|s| {
-        for _ in 0..4 {
-            s.spawn(|| {
-                while !stop.load(Ordering::Relaxed) {
-                    kunai_cli::publish_new(&Instance::new(&srv.base), &Seed::generate(), unique().as_bytes(), meta(), &[]).unwrap();
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-            });
-        }
-        std::thread::sleep(Duration::from_secs(1));
-        kunai_cli::unpin(&inst, &seed, &pin, Some(1)).unwrap();
-        let t = Instant::now();
-        assert_eq!(srv.status(&format!("/ipfs/{}", p1.content)), 404);
-        while has(&p1.content) && t.elapsed() < Duration::from_secs(20) {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let took = t.elapsed();
-        stop.store(true, Ordering::Relaxed);
-        println!("left Kubo after {took:?}");
-        assert!(took < Duration::from_secs(8), "a removed block stayed in Kubo for {took:?}, over the ceiling");
-    });
-    let h = srv.health();
-    assert!(h["kubo_gc"]["last_finished"].as_u64().is_some_and(|t| t + 30 > kunai_cli::now()), "{h}");
-}
-
-/// Collections keep their minimum gap: a second removal waits, /healthz
-/// says for how long, and an operator can force a collection at once, with
-/// the server running or not.
-#[test]
-fn an_operator_can_force_a_collection() {
-    let _node = alone();
-    let Some(mut srv) = Server::start(&[("KUNAI_KUBO_GC_MIN_GAP_SECS", "600")]) else {
-        return;
-    };
-    let inst = Instance::new(&srv.base);
-    let seed = Seed::generate();
-    let ps: Vec<_> =
-        (0..3).map(|_| kunai_cli::publish_new(&inst, &Seed::generate(), unique().as_bytes(), meta(), &[]).unwrap()).collect();
-    let first = kunai_cli::publish_new(&inst, &seed, unique().as_bytes(), meta(), &[]).unwrap();
-    srv.drained(30);
-    // The first removal is collected soon: there was no collection before it.
-    kunai_cli::unpin(&inst, &seed, &PinId::parse(&first.pin).unwrap(), None).unwrap();
-    let t = Instant::now();
-    while has(&first.content) || srv.health()["kubo_gc"]["last_finished"].is_null() {
-        assert!(t.elapsed() < Duration::from_secs(20), "never collected: {}", srv.health());
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert_eq!(srv.health()["kubo_gc"]["oldest_removal_secs"], Value::Null);
-    let n = srv.kubo.calls("repo/gc");
-    // A takedown after it.
-    srv.cli(&["deny", &ps[0].version]);
-    srv.drained(30);
-    std::thread::sleep(Duration::from_secs(2));
-    assert_eq!(srv.kubo.calls("repo/gc"), n, "collected again within the minimum gap");
-    assert!(has(&ps[0].content));
-    let h = srv.health();
-    assert!(h["kubo_gc"]["oldest_removal_secs"].as_u64().unwrap() >= 2, "{h}");
-    println!("{}", srv.cli(&["collect"]));
-    assert!(!has(&ps[0].content), "denied content is in Kubo after a forced collection");
-    assert!(has(&ps[1].content));
-    assert_eq!(srv.health()["kubo_gc"]["oldest_removal_secs"], Value::Null);
-    // Right after a deny, before the queue has run, and with no server.
-    srv.cli(&["deny", &ps[1].version]);
-    srv.cli(&["collect"]);
-    assert!(!has(&ps[1].content));
-    srv.stop();
-    srv.cli(&["deny", &ps[2].version]);
-    srv.cli(&["collect"]);
-    assert!(!has(&ps[2].content));
-    srv.run();
-    srv.drained(10);
-    srv.check_kubo();
-}
-
-/// A denied file inside a repository leaves Kubo too, though the versions
-/// that hold it are still served without it; and stays out when a later
-/// version keeps the directory it is in.
-#[test]
-fn a_denied_block_inside_a_repository_leaves_kubo() {
-    let _node = shared();
-    let Some(srv) = Server::start(&[]) else {
+fn a_denied_block_leaves_kubo() {
+    let Some(mut srv) = Server::start(&[]) else {
         return;
     };
     let inst = Instance::new(&srv.base);
@@ -732,22 +550,64 @@ fn a_denied_block_inside_a_repository_leaves_kubo() {
     let bad = unique();
     f.insert("d3/bad.txt".into(), FileNode::File { data: bad.clone().into_bytes(), exec: false });
     let pin = new_repo(&inst, &seed, &f);
-    let other = new_repo(&inst, &Seed::generate(), &files(5));
+    let (r1, other) = (root_of(&inst, &pin, 1), new_repo(&inst, &Seed::generate(), &files(5)));
+    let single = kunai_cli::publish_new(&inst, &Seed::generate(), unique().as_bytes(), meta(), &[]).unwrap();
     srv.drained(30);
+    assert!(has(&r1) && has(&single.version));
     let key = seed.root_key(kunai_cli::index_of(&seed, &pin).unwrap(), 0).child("d3", 0).child("bad.txt", 0);
     let cid = kunai_core::tree::build_file("bad.txt", bad.as_bytes(), false, &key).unwrap().0.cid.to_string();
-    assert!(has(&cid));
     srv.cli(&["deny", &cid]);
     assert_eq!(srv.status(&format!("/ipfs/{cid}")), 451);
-    srv.cli(&["collect"]);
-    assert!(!has(&cid), "a denied file is still in Kubo");
-    assert!(has(&root_of(&inst, &other, 1)));
-    // The directory d3 is unchanged in the next version.
     change(&mut f, "d1/f1.txt");
     update_repo(&inst, &seed, &pin, &f);
+    srv.cli(&["deny", &r1]);
     srv.drained(30);
-    assert!(!has(&cid), "a denied file came back to Kubo with the next version");
-    let n: i64 =
-        srv.db().conn().query_row("SELECT count(*) FROM kubo_queue WHERE pin = ?1", params![pin.to_string()], |r| r.get(0)).unwrap();
-    assert_eq!(n, 0);
+    assert!(!has(&r1), "a denied root is still in Kubo");
+    srv.check_kubo();
+    srv.stop();
+    srv.cli(&["deny", &single.version]);
+    srv.run();
+    srv.drained(10);
+    assert!(!has(&single.version));
+    assert!(has(&root_of(&inst, &other, 1)));
+    srv.check_kubo();
+}
+
+/// Kubo's disk does not grow with what is published: 64 MiB of files, none
+/// of it in Kubo, by its own count of its datastore.
+#[test]
+fn kubo_stores_no_content() {
+    let Some(srv) = Server::start(&[]) else {
+        return;
+    };
+    let size = || -> u64 {
+        let url = format!("{}/api/v0/repo/stat?size-only=true", std::env::var("KUNAI_TEST_KUBO").unwrap());
+        let v: Value = reqwest::blocking::Client::new().post(url).send().unwrap().json().unwrap();
+        v["RepoSize"].as_u64().unwrap()
+    };
+    let inst = Instance::new(&srv.base);
+    let mut x = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64;
+    let mut noise = |n: usize| -> Vec<u8> {
+        (0..n / 8)
+            .flat_map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x.to_le_bytes()
+            })
+            .collect()
+    };
+    let before = size();
+    let mut f = files(20);
+    for i in 0..4 {
+        f.insert(format!("big{i}.bin"), FileNode::File { data: noise(16 << 20), exec: false });
+    }
+    new_repo(&inst, &Seed::generate(), &f);
+    srv.drained(60);
+    srv.check_kubo();
+    let stored: u64 = srv.db().conn().query_row("SELECT sum(bytes) FROM usage", [], |r| r.get(0)).unwrap();
+    // Other tests publish to the same node meanwhile: small records.
+    let grown = size().saturating_sub(before);
+    println!("{stored} bytes published, Kubo's datastore grew by {grown}");
+    assert!(stored > 64 << 20 && grown < 2 << 20, "{grown} bytes more in Kubo");
 }

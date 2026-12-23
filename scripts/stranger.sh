@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# Can an IPFS node that has never heard of kunai fetch a pin? On a network of
+# its own, with no way out: kunai's Kubo configured by deploy/kubo-init, a
+# third node that is the whole DHT, the block store behind an HTTPS address
+# with no kunai server in the path, and a stock Kubo that is told the pin's
+# name and nothing else. It resolves the name, fetches every block of the
+# version and checks each against its hash; kunai's Kubo sends none and
+# stores none.
+#   scripts/stranger.sh [<image of the stranger>...]
+set -euo pipefail
+cd "$(dirname "$0")/.."
+NODE=${KUNAI_KUBO_IMAGE:-ipfs/kubo:v0.41.0}
+STRANGERS=("$@")
+[ $# -gt 0 ] || STRANGERS=(ipfs/kubo:v0.41.0 ipfs/kubo:v0.43.2)
+P=${KUNAI_STRANGER_PREFIX:-kunai-stranger}
+RPC=${KUNAI_STRANGER_RPC_PORT:-5029} PORT=${KUNAI_STRANGER_PORT:-8099}
+cargo build --quiet -p kunai-server -p kunai-cli
+BIN=$PWD/target/debug
+WORK=$(mktemp -d)
+# Docker for Mac shares /private/var, which mktemp calls /var.
+WORK=$(cd "$WORK" && pwd -P)
+SERVER=
+cleanup() {
+  [ -z "$SERVER" ] || { kill "$SERVER"; wait "$SERVER"; } 2>/dev/null || true
+  docker rm -fv "$P-node" "$P-dht" "$P-web" "$P-b" >/dev/null 2>&1 || true
+  docker network rm "$P" >/dev/null 2>&1 || true
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+cleanup; mkdir -p "$WORK/init" "$WORK/data/store"
+pass() { echo "ok   $*"; }
+fail() { echo "FAIL $*"; docker logs "$P-b" 2>&1 | tail -15; exit 1; }
+ipfs() { local c=$1; shift; docker exec -u ipfs "$P-$c" ipfs "$@"; }
+ip() { docker inspect -f "{{(index .NetworkSettings.Networks \"$P\").IPAddress}}" "$P-$1"; }
+up() { # container, peers it must have
+  for _ in $(seq 100); do
+    # Not before: a command run while the node is set up takes its lock.
+    docker logs "$P-$1" 2>&1 | grep -q 'Daemon is ready' || { sleep 0.3; continue; }
+    [ "$(ipfs "$1" swarm peers 2>/dev/null | grep -c . || true)" -ge "$2" ] && ipfs "$1" swarm addrs listen >/dev/null 2>&1 && return
+    sleep 0.3
+  done
+  fail "$1 did not come up: $(docker logs "$P-$1" 2>&1 | tail -5)"
+}
+
+# A network without the public one: nothing but these nodes.
+cat > "$WORK/init/900-test.sh" <<'I'
+#!/bin/sh
+set -e
+ipfs config profile apply test >/dev/null
+ipfs config Routing.Type dht
+ipfs config --json Addresses.Swarm '["/ip4/0.0.0.0/tcp/4001"]'
+ipfs config --json Discovery.MDNS.Enabled false
+ipfs bootstrap rm --all >/dev/null
+ipfs config --json AutoConf.Enabled false
+ipfs config --json DNS.Resolvers '{}'
+ipfs config --json Routing.DelegatedRouters '[]'
+ipfs config --json Ipns.DelegatedPublishers '[]'
+ipfs config --json Swarm.RelayClient.Enabled false
+ipfs config --json AutoTLS.Enabled false
+[ -z "$DHT" ] || ipfs bootstrap add "$DHT" >/dev/null
+[ -z "$RPC_OPEN" ] || ipfs config Addresses.API /ip4/0.0.0.0/tcp/5001
+# The test's certificate is its own. The one setting a stranger has changed.
+[ -z "$STRANGER" ] || ipfs config --json HTTPRetrieval.TLSInsecureSkipVerify true
+I
+cat > "$WORK/Caddyfile" <<'C'
+{
+	auto_https disable_redirects
+	log {
+		format json
+	}
+}
+https://blocks.kunai.test {
+	tls internal
+	log
+	@blocks path /ipfs/* /ipns/*
+	handle @blocks {
+		root * /store
+		header Content-Type application/vnd.ipld.raw
+		file_server
+	}
+	respond 404
+}
+C
+docker network create --internal "$P" >/dev/null
+docker run -d --name "$P-dht" --network "$P" -v "$WORK/init:/container-init.d:ro" -e DHT= -e RPC_OPEN= -e STRANGER= "$NODE" >/dev/null
+docker run -d --name "$P-web" --network "$P" --network-alias blocks.kunai.test \
+  -v "$WORK/data/store:/store:ro" -v "$WORK/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2 >/dev/null
+up dht 0
+DHT=/ip4/$(ip dht)/tcp/4001/p2p/$(ipfs dht id -f '<id>')
+# kunai-server runs on this machine, so this node also has a port here.
+cp deploy/kubo-init/001-kunai.sh "$WORK/init/"
+docker create --name "$P-node" -p "127.0.0.1:$RPC:5001" -v "$WORK/init:/container-init.d:ro" \
+  -e DHT="$DHT" -e RPC_OPEN=1 -e STRANGER= -e KUNAI_BLOCK_URL=https://blocks.kunai.test "$NODE" >/dev/null
+docker network connect "$P" "$P-node"
+docker start "$P-node" >/dev/null
+up node 1
+[ "$(ipfs node config Addresses.AppendAnnounce)" = "[
+  \"/dns/blocks.kunai.test/tcp/443/https\"
+]" ] || fail "the node does not announce the block address"
+
+export KUNAI_DATA=$WORK/data KUNAI_BIND=127.0.0.1:$PORT KUNAI_PUBLIC_URL=http://127.0.0.1:$PORT RUST_LOG=warn
+export KUNAI_BLOCK_URL=https://blocks.kunai.test KUNAI_KUBO_API=http://127.0.0.1:$RPC KUNAI_DISK_HIGH_WATER_PCT=${KUNAI_DISK_HIGH_WATER_PCT:-90}
+export KUNAI_CONFIG_DIR=$WORK/cli KUNAI_INSTANCE=http://127.0.0.1:$PORT
+"$BIN/kunai-server" serve & SERVER=$!
+for _ in $(seq 50); do curl -s "$KUNAI_INSTANCE/healthz" >/dev/null && break; sleep 0.2; done
+size() { ipfs node repo stat --size-only | awk '/RepoSize/ {print $2}'; }
+BEFORE=$(size)
+
+mkdir -p "$WORK/folder/sub"
+head -c 9000000 /dev/urandom > "$WORK/folder/weights.bin"
+for i in 1 2 3; do echo "file $i" > "$WORK/folder/sub/$i.txt"; done
+echo "a single text" > "$WORK/text"
+pin() { sed -n 's/.*"pin": "\([^"]*\)".*/\1/p' | head -1; }
+FOLDER=$("$BIN/kunai" --json publish "$WORK/folder" 2>/dev/null | pin)
+TEXT=$("$BIN/kunai" --json publish "$WORK/text" 2>/dev/null | pin)
+[ -n "$FOLDER" ] && [ -n "$TEXT" ] || fail "publish"
+for _ in $(seq 200); do curl -s "$KUNAI_INSTANCE/healthz" | grep -q '"depth":0' && break; sleep 0.2; done
+curl -s "$KUNAI_INSTANCE/healthz" | grep -q '"depth":0' || fail "Kubo's queue did not empty: $(curl -s "$KUNAI_INSTANCE/healthz")"
+sleep 3 # the provider records
+
+for image in "${STRANGERS[@]}"; do
+  docker rm -fv "$P-b" >/dev/null 2>&1 || true
+  mkdir -p "$WORK/init-b"; cp "$WORK/init/900-test.sh" "$WORK/init-b/"
+  docker run -d --name "$P-b" --network "$P" -v "$WORK/init-b:/container-init.d:ro" -e DHT="$DHT" -e RPC_OPEN= -e STRANGER=1 "$image" >/dev/null
+  up b 1
+  for what in FOLDER TEXT; do
+    name=${!what}
+    HEAD=$(ipfs b name resolve --nocache "/ipns/$name" 2>&1) || fail "$image: resolve $what: $HEAD"
+    T0=$(date +%s)
+    # The head record links to the version, that to the tree or text, and so on.
+    docker exec -u ipfs "$P-b" timeout 60 ipfs refs -r -u "$HEAD" > "$WORK/refs" 2>"$WORK/err" || fail "$image: $what: $(cat "$WORK/err")"
+    echo "${HEAD#/ipfs/}" >> "$WORK/refs"
+    WANT=$(sqlite3 "$WORK/data/kunai.db" "SELECT cid FROM held WHERE pin = '$name'" | sort)
+    [ "$(sort -u "$WORK/refs")" = "$WANT" ] || fail "$image: $what: got $(sort -u "$WORK/refs" | wc -l) blocks, the pin has $(echo "$WANT" | wc -l)"
+    # `ipfs` checks every block it is sent; so does this, against the store.
+    for c in $WANT; do
+      [ "$(ipfs b block get --offline "$c" | shasum -a 256)" = "$(shasum -a 256 < "$WORK/data/store/ipfs/$c")" ] || fail "$c differs"
+    done
+    pass "$image resolved a $what's name and fetched all $(echo "$WANT" | wc -l | tr -d ' ') blocks in $(( $(date +%s) - T0 )) s, each matching its hash"
+  done
+done
+SENT=$(ipfs node bitswap stat 2>/dev/null | awk '/blocks sent/ {print $3}')
+[ "${SENT:-0}" = 0 ] || fail "kunai's Kubo sent $SENT blocks"
+GETS=$(docker logs "$P-web" 2>&1 | grep '"handled request"' | grep -c '"method":"GET"' || true)
+[ "$GETS" -gt 0 ] || fail "nothing was read from the block address"
+GREW=$(( $(size) - BEFORE ))
+[ "$GREW" -lt 1000000 ] || fail "kunai's Kubo grew by $GREW bytes"
+for c in $(sqlite3 "$WORK/data/kunai.db" "SELECT cid FROM held WHERE data = 1 AND cid NOT IN (SELECT content_cid FROM versions WHERE tree = 1)"); do
+  ! ipfs node block stat --offline "$c" >/dev/null 2>&1 || fail "content block $c is in kunai's Kubo"
+done
+pass "kunai's Kubo sent 0 blocks (the block address answered $GETS requests), holds no content, and grew by $GREW bytes for $(du -sk "$WORK/data/store" | cut -f1) KiB published"
+echo "stranger: all checks passed"

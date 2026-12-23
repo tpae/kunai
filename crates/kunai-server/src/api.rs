@@ -185,7 +185,7 @@ pub fn unhold_record(s: &AppState, tx: &rusqlite::Transaction, pin: &str, cid: &
         Some((n, size)) if n <= 1 => {
             tx.execute("DELETE FROM held WHERE pin = ?1 AND cid = ?2", params![pin, cid])?;
             tx.execute("INSERT OR IGNORE INTO gc_blocks (cid) VALUES (?1)", [cid])?;
-            kubo_queue::unpin(s, tx, pin, cid)?;
+            kubo_queue::drop_block(s, tx, pin, cid)?;
             crate::db::add_usage(tx, pin, -1, -(size.unwrap_or(0) as i64))?;
         }
         Some(_) => {
@@ -441,8 +441,7 @@ async fn commit(s: &AppState, head: Head, versions: Vec<BatchVersion>, size: usi
             repo::hold_tree(&tx, &pin_s, &roots, w)?;
         }
         crate::db::hold(&tx, &pin_s, &hs, Some(head.bytes.len() as u64), false, 1)?;
-        let new = walk.iter().flat_map(|w| w.new.iter().map(|b| b.cid));
-        kubo_queue::import(s, &tx, &pin_s, &hs, first.record.n as i64, last.record.n as i64, new)?;
+        kubo_queue::put(s, &tx, &pin_s, &hs, first.record.n as i64, last.record.n as i64)?;
         if let Some(r) = &row {
             unhold_record(s, &tx, &pin_s, &r.head_cid)?;
         }
@@ -530,7 +529,9 @@ pub async fn unpin(
                 let tx = c.transaction().map_err(ApiError::internal)?;
                 tx.execute("UPDATE versions SET removed = 1 WHERE cid = ?1", [&v.cid]).map_err(ApiError::internal)?;
                 crate::db::enqueue(&tx, &pin_s, &v.content_cid, "dec").map_err(ApiError::internal)?;
-                kubo_queue::unpin(&s, &tx, &pin_s, &v.content_cid).map_err(ApiError::internal)?;
+                if v.tree {
+                    kubo_queue::drop_block(&s, &tx, &pin_s, &v.content_cid).map_err(ApiError::internal)?;
+                }
                 crate::grants::delete_of_version(&tx, &v.cid).map_err(ApiError::internal)?;
                 tx.commit().map_err(ApiError::internal)?;
                 crate::grants::erase(&c);
@@ -679,7 +680,7 @@ pub async fn healthz(State(s): State<AppState>) -> Response {
         degraded.push("disk");
     }
     let word = if !ok { "down" } else if degraded.is_empty() { "ok" } else { "degraded" };
-    let (queue, gc) = crate::kubo_queue::status(&s).unwrap_or_default();
-    (status, Json(json!({ "ok": ok, "status": word, "degraded": degraded, "index": index, "kubo": kubo, "kubo_queue": queue, "kubo_gc": gc, "blockstore": store, "ipns": ipns, "disk": disk })))
+    let queue = crate::kubo_queue::status(&s).unwrap_or_default();
+    (status, Json(json!({ "ok": ok, "status": word, "degraded": degraded, "index": index, "kubo": kubo, "kubo_queue": queue, "blockstore": store, "ipns": ipns, "disk": disk })))
         .into_response()
 }

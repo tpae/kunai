@@ -26,9 +26,8 @@ fn normalize(target: &str) -> Result<String> {
 }
 
 /// Denylist a pin or CID. It stops being served or accepted for publishing
-/// at once. Its pins in Kubo are queued for removal in the same
-/// transaction, and Kubo deletes the blocks at its next collection
-/// (`collect` runs one now). They are deleted from the block store, which is
+/// at once. The removal of its records from Kubo is queued in the
+/// same transaction. Its blocks are deleted from the block store, which is
 /// what the block address serves, before the command ends. A block is denied
 /// if its CID is, or if every pin and version that references it is (see
 /// `Db::block_servable`): a block that another pin still uses keeps being
@@ -42,9 +41,6 @@ pub async fn deny(cfg: Config, target: &str, reason: &str) -> Result<()> {
     let mut own = vec![];
     let mut urls = vec![];
     let mut candidates = vec![];
-    // Repositories that have the denied block inside: Kubo pins them whole
-    // or not at all.
-    let mut withheld = vec![];
     let version = s.db.version_by_cid(&t)?;
     if PinId::parse(&t).is_ok() {
         for v in s.db.versions(&t)? {
@@ -63,14 +59,9 @@ pub async fn deny(cfg: Config, target: &str, reason: &str) -> Result<()> {
             candidates.extend(own.iter().cloned());
         }
     } else {
-        let mut roots = vec![];
         for p in s.db.holders(&t)? {
             urls.extend(crate::api::latest_urls(&s, &p));
-            roots.extend(s.db.versions(&p)?.into_iter().filter(|v| v.tree && !v.removed).map(|v| (p.clone(), v.content_cid)));
         }
-        let all: Vec<String> = roots.iter().map(|r| r.1.clone()).collect();
-        let having: std::collections::HashSet<String> = crate::kubo_queue::roots_with(&s, &all, &t).await?.into_iter().collect();
-        withheld = roots.into_iter().filter(|r| having.contains(&r.1)).collect();
         candidates.push(t.clone());
     }
     {
@@ -89,14 +80,10 @@ pub async fn deny(cfg: Config, target: &str, reason: &str) -> Result<()> {
             crate::kubo_queue::drop_pin(&s, &tx, &t)?;
         } else if let Some(v) = &version {
             crate::grants::delete_of_version(&tx, &v.cid)?;
-            crate::kubo_queue::unpin(&s, &tx, &v.pin, &v.cid)?;
-            crate::kubo_queue::unpin(&s, &tx, &v.pin, &v.content_cid)?;
+            crate::kubo_queue::drop_block(&s, &tx, &v.pin, &v.cid)?;
+            crate::kubo_queue::drop_block(&s, &tx, &v.pin, &v.content_cid)?;
         } else {
-            crate::kubo_queue::unpin(&s, &tx, "", &t)?;
-            for (pin, root) in &withheld {
-                tx.execute("INSERT OR IGNORE INTO kubo_withheld (root, target) VALUES (?1, ?2)", params![root, t])?;
-                crate::kubo_queue::unpin(&s, &tx, pin, root)?;
-            }
+            crate::kubo_queue::drop_block(&s, &tx, "", &t)?;
         }
         tx.commit()?;
         crate::grants::erase(&c);
@@ -128,29 +115,13 @@ pub async fn deny(cfg: Config, target: &str, reason: &str) -> Result<()> {
         candidates.len() - evicted.len(),
         if failed > 0 { format!("; {failed} CDN purge request(s) failed, see the log") } else { String::new() },
         if s.kubo.is_some() {
-            format!(
-                "\nKubo drops them within {} s of now while it is up; `kunai-server collect` does it at once",
-                s.cfg.kubo_gc_ceiling_secs
-            )
+            "\nKubo drops its records as soon as the server has told it"
         } else {
-            String::new()
+            ""
         }
     );
     if !kept.is_empty() {
         bail!("{} block(s) could not be deleted from the block store and may still be served at the block address: run this again", kept.len());
-    }
-    Ok(())
-}
-
-/// Delete what was removed from Kubo now, without waiting for the minimum
-/// gap between collections.
-pub async fn collect(cfg: Config) -> Result<()> {
-    let s = AppState::open(cfg).await?;
-    let r = crate::kubo_queue::force(&s).await?;
-    println!("Kubo deleted {} unpinned blocks in {:.1} s", r["removed"], r["secs"].as_f64().unwrap_or(0.0));
-    let left: u64 = s.db.conn().query_row("SELECT count(*) FROM kubo_queue WHERE op IN ('unpin', 'drop')", [], |r| r.get(0))?;
-    if left > 0 {
-        bail!("{left} removal(s) are still queued for Kubo; see the server's log and run this again");
     }
     Ok(())
 }
@@ -187,7 +158,6 @@ pub async fn allow(cfg: Config, target: &str) -> Result<()> {
     let s = AppState::open(cfg).await?;
     let t = normalize(target)?;
     let n = s.db.conn().execute("DELETE FROM denylist WHERE target = ?1", [&t])?;
-    s.db.conn().execute("DELETE FROM kubo_withheld WHERE target = ?1", [&t])?;
     println!("{}", if n == 1 { format!("allowed {t}. Its blocks were deleted when it was denied: restore them from a backup, then run resync-kubo") } else { format!("{t} was not denied") });
     Ok(())
 }
@@ -306,15 +276,13 @@ pub async fn reindex(cfg: Config) -> Result<()> {
     Ok(())
 }
 
-/// Put every served block into Kubo, then republish every IPNS record: a
-/// `sync` for every live pin, and an unpin for everything a removed version
-/// may have left pinned, through the same queue as every other change (a
-/// running server works on it; without one, this command does). Ends with a collection, so nothing
-/// unreferenced is left.
+/// Put the records and tree roots of every live pin into Kubo again, then
+/// republish every IPNS record, through the same queue as every other
+/// change (a running server works on it; without one, this command does).
 pub async fn resync_kubo(cfg: Config) -> Result<()> {
     let s = AppState::open(cfg).await?;
     s.kubo.as_ref().context("KUNAI_KUBO_API is not set")?;
-    let (pins, blocks) = {
+    let pins = {
         let mut c = s.db.conn();
         let tx = c.transaction()?;
         let rows: Vec<(String, bool)> = tx
@@ -328,56 +296,22 @@ pub async fn resync_kubo(cfg: Config) -> Result<()> {
             }
             crate::kubo_queue::sync(&tx, pin)?;
             let gone: Vec<String> = tx
-                .prepare_cached("SELECT DISTINCT content_cid FROM versions WHERE pin = ?1 AND removed = 1")?
+                .prepare_cached("SELECT DISTINCT content_cid FROM versions WHERE pin = ?1 AND tree = 1 AND removed = 1")?
                 .query_map([pin], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
             for cid in gone {
-                crate::kubo_queue::unpin(&s, &tx, pin, &cid)?;
+                crate::kubo_queue::drop_block(&s, &tx, pin, &cid)?;
             }
         }
-        let blocks: u64 = tx.query_row("SELECT count(DISTINCT cid) FROM held", [], |r| r.get(0))?;
         tx.commit()?;
-        (rows.iter().filter(|r| !r.1).count(), blocks)
+        rows.iter().filter(|r| !r.1).count()
     };
     crate::kubo_queue::settle(&s).await?;
-    let gc = crate::kubo_queue::force(&s).await?;
     let r = s.republish_all().await;
     println!(
-        "re-put {pins} pins ({blocks} blocks) into Kubo; {} unreferenced blocks removed; ipns {} ok, {} failed",
-        gc["removed"], r.ok, r.failed
+        "re-put the records and tree roots of {pins} pins into Kubo; ipns {} ok, {} failed",
+        r.ok, r.failed
     );
-    Ok(())
-}
-
-pub async fn restore_store(cfg: Config) -> Result<()> {
-    let s = AppState::open(cfg).await?;
-    let k = s.kubo.clone().context("KUNAI_KUBO_API is not set")?;
-    let (mut n, mut missing, mut denied) = (0, 0, 0);
-    for cid in s.db.live_cids()? {
-        if s.db.block_servable(&cid)? != Some(true) {
-            denied += 1;
-            continue;
-        }
-        // Kubo's local copy only: never fetched from the network.
-        let b = match k.get_block(&cid).await {
-            Ok(b) => b,
-            Err(e) => {
-                eprintln!("not in Kubo: {cid} ({e})");
-                missing += 1;
-                continue;
-            }
-        };
-        cids::check(&cids::parse(&cid)?, &b)?;
-        s.store.put_block(&cid, &b).await?;
-        n += 1;
-    }
-    for p in s.db.live_pins()? {
-        s.store.put_ipns(&p.id, &p.ipns).await?;
-    }
-    println!("restored {n} blocks from Kubo into the block store; {missing} not in Kubo, {denied} denied and skipped");
-    if missing > 0 {
-        bail!("{missing} block(s) could not be restored");
-    }
     Ok(())
 }
 

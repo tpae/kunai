@@ -90,13 +90,9 @@ def kunai(*args, wait=True):
             time.sleep(0.02)
             h = health()
         done = time.perf_counter() - t
-        while h["kubo_gc"]["oldest_removal_secs"] is not None:
-            time.sleep(0.02)
-            h = health()
-        collected = round(time.perf_counter() - t, 4)
         b = stats()
         calls = {k: {"calls": v["calls"] - a["kubo"].get(k, {}).get("calls", 0), "secs": round(v["secs"] - a["kubo"].get(k, {}).get("secs", 0), 4)} for k, v in b["kubo"].items()}
-        return json.loads(r.stdout), {"secs": round(secs, 4), "until_kubo_done": round(max(done, secs), 4), "until_collected": collected, "kubo": {k: v for k, v in calls.items() if v["calls"]}}
+        return json.loads(r.stdout), {"secs": round(secs, 4), "until_kubo_done": round(max(done, secs), 4), "kubo": {k: v for k, v in calls.items() if v["calls"]}}
     b, since = stats(), time.perf_counter()
     while time.perf_counter() - since < 1.5:
         time.sleep(0.05)
@@ -197,9 +193,7 @@ def main():
     subprocess.run([os.path.join(ROOT, "scripts/kubo-offline.sh"), "start"], check=True, stdout=subprocess.DEVNULL)
     big = {f"KUNAI_RATE_{w}_{k}": "100000000000" for w in ("IP", "PIN") for k in ("BURST", "PER_MIN", "BYTES_BURST", "BYTES_PER_MIN")}
     env = dict(ENV, **big, KUNAI_RATE_IP_UPLOAD_BURST="100000000000", KUNAI_RATE_IP_UPLOAD_PER_HOUR="100000000000", KUNAI_DATA=os.path.join(WORK, "data"),
-               KUNAI_BIND=f"127.0.0.1:{PORT}", KUNAI_PUBLIC_URL=BASE, KUNAI_STATS="true", RUST_LOG="warn", KUNAI_KUBO_API=KUBO, KUNAI_KUBO_OFFLINE="true",
-               # A collection after every operation, to time each one.
-               KUNAI_KUBO_GC_MIN_GAP_SECS="0")
+               KUNAI_BIND=f"127.0.0.1:{PORT}", KUNAI_PUBLIC_URL=BASE, KUNAI_STATS="true", RUST_LOG="warn", KUNAI_KUBO_API=KUBO, KUNAI_KUBO_OFFLINE="true")
     # A server left over from another run would answer in place of ours.
     with socket.socket() as probe:
         if probe.connect_ex(("127.0.0.1", PORT)) == 0:

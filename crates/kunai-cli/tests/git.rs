@@ -547,6 +547,22 @@ fn a_removed_version_is_a_shallow_boundary() {
     assert_eq!(log(&after), log(&before)[..3].to_vec());
 }
 
+/// Give a node every block an instance has: some other IPFS node that has
+/// fetched the pins, and whose gateway a reader may use. (The instance's own
+/// node holds no content.)
+fn fetched_by(kubo: &str, cfg: &Config) {
+    let db = kunai_server::db::Db::open(&format!("{}/kunai.db", cfg.data)).unwrap();
+    let store = kunai_server::store::Store::open(cfg).unwrap();
+    let k = kunai_server::kubo::Kubo::new(kubo, true);
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        for cid in db.live_cids().unwrap() {
+            let b = store.get_block(&cid).await.unwrap().unwrap();
+            let codec = if cid.starts_with("bafk") { "raw" } else { "dag-cbor" };
+            k.put_blocks(codec, &[(cid, &b[..])]).await.unwrap();
+        }
+    });
+}
+
 #[test]
 fn clones_from_the_instance_and_from_a_gateway_are_identical() {
     let Ok(gw) = std::env::var("KUNAI_TEST_GATEWAY") else {
@@ -559,6 +575,7 @@ fn clones_from_the_instance_and_from_a_gateway_are_identical() {
     let pin = publish(&inst, &seed, &sample(2, 3, "gw"));
     change(&inst, &seed, &pin, "x.txt", b"x\n");
     let (_a, a) = clone_shared(&srv, &seed, &pin);
+    fetched_by(&std::env::var("KUNAI_TEST_KUBO").unwrap(), &srv.cfg);
     let (_b, b) = clone(&srv, &pin, &Who::owner(&seed).with("KUNAI_GATEWAY", &gw));
     // A share link's grant comes from the instance, its blocks from the gateway.
     let (_c, c) = clone_url(&remote(&share_all(&srv, &seed, &pin)), &Who::reader().with("KUNAI_GATEWAY", &gw));

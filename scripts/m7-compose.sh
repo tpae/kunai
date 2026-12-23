@@ -12,7 +12,7 @@
 # Needs the image: scripts/docker-build.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
-docker image inspect kunai:local >/dev/null 2>&1 || { echo "build the image first: scripts/docker-build.sh"; exit 1; }
+docker image inspect "${KUNAI_IMAGE:-kunai:local}" >/dev/null 2>&1 || { echo "build the image first: scripts/docker-build.sh"; exit 1; }
 cargo build --quiet -p kunai-cli
 BIN=$PWD/target/debug
 WORK=$(mktemp -d)
@@ -50,12 +50,14 @@ curl -sf "$KUNAI_INSTANCE/healthz" | grep -q '"kubo":"ok"' && pass "kunai reache
 # Publish and share through the stack.
 JSON=$(printf 'compose one\n' | $BIN/kunai --json publish --share never - 2>/dev/null)
 field() { sed -n "s/.*\"$1\": \"\([^\"]*\)\".*/\1/p" <<<"$JSON" | head -1; }
-ADDR=$(field address); LINK=$(field link); CONTENT=$(field content)
+ADDR=$(field address); LINK=$(field link); CONTENT=$(field content); VERSION=$(field version)
 OTHER=$(printf 'compose two\n' | $BIN/kunai publish -)
 [ "$($BIN/kunai get "$ADDR")" = "compose one" ] && [ "$($BIN/kunai get "$OTHER")" = "compose two" ] && pass "publish and read through the stack" || fail publish
 [ "$(curl -s "$LINK")" = "compose one" ] && [ "$(code "$ADDR")" = 403 ] && [ "$(code "$OTHER")" = 403 ] && pass "curl reads through a share link and nothing without one" || fail "share link"
 kubo_done
-"${DC[@]}" exec -T kubo ipfs pin ls --type=direct "$CONTENT" >/dev/null && pass "content pinned in the stack's Kubo" || fail "not pinned"
+"${DC[@]}" exec -T kubo ipfs pin ls --type=direct "$VERSION" >/dev/null && pass "the record is pinned in the stack's Kubo" || fail "not pinned"
+"${DC[@]}" exec -T kubo ipfs block stat --offline "$CONTENT" >/dev/null 2>&1 && fail "Kubo holds content" || pass "and the content is not in it"
+[ "$("${DC[@]}" exec -T kubo ipfs config Bitswap.ServerEnabled | tr -d '\r')" = false ] && pass "Bitswap is off" || fail bitswap
 
 # Exposure.
 API=$("${DC[@]}" exec -T kubo ipfs config Addresses.API | tr -d '\r')

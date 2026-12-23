@@ -107,11 +107,9 @@ impl Store {
                  convert a store: start with an empty store and an empty KUNAI_DATA directory, and publish again"
             );
         }
-        if self.headers {
-            let probe = Self::block_path(PROBE);
-            if let Err(object_store::Error::NotFound { .. }) = self.objects.head(&probe).await {
-                self.objects.put_opts(&probe, PutPayload::new(), self.options(RAW, IMMUTABLE.into(), format!("{PROBE}.bin"))).await?;
-            }
+        let probe = Self::block_path(PROBE);
+        if let Err(object_store::Error::NotFound { .. }) = self.objects.head(&probe).await {
+            self.objects.put_opts(&probe, PutPayload::new(), self.options(RAW, IMMUTABLE.into(), format!("{PROBE}.bin"))).await?;
         }
         Ok(())
     }

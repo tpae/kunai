@@ -338,9 +338,9 @@ The index keeps one row per block per pin (`held`) with a count of what keeps th
 - one for each link to it from another block the pin holds (a tree block's links, a chunk list's chunks), counted with repeats;
 - one for a version record (kept until the whole pin is unpinned, so the history stays walkable) or the current head record.
 
-Publishing a version adds rows for its new blocks, one count on each link of a new block, and one on the root: the writes follow the change. Unpinning a version takes one count off its root; a block whose count reaches zero takes one off each of its links, and so on down. A block is deleted from the block store once no pin holds or stages it; Kubo deletes its copy in its next collection (see Kubo follows). This release work is queued in the index and runs in bounded steps, part of it before the unpin answers and the rest in the background, so it survives a restart. A block shared by two pins, or by two versions of one pin, stays while either uses it. The head record a publish replaces is refused as soon as the publish answers and deleted in the background, within a minute.
+Publishing a version adds rows for its new blocks, one count on each link of a new block, and one on the root: the writes follow the change. Unpinning a version takes one count off its root; a block whose count reaches zero takes one off each of its links, and so on down. A block is deleted from the block store once no pin holds or stages it; Kubo never has one, but for records and root trees (see Kubo follows). This release work is queued in the index and runs in bounded steps, part of it before the unpin answers and the rest in the background, so it survives a restart. A block shared by two pins, or by two versions of one pin, stays while either uses it. The head record a publish replaces is refused as soon as the publish answers and deleted in the background, within a minute.
 
-After the publish has answered, Kubo gets the version's new blocks in batches (one `block/put` per codec and up to 256 blocks), then a recursive pin on the root, moved from the previous version's root with `pin/update` when there is one. Records are pinned directly, as are single-file contents. When a version is unpinned and no other live version has the same root, its recursive pin goes. A version that holds a denied block has no pin in Kubo, because Kubo pins a tree whole or not at all; kunai still serves its other files.
+After the publish has answered, Kubo gets the version's records and its root tree, each pinned directly. It gets no other block of the repository. When a version is unpinned and no other live version has the same root, the root leaves Kubo.
 
 ## The git bridge
 
@@ -646,7 +646,7 @@ Writes are authenticated by the signed records themselves, so the API has no ses
 | `GET /ipns/<pin id>` | The signed IPNS record |
 | `GET /api/v1/ipns/<pin id>` | The same, never from a cache |
 | `GET` and `PUT /api/v1/keychain` | Fetch or store the passkey-encrypted keychain |
-| `GET /healthz` | Liveness, plus Kubo and block store status, the queue of work Kubo still has to do (`kubo_queue`: `depth`, `ipns`, `oldest_secs`) and its collections (`kubo_gc`: `last_finished`, `last_secs`, `last_removed_blocks`, `oldest_removal_secs`, `ceiling_secs`). 200 while kunai can serve and accept writes, 503 when the block store does not answer or the index takes no writes. `status` is `ok`, `degraded` or `down`; `degraded` lists what is not right but stops nothing: `kubo` (Kubo does not answer) and `disk` (over the high-water mark: new pins are refused) |
+| `GET /healthz` | Liveness, plus Kubo and block store status, the queue of work Kubo still has to do (`kubo_queue`: `depth`, `ipns`, `oldest_secs`). 200 while kunai can serve and accept writes, 503 when the block store does not answer or the index takes no writes. `status` is `ok`, `degraded` or `down`; `degraded` lists what is not right but stops nothing: `kubo` (Kubo does not answer) and `disk` (over the high-water mark: new pins are refused) |
 
 **Publish**
 
@@ -657,7 +657,7 @@ The body carries the signed version record, the signed head record, the signed I
 3. Checks that `n` is the current head plus one and that `prev` is the current head.
 4. Applies the size cap, rate limits, and denylist.
 5. Checks a repository's tree from its root (only blocks the pin does not hold yet), then the plan's limits.
-6. Writes the blocks to the block store and, in one index transaction, records the version and queues what Kubo has to do: import and pin the blocks, unpin the old head, put the IPNS record. No request waits for Kubo.
+6. Writes the blocks to the block store and, in one index transaction, records the version and queues what Kubo has to do: put and pin the records and the root tree, drop the old head, put the IPNS record. No request waits for Kubo.
 7. Updates the index and returns the pin ID and version CID.
 
 Posting the same records twice is a no-op. A stale `prev` returns a conflict with the current head, so the client can rebase.
@@ -977,7 +977,7 @@ With no accounts, limits and removal have to work from day one. Moderation acts 
 
 **Removal**
 
-- **Unpin by the author:** deletes the pin's share links and removes blocks for one version or the whole pin, except blocks another version or pin still uses: from the instance at once, and from its IPFS node within the collection ceiling (see Kubo follows). The version number stays in history as “removed”.
+- **Unpin by the author:** deletes the pin's share links and removes blocks for one version or the whole pin, except blocks another version or pin still uses: from the block store at once (see Kubo follows). The version number stays in history as “removed”.
 - **Denylist by the operator:** blocks a CID or a pin from being served or re-published. Used for takedowns and malware. Denying a repository version also denies the blocks of its tree that no other live version uses.
 - **Honest limit:** removal stops kunai from hosting content. Copies that other IPFS nodes already fetched are outside kunai’s control. They are ciphertext.
 

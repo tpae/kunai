@@ -10,6 +10,10 @@ pub struct Config {
     /// Address to listen on.
     #[arg(long, env = "KUNAI_BIND", default_value = "127.0.0.1:8080")]
     pub bind: String,
+    /// Address for the operator alone, such as 127.0.0.1:8090: the detail of
+    /// /healthz. It asks for no password, so keep it off the internet.
+    #[arg(long, env = "KUNAI_OPERATOR_BIND")]
+    pub operator_bind: Option<String>,
     /// Public base URL used in links and headers, without a trailing slash.
     #[arg(long, env = "KUNAI_PUBLIC_URL", default_value = "http://localhost:8080")]
     pub public_url: String,
@@ -202,9 +206,17 @@ impl Config {
         self
     }
 
+    /// Tests: with an operator's address on a port that is free now.
+    pub fn with_operator(mut self) -> Self {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+        self.operator_bind = l.local_addr().ok().map(|a| a.to_string());
+        self
+    }
+
     pub fn for_tests(data: &str, kubo: Option<String>) -> Self {
         Config {
             bind: "127.0.0.1:0".into(),
+            operator_bind: None,
             public_url: "http://localhost".into(),
             data: data.into(),
             blockstore: "local".into(),

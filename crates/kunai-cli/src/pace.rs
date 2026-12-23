@@ -4,6 +4,7 @@
 
 use anyhow::{Result, bail};
 use reqwest::blocking::{RequestBuilder, Response};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// How patient a client is with one request.
@@ -29,6 +30,25 @@ impl Patience {
         Patience { max_wait: seconds("KUNAI_WAIT", 900), retries: 0, setting: "KUNAI_WAIT", advice: "try again later" }
     }
 
+    /// Say that a request waits, why, and for how long. Requests sent side
+    /// by side are held back together: one that is over before a wait that
+    /// was already announced is not announced again.
+    fn announce(&self, why: &str, wait: Duration) {
+        static UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+        let ends = Instant::now() + wait;
+        let mut until = UNTIL.lock().unwrap_or_else(|e| e.into_inner());
+        if until.is_some_and(|u| u >= ends) {
+            return;
+        }
+        *until = Some(ends);
+        eprintln!(
+            "kunai: the server asks to slow down ({why}); waiting {} s (gives up after {} s in all, see {})",
+            wait.as_secs_f64().ceil(),
+            self.max_wait.as_secs(),
+            self.setting
+        );
+    }
+
     /// Send the request `build` makes, waiting out 429 answers. `build` is
     /// called for every attempt, so a signed body carries a fresh time: a
     /// signature is good for five minutes, and a wait can be longer.
@@ -38,41 +58,43 @@ impl Patience {
         let mut pause = Duration::from_millis(500);
         let mut failures = 0;
         loop {
-            let asked = match build()?.send() {
+            let (asked, refused) = match build()?.send() {
                 Err(e) => {
                     failures += 1;
                     if failures > self.retries {
                         return Err(e.into());
                     }
-                    None
+                    (None, None)
                 }
                 Ok(r) if r.status().as_u16() == 429 => {
                     let asked = retry_after(&r);
                     let wait = asked.unwrap_or(pause).max(pause);
+                    let url = r.url().path().to_string();
+                    let v: serde_json::Value = r.json().unwrap_or_default();
+                    let why = v["message"].as_str().unwrap_or("too many requests").to_string();
                     if start.elapsed() + wait > self.max_wait {
-                        let url = r.url().path().to_string();
-                        let v: serde_json::Value = r.json().unwrap_or_default();
                         bail!(
-                            "429 Too Many Requests: {}: {}; waiting {} s more would go past {} ({} s); {}",
-                            url,
-                            v["message"].as_str().unwrap_or("too many requests"),
+                            "429 Too Many Requests: {url}: {why}; gave up after waiting {} s: it asks for {} s more, and {} allows {} s; {}",
+                            start.elapsed().as_secs(),
                             wait.as_secs_f64().ceil(),
                             self.setting,
                             self.max_wait.as_secs(),
                             self.advice
                         );
                     }
-                    asked
+                    (asked, Some(why))
                 }
                 Ok(r) if r.status().is_server_error() && failures < self.retries => {
                     failures += 1;
-                    None
+                    (None, None)
                 }
                 Ok(r) => return Ok(r),
             };
             let wait = asked.unwrap_or(pause).max(pause);
-            if wait >= Duration::from_secs(5) {
-                eprintln!("kunai: the server asks to slow down; waiting {} s", wait.as_secs());
+            match refused {
+                Some(why) => self.announce(&why, wait),
+                None if wait >= Duration::from_secs(5) => eprintln!("kunai: the server does not answer; trying again in {} s", wait.as_secs()),
+                None => {}
             }
             std::thread::sleep(wait);
             pause = (pause * 2).min(Duration::from_secs(30));

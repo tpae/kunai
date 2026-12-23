@@ -207,7 +207,8 @@ class Server:
         with open(plans, "w") as f:
             f.write(PLANS)
         e = base_env()
-        e.update(SERVER_CONFIG, KUNAI_DATA=self.data, KUNAI_BIND=f"127.0.0.1:{PORT}", KUNAI_PUBLIC_URL=self.base,
+        e.update(SERVER_CONFIG, KUNAI_DATA=self.data, KUNAI_BIND=f"127.0.0.1:{PORT}", KUNAI_OPERATOR_BIND=f"127.0.0.1:{PORT + 1}",
+                 KUNAI_PUBLIC_URL=self.base,
                  KUNAI_PLANS=plans, KUNAI_STATS="true", RUST_LOG="warn")
         if KUBO:
             e.update(KUNAI_KUBO_API=KUBO_RPC, KUNAI_KUBO_OFFLINE="true")
@@ -252,7 +253,13 @@ class Server:
 
     def owed(self):
         """Operations queued for Kubo (servers before the queue: none)."""
-        return get_json(self.base + "/healthz").get("kubo_queue", {}).get("depth", 0) if self.kubo_pid else 0
+        if not self.kubo_pid:
+            return 0
+        try:
+            h = get_json(f"http://127.0.0.1:{PORT + 1}/healthz")
+        except OSError:  # a server from before the operator's address
+            h = get_json(self.base + "/healthz")
+        return h.get("kubo_queue", {}).get("depth", 0)
 
     def disk(self):
         if A.instance:

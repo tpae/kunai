@@ -60,7 +60,7 @@ fn start(tweak: impl FnOnce(&mut Config)) -> Server {
     unsafe { std::env::set_var("KUNAI_CONFIG_DIR", d.path()) };
     capture_logs();
     let dir = tempfile::tempdir().unwrap();
-    let mut cfg = Config::for_tests(dir.path().to_str().unwrap(), std::env::var("KUNAI_TEST_KUBO").ok());
+    let mut cfg = Config::for_tests(dir.path().to_str().unwrap(), std::env::var("KUNAI_TEST_KUBO").ok()).with_operator();
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     l.set_nonblocking(true).unwrap();
     let base = format!("http://{}", l.local_addr().unwrap());
@@ -113,11 +113,16 @@ fn fetched_by(kubo: &str, cfg: &Config) {
     });
 }
 
+/// The operator's `/healthz`.
+fn operator(cfg: &Config) -> String {
+    format!("http://{}/healthz", cfg.operator_bind.as_ref().unwrap())
+}
+
 /// Wait until nothing is queued for Kubo (D122).
-fn kubo_done(base: &str) {
+fn kubo_done(cfg: &Config) {
     let c = reqwest::blocking::Client::new();
     for _ in 0..1200 {
-        let h: serde_json::Value = c.get(format!("{base}/healthz")).send().unwrap().json().unwrap();
+        let h: serde_json::Value = c.get(operator(cfg)).send().unwrap().json().unwrap();
         if h["kubo_queue"]["depth"] == 0 {
             return;
         }
@@ -300,7 +305,7 @@ fn end_to_end() {
 
     // --- Kubo: pinned, IPNS resolves, verifiable with no kunai server ---------------
     if let Some(k) = kubo() {
-        kubo_done(&srv.base);
+        kubo_done(&srv.cfg);
         let rt = rt();
         assert!(rt.block_on(k.is_pinned(&p2.version)).unwrap());
         assert!(!rt.block_on(k.has_block(&q.content)), "Kubo holds no content");
@@ -326,7 +331,7 @@ fn end_to_end() {
     let hist = kunai_cli::history(&inst, &own(&seed, &p.pin)).unwrap();
     assert_eq!(hist.iter().map(|e| (e.n, e.available)).collect::<Vec<_>>(), vec![(3, true), (2, true), (1, false)]);
     if let Some(k) = kubo() {
-        kubo_done(&srv.base);
+        kubo_done(&srv.cfg);
         assert!(rt().block_on(k.is_pinned(&p.version)).unwrap(), "the version record stays in Kubo too");
     }
     // A stale unpin command is refused.
@@ -1090,7 +1095,7 @@ fn the_same_text_in_two_pins_shares_no_block() {
     assert_dead(&lb);
     assert_eq!(code(&format!("{}/ipfs/{}", srv.base, pb.content)), 404);
     if let Some(k) = kubo() {
-        kubo_done(&srv.base);
+        kubo_done(&srv.cfg);
         assert!(rt().block_on(k.is_pinned(&pa.version)).unwrap());
         assert!(!rt().block_on(k.has_block(&pb.version)));
     }
@@ -1154,7 +1159,7 @@ fn same_bytes_under_another_codec_stay_in_kubo() {
     assert_eq!(forged.content_cid.hash(), kunai_core::cids::parse(&head).unwrap().hash());
     inst.publish(&forged).unwrap();
     inst.unpin(kunai_core::build::prepare_unpin(&attacker, 0, &srv.base, None, kunai_cli::now()).unwrap().encode()).unwrap();
-    kubo_done(&srv.base);
+    kubo_done(&srv.cfg);
     assert_eq!(rt().block_on(k.get_block(&head)).unwrap(), head_bytes, "the victim's head record left Kubo");
     // And the attacker's raw CID is unpinned.
     assert!(!rt().block_on(k.is_pinned(&forged.content_cid.to_string())).unwrap());
@@ -1186,7 +1191,7 @@ fn deny_spares_blocks_other_pins_use() {
     assert!(works(), "denying the copy's pin took the original down");
     assert_eq!(http().get(&block).send().unwrap().status(), 200);
     if let Some(k) = kubo() {
-        kubo_done(&srv.base);
+        kubo_done(&srv.cfg);
         assert!(rt().block_on(k.is_pinned(&pv.version)).unwrap(), "removed from Kubo while still in use");
         assert!(!rt().block_on(k.has_block(&forged.version_cid.to_string())));
     }
@@ -1196,7 +1201,7 @@ fn deny_spares_blocks_other_pins_use() {
     assert_eq!(http().get(&block).send().unwrap().status(), 451);
     assert!(rt().block_on(kunai_server::store::Store::open(&srv.cfg).unwrap().get_block(&pv.content)).unwrap().is_none(), "purged");
     if let Some(k) = kubo() {
-        kubo_done(&srv.base);
+        kubo_done(&srv.cfg);
         assert!(!rt().block_on(k.has_block(&pv.version)));
     }
 
@@ -1262,7 +1267,7 @@ fn shared_blocks_survive_backup_restore_and_resync() {
 
     if let Some(k) = kubo() {
         // Remove a record from Kubo, then resync puts it back.
-        kubo_done(&srv.base);
+        kubo_done(&srv.cfg);
         rt().block_on(k.remove(&a.version)).unwrap();
         assert!(!rt().block_on(k.has_block(&a.version)));
         rt().block_on(kunai_server::admin::resync_kubo(srv.cfg.clone())).unwrap();
@@ -1663,7 +1668,7 @@ fn republishing_is_bounded_concurrent_and_stalest_first() {
 
     // 4. /healthz reports the last cycle and the stalest record.
     db.conn().execute("UPDATE pins SET ipns_put = ?2 WHERE id = ?1", rusqlite_params(&pins[5], Some(kunai_cli::now() as i64 - 7200))).unwrap();
-    let h: serde_json::Value = http().get(format!("{}/healthz", srv.base)).send().unwrap().json().unwrap();
+    let h: serde_json::Value = http().get(operator(&srv.cfg)).send().unwrap().json().unwrap();
     let ipns = &h["ipns"];
     assert!(ipns["last_cycle_secs"].as_f64().is_some(), "{h}");
     assert!(ipns["last_cycle_finished"].as_u64().unwrap() >= before as u64, "{h}");
@@ -1738,7 +1743,7 @@ fn byte_budgets_and_disk_high_water() {
     let inst = Instance::new(&srv.base);
     let st = fetch::latest(&inst, &p.pin, kunai_cli::now()).unwrap().0;
     assert_eq!(publish_raw(&srv.base, &prep(&owner, Some(&st), b"after")).0, 200, "updates are still accepted");
-    let h: serde_json::Value = http().get(format!("{}/healthz", srv.base)).send().unwrap().json().unwrap();
+    let h: serde_json::Value = http().get(operator(&srv.cfg)).send().unwrap().json().unwrap();
     assert!(h["disk"]["used_pct"].as_f64().is_some(), "{h}");
     assert_eq!(h["disk"]["accepting_new_pins"], false, "{h}");
 }
@@ -2122,7 +2127,7 @@ fn healthz_is_200_with_only_kubo_down() {
     let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
     let srv = start(|c| c.kubo_api = Some(format!("http://{dead}")));
     let get = || {
-        let r = http().get(format!("{}/healthz", srv.base)).send().unwrap();
+        let r = http().get(operator(&srv.cfg)).send().unwrap();
         (r.status().as_u16(), r.json::<serde_json::Value>().unwrap())
     };
     let (status, v) = get();
@@ -2141,6 +2146,6 @@ fn healthz_is_200_with_only_kubo_down() {
     assert_eq!(get().0, 200);
 
     let whole = start(|c| c.kubo_api = None);
-    let v: serde_json::Value = http().get(format!("{}/healthz", whole.base)).send().unwrap().json().unwrap();
+    let v: serde_json::Value = http().get(operator(&whole.cfg)).send().unwrap().json().unwrap();
     assert_eq!((&v["status"], &v["degraded"]), (&"ok".into(), &serde_json::json!([])), "{v}");
 }

@@ -176,19 +176,18 @@ pub async fn delete_freed(s: &AppState, budget: usize) -> Result<bool> {
             })
             .collect();
         failures += failed.len();
+        // Cached copies of deleted blocks go too.
+        let urls: Vec<String> = unused.iter().filter(|c| !failed.contains(*c)).flat_map(|c| s.block_urls(c)).collect();
         {
             let mut c = s.db.conn();
             let tx = c.transaction()?;
             for cid in part.iter().filter(|c| !failed.contains(*c)) {
                 tx.prepare_cached("DELETE FROM gc_blocks WHERE cid = ?1")?.execute([cid])?;
             }
+            crate::purge::add(s, &tx, &urls, std::time::Duration::ZERO)?;
             tx.commit()?;
         }
-        // Cached copies of deleted blocks go too.
-        let urls: Vec<String> = unused.iter().filter(|c| !failed.contains(*c)).flat_map(|c| s.block_urls(c)).collect();
-        if !urls.is_empty() {
-            s.purge(urls);
-        }
+        s.purge_wake.notify_one();
     }
     if failures > 0 {
         anyhow::bail!("{failures} block(s) could not be deleted from the store; they stay queued");

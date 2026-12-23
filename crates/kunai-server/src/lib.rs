@@ -24,8 +24,10 @@ pub mod limits;
 pub mod link;
 pub mod locks;
 pub mod official;
+pub mod operator;
 pub mod pages;
 pub mod plans;
+pub mod purge;
 pub mod repo;
 pub mod serve;
 pub mod state;
@@ -58,6 +60,13 @@ pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> anyhow
     gc::spawn(&state);
     grants::spawn(&state);
     kubo_queue::spawn(&state);
+    purge::spawn(&state);
+    if let Some(at) = &cfg.operator_bind {
+        let l = tokio::net::TcpListener::bind(at).await.map_err(|e| anyhow::anyhow!("KUNAI_OPERATOR_BIND {at}: {e}"))?;
+        tracing::info!("the operator's address is {}", l.local_addr()?);
+        let app = operator::router(state.clone());
+        tokio::spawn(async move { axum::serve(l, app).await });
+    }
     let total = Duration::from_secs(cfg.request_timeout_secs);
     let app = router(state).layer(axum::middleware::from_fn(move |req: axum::extract::Request, next: axum::middleware::Next| async move {
         // An uploaded stream may take longer; it has limits of its own.

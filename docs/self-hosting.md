@@ -35,8 +35,14 @@ docker compose -f deploy/compose.yaml up -d
 Check it:
 
 ```bash
-curl -s http://127.0.0.1:8080/healthz
+curl -s http://127.0.0.1:8080/healthz    # {"accepting_pins":true,"up":true}
+curl -s http://127.0.0.1:8090/healthz    # the detail
 ```
+
+The first is for everybody, and says no more than that. The second is the
+operator's address (`KUNAI_OPERATOR_BIND`). It asks for no password, so keep it
+on the machine or on a private network; compose publishes it on 127.0.0.1.
+What follows is about the second.
 
 `"status":"ok"` with `"kubo":"ok"` and `"blockstore":"ok"` means kunai reaches
 Kubo and its block store.
@@ -48,18 +54,25 @@ rather than kunai. It answers 503 only when kunai cannot serve or cannot
 accept writes: the block store does not answer, or the index takes no writes.
 
 ```json
-"kubo_queue": { "depth": 3, "ipns": 1, "oldest_secs": 12 }
+"kubo_queue": { "depth": 3, "ipns": 1, "oldest_secs": 12 },
+"purge_queue": { "depth": 24, "failed_before": 24, "oldest_secs": 90 }
 ```
 
 - `kubo_queue.depth`: operations Kubo still has to do (`ipns` of them are
   IPNS puts), and the age of the oldest. If `oldest_secs` keeps growing
   while Kubo is up, look in kunai's log.
+- `purge_queue`: URLs the CDN has still to be told to drop, how many of them
+  it failed to take before, and the age of the oldest. They are kept in the
+  index and sent again, at least every 5 minutes, until the CDN says yes.
+  While `failed_before` is over 0, `degraded` names `purge`: removed content
+  may still be served from the CDN's cache.
 
 ## What is exposed
 
 | Port | Where | What |
 | --- | --- | --- |
 | 8080 | `127.0.0.1` on the host (change with `KUNAI_HTTP_PORT`) | kunai's HTTP. Put TLS in front of it |
+| 8090 | `127.0.0.1` on the host (change with `KUNAI_OPERATOR_PORT`) | The operator's address. Never put it on the internet |
 | 4001 TCP and UDP | all interfaces | Kubo's swarm port, for IPFS peers |
 | 5001 | `127.0.0.1` inside the stack only | Kubo's RPC. Never published |
 | 8081 | `127.0.0.1` inside the stack only | Kubo's gateway. Never published |
@@ -328,7 +341,7 @@ protect the server:
 | `KUNAI_RATE_LINK_MISS_BURST` / `_PER_MIN` | 30 / 10 | Links that do not work, per client address. Over it, all links are refused for that address with 429 |
 | `KUNAI_LINK_MAX_BYTES` | 1 GiB | A file or folder larger than this is not read out through a share link's own address: it answers with the `kunai get` command that fetches it |
 | `KUNAI_GRANT_SWEEP_SECS` | 60 | How often ended share links are deleted. One that ended is refused, and deleted, before that too |
-| `KUNAI_DISK_HIGH_WATER_PCT` | 90 | Refuse new pins (507, `instance_full`) while the data directory's disk is fuller than this. Updates to existing pins are still accepted. `/healthz` shows `disk.used_pct` |
+| `KUNAI_DISK_HIGH_WATER_PCT` | 90 | Refuse new pins (507, `instance_full`) while the data directory's disk is fuller than this. Updates to existing pins are still accepted. The operator's `/healthz` shows `disk.used_pct` |
 | `KUNAI_MAX_VERSIONS` | 10000 | Versions per pin |
 | `KUNAI_HEADER_TIMEOUT_SECS` | 15 | Time a client has to send request headers |
 | `KUNAI_REQUEST_TIMEOUT_SECS` | 60 | Time for a whole request, body included |
@@ -337,6 +350,7 @@ protect the server:
 | `KUNAI_STREAM_IDLE_SECS` | 30 | A stream on which nothing moves for this long is ended |
 | `KUNAI_STREAM_TIMEOUT_SECS` | 1800 | Time for one uploaded stream |
 | `KUNAI_MAX_BATCH_VERSIONS` | 100 | Versions one batch publish may hold |
+| `KUNAI_OPERATOR_BIND` | none | An address for the operator alone, such as `127.0.0.1:8090`: health in detail. It has no password |
 | `KUNAI_CONTACT_EMAIL` | none | Who to write to about the instance, shown on its About page |
 | `KUNAI_OFFICIAL` | none | The file that names this instance's official pins (see [Official pins](#official-pins)) |
 | `KUNAI_INSTALL_COMMAND` | the README's | The command the app shows for installing the CLI and the git helper |
@@ -366,7 +380,7 @@ put, then by the time of their last successful put).
 A cycle takes about pins × seconds-per-put ÷ concurrency. At 30 s a put and
 32 in flight, that is about 92,000 pins in 24 hours. These put times are
 guesses: none were measured on the public DHT (`scripts/ipns-measure.sh`
-measures them on your server). `/healthz` reports the last cycle and the
+measures them on your server). The operator's `/healthz` reports the last cycle and the
 stalest record:
 
 ```json

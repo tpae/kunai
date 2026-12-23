@@ -13,7 +13,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 #[derive(Clone)]
 pub struct Db(Arc<Mutex<Connection>>);
 
-/// The schema of protocol 2.
+/// The schema of protocol 2, as version 6 had it. It does not change any
+/// more: what came later is in `MIGRATIONS`, which a new index goes through
+/// as an old one does.
 ///
 /// `held` has one row per block a pin keeps, with a count of what keeps it
 /// inside that pin: the versions naming it as their content or root tree,
@@ -210,7 +212,26 @@ pub fn staged_size(c: &Connection, pin: &str, cid: &str) -> rusqlite::Result<Opt
     c.prepare_cached("SELECT size FROM staged WHERE pin = ?1 AND cid = ?2")?.query_row(params![pin, cid], |r| r.get(0)).optional()
 }
 
-pub const SCHEMA_VERSION: i64 = 6;
+/// The oldest index that is brought up to date. Every one after it is.
+const OLDEST: i64 = 6;
+
+/// What each version after `OLDEST` changed, in order. Each runs in one
+/// transaction with the new version number: an interrupted one never was.
+/// Never edit one that has been released; add another.
+const MIGRATIONS: &[&str] = &[
+    // 7: purges that wait for the CDN (D230). `next` in milliseconds.
+    "CREATE TABLE purge_queue (
+        id       INTEGER PRIMARY KEY AUTOINCREMENT,
+        target   TEXT NOT NULL,
+        url      TEXT NOT NULL,
+        created  INTEGER NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next     INTEGER NOT NULL DEFAULT 0,
+        UNIQUE (target, url)
+    );",
+];
+
+pub const SCHEMA_VERSION: i64 = OLDEST + MIGRATIONS.len() as i64;
 
 /// The multihash of a CID, as stored in `held.mh` and `staged.mh`.
 pub fn mh(cid: &str) -> String {
@@ -248,13 +269,37 @@ fn check_version(c: &Connection) -> Result<()> {
              ipfs/). This kunai-server does not convert it: start with an empty KUNAI_DATA directory and an empty block store, and publish again"
         );
     }
-    if pins && v < SCHEMA_VERSION {
+    if pins && v < OLDEST {
         anyhow::bail!(
             "the index database holds protocol 1 pins (schema version {v}), made by an older kunai. This kunai-server reads protocol 2 only \
              and does not convert them: start with an empty KUNAI_DATA directory and an empty block store, and publish again"
         );
     }
     Ok(())
+}
+
+/// Bring an index up to `SCHEMA_VERSION`, one version at a time.
+fn migrate(c: &mut Connection) -> Result<()> {
+    loop {
+        // Looked at inside the write lock: another process may be at it too.
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let v: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if v >= SCHEMA_VERSION {
+            return Ok(());
+        }
+        let to = if v < OLDEST {
+            tx.execute_batch(SCHEMA)?;
+            OLDEST
+        } else {
+            tx.execute_batch(MIGRATIONS[(v - OLDEST) as usize])?;
+            v + 1
+        };
+        tx.pragma_update(None, "user_version", to)?;
+        tx.commit()?;
+        if v >= OLDEST {
+            tracing::info!("the index database is now schema version {to}");
+        }
+    }
 }
 
 /// Add `n` to a pin's count on a block, creating the row (and counting
@@ -350,11 +395,11 @@ fn version_row(r: &rusqlite::Row) -> rusqlite::Result<VersionRow> {
 
 impl Db {
     pub fn open(path: &str) -> Result<Self> {
-        let c = Connection::open(path)?;
+        let mut c = Connection::open(path)?;
         check_version(&c)?;
         // Deleted rows are overwritten: a revoked grant leaves no bytes.
         c.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
-        c.execute_batch(&format!("BEGIN IMMEDIATE; {SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"))?;
+        migrate(&mut c)?;
         Ok(Db(Arc::new(Mutex::new(c))))
     }
 

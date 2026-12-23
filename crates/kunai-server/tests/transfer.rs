@@ -37,7 +37,7 @@ fn start(tweak: impl FnOnce(&mut Config)) -> Srv {
     unsafe { std::env::set_var("KUNAI_CONFIG_DIR", d.path()) };
     let _ = tracing_subscriber::fmt().with_test_writer().with_max_level(tracing::Level::WARN).try_init();
     let dir = tempfile::tempdir().unwrap();
-    let mut cfg = Config::for_tests(dir.path().to_str().unwrap(), std::env::var("KUNAI_TEST_KUBO").ok());
+    let mut cfg = Config::for_tests(dir.path().to_str().unwrap(), std::env::var("KUNAI_TEST_KUBO").ok()).with_operator();
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     l.set_nonblocking(true).unwrap();
     let base = format!("http://{}", l.local_addr().unwrap());
@@ -58,11 +58,16 @@ fn start(tweak: impl FnOnce(&mut Config)) -> Srv {
     Srv { base, cfg, state, _dir: dir }
 }
 
+/// The operator's `/healthz`.
+fn operator(cfg: &Config) -> String {
+    format!("http://{}/healthz", cfg.operator_bind.as_ref().unwrap())
+}
+
 /// Wait until nothing is queued for Kubo (D122).
-fn kubo_done(base: &str) {
+fn kubo_done(cfg: &Config) {
     let c = reqwest::blocking::Client::new();
     for _ in 0..1200 {
-        let h: serde_json::Value = c.get(format!("{base}/healthz")).send().unwrap().json().unwrap();
+        let h: serde_json::Value = c.get(operator(cfg)).send().unwrap().json().unwrap();
         if h["kubo_queue"]["depth"] == 0 {
             return;
         }
@@ -460,7 +465,7 @@ fn kubo_gateway_streams() {
     let pin = publish(&inst, &seed, &files);
     files.insert("new.txt".into(), file("new\n"));
     update(&inst, &seed, &pin, &files);
-    kubo_done(&srv.base);
+    kubo_done(&srv.cfg);
     fetched_by(&std::env::var("KUNAI_TEST_KUBO").unwrap(), &srv.cfg);
     let (v, root) = version(&inst, &pin, 2);
     let want = set(&decode(&get(&format!("{}/api/v1/car/{v}", srv.base), "").bytes().unwrap()).1);

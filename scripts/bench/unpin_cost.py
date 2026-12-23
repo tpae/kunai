@@ -55,7 +55,7 @@ def stats():
 
 def health():
     op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    return json.load(op.open(BASE + "/healthz", timeout=60))
+    return json.load(op.open(f"http://127.0.0.1:{PORT + 1}/healthz", timeout=60))
 
 
 def tree():

@@ -13,7 +13,7 @@ NODE=${KUNAI_KUBO_IMAGE:-ipfs/kubo:v0.41.0}
 STRANGERS=("$@")
 [ $# -gt 0 ] || STRANGERS=(ipfs/kubo:v0.41.0 ipfs/kubo:v0.43.2)
 P=${KUNAI_STRANGER_PREFIX:-kunai-stranger}
-RPC=${KUNAI_STRANGER_RPC_PORT:-5029} PORT=${KUNAI_STRANGER_PORT:-8099}
+RPC=${KUNAI_STRANGER_RPC_PORT:-5029} PORT=${KUNAI_STRANGER_PORT:-8099} OPERATOR=127.0.0.1:${KUNAI_STRANGER_OPERATOR_PORT:-8199}
 cargo build --quiet -p kunai-server -p kunai-cli
 BIN=$PWD/target/debug
 WORK=$(mktemp -d)
@@ -98,11 +98,13 @@ up node 1
   \"/dns/blocks.kunai.test/tcp/443/https\"
 ]" ] || fail "the node does not announce the block address"
 
-export KUNAI_DATA=$WORK/data KUNAI_BIND=127.0.0.1:$PORT KUNAI_PUBLIC_URL=http://127.0.0.1:$PORT RUST_LOG=warn
+export KUNAI_DATA=$WORK/data KUNAI_BIND=127.0.0.1:$PORT KUNAI_OPERATOR_BIND=$OPERATOR KUNAI_PUBLIC_URL=http://127.0.0.1:$PORT RUST_LOG=warn
 export KUNAI_BLOCK_URL=https://blocks.kunai.test KUNAI_KUBO_API=http://127.0.0.1:$RPC KUNAI_DISK_HIGH_WATER_PCT=${KUNAI_DISK_HIGH_WATER_PCT:-90}
 export KUNAI_CONFIG_DIR=$WORK/cli KUNAI_INSTANCE=http://127.0.0.1:$PORT
 "$BIN/kunai-server" serve & SERVER=$!
 for _ in $(seq 50); do curl -s "$KUNAI_INSTANCE/healthz" >/dev/null && break; sleep 0.2; done
+# No sqlite3 command is needed: many Linux machines have none.
+sql() { python3 -I -c 'import sqlite3, sys; [print(r[0]) for r in sqlite3.connect(sys.argv[1]).execute(sys.argv[2])]' "$WORK/data/kunai.db" "$1"; }
 size() { ipfs node repo stat --size-only | awk '/RepoSize/ {print $2}'; }
 BEFORE=$(size)
 
@@ -114,8 +116,8 @@ pin() { sed -n 's/.*"pin": "\([^"]*\)".*/\1/p' | head -1; }
 FOLDER=$("$BIN/kunai" --json publish "$WORK/folder" 2>/dev/null | pin)
 TEXT=$("$BIN/kunai" --json publish "$WORK/text" 2>/dev/null | pin)
 [ -n "$FOLDER" ] && [ -n "$TEXT" ] || fail "publish"
-for _ in $(seq 200); do curl -s "$KUNAI_INSTANCE/healthz" | grep -q '"depth":0' && break; sleep 0.2; done
-curl -s "$KUNAI_INSTANCE/healthz" | grep -q '"depth":0' || fail "Kubo's queue did not empty: $(curl -s "$KUNAI_INSTANCE/healthz")"
+for _ in $(seq 200); do curl -s "http://$OPERATOR/healthz" | grep -q '"kubo_queue":{"depth":0' && break; sleep 0.2; done
+curl -s "http://$OPERATOR/healthz" | grep -q '"kubo_queue":{"depth":0' || fail "Kubo's queue did not empty: $(curl -s "http://$OPERATOR/healthz")"
 sleep 3 # the provider records
 
 for image in "${STRANGERS[@]}"; do
@@ -130,7 +132,7 @@ for image in "${STRANGERS[@]}"; do
     # The head record links to the version, that to the tree or text, and so on.
     docker exec -u ipfs "$P-b" timeout 60 ipfs refs -r -u "$HEAD" > "$WORK/refs" 2>"$WORK/err" || fail "$image: $what: $(cat "$WORK/err")"
     echo "${HEAD#/ipfs/}" >> "$WORK/refs"
-    WANT=$(sqlite3 "$WORK/data/kunai.db" "SELECT cid FROM held WHERE pin = '$name'" | sort)
+    WANT=$(sql "SELECT cid FROM held WHERE pin = '$name'" | sort)
     [ "$(sort -u "$WORK/refs")" = "$WANT" ] || fail "$image: $what: got $(sort -u "$WORK/refs" | wc -l) blocks, the pin has $(echo "$WANT" | wc -l)"
     # `ipfs` checks every block it is sent; so does this, against the store.
     for c in $WANT; do
@@ -145,7 +147,7 @@ GETS=$(docker logs "$P-web" 2>&1 | grep '"handled request"' | grep -c '"method":
 [ "$GETS" -gt 0 ] || fail "nothing was read from the block address"
 GREW=$(( $(size) - BEFORE ))
 [ "$GREW" -lt 1000000 ] || fail "kunai's Kubo grew by $GREW bytes"
-for c in $(sqlite3 "$WORK/data/kunai.db" "SELECT cid FROM held WHERE data = 1 AND cid NOT IN (SELECT content_cid FROM versions WHERE tree = 1)"); do
+for c in $(sql "SELECT cid FROM held WHERE data = 1 AND cid NOT IN (SELECT content_cid FROM versions WHERE tree = 1)"); do
   ! ipfs node block stat --offline "$c" >/dev/null 2>&1 || fail "content block $c is in kunai's Kubo"
 done
 pass "kunai's Kubo sent 0 blocks (the block address answered $GETS requests), holds no content, and grew by $GREW bytes for $(du -sk "$WORK/data/store" | cut -f1) KiB published"

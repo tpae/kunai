@@ -24,6 +24,8 @@ services:
       # kunai-server runs in this service's network namespace, so its port
       # is published here.
       - "${KUNAI_HTTP_PORT:-127.0.0.1:8080}:8080"
+      # The operator's address (health in detail). On this machine only.
+      - "${KUNAI_OPERATOR_PORT:-127.0.0.1:8090}:8090"
       - "4001:4001/tcp"
       - "4001:4001/udp"
     healthcheck:
@@ -42,6 +44,7 @@ services:
     env_file: .env
     environment:
       KUNAI_BIND: 0.0.0.0:8080
+      KUNAI_OPERATOR_BIND: 0.0.0.0:8090
       KUNAI_DATA: /data
       KUNAI_KUBO_API: http://127.0.0.1:5001
     volumes:

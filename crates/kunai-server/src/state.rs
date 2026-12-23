@@ -40,6 +40,10 @@ pub struct Inner {
     pub gc_wake: tokio::sync::Notify,
     /// Wakes the worker on the Kubo queue (see `kubo_queue`).
     pub kubo_wake: tokio::sync::Notify,
+    /// Wakes the worker on the purge queue (see `purge`).
+    pub purge_wake: tokio::sync::Notify,
+    /// The last public `/healthz`: when, up, accepting pins.
+    pub health: tokio::sync::Mutex<Option<(std::time::Instant, bool, bool)>>,
     /// Write locks per pin and per block (D65).
     pub locks: crate::locks::KeyedLocks,
     pub http: reqwest::Client,
@@ -101,6 +105,8 @@ impl AppState {
             official,
             gc_wake: Default::default(),
             kubo_wake: Default::default(),
+            purge_wake: Default::default(),
+            health: Default::default(),
             locks: Default::default(),
             http: reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?,
             requests: Default::default(),
@@ -201,49 +207,6 @@ impl AppState {
         });
     }
 
-    /// Purge URLs from the CDN, when configured, in the background. Best
-    /// effort. Call it once the blocks are gone from the store: a CDN in front of
-    /// the store would fetch them again.
-    pub fn purge(&self, urls: Vec<String>) {
-        let s = self.clone();
-        tokio::spawn(async move { s.purge_now(urls).await });
-    }
-
-    /// Purge and wait for the answers (for one-shot commands, which would
-    /// otherwise exit before the purge is sent): Cloudflare's zone, and the
-    /// operator's hook. Returns the number of failed requests; 0 when
-    /// neither is configured.
-    pub async fn purge_now(&self, mut urls: Vec<String>) -> usize {
-        urls.sort();
-        urls.dedup();
-        let mut failed = 0;
-        if let Some(hook) = &self.cfg.purge_hook {
-            for chunk in urls.chunks(1000) {
-                let r = self.http.post(hook).json(&serde_json::json!({ "urls": chunk })).send().await;
-                if let Err(e) = r.and_then(|r| r.error_for_status()) {
-                    failed += 1;
-                    tracing::warn!("the purge hook failed for {} URLs: {}", chunk.len(), e.without_url());
-                }
-            }
-        }
-        let (Some(zone), Some(token)) = (self.cfg.cf_zone.clone(), self.cfg.cf_token.clone()) else {
-            return failed;
-        };
-        for chunk in urls.chunks(30) {
-            let r = self
-                .http
-                .post(format!("{}/client/v4/zones/{zone}/purge_cache", self.cfg.cf_api.trim_end_matches('/')))
-                .bearer_auth(&token)
-                .json(&serde_json::json!({ "files": chunk }))
-                .send()
-                .await;
-            if let Err(e) = r.and_then(|r| r.error_for_status()) {
-                failed += 1;
-                tracing::warn!("cloudflare purge failed: {e}");
-            }
-        }
-        failed
-    }
 }
 
 /// A block address is an origin: IPFS clients ask for `/ipfs/<cid>` there,
@@ -286,7 +249,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/car/{cid}", get(api::car))
         .route("/api/v1/ipns/{pin}", get(api::ipns))
         .route("/api/v1/keychain", get(keychain::get).put(keychain::put))
-        .route("/healthz", get(api::healthz))
+        .route("/healthz", get(crate::operator::public_healthz))
         .route("/api/v1/stats", get(crate::stats::get))
         .layer(DefaultBodyLimit::max(kunai_core::wire::MAX_BODY))
         // Staging batches are larger than any other request (D79).

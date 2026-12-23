@@ -32,10 +32,48 @@ fn plans(c: &mut kunai_server::Config) {
 }
 
 /// Run a program and return the most memory it, or one it waited for, had.
+///
+/// On Linux a child's peak starts at the peak of the process that started
+/// it: the kernel notes the memory of the image that `exec` replaces, and
+/// until then that is a copy of this test with every file it has read. So
+/// the program is started, and measured, by a process that has read none:
+/// this test binary again, running `a_measured_child` alone.
 #[track_caller]
-fn peak(mut c: Command) -> u64 {
-    let err = tempfile::tempfile().unwrap();
-    let child = c.stdout(std::process::Stdio::null()).stderr(err.try_clone().unwrap()).spawn().unwrap();
+fn peak(c: Command) -> u64 {
+    let out = tempfile::NamedTempFile::new().unwrap();
+    let mut m = Command::new(std::env::current_exe().unwrap());
+    m.args(["--exact", "a_measured_child", "--nocapture"]);
+    if let Some(d) = c.get_current_dir() {
+        m.current_dir(d);
+    }
+    for (k, v) in c.get_envs() {
+        match v {
+            Some(v) => m.env(k, v),
+            None => m.env_remove(k),
+        };
+    }
+    m.env(MEASURE, out.path()).env(format!("{MEASURE}_N"), (c.get_args().count() + 1).to_string());
+    for (i, a) in std::iter::once(c.get_program()).chain(c.get_args()).enumerate() {
+        m.env(format!("{MEASURE}_{i}"), a);
+    }
+    let o = m.output().unwrap();
+    let said = std::fs::read_to_string(out.path()).unwrap();
+    assert!(o.status.success() && !said.is_empty(), "{:?}: {}", c.get_args().collect::<Vec<_>>(), String::from_utf8_lossy(&o.stderr));
+    said.parse().unwrap()
+}
+
+/// Names the file for the result; `_N` and `_0`, `_1`… hold the command.
+const MEASURE: &str = "KUNAI_TEST_MEASURE";
+
+/// No test of its own: `peak` runs it in a process of its own.
+#[test]
+fn a_measured_child() {
+    let Some(out) = std::env::var_os(MEASURE) else { return };
+    let arg = |i: usize| std::env::var_os(format!("{MEASURE}_{i}")).unwrap();
+    let n: usize = std::env::var(format!("{MEASURE}_N")).unwrap().parse().unwrap();
+    let mut c = Command::new(arg(0));
+    c.args((1..n).map(arg)).env_remove(MEASURE).stdout(std::process::Stdio::null());
+    let child = c.spawn().unwrap();
     let mut status = 0;
     // SAFETY: a plain system call on a child of ours that nobody else waits for.
     let used = unsafe {
@@ -43,11 +81,27 @@ fn peak(mut c: Command) -> u64 {
         assert_eq!(libc::wait4(child.id() as i32, &mut status, 0, &mut u), child.id() as i32);
         u.ru_maxrss as u64 * if cfg!(target_os = "macos") { 1 } else { 1024 }
     };
-    let mut said = String::new();
-    std::io::Seek::rewind(&mut &err).unwrap();
-    std::io::Read::read_to_string(&mut &err, &mut said).unwrap();
-    assert_eq!(status, 0, "{:?}: {said}", c.get_args().collect::<Vec<_>>());
-    used
+    assert_eq!(status, 0, "the command failed");
+    std::fs::write(out, used.to_string()).unwrap();
+}
+
+/// The measurement itself: what this process holds is not counted, and what
+/// the child holds is, also when only a child of the child does.
+#[test]
+fn the_measurement_sees_the_child_and_not_the_test() {
+    let held = std::hint::black_box(noise(BIG));
+    let dd = |mib: u32| format!("dd if=/dev/zero of=/dev/null bs={mib}M count=1 2>/dev/null");
+    let sh = |script: String| {
+        let mut c = Command::new("sh");
+        c.args(["-c", &script]);
+        c
+    };
+    let little = peak(sh(dd(1)));
+    assert!(little < 32 * MIB, "{} MiB for a command that needs almost none", little / MIB);
+    // Not the last command, so that the shell cannot become it.
+    let much = peak(sh(format!("{}; true", dd(192))));
+    assert!(much >= BIG as u64, "{} MiB for a command that holds {} MiB", much / MIB, BIG as u64 / MIB);
+    drop(held);
 }
 
 #[track_caller]

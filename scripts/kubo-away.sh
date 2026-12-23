@@ -9,9 +9,10 @@ cargo build --quiet -p kunai-server -p kunai-cli
 BIN=$PWD/target/debug
 WORK=$(mktemp -d)
 PORT=${KUNAI_AWAY_PORT:-8094}
+OPERATOR=127.0.0.1:$((PORT + 100))
 export KUNAI_KUBO_CONTAINER=kunai-kubo-away KUNAI_KUBO_RPC_PORT=5019 KUNAI_KUBO_GW_PORT=8019
 RPC=http://127.0.0.1:5019/api/v0
-export KUNAI_DATA=$WORK/data KUNAI_BIND=127.0.0.1:$PORT KUNAI_PUBLIC_URL=http://127.0.0.1:$PORT RUST_LOG=error
+export KUNAI_DATA=$WORK/data KUNAI_BIND=127.0.0.1:$PORT KUNAI_OPERATOR_BIND=$OPERATOR KUNAI_PUBLIC_URL=http://127.0.0.1:$PORT RUST_LOG=error
 export KUNAI_KUBO_API=http://127.0.0.1:5019 KUNAI_KUBO_OFFLINE=true
 export KUNAI_CONFIG_DIR=$WORK/cli KUNAI_INSTANCE=http://127.0.0.1:$PORT
 unset KUNAI_SEED
@@ -19,12 +20,12 @@ SERVER=
 cleanup() { [ -n "$SERVER" ] && kill "$SERVER" 2>/dev/null; scripts/kubo-offline.sh stop; rm -rf "$WORK"; }
 trap cleanup EXIT
 pass() { echo "ok   $*"; }
-fail() { echo "FAIL $*"; curl -s "$KUNAI_INSTANCE/healthz" || true; exit 1; }
+fail() { echo "FAIL $*"; curl -s "http://$OPERATOR/healthz" || true; exit 1; }
 scripts/kubo-offline.sh start
 $BIN/kunai-server serve & SERVER=$!
 for _ in $(seq 50); do curl -s "$KUNAI_INSTANCE/healthz" >/dev/null && break; sleep 0.2; done
 
-health() { curl -s "$KUNAI_INSTANCE/healthz"; }
+health() { curl -s "http://$OPERATOR/healthz" | grep -o '"kubo_queue":{[^}]*}'; }
 field() { sed -n "s/.*\"$1\":\([0-9a-z]*\).*/\1/p"; }
 content() { sed -n 's/.*"content": "\([^"]*\)".*/\1/p'; }
 version() { sed -n 's/.*"version": "\([^"]*\)".*/\1/p'; }

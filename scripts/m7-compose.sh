@@ -17,6 +17,7 @@ cargo build --quiet -p kunai-cli
 BIN=$PWD/target/debug
 WORK=$(mktemp -d)
 PORT=${KUNAI_COMPOSE_PORT:-18080}
+OPERATOR=127.0.0.1:$((PORT + 1))
 P=kunai-m7-test
 export KUNAI_CONFIG_DIR=$WORK/cli KUNAI_INSTANCE=http://127.0.0.1:$PORT
 unset KUNAI_SEED
@@ -30,6 +31,7 @@ services:
     command: ["daemon", "--migrate=true", "--offline"]
     ports: !override
       - "127.0.0.1:$PORT:8080"
+      - "$OPERATOR:8090"
       - "127.0.0.1:14001:4001/tcp"
   kunai:
     env_file: !override $WORK/.env
@@ -40,12 +42,12 @@ trap cleanup EXIT
 pass() { echo "ok   $*"; }
 code() { curl -s -o /dev/null -w '%{http_code}' "$1"; }
 fail() { echo "FAIL $*"; "${DC[@]}" logs --tail 30 >&2 || true; exit 1; }
-kubo_done() { for _ in $(seq 300); do curl -s "$KUNAI_INSTANCE/healthz" | grep -q '"depth":0' && return; sleep 0.2; done; echo "FAIL Kubo's queue did not empty"; exit 1; }
+kubo_done() { for _ in $(seq 300); do curl -s "http://$OPERATOR/healthz" | grep -q '"kubo_queue":{"depth":0' && return; sleep 0.2; done; echo "FAIL Kubo's queue did not empty"; exit 1; }
 up() { "${DC[@]}" up -d --no-build --wait --wait-timeout 120 >/dev/null 2>&1 || fail "stack did not become healthy"; }
 
 up
 pass "stack up; both services healthy (Kubo: ipfs id; kunai: kunai-server healthcheck)"
-curl -sf "$KUNAI_INSTANCE/healthz" | grep -q '"kubo":"ok"' && pass "kunai reaches Kubo at 127.0.0.1:5001 in the shared namespace" || fail healthz
+curl -sf "http://$OPERATOR/healthz" | grep -q '"kubo":"ok"' && pass "kunai reaches Kubo at 127.0.0.1:5001 in the shared namespace" || fail healthz
 
 # Publish and share through the stack.
 JSON=$(printf 'compose one\n' | $BIN/kunai --json publish --share never - 2>/dev/null)
@@ -69,9 +71,9 @@ for port in 5001 8081; do
 done
 pass "from outside the namespace, $IP:5001 and $IP:8081 refuse connections"
 PUBLISHED=$(docker inspect -f '{{range $p, $b := .NetworkSettings.Ports}}{{if $b}}{{$p}} {{end}}{{end}}' "$("${DC[@]}" ps -q kubo)")
-[ "$(echo $PUBLISHED | tr ' ' '\n' | sort | tr '\n' ' ')" = "4001/tcp 8080/tcp " ] && pass "published ports: $PUBLISHED(kunai HTTP and swarm only)" || fail "published: $PUBLISHED"
+[ "$(echo $PUBLISHED | tr ' ' '\n' | sort | tr '\n' ' ')" = "4001/tcp 8080/tcp 8090/tcp " ] && pass "published ports: $PUBLISHED(kunai HTTP, the operator's address and swarm only)" || fail "published: $PUBLISHED"
 printf 'services:\n  kunai:\n    env_file: !override %s\n' "$WORK/.env" > "$WORK/envonly.yaml"
-[ "$(docker compose -p $P -f deploy/compose.yaml -f "$WORK/envonly.yaml" config --format json | python3 -c 'import json,sys; c=json.load(sys.stdin); print(sorted(str(p.get("target"))+"/"+p.get("protocol","tcp") for p in c["services"]["kubo"]["ports"]))')" = "['4001/tcp', '4001/udp', '8080/tcp']" ] && pass "the shipped compose.yaml publishes 8080, 4001/tcp, 4001/udp and nothing else" || fail "compose.yaml ports"
+[ "$(docker compose -p $P -f deploy/compose.yaml -f "$WORK/envonly.yaml" config --format json | python3 -c 'import json,sys; c=json.load(sys.stdin); print(sorted((p["host_ip"]+":" if "host_ip" in p else "")+str(p.get("target"))+"/"+p.get("protocol","tcp") for p in c["services"]["kubo"]["ports"]))')" = "['127.0.0.1:8080/tcp', '127.0.0.1:8090/tcp', '4001/tcp', '4001/udp']" ] && pass "the shipped compose.yaml publishes 8080 and 8090 on 127.0.0.1, 4001/tcp and 4001/udp, and nothing else" || fail "compose.yaml ports"
 [ "$("${DC[@]}" exec -T kunai id -u | tr -d '\r')" = 10001 ] && pass "kunai runs as uid 10001, not root" || fail "uid"
 
 # Restart keeps data.

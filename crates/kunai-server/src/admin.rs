@@ -64,9 +64,15 @@ pub async fn deny(cfg: Config, target: &str, reason: &str) -> Result<()> {
         }
         candidates.push(t.clone());
     }
+    for c in &candidates {
+        urls.extend(s.block_urls(c));
+    }
+    urls.sort();
+    urls.dedup();
     {
         let mut c = s.db.conn();
         let tx = c.transaction()?;
+        crate::purge::add(&s, &tx, &urls, crate::purge::HOLD)?;
         let add = |x: &str, why: String| {
             tx.execute("INSERT OR REPLACE INTO denylist (target, reason, created) VALUES (?1, ?2, ?3)", params![x, why, now()])
         };
@@ -90,7 +96,6 @@ pub async fn deny(cfg: Config, target: &str, reason: &str) -> Result<()> {
     }
     let mut evicted: Vec<String> = vec![];
     for c in &candidates {
-        urls.extend(s.block_urls(c));
         // A block still used by a pin that is not denied stays.
         if s.db.block_servable(c)? != Some(true) {
             evicted.push(c.clone());
@@ -105,15 +110,13 @@ pub async fn deny(cfg: Config, target: &str, reason: &str) -> Result<()> {
     if PinId::parse(&t).is_ok() {
         s.store.delete_ipns(&t).await?;
     }
-    urls.sort();
-    urls.dedup();
-    let failed = s.purge_now(urls).await;
+    let failed = crate::purge::send_here(&s, &urls).await?;
     println!(
         "denied {} ({} block(s) deleted from the block store, {} still used elsewhere){}{}",
         t,
         evicted.len() - kept.len(),
         candidates.len() - evicted.len(),
-        if failed > 0 { format!("; {failed} CDN purge request(s) failed, see the log") } else { String::new() },
+        if failed > 0 { format!("; {failed} CDN purge(s) failed and stay queued: the server retries them") } else { String::new() },
         if s.kubo.is_some() {
             "\nKubo drops its records as soon as the server has told it"
         } else {

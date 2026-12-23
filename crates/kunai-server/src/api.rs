@@ -19,6 +19,7 @@ use kunai_core::wire::{BatchBody, BatchVersion, CommandBody, PublishBody};
 use rusqlite::params;
 use serde_json::{Value, json};
 use std::net::SocketAddr;
+use std::time::Duration;
 
 pub fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
@@ -214,13 +215,14 @@ pub fn version_urls(s: &AppState, v: &crate::db::VersionRow) -> Vec<String> {
     [s.block_urls(&v.cid), s.block_urls(&v.content_cid)].concat()
 }
 
-/// After a new head: purge the latest URLs and the superseded head block.
-fn purge_head_change(s: &AppState, pin: &str, old_head: Option<&str>) {
+/// After a new head: the latest URLs and the superseded head block. (That
+/// block's URLs are purged again when it is deleted.)
+fn head_change_urls(s: &AppState, pin: &str, old_head: Option<&str>) -> Vec<String> {
     let mut urls = latest_urls(s, pin);
     if let Some(h) = old_head {
         urls.extend(s.block_urls(h));
     }
-    s.purge(urls);
+    urls
 }
 
 pub async fn publish(
@@ -446,6 +448,7 @@ async fn commit(s: &AppState, head: Head, versions: Vec<BatchVersion>, size: usi
             unhold_record(s, &tx, &pin_s, &r.head_cid)?;
         }
         kubo_queue::ipns(s, &tx, &pin_s)?;
+        crate::purge::add(s, &tx, &head_change_urls(s, &pin_s, row.as_ref().map(|r| r.head_cid.as_str())), Duration::ZERO)?;
         crate::grants::step("publish.written");
         tx.commit()?;
     }
@@ -460,7 +463,7 @@ async fn commit(s: &AppState, head: Head, versions: Vec<BatchVersion>, size: usi
     );
     // The previous head record is no longer served (its row is gone). Its
     // bytes are deleted by the background loop, within a minute.
-    purge_head_change(s, &pin_s, row.as_ref().map(|r| r.head_cid.as_str()));
+    s.purge_wake.notify_one();
     Ok(published(s, &pin_s, last.record.n, &last_vs, &last_cs, &hs, if row.is_some() { StatusCode::OK } else { StatusCode::CREATED }))
 }
 
@@ -511,6 +514,7 @@ pub async fn unpin(
                 tx.execute("UPDATE pins SET removed = 1, updated = ?2 WHERE id = ?1", params![pin_s, now()]).map_err(ApiError::internal)?;
                 tx.execute("DELETE FROM claims WHERE pin = ?1", [&pin_s]).map_err(ApiError::internal)?;
                 crate::grants::delete_of_pin(&tx, &pin_s).map_err(ApiError::internal)?;
+                crate::purge::add(&s, &tx, &purge, crate::purge::HOLD).map_err(ApiError::internal)?;
                 tx.commit().map_err(ApiError::internal)?;
                 crate::grants::erase(&c);
             }
@@ -524,6 +528,7 @@ pub async fn unpin(
             // records the removal for `reindex`, which cannot infer it
             // from a missing block when the block is shared.
             s.store.put_tombstone(&pin_s, v.n).await?;
+            purge.extend(version_urls(&s, &v));
             if !v.removed {
                 let mut c = s.db.conn();
                 let tx = c.transaction().map_err(ApiError::internal)?;
@@ -533,10 +538,10 @@ pub async fn unpin(
                     kubo_queue::drop_block(&s, &tx, &pin_s, &v.content_cid).map_err(ApiError::internal)?;
                 }
                 crate::grants::delete_of_version(&tx, &v.cid).map_err(ApiError::internal)?;
+                crate::purge::add(&s, &tx, &purge, crate::purge::HOLD).map_err(ApiError::internal)?;
                 tx.commit().map_err(ApiError::internal)?;
                 crate::grants::erase(&c);
             }
-            purge.extend(version_urls(&s, &v));
         }
     }
     drop(pin_lock);
@@ -553,7 +558,7 @@ pub async fn unpin(
     }
     // After the blocks have gone: a CDN in front of the store would fetch
     // them again. Those deleted in the background are purged there.
-    s.purge(purge);
+    crate::purge::send(&s, &purge)?;
     Ok(Json(json!({ "pin": pin_s, "removed": cmd.target.map(|c| c.to_string()).unwrap_or_else(|| "pin".into()) })).into_response())
 }
 
@@ -644,44 +649,4 @@ pub fn ipns_record(s: &AppState, pin: &str, cache: Option<&'static str>) -> ApiR
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(crate::store::IPNS_RECORD));
     h.insert(header::CACHE_CONTROL, HeaderValue::from_str(&cache).expect("plain"));
     Ok(res)
-}
-
-pub async fn healthz(State(s): State<AppState>) -> Response {
-    let kubo = match &s.kubo {
-        None => "disabled",
-        Some(k) if k.healthy().await => "ok",
-        Some(_) => "down",
-    };
-    let store = if s.store.healthy().await { "ok" } else { "down" };
-    let index = if s.db.writable() { "ok" } else { "down" };
-    // Kubo works behind kunai: without it everything is still served and
-    // every write is accepted, so the answer stays 200 (D129).
-    let ok = store == "ok" && index == "ok";
-    let mut degraded = vec![];
-    if kubo == "down" {
-        degraded.push("kubo");
-    }
-    let status = if ok { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
-    // Republishing: the last full cycle, and the stalest record (seconds
-    // since its last successful put, or since it was received if never).
-    let last: Value = s.db.meta("republish_last_cycle").ok().flatten().and_then(|m| serde_json::from_str(&m).ok()).unwrap_or(Value::Null);
-    let (oldest, never) = s.db.ipns_staleness(now()).unwrap_or((None, 0));
-    let ipns = json!({
-        "last_cycle_secs": last["secs"],
-        "last_cycle_finished": last["finished"],
-        "last_cycle_ok": last["ok"],
-        "last_cycle_failed": last["failed"],
-        "last_cycle_over_budget": last["over_budget"],
-        "oldest_unpublished_secs": oldest,
-        "never_published": never,
-    });
-    let (used, accepting) = disk_status(&s);
-    let disk = json!({ "used_pct": used, "high_water_pct": s.cfg.disk_high_water_pct, "accepting_new_pins": accepting });
-    if !accepting {
-        degraded.push("disk");
-    }
-    let word = if !ok { "down" } else if degraded.is_empty() { "ok" } else { "degraded" };
-    let queue = crate::kubo_queue::status(&s).unwrap_or_default();
-    (status, Json(json!({ "ok": ok, "status": word, "degraded": degraded, "index": index, "kubo": kubo, "kubo_queue": queue, "blockstore": store, "ipns": ipns, "disk": disk })))
-        .into_response()
 }

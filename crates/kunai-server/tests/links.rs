@@ -638,6 +638,7 @@ fn bad_grants_are_refused() {
 /// link. After a restart each one either happened or did not, asking again
 /// finishes it, and nobody was told of something that did not happen.
 #[test]
+#[cfg_attr(not(debug_assertions), ignore = "needs a debug build: a release server has no kill points (cargo test without --release runs it)")]
 fn a_kill_at_any_step_leaves_a_link_whole_or_absent() {
     let mut s = Server::start(&[]);
     let seed = Seed::generate();
@@ -995,6 +996,7 @@ fn a_rekey_of_a_single_file() {
 /// it was or re-keyed, links outside the path work, and running it again
 /// finishes.
 #[test]
+#[cfg_attr(not(debug_assertions), ignore = "needs a debug build: a release server has no kill points (cargo test without --release runs it)")]
 fn a_kill_at_any_step_of_a_rekey_leaves_a_pin_whole() {
     let mut s = Server::start(&[]);
     let seed = Seed::generate();

@@ -2648,3 +2648,49 @@ answer waits for the deletion. The limit keeps a request from running into its t
 
 The measurements of session 8 need what the server sends and receives. A body is wrapped only when
 `KUNAI_STATS` is on, and keeps its length.
+
+## Session 9
+
+### D227: a child's peak memory is measured by a process that has none of its own
+
+On Linux `ru_maxrss` of a child starts at the peak of the process that started
+it: `exec` notes the memory of the image it replaces.
+`crates/kunai-cli/tests/big.rs` therefore starts itself again as a small process
+that starts the command and waits for it. The limit (160 MiB) is as it was. A
+test of the measurement checks both directions, and making the CLI read a file
+whole made the test fail (237 MiB).
+
+### D228: tests that need the server's kill points are ignored, by name and with the reason, in a release build
+
+The alternative, kill points in release builds, would put a way to end the
+server into what operators run.
+
+### D229: every wait for a 429 is announced, with the reason, its length and the time after which the client gives up
+
+Waits of requests sent side by side are announced once. The limit stays per
+request (`KUNAI_WAIT`, `KUNAI_PUSH_WAIT`, 900 s): a long push is paced on
+purpose and must be able to take longer than any single wait. The error now says
+"gave up after waiting".
+
+### D230: CDN purges are rows in the index, one per URL and receiver, written with the change and deleted when the receiver has said yes
+
+Failures back off to 5 minutes for the whole receiver; a request the receiver
+refuses (a 4xx) is sent in halves, so that one bad URL is alone in failing. Rows
+for blocks are written when the blocks leave the store; an unpin's other rows
+are held for 45 seconds or until its blocks are gone, whichever is first, so
+that a CDN in front of the store cannot fetch a block back. Rows for a receiver
+that is no longer configured are dropped at start, with a log line.
+
+### D231: the operator has a listen address of its own (`KUNAI_OPERATOR_BIND`), with no password, and no token on the public address
+
+A token would be one more secret to leak and to compare, and would put an
+operator's endpoint on the internet. The public `/healthz` says `up` and
+`accepting_pins`, and its answer is kept for a second, because it costs a write
+lock and a request to the store.
+
+### D232: the index is migrated, one version at a time, each in one transaction with its version number
+
+The schema of version 6 is frozen as the base; a new index goes through every
+migration, so a new and an old one cannot differ. Versions before 6 are still
+refused by name (D225 and the sessions before).
+

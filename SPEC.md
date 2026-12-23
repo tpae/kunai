@@ -646,7 +646,7 @@ Writes are authenticated by the signed records themselves, so the API has no ses
 | `GET /ipns/<pin id>` | The signed IPNS record |
 | `GET /api/v1/ipns/<pin id>` | The same, never from a cache |
 | `GET` and `PUT /api/v1/keychain` | Fetch or store the passkey-encrypted keychain |
-| `GET /healthz` | Liveness, plus Kubo and block store status, the queue of work Kubo still has to do (`kubo_queue`: `depth`, `ipns`, `oldest_secs`). 200 while kunai can serve and accept writes, 503 when the block store does not answer or the index takes no writes. `status` is `ok`, `degraded` or `down`; `degraded` lists what is not right but stops nothing: `kubo` (Kubo does not answer) and `disk` (over the high-water mark: new pins are refused) |
+| `GET /healthz` | `{"up": …, "accepting_pins": …}` and nothing more. 200 while kunai can serve and accept writes, 503 when the block store does not answer or the index takes no writes. The operator's address (`KUNAI_OPERATOR_BIND`) answers the same path in detail: see docs/self-hosting.md |
 
 **Publish**
 

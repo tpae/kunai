@@ -158,6 +158,7 @@ struct Server {
     child: Option<std::process::Child>,
     dir: tempfile::TempDir,
     port: u16,
+    operator: u16,
     base: String,
     kubo: Proxy,
     env: Vec<(String, String)>,
@@ -188,6 +189,7 @@ impl Server {
         let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_kunai-server"));
         c.env("KUNAI_DATA", self.data())
             .env("KUNAI_BIND", format!("127.0.0.1:{}", self.port))
+            .env("KUNAI_OPERATOR_BIND", format!("127.0.0.1:{}", self.operator))
             .env("KUNAI_PUBLIC_URL", &self.base)
             .env("KUNAI_KUBO_API", &self.kubo.url)
             .env("KUNAI_KUBO_OFFLINE", "true")
@@ -214,6 +216,7 @@ impl Server {
             child: None,
             dir: tempfile::tempdir().unwrap(),
             port,
+            operator: own_port(),
             base: format!("http://127.0.0.1:{port}"),
             kubo: proxy(&kubo),
             env: env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
@@ -261,7 +264,7 @@ impl Server {
             .timeout(Duration::from_secs(10))
             .build()
             .unwrap()
-            .get(format!("{}/healthz", self.base))
+            .get(format!("http://127.0.0.1:{}/healthz", self.operator))
             .send()
             .unwrap()
             .json()

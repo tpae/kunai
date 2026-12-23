@@ -2382,3 +2382,49 @@ are the choices behind it.
   the tree before it is under keys that were locked out, so the push seals
   everything again. It costs an upload; the other way would undo the re-key
   without a word.
+
+### D181. Favorites carry a copy of the row
+- The design had favorites as numbers, with the panel reading the files that
+  hold them. Twenty favorites can be in twenty files. A copy of the row makes
+  "favorites load first" one read, and costs a second small file when a
+  starred pin changes. The limit went from 1,000 to 500 to keep it small.
+
+### D182. The CLI notes which pins changed, not what changed
+- `kunai pins`, `publish`, `update`, `rekey`, `unpin` and `git push` note the
+  pin's number in `account-<key>-<instance>.json` and then describe the pin
+  from its newest signed record. That is a few more reads than keeping the
+  row, and it cannot be wrong: a note that is written twice, late or by two
+  commands at once gives the same row. The browser has the row at hand while
+  it publishes and keeps the operation instead.
+
+### D183. The account pin is written without patience
+- The CLI waits up to 15 minutes for a server that says "slow down", which is
+  right for the thing asked for and wrong for the list that follows. The list
+  gets no waiting, a line on stderr, and another try with the next command.
+  Many publishes in a row therefore write the list in fewer, larger steps.
+
+### D184. Twice the writes for one address
+- A change to a pin is now followed by a stage, a publish and an unpin of an
+  old version, all from the same address. The default limit for one address
+  went from 30 to 60 writes a minute. The limits for one pin and for bytes
+  did not change.
+
+### D185. An update without a title keeps the title
+- `kunai update` of a folder dropped the pin's title when `--title` was not
+  given, though a text kept it. With names in a list that shows. Both keep it.
+
+### D186. A key is only scanned for when it may have pins
+- A key made on this device and never seen with an account pin has no pins,
+  so nothing is looked up for it. A key that came from elsewhere, or one whose
+  account pin is gone, is scanned. The scan shows an instance every pin of a
+  seed in one run, which is what the account pin is there to avoid.
+
+### D187. The new pin's number comes from the list
+- A machine new to a key counted up from pin 0, one request each, and the CLI
+  gave up after 64. It now asks the account pin when the first number it tries
+  is used. Numbers are never skipped, since a scan stops at a gap of 20.
+
+### D188. The scripts go out without function names
+- The WebAssembly modules carried the names of their functions, over a third
+  of their size, which nothing reads. `scripts/build-web.sh` now leaves them
+  out: 2.2 MB became 1.5 MB with the account pin added.

@@ -5,6 +5,7 @@
 //! Byte arrays cross as `Uint8Array`; structured results as plain objects.
 //! Tokens and lookup IDs are base64url strings. Times are Unix seconds.
 
+pub mod account;
 pub mod folder;
 pub mod outbox;
 pub mod rekey;
@@ -320,12 +321,12 @@ pub fn keychain_salt() -> Vec<u8> {
     keychain::PRF_SALT.to_vec()
 }
 
-/// Seal the seed and next index under the passkey's PRF output, and sign a
+/// Seal the seed under the passkey's PRF output, and sign a
 /// `PUT /api/v1/keychain` body for `version` (0 to create).
 #[wasm_bindgen]
-pub fn keychain_put(prf: &[u8], credential: &[u8], s: &[u8], next: u32, version: u32, now: f64) -> R<Vec<u8>> {
+pub fn keychain_put(prf: &[u8], credential: &[u8], s: &[u8], version: u32, now: f64) -> R<Vec<u8>> {
     let k = KeychainKeys::from_prf(prf).map_err(err)?;
-    let data = keychain::seal(&k, credential, seed(s)?.as_bytes(), next as u64);
+    let data = keychain::seal(&k, credential, seed(s)?.as_bytes());
     Ok(KeychainPut::new(&k, credential, data, version as u64, now as u64).encode())
 }
 
@@ -340,14 +341,13 @@ pub fn keychain_get_signature(prf: &[u8], credential: &[u8], now: f64) -> R<Stri
 struct KeychainOut {
     #[serde(with = "serde_bytes_compat")]
     seed: Vec<u8>,
-    next: u64,
 }
 
 #[wasm_bindgen]
 pub fn keychain_open(prf: &[u8], credential: &[u8], data: &[u8]) -> R<JsValue> {
     let k = KeychainKeys::from_prf(prf).map_err(err)?;
     let kc = keychain::open(&k, credential, data).map_err(err)?;
-    js(&KeychainOut { seed: kc.seed, next: kc.next })
+    js(&KeychainOut { seed: kc.seed })
 }
 
 #[wasm_bindgen]
@@ -725,20 +725,25 @@ impl Version {
 
     /// Run `f` over the fetched blocks; a missing block becomes `Need`.
     fn with<T>(&self, f: impl FnOnce(&mut tree::Fetch) -> kunai_core::Result<T>) -> R<Step<T>> {
-        let need = std::cell::RefCell::new(Vec::new());
-        let mut src = |c: &Cid| match self.blocks.get(c) {
-            Some(b) => Ok(b.clone()),
-            None => {
-                need.borrow_mut().push(*c);
-                Err(kunai_core::Error::Invalid(format!("block {c} not fetched yet")))
-            }
-        };
-        let r = f(&mut src);
-        let need = need.into_inner();
-        match r {
-            Ok(v) => Ok(Step::Done(v)),
-            Err(_) if !need.is_empty() => Ok(Step::Need(need)),
-            Err(e) => Err(err(e)),
+        with_blocks(&self.blocks, f)
+    }
+}
+
+/// Run `f` over the blocks that are here; a missing one becomes `Need`.
+fn with_blocks<T>(blocks: &std::collections::HashMap<Cid, Vec<u8>>, f: impl FnOnce(&mut tree::Fetch) -> kunai_core::Result<T>) -> R<Step<T>> {
+    let need = std::cell::RefCell::new(Vec::new());
+    let mut src = |c: &Cid| match blocks.get(c) {
+        Some(b) => Ok(b.clone()),
+        None => {
+            need.borrow_mut().push(*c);
+            Err(kunai_core::Error::Invalid(format!("block {c} not fetched yet")))
         }
+    };
+    let r = f(&mut src);
+    let need = need.into_inner();
+    match r {
+        Ok(v) => Ok(Step::Done(v)),
+        Err(_) if !need.is_empty() => Ok(Step::Need(need)),
+        Err(e) => Err(err(e)),
     }
 }

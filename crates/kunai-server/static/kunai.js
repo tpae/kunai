@@ -3,16 +3,16 @@
 // IndexedDB, WebAuthn and the page. No framework, no third-party code.
 
 import init, * as K from './kunai_wasm.js';
+import * as book from './book.js';
 
 export { K };
 export const ready = init({ module_or_path: new URL('./kunai_wasm_bg.wasm', import.meta.url) });
 export const now = () => Math.floor(Date.now() / 1000);
 export const GAP_LIMIT = 20;
 
-/// Where the list of pins and the next free index are kept. The numbers are
-/// the protocol's: a list of protocol 1 pins is left alone, never misread.
-const PINS = 'pins-2';
-const NEXT = 'next-2';
+/// The next pin number that nobody on this device has taken. The account
+/// pin says which ones have pins; this covers those being published.
+const TAKEN = 'taken';
 
 // --- IndexedDB key-value store ------------------------------------------------
 
@@ -40,6 +40,19 @@ export async function kvSet(key, value) {
     const t = db.transaction('kv', 'readwrite');
     t.objectStore('kv').put(value, key);
     t.oncomplete = () => resolve();
+    t.onerror = () => reject(t.error);
+  });
+}
+
+/// Change a value in one step, whatever other tabs do. Returns the new one.
+export async function kvUpdate(key, change) {
+  const db = await idb();
+  return new Promise((resolve, reject) => {
+    const t = db.transaction('kv', 'readwrite');
+    const store = t.objectStore('kv');
+    let value;
+    store.get(key).onsuccess = (ev) => { value = change(ev.target.result); store.put(value, key); };
+    t.oncomplete = () => resolve(value);
     t.onerror = () => reject(t.error);
   });
 }
@@ -94,6 +107,8 @@ export async function ensureSeed() {
   if (!seed) {
     seed = K.seed_new();
     await kvSet('seed', seed);
+    await book.madeHere();
+    await book.reopen();
     // Ask the browser not to evict this origin's storage (Safari deletes
     // script-written storage after 7 days without a visit otherwise).
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
@@ -101,33 +116,32 @@ export async function ensureSeed() {
   return seed;
 }
 
-export async function localPins() {
-  return (await kvGet(PINS)) || [];
+/// Where the pins this page was sent from are remembered, for the page they
+/// lead to: finding a pin's number by deriving them all takes a while.
+const hint = (pin) => `kunai-index:${pin}`;
+export function rememberIndex(pin, index) {
+  try { sessionStorage.setItem(hint(pin), String(index)); } catch (_) { /* it is found the long way */ }
 }
 
-export async function rememberPin(entry) {
-  const pins = await localPins();
-  const i = pins.findIndex((p) => p.pin === entry.pin);
-  if (i >= 0) pins[i] = { ...pins[i], ...entry }; else pins.push(entry);
-  await kvSet(PINS, pins);
-}
-
-/// The entry of one pin this browser knows.
-export async function localPin(pin) {
-  return (await localPins()).find((p) => p.pin === pin) || null;
-}
-
-export async function forgetPin(pin) {
-  await kvSet(PINS, (await localPins()).filter((p) => p.pin !== pin));
+/// The number of a pin this seed made, or null.
+async function findIndex(seed, pin) {
+  let told = null;
+  try { told = sessionStorage.getItem(hint(pin)); } catch (_) { /* no storage */ }
+  const known = [told === null ? null : Number(told), book.row(pin)?.index];
+  for (const i of known) if (Number.isInteger(i) && K.pin_id(seed, i) === pin) return i;
+  for (let g = 0; g < 8; g++) if (K.pin_id(seed, K.account_number(g)) === pin) return K.account_number(g);
+  await book.open();
+  const upTo = Math.max(await book.next().catch(() => 0), (await kvGet(TAKEN)) || 0) + GAP_LIMIT;
+  const i = K.find_index(seed, pin, upTo);
+  if (i === undefined || i === null) return null;
+  rememberIndex(pin, i);
+  return i;
 }
 
 /// The index of a pin this seed owns.
 export async function indexOf(seed, pin) {
-  const local = (await localPins()).find((p) => p.pin === pin);
-  if (local) return local.index;
-  const next = (await kvGet(NEXT)) || 0;
-  const i = K.find_index(seed, pin, next + 4096);
-  if (i === undefined || i === null) throw new Error('This pin was not made with the key in this browser.');
+  const i = await findIndex(seed, pin);
+  if (i === null) throw new Error('This pin was not made with the key in this browser.');
   return i;
 }
 
@@ -195,15 +209,20 @@ export async function fetchState(pin) {
 /// The next unused pin of this key, set aside for the caller.
 export async function takeIndex() {
   const seed = await ensureSeed();
-  let index = (await kvGet(NEXT)) || 0;
-  while (await pinExists(K.pin_id(seed, index))) index++;
-  await kvSet(NEXT, index + 1);
+  await book.open();
+  let index = Math.max(await book.next(), (await kvGet(TAKEN)) || 0);
+  while (await pinExists(K.pin_id(seed, index))) {
+    // Another device's, or one that this device never came to list.
+    const at = index++;
+    book.found(seed, at).then((op) => op && book.change(op)).catch((e) => console.warn(e));
+  }
+  await kvSet(TAKEN, index + 1);
   return { seed, index, pin: K.pin_id(seed, index) };
 }
 
 /// Give back an index nothing was published at, if it was the last taken.
 export async function returnIndex(index) {
-  if ((await kvGet(NEXT)) === index + 1) await kvSet(NEXT, index);
+  if ((await kvGet(TAKEN)) === index + 1) await kvSet(TAKEN, index);
 }
 
 /// Prepare a new pin.
@@ -211,8 +230,10 @@ async function prepareNew(text, lang, title) {
   const { seed, index } = await takeIndex();
   const empty = new Uint8Array();
   const p = K.prepare_publish(seed, index, text, lang, title || undefined, empty, empty, empty, now());
-  return { ...p, index, title: title || null, kind: K.kind_of(title || '', lang) };
+  return { ...p, index, title: title || null, kind: K.kind_of(title || '', lang), size: bytesIn(text) };
 }
+
+const bytesIn = (text) => new TextEncoder().encode(text).length;
 
 /// Upload a prepared publish. Retries network failures and 5xx/429;
 /// `onRetry(attempt, error, delayMs)` reports each retry. A 409 on a new pin
@@ -253,33 +274,34 @@ export async function retryNew(p, { onRetry } = {}) {
   return p;
 }
 
-/// Keep what a list of pins shows about a pin that was just published.
+/// The pin is out. The list of pins follows on its own: it is kept here
+/// first, and neither its failure nor its time is the pin's.
 async function remembered(p) {
   const at = now();
-  const entry = { pin: p.pin, index: p.index, title: p.title || null, kind: p.kind, n: p.n, updated: at };
-  if (p.n === 1) entry.created = at;
-  await rememberPin(entry);
+  rememberIndex(p.pin, p.index);
+  await book.change({ op: 'put', row: { i: p.index, name: p.title || '', kind: p.kind, size: p.size, n: p.n, created: p.n === 1 ? at : 0, updated: at } }).catch((e) => console.warn(e));
   await kvSet('usage', null);
 }
 
 /// Publish a folder whose blocks are all staged: `sign(title, now)` gives
-/// its signed publish. `at` is what `takeIndex` returned.
-export async function publishFolder(sign, at, title, { onRetry } = {}) {
+/// its signed publish. `at` is what `takeIndex` returned, `size` the bytes in the folder.
+export async function publishFolder(sign, at, title, size, { onRetry } = {}) {
   const p = await sign(title || undefined, now());
-  const out = { ...p, index: at.index, title: title || null, kind: 'folder' };
+  const out = { ...p, index: at.index, title: title || null, kind: 'folder', size };
   return retryNew(out, { onRetry });
 }
 
 export async function publishVersion(pin, text, lang, title, { onRetry } = {}) {
   const seed = await ensureSeed();
   const index = await indexOf(seed, pin);
+  if (K.is_account_index(index)) throw new Error('This is your account pin: it holds the list of your pins, and only kunai itself changes it');
   for (let i = 0; i < 3; i++) {
     const s = await fetchState(pin);
     const p = K.prepare_publish(seed, index, text, lang, title || undefined, s.ipns, s.head, s.version, now());
     try {
       await upload(p, { onRetry });
       recordSeq(pin, p.seq);
-      const out = { ...p, index, title: title || null, kind: K.kind_of(title || '', lang) };
+      const out = { ...p, index, title: title || null, kind: K.kind_of(title || '', lang), size: bytesIn(text) };
       await remembered(out);
       return out;
     } catch (e) {
@@ -292,9 +314,10 @@ export async function publishVersion(pin, text, lang, title, { onRetry } = {}) {
 export async function unpin(pin, versionCid) {
   const seed = await ensureSeed();
   const index = await indexOf(seed, pin);
+  if (K.is_account_index(index)) throw new Error('This is your account pin: it holds the list of your pins, and only kunai itself changes it');
   const body = K.prepare_unpin(seed, index, location.origin, versionCid || undefined, now());
   const r = await postCBOR('/api/v1/unpin', body);
-  if (!versionCid) await forgetPin(pin);
+  if (!versionCid) await book.change({ op: 'gone', i: index }).catch((e) => console.warn(e));
   await kvSet('usage', null);
   return r;
 }
@@ -311,7 +334,7 @@ const USAGE_PINS = 8;
 /// What this key's pins hold on this instance. An account's own usage
 /// counts the pins linked to it, and a pin made in a browser is linked to
 /// none, so those are asked one by one: the answers are kept until the pin
-/// changes. Never creates a key. Null when there is none.
+/// changes. The account pin itself is left out. Never creates a key. Null when there is none.
 export async function usage() {
   const seed = await getSeed();
   if (!seed) return null;
@@ -319,20 +342,12 @@ export async function usage() {
   const kept = await kvGet('usage');
   if (kept && now() - kept.at < USAGE_MINUTES * 60) return kept;
   const account = await usageOf(seed);
-  let bytes = account.usage.bytes || 0;
-  let asked = 0;
-  let missing = 0;
-  for (const p of await localPins()) {
-    let stored = p.stored;
-    if (!stored || stored.n !== p.n) {
-      if (asked >= USAGE_PINS) { missing++; continue; }
-      asked++;
-      const u = await usageOf(seed, p.index);
-      stored = { n: p.n, bytes: u.usage.bytes || 0, linked: !!u.account };
-      await rememberPin({ pin: p.pin, stored });
-    }
-    if (!stored.linked) bytes += stored.bytes;
-  }
+  const own = await book.stored(async (index) => {
+    const u = await usageOf(seed, index);
+    return { bytes: u.usage.bytes || 0, linked: !!u.account };
+  }, USAGE_PINS);
+  const bytes = (account.usage.bytes || 0) + own.bytes;
+  const { missing } = own;
   const max = account.limits.live_bytes_per_account;
   const out = { at: missing ? 0 : now(), account, bytes, max, missing, percent: max ? Math.min(100, Math.ceil((bytes / max) * 100)) : null };
   await kvSet('usage', out);
@@ -403,6 +418,9 @@ export async function stage(from) {
   }
 }
 
+/// A listed row as an operation names it.
+const rowOf = ({ index: i, name, kind, size, n, created, updated }) => ({ i, name, kind, size, n, created, updated });
+
 /// Lock out past readers of `path` ('' for the whole pin): fetch what is
 /// under it, seal it again under new keys, end the links to it, publish.
 /// Links end before the new version is out; a run that stops can be made
@@ -427,6 +445,8 @@ export async function rekey(index, path, progress) {
       const p = job.publish(now());
       await upload(p);
       recordSeq(pin, p.seq);
+      const was = book.row(pin);
+      if (was) await book.change({ op: 'put', row: { ...rowOf(was), n: p.n, updated: now() } }).catch((e) => console.warn(e));
       await kvSet('usage', null);
       return { n: p.n, ended };
     } catch (e) {
@@ -494,11 +514,7 @@ export async function ownedIndex(pin) {
   const seed = await getSeed();
   if (!seed) return null;
   await ready;
-  const local = (await localPins()).find((p) => p.pin === pin);
-  if (local && K.pin_id(seed, local.index) === pin) return local.index;
-  const next = (await kvGet(NEXT)) || 0;
-  const i = K.find_index(seed, pin, next + GAP_LIMIT);
-  return i === undefined ? null : i;
+  return findIndex(seed, pin);
 }
 
 /// The renderer (kunai-render in its own WASM module), loaded on first use.
@@ -517,54 +533,6 @@ export const renderer = () => lazily('kunai_render_wasm');
 /// What of a folder is left out by default; only the folder chooser needs it.
 export const picker = () => lazily('kunai_pick_wasm');
 
-/// Find this seed's pins on the server: derive pins 0, 1, 2, ... and stop
-/// after GAP_LIMIT unused indices in a row. The server sees these lookups.
-export async function discoverPins(seed) {
-  await ready;
-  const known = new Map((await localPins()).map((p) => [p.pin, p]));
-  const found = [];
-  let gap = 0;
-  for (let i = 0; gap < GAP_LIMIT; i++) {
-    const pin = K.pin_id(seed, i);
-    const r = await fetch(`/api/v1/pins/${pin}`, { cache: 'no-store' });
-    if (r.status === 404) { gap++; continue; }
-    gap = 0;
-    if (r.ok) {
-      const info = await r.json();
-      if (!info.removed) found.push({ ...known.get(pin), pin, index: i, created: info.created, updated: info.updated, ...(await listed(seed, i, pin, info)) });
-    }
-  }
-  const next = found.length ? Math.max(...found.map((p) => p.index)) + 1 : 0;
-  return { found, next };
-}
-
-/// The name and kind of a pin's newest version, from its signed record.
-async function listed(seed, index, pin, info) {
-  try {
-    const v = new K.Version(K.Access.owner(seed, index), info.version, await getBlock(info.version));
-    const m = v.meta();
-    const tree = info.versions?.[0]?.tree;
-    return { title: m.title || null, kind: tree ? 'folder' : K.kind_of(m.title || '', m.lang), n: info.latest };
-  } catch (_) {
-    return { title: null, kind: 'text', n: info.latest };
-  }
-}
-
-/// Bring the list of pins up to date with what the key's other devices did.
-/// Only for a key that has other devices, and not more than now and then:
-/// the instance sees these lookups.
-export async function syncPins() {
-  const o = await ownership();
-  if (o.state !== 'secured' && o.state !== 'file') return false;
-  const last = (await kvGet('synced')) || 0;
-  if (now() - last < 300) return false;
-  await kvSet('synced', now());
-  const { found, next } = await discoverPins(await getSeed());
-  await kvSet(PINS, found);
-  await kvSet(NEXT, Math.max(next, (await kvGet(NEXT)) || 0));
-  return true;
-}
-
 // --- Paths ------------------------------------------------------------------------------
 
 /// A block by CID. Blocks are immutable, so the browser's cache may keep them.
@@ -573,10 +541,10 @@ export async function getBlock(cid) {
   return new Uint8Array(await r.arrayBuffer());
 }
 
-/// Run a step of a version until it has every block it needs: each round
+/// Run a step of a version, or of the account pin, until it has every block it needs: each round
 /// fetches the blocks it names, in parallel, and hands them over for
 /// checking.
-async function untilDone(version, step, onFetch) {
+export async function untilDone(version, step, onFetch) {
   let fetched = 0;
   for (;;) {
     const r = step();
@@ -674,13 +642,16 @@ export async function passkeyCreate() {
   const id = new Uint8Array(cred.rawId);
   // Some browsers return the PRF output at creation; others only on use.
   const prf = ext.prf.results && ext.prf.results.first ? new Uint8Array(ext.prf.results.first) : (await prfFor(id)).prf;
-  const next = (await kvGet(NEXT)) || 0;
-  const body = K.keychain_put(prf, id, seed, next, 0, now());
+  const body = K.keychain_put(prf, id, seed, 0, now());
   const r = await ok(await fetch('/api/v1/keychain', { method: 'PUT', body }));
   const { version } = await r.json();
-  await kvSet('seed', seed);
+  if (!(await kvGet('seed'))) {
+    await kvSet('seed', seed);
+    await book.madeHere();
+  }
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   await kvSet('passkey', { credential: K.b64url_encode(id), version, created: now() });
+  await book.reopen();
   return { credential: K.b64url_encode(id) };
 }
 
@@ -700,23 +671,34 @@ export async function passkeyRestore() {
   await ok(r);
   const { data, version } = await r.json();
   const kc = K.keychain_open(prf, id, K.b64url_decode(data));
-  const existing = await kvGet('seed');
-  if (existing && K.seed_to_text(existing) !== K.seed_to_text(kc.seed)) {
-    const pins = await localPins();
-    if (pins.length) throw new Error('This browser already holds a different key with pins. Save its key file and sign out before using another one.');
-  }
+  await replaceable(kc.seed);
   await kvSet('seed', kc.seed);
   await kvSet('passkey', { credential: K.b64url_encode(id), version, restored: now() });
   await kvSet('usage', null);
-  const { found, next } = await discoverPins(kc.seed);
-  await kvSet(NEXT, Math.max(next, kc.next));
-  await kvSet(PINS, found);
-  return { pins: found.length };
+  return arrive();
+}
+
+/// Refuse to replace a key that has pins here.
+async function replaceable(seed) {
+  const existing = await kvGet('seed');
+  if (!existing || K.seed_to_text(existing) === K.seed_to_text(seed)) return;
+  await book.open();
+  if (book.seen()?.live || ((await kvGet(TAKEN)) || 0) > 0) throw new Error('This browser already holds a different key with pins. Save its key file and sign out before using another one.');
+  await forget();
+}
+
+/// A key came to this device: read its list of pins.
+async function arrive() {
+  await book.reopen();
+  await book.sync(true);
+  return { pins: book.seen()?.live || 0 };
 }
 
 export async function ownership() {
-  const [seed, passkey, pins] = await Promise.all([kvGet('seed'), kvGet('passkey'), localPins()]);
-  if (!seed) return { state: 'none', pins };
+  const [seed, passkey] = await Promise.all([kvGet('seed'), kvGet('passkey')]);
+  if (!seed) return { state: 'none', pins: 0 };
+  await book.open();
+  const pins = book.seen()?.live || 0;
   // `device`: only this browser holds the key. `file`: there is a key file.
   const file = await kvGet('keyfile');
   return { state: passkey ? 'secured' : file ? 'file' : 'device', passkey, pins };
@@ -731,6 +713,11 @@ export async function exportSeed() {
 
 /// Take the key and everything about its pins out of this browser.
 export async function signOut() {
+  await forget();
+  try { sessionStorage.clear(); } catch (_) { /* nothing was kept */ }
+}
+
+async function forget() {
   const db = await idb();
   await new Promise((resolve, reject) => {
     const t = db.transaction('kv', 'readwrite');
@@ -743,17 +730,9 @@ export async function signOut() {
 export async function importSeed(text) {
   await ready;
   const seed = K.seed_from_text(text.trim());
-  const pins = await localPins();
-  const existing = await kvGet('seed');
-  if (existing && pins.length && K.seed_to_text(existing) !== K.seed_to_text(seed)) {
-    throw new Error('This browser already holds a different key with pins. Save its key file and sign out before using another one.');
-  }
-  if (existing && !pins.length) await kvSet('passkey', null);
+  await replaceable(seed);
   await kvSet('seed', seed);
   await kvSet('keyfile', now());
   await kvSet('usage', null);
-  const { found, next } = await discoverPins(seed);
-  await kvSet(NEXT, next);
-  await kvSet(PINS, found);
-  return { pins: found.length };
+  return arrive();
 }

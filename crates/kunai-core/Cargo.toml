@@ -19,6 +19,7 @@ getrandom.workspace = true
 thiserror.workspace = true
 regex-lite.workspace = true
 similar.workspace = true
+serde_json.workspace = true
 sha1 = { version = "0.11", default-features = false }
 hmac = "0.13"
 unicode-normalization = { version = "0.1", default-features = false }
@@ -32,8 +33,6 @@ pick = ["dep:ignore"]
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 getrandom = { workspace = true, features = ["wasm_js"] }
 
-[dev-dependencies]
-serde_json.workspace = true
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
 wasm-bindgen-test = "0.3"

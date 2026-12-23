@@ -491,11 +491,11 @@ All files but the profile's are canonical DAG-CBOR with `schema: 1`; a file with
 | `created`, `updated` | Unix seconds |
 | `gone` | Only when the pin was removed; every other field but `i` and `pin` is then empty or 0 |
 
-**`index/favorites`**: `{schema, pins: [{i, pin, on, at}]}`, at most 1,000. A pin that lost its star stays with `on: false` until the list is full.
+**`index/favorites`**: `{schema, pins: [{row, on, at}]}`, at most 500. `row` is a copy of the pin's row, so that favorites show before any file under `index/pins/` is read; a change to a starred pin rewrites this file too. A pin that lost its star stays with `on: false` until the list is full.
 
 **`index/saved`**: `{schema, links: [{id, link, name, at, ended, on}]}`, at most 500. `id` is the first 16 bytes of the SHA-256 of the link. The `link` is somebody else's secret: it is in this file and nowhere else, and is emptied when the entry is removed.
 
-**`profile/profile.json`**: `{"schema": 1, "name": …, "bio": …, "avatar": "avatar.png"}`, a name of at most 64 characters and a bio of at most 280. The avatar is a PNG, JPEG, GIF or WebP image of at most 256 kB (262,144 bytes), checked by its bytes.
+**`profile/profile.json`**: `{"schema": 1, "name": …, "bio": …, "avatar": "avatar.png", "at": …}`, a name of at most 64 characters and a bio of at most 280. The avatar is a PNG, JPEG, GIF or WebP image of at most 256 kB (262,144 bytes), checked by its bytes.
 
 ### Writing to it
 
@@ -504,7 +504,9 @@ A pin is published first. The account pin follows, and its failure never fails o
 1. A change is an **operation**: put this row, this pin is gone, star, unstar, save, forget, this link ended, set the profile. It is written to the device's queue before anything is sent.
 2. The client fetches the newest account pin, applies every queued operation to it, stages the changed blocks and publishes on top.
 3. On a 409 another device was first: back to step 2. The operations say what changed, not what the files should be, so applying them to the other device's version is the merge.
-4. Operations leave the queue when the publish succeeds. Otherwise they stay, and the next command or page tries again.
+4. Operations leave the queue when the publish succeeds. Otherwise they stay, and the next command or page tries again. One that no longer fits (two devices filled the favorites together) is left out, so that it cannot hold up the others.
+
+The browser keeps the operations themselves, in IndexedDB. The CLI keeps the numbers of the pins that changed, in one file for each key and instance in its config directory, and reads each pin's newest signed record when it writes: a row is then right even if another program changed the pin in between. The CLI does not wait out a 429 for this; it says that the list is behind and exits as it would have.
 
 Applying an operation follows these rules, so that a late one does no harm:
 
@@ -771,7 +773,7 @@ Server-rendered pages, then plain ES modules on top. No framework, no bundler, n
 | Pin, for its owner | `/p/<pin id>` and version addresses | The content, versions, share links, and the verification. Opened in the browser with the owner's key; the server's page holds nothing |
 | Pin, for a reader | `/s/<token>` and below | The same content, versions and verification, without the owner's controls |
 | Your pins | `/pins` | The signed-in person's pins, search, filter by kind |
-| Account | `/me` | The key, plan and usage, key file, sign out |
+| Account | `/me` | The profile and a form to edit it, the key, plan and usage, key file, sign out |
 | Sign in | `/signin` | With a passkey, by making one, or with a key file |
 | Plans | `/plans` | The limits of this instance's plans |
 | Guides | `/welcome`, `/cli`, `/about` | The official pin of that name, or the guide built into the server |

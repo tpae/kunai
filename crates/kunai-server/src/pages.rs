@@ -37,6 +37,7 @@ fn assets() -> &'static (HashMap<&'static str, Asset>, String) {
             ("seal.js", Asset { bytes: include_bytes!("../static/seal.js"), ctype: JS }),
             ("pin.js", Asset { bytes: include_bytes!("../static/pin.js"), ctype: JS }),
             ("account.js", Asset { bytes: include_bytes!("../static/account.js"), ctype: JS }),
+            ("book.js", Asset { bytes: include_bytes!("../static/book.js"), ctype: JS }),
             ("kunai.js", Asset { bytes: include_bytes!("../static/kunai.js"), ctype: JS }),
             ("kunai_wasm.js", Asset { bytes: include_bytes!("../static/kunai_wasm.js"), ctype: JS }),
             ("kunai_render_wasm.js", Asset { bytes: include_bytes!("../static/kunai_render_wasm.js"), ctype: JS }),
@@ -204,6 +205,7 @@ fn side_open(s: &AppState) -> Markup {
                 div.search { (icon("search", 16)) label.vh for="q" { "Search pins" } input #q type="search" placeholder="Search" autocomplete="off" spellcheck="false"; kbd data-key="search" {} }
             }
             div.lists {
+                p.rebuilding role="status" hidden {}
                 section #mine hidden {
                     h2.cap { "Your pins" span #mine-count {} }
                     ul #mine-list {}
@@ -350,11 +352,27 @@ pub async fn me(State(s): State<AppState>) -> Response {
             div.scroll.accountpage {
                 h1.vh { "Account" }
                 div.me {
-                    span.disc.xl { (icon_labelled("mk", 48, "kunai")) }
+                    span.disc.xl #me-picture { (icon_labelled("mk", 48, "kunai")) }
+                    div.whoami { h2 #me-name hidden {} p #me-bio hidden {} }
                     button.keycopy.js #copy-key type="button" aria-label="Copy key" hidden { span.mono {} (icon("copy", 16)) }
                     p #ownership { "Your key lives in this browser." }
                 }
                 ul.rows {
+                    li { button.js #edit-profile type="button" aria-expanded="false" aria-controls="profile-form" hidden { (icon("pen", 22)) span { "Edit profile" } }
+                        form #profile-form hidden {
+                            div.picker {
+                                span.disc.xl {}
+                                button.ghost.strong #choose-picture type="button" { (icon("img", 16)) "Choose a picture" }
+                                button.ghost #remove-picture type="button" hidden { "Remove" }
+                                input #profile-picture type="file" accept="image/png,image/jpeg,image/gif,image/webp" aria-label="Picture" hidden;
+                            }
+                            label for="profile-name" { "Name" } input #profile-name type="text" maxlength="64" autocomplete="off";
+                            label for="profile-bio" { "Bio" } textarea #profile-bio rows="3" maxlength="280" {}
+                            p.small { (icon("lock", 14)) "Kept encrypted in your account pin. Nobody else can open it unless you make a share link for it." }
+                            div.two { button.solid #save-profile type="submit" { "Save" } button.ghost.strong #cancel-profile type="button" { "Cancel" } }
+                            p.strong #profile-status role="alert" {}
+                        }
+                    }
                     li { a #to-pins href="/pins" { (icon("grid", 22)) span { "Pins" } span.val #pin-count {} (icon("chev", 18)) } }
                     li { button.js #plan-row type="button" aria-expanded="false" aria-controls="plan" {
                         (icon("shield", 22)) span { "Plan" } span.val #plan-name {} (icon("chev", 18))
@@ -388,7 +406,7 @@ pub async fn pins(State(s): State<AppState>) -> Response {
                     @for (t, label, i) in types { button type="button" data-type=(t) aria-label=(label) title=(label) aria-pressed="false" { (icon(i, 20)) } }
                 }
             }
-            div.scroll { ul.pinlist #pinlist {} p.none #pins-empty hidden { "Nothing pinned yet. Your pins will show up here." } p.none #pins-none hidden { (icon_labelled("search", 28, "Nothing found")) }
+            div.scroll { p.rebuilding #rebuilding role="status" hidden {} ul.pinlist #pinlist {} p.none #pins-empty hidden { "Nothing pinned yet. Your pins will show up here." } p.none #pins-none hidden { (icon_labelled("search", 28, "Nothing found")) }
                 (note_noscript("Your pins are listed from the key in this browser, so this page needs JavaScript."))
             }
         }

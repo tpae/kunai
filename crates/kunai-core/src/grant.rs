@@ -196,6 +196,9 @@ pub fn prepare_grant(seed: &Seed, index: u64, instance: &str, token: &Token, t: 
     if path.len() != t.route.len() {
         return Err(Error::Invalid("the route does not match the path".into()));
     }
+    if crate::account::is_account(index) && path.first() != Some(&crate::account::SHARED) {
+        return Err(Error::Invalid("only the profile of an account pin can be shared".into()));
+    }
     let label = t.label.map(str::trim).filter(|l| !l.is_empty());
     if label.is_some_and(|l| l.len() > MAX_LABEL) {
         return Err(Error::TooLarge(format!("a label is at most {MAX_LABEL} bytes")));

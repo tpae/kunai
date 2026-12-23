@@ -5,6 +5,7 @@
 //! the build. It does no I/O: callers fetch bytes and pass them in.
 
 pub mod access;
+pub mod account;
 pub mod build;
 pub mod car;
 pub mod cids;

@@ -481,7 +481,7 @@ fn keychain_endpoints() {
             .unwrap()
     };
     assert_eq!(get(&keys, now).status(), 401);
-    let r = put(&KeychainPut::new(&keys, &cred, seal(&keys, &cred, seed.as_bytes(), 3), 0, now));
+    let r = put(&KeychainPut::new(&keys, &cred, seal(&keys, &cred, seed.as_bytes()), 0, now));
     assert_eq!(r.status(), 201);
     // Read it back and unwrap the seed, as a second device would.
     let r = get(&keys, now);
@@ -489,17 +489,17 @@ fn keychain_endpoints() {
     let v: serde_json::Value = r.json().unwrap();
     let data = kunai_core::util::from_b64url(v["data"].as_str().unwrap()).unwrap();
     let kc = open(&keys, &cred, &data).unwrap();
-    assert_eq!((kc.seed.as_slice(), kc.next), (seed.as_bytes().as_slice(), 3));
+    assert_eq!((kc.seed.as_slice(), kc.schema), (seed.as_bytes().as_slice(), 3));
     // Another passkey can neither read nor replace it.
     let other = KeychainKeys::from_prf(&[7u8; 32]).unwrap();
     assert_eq!(get(&other, now).status(), 401);
-    assert_eq!(put(&KeychainPut::new(&other, &cred, seal(&other, &cred, &[0; 32], 0), 1, now)).status(), 401);
-    assert_eq!(put(&KeychainPut::new(&other, &cred, seal(&other, &cred, &[0; 32], 0), 0, now)).status(), 401);
+    assert_eq!(put(&KeychainPut::new(&other, &cred, seal(&other, &cred, &[0; 32]), 1, now)).status(), 401);
+    assert_eq!(put(&KeychainPut::new(&other, &cred, seal(&other, &cred, &[0; 32]), 0, now)).status(), 401);
     // A stale signature is refused.
     assert_eq!(get(&keys, now - 1000).status(), 401);
     // Compare-and-swap: writing from an old version conflicts.
-    assert_eq!(put(&KeychainPut::new(&keys, &cred, seal(&keys, &cred, seed.as_bytes(), 4), 1, now)).status(), 200);
-    let r = put(&KeychainPut::new(&keys, &cred, seal(&keys, &cred, seed.as_bytes(), 9), 1, now));
+    assert_eq!(put(&KeychainPut::new(&keys, &cred, seal(&keys, &cred, seed.as_bytes()), 1, now)).status(), 200);
+    let r = put(&KeychainPut::new(&keys, &cred, seal(&keys, &cred, seed.as_bytes()), 1, now));
     assert_eq!(r.status(), 409);
     let v: serde_json::Value = r.json().unwrap();
     assert_eq!(v["current"]["version"], 2);

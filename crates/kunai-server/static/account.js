@@ -1,7 +1,8 @@
 // Signing in, the account page, and your pins as a page of their own.
 import * as kunai from './kunai.js';
 import { $, $$, el, icon, copy, flash, short, day, human, count, save, planName } from './ui.js';
-import { myPins, pinName, pinIcon, matching } from './shell.js';
+import * as book from './book.js';
+import { pinName, pinIcon, matching, showWho } from './shell.js';
 
 const changed = () => document.dispatchEvent(new Event('pins-changed'));
 
@@ -85,8 +86,8 @@ export async function signinPage() {
   }
   if (o.state === 'device' || o.state === 'file') {
     // This browser's key has no passkey yet: that is what signing in adds.
-    $('#signin p').textContent = o.pins.length
-      ? `This browser holds the key to ${count(o.pins.length, 'pin')}. Add a passkey to reach ${o.pins.length === 1 ? 'it' : 'them'} from your other devices.`
+    $('#signin p').textContent = o.pins
+      ? `This browser holds the key to ${count(o.pins, 'pin')}. Add a passkey to reach ${o.pins === 1 ? 'it' : 'them'} from your other devices.`
       : 'This browser holds a key. Add a passkey to use it from your other devices.';
     $('span', go).textContent = 'Add a passkey';
     go.addEventListener('click', () => busy(go, create));
@@ -140,12 +141,74 @@ export async function mePage() {
     row.setAttribute('aria-expanded', String(!plan.hidden));
   });
 
+  const form = $('#profile-form');
+  const edit = $('#edit-profile');
+  let picture; // undefined: as it is. Empty bytes: none.
+  const inForm = $('.disc', form);
+  const showPicture = async () => {
+    const got = picture === undefined ? await book.avatar() : picture.length ? { bytes: picture, type: '' } : null;
+    const old = $('img', inForm);
+    if (old) URL.revokeObjectURL(old.src);
+    inForm.replaceChildren(got ? el('img', { alt: 'Your picture', src: URL.createObjectURL(new Blob([got.bytes], { type: got.type })) }) : icon('mk', 48));
+    $('#remove-picture').hidden = !got;
+  };
+  const problem = (words) => { $('#profile-status').textContent = words || ''; };
+  const open = async (on) => {
+    form.hidden = !on;
+    edit.setAttribute('aria-expanded', String(on));
+    problem();
+    if (!on) { edit.focus(); return; }
+    await book.isOpen();
+    const p = book.seen()?.profile;
+    $('#profile-name').value = p?.name || '';
+    $('#profile-bio').value = p?.bio || '';
+    picture = undefined;
+    await showPicture();
+    $('#profile-name').focus();
+  };
+  const op = () => ({ op: 'profile', name: $('#profile-name').value, bio: $('#profile-bio').value, ...(picture === undefined ? {} : { avatar: picture }), at: kunai.now() });
+  edit.addEventListener('click', () => open(form.hidden));
+  $('#cancel-profile').addEventListener('click', () => open(false));
+  $('#choose-picture').addEventListener('click', () => $('#profile-picture').click());
+  $('#remove-picture').addEventListener('click', async () => { picture = new Uint8Array(); await showPicture(); $('#choose-picture').focus(); });
+  $('#profile-picture').addEventListener('change', async (ev) => {
+    const f = ev.target.files[0];
+    if (!f) return;
+    const was = picture;
+    // The size first: what is too large is not read.
+    picture = f.size > 256 * 1024 ? null : new Uint8Array(await f.arrayBuffer());
+    const bad = picture ? kunai.K.check_op(op()) : 'a picture is at most 256 kB';
+    ev.target.value = '';
+    problem(bad && `${bad[0].toUpperCase()}${bad.slice(1).replace(/^[^:]*: /, '')}.`);
+    if (bad) picture = was; else await showPicture();
+  });
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    try {
+      await book.change(op());
+      await open(false);
+      showProfile();
+    } catch (e) { problem(e.message); }
+  });
+  function showProfile() {
+    const p = book.seen()?.profile;
+    $('#me-name').hidden = !p?.name;
+    $('#me-name').textContent = p?.name || '';
+    $('#me-bio').hidden = !p?.bio;
+    $('#me-bio').textContent = p?.bio || '';
+    $('#pin-count').textContent = (book.seen()?.live || 0).toLocaleString('en-US');
+    showWho().catch(console.error);
+  }
+  document.addEventListener('book-changed', showProfile);
+
   async function show() {
     const o = await kunai.ownership();
     const has = o.state !== 'none';
     $('#ownership').textContent = OWNERSHIP[o.state];
     $('#copy-key').hidden = !has;
-    $('#pin-count').textContent = String(o.pins.length);
+    edit.hidden = !has;
+    showProfile();
+    $('#pin-count').textContent = String(o.pins);
     $('#passkey-create').hidden = !has || o.state === 'secured' || !kunai.passkeySupported();
     $('#signin-row').hidden = has;
     $('#seed-export').hidden = !has;
@@ -232,11 +295,8 @@ export async function pinsPage() {
     for (const x of $$('#types button')) x.setAttribute('aria-pressed', String(x === b));
     show();
   });
-  pins = await myPins();
-  show();
-  if (await kunai.syncPins()) {
-    pins = await myPins();
-    show();
-    changed();
-  }
+  const refresh = async () => { pins = (await book.all()).rows; show(); };
+  document.addEventListener('book-changed', () => refresh().catch(console.error));
+  await refresh();
+  await book.sync(true).catch((e) => console.warn(e)); // the page says so
 }

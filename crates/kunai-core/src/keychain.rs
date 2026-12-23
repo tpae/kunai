@@ -2,7 +2,8 @@
 //! output unlocks the seed.
 //!
 //! From the 32-byte PRF output (salt `PRF_SALT`) two keys are derived:
-//! * a wrapping key that seals the keychain `{seed, next}`;
+//! * a wrapping key that seals the keychain `{seed}`: how many pins there
+//!   are is the account pin's to say, so that two counts cannot disagree;
 //! * an Ed25519 auth key that signs keychain requests to the server.
 //!
 //! The server stores the sealed keychain under the credential ID together
@@ -49,9 +50,10 @@ pub struct Keychain {
     pub schema: u64,
     #[serde(with = "serde_bytes")]
     pub seed: Vec<u8>,
-    /// The next unused pin index.
-    pub next: u64,
 }
+
+/// The schema of the sealed keychain. 2 also held the next pin index.
+pub const KEYCHAIN_SCHEMA: u64 = 3;
 
 fn ad(credential: &[u8]) -> Vec<u8> {
     let mut v = AD_KEYCHAIN.to_vec();
@@ -59,13 +61,27 @@ fn ad(credential: &[u8]) -> Vec<u8> {
     v
 }
 
-pub fn seal(keys: &KeychainKeys, credential: &[u8], seed: &[u8; 32], next: u64) -> Vec<u8> {
-    let kc = Keychain { schema: SCHEMA, seed: seed.to_vec(), next };
+pub fn seal(keys: &KeychainKeys, credential: &[u8], seed: &[u8; 32]) -> Vec<u8> {
+    let kc = Keychain { schema: KEYCHAIN_SCHEMA, seed: seed.to_vec() };
     aead_seal(&keys.wrap, &ad(credential), &to_cbor(&kc))
 }
 
 pub fn open(keys: &KeychainKeys, credential: &[u8], data: &[u8]) -> Result<Keychain> {
     let pt = aead_open(&keys.wrap, &ad(credential), data, "keychain")?;
+    #[derive(Deserialize)]
+    struct Probe {
+        schema: u64,
+    }
+    match serde_ipld_dagcbor::from_slice::<Probe>(&pt) {
+        Ok(Probe { schema: KEYCHAIN_SCHEMA }) => {}
+        Ok(Probe { schema }) if schema < KEYCHAIN_SCHEMA => {
+            return Err(Error::Record(format!(
+                "this passkey's keychain was written by an older kunai (schema {schema}, this one reads {KEYCHAIN_SCHEMA}); use the key file, and make a new passkey"
+            )));
+        }
+        Ok(Probe { schema }) => return Err(Error::Record(format!("this passkey's keychain was written by a newer kunai (schema {schema}, this one reads {KEYCHAIN_SCHEMA})"))),
+        Err(e) => return Err(Error::Record(format!("keychain: {e}"))),
+    }
     let kc: Keychain = from_cbor_strict(&pt)?;
     if kc.seed.len() != 32 {
         return Err(Error::Record("keychain seed must be 32 bytes".into()));
@@ -159,8 +175,18 @@ mod tests {
     fn round_trip() {
         let k = KeychainKeys::from_prf(&[9; 32]).unwrap();
         let cred = b"credential-id";
-        let data = seal(&k, cred, &[1; 32], 5);
-        assert_eq!(open(&k, cred, &data).unwrap().next, 5);
+        let data = seal(&k, cred, &[1; 32]);
+        assert_eq!(open(&k, cred, &data).unwrap(), Keychain { schema: 3, seed: vec![1; 32] });
+        // One from before, which also counted pins, is refused by name.
+        #[derive(Serialize)]
+        struct Old {
+            schema: u64,
+            seed: serde_bytes::ByteBuf,
+            next: u64,
+        }
+        let old = aead_seal(&k.wrap, &ad(cred), &to_cbor(&Old { schema: 2, seed: vec![1; 32].into(), next: 5 }));
+        let e = open(&k, cred, &old).unwrap_err().to_string();
+        assert!(e.contains("schema 2") && e.contains("older kunai"), "{e}");
         assert!(open(&k, b"other", &data).is_err(), "bound to the credential");
         assert!(open(&KeychainKeys::from_prf(&[8; 32]).unwrap(), cred, &data).is_err());
         let p = KeychainPut::new(&k, cred, data, 0, 1000);

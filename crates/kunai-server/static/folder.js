@@ -307,7 +307,7 @@ export async function chooser(list, ui) {
     while (j.waiting.blocks) await pack(j);
     await Promise.all([...j.flying]);
     if (j.failed) throw j.failed;
-    return kunai.publishFolder((title, now) => j.seal.ask('publish', title, now), j.at, j.title, { onRetry: (n) => ui.say('failed', 'Not up yet', `Everything has arrived. Trying again to publish it (${n})…`, [], 'unpublished') });
+    return kunai.publishFolder((title, now) => j.seal.ask('publish', title, now), j.at, j.title, j.total, { onRetry: (n) => ui.say('failed', 'Not up yet', `Everything has arrived. Trying again to publish it (${n})…`, [], 'unpublished') });
   }
 
   async function pack(j) {

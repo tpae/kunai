@@ -71,7 +71,7 @@ run('m5-web', async (browser, ok) => {
   let paused = 1;
   await page.route('**/api/v1/publish', (r) => (paused-- > 0 ? r.fulfill({ status: 429, headers: { 'retry-after': '1' }, contentType: 'application/json', body: '{"error":"rate_limited","message":"slow down"}' }) : r.continue()));
   await publish(page, 'pause.md', 'after a pause\n');
-  assert.strictEqual(paused, -1);
+  assert(paused <= -1, 'the refused publish was sent again'); // and the account pin's own went up
   await page.unroute('**/api/v1/publish');
   ok('a "slow down" with a short wait is waited out');
 

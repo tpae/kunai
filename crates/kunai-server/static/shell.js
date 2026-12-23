@@ -1,6 +1,7 @@
 // The parts every page has: the pins panel and its search, the details
 // panel, the shortcuts, the theme, and who is signed in here.
 import * as kunai from './kunai.js';
+import * as book from './book.js';
 import { $, $$, el, icon, short, planName, mac, phone, KIND_ICON } from './ui.js';
 
 const root = document.documentElement;
@@ -91,13 +92,7 @@ function switchTheme() {
 
 // --- Your pins -----------------------------------------------------------------------
 
-/// Newest first, as they were last pinned.
-export async function myPins() {
-  const pins = await kunai.localPins();
-  return pins.sort((a, b) => (b.updated || b.created || 0) - (a.updated || a.created || 0) || b.index - a.index);
-}
-
-export const pinName = (p) => p.title || (p.kind === 'folder' ? 'Untitled folder' : 'Untitled pin');
+export const pinName = (p) => p.name || (p.kind === 'folder' ? 'Untitled folder' : 'Untitled pin');
 export const pinIcon = (p) => KIND_ICON[p.kind] || 'doc';
 
 /// Which of `pins` the words name. Runs here, on names this browser already
@@ -116,21 +111,53 @@ function showMine() {
   $('#mine-list').replaceChildren(...some.map((p) => el('li', {},
     el('a', { href: `/p/${p.pin}`, 'aria-current': p.pin === here ? 'page' : null, title: pinName(p) },
       icon(pinIcon(p), 18), el('span', { class: 'name' }, pinName(p))))));
-  $('#mine-count').textContent = String(listed.length);
+  $('#mine-count').textContent = String(book.list().total);
   $('#mine-empty').hidden = listed.length > 0;
   $('#mine-none').hidden = !(listed.length && !some.length);
 }
 
 export async function refreshPins() {
-  listed = await myPins();
+  listed = (await book.more()).rows;
+  const total = book.list().total;
   const badge = $('#rail-pins .badge');
-  badge.hidden = !listed.length;
-  badge.textContent = listed.length > 99 ? '99+' : String(listed.length);
-  $('#rail-pins').setAttribute('aria-label', `Pins, ${listed.length}`);
+  badge.hidden = !total;
+  badge.textContent = total > 99 ? '99+' : String(total);
+  $('#rail-pins').setAttribute('aria-label', `Pins, ${total}`);
   showMine();
 }
 
 // --- Who is here ---------------------------------------------------------------------
+
+let face = null; // the picture as a URL of this page, and which one it is
+
+/// The profile's picture in every place for it, and its name beside the
+/// key. A picture is only ever an <img> of bytes that are one.
+export async function showWho() {
+  const p = book.seen()?.profile;
+  const which = p?.avatar ? `${p.avatar} ${p.at}` : null;
+  if (which !== (face && face.which)) {
+    const got = which && await book.avatar();
+    if (face) URL.revokeObjectURL(face.url);
+    face = got ? { which, url: URL.createObjectURL(new Blob([got.bytes], { type: got.type })) } : null;
+  }
+  for (const d of $$('.macc .disc, .account .disc, .side.shut .disc, #me-picture')) {
+    const old = $('img', d);
+    if (old && old.src === face?.url) continue;
+    if (old) old.remove();
+    if (face) d.append(el('img', { alt: '', src: face.url }));
+  }
+  const seed = await kunai.getSeed();
+  if (seed) $('.account .key').textContent = p?.name || short(kunai.K.account_id(seed));
+}
+
+/// Say it while the list of pins is being put together again.
+function showPhase() {
+  for (const n of $$('.rebuilding')) {
+    const { trouble } = book.state;
+    n.hidden = book.state.phase !== 'rebuilding' && !trouble;
+    n.textContent = trouble ? `The last change to this list is only on this device: ${trouble}. It goes to your account when it can.` : `Your list of pins is missing here. Looking for your pins${book.state.found ? `: ${book.state.found} found` : ''}…`;
+  }
+}
 
 export async function refreshAccount() {
   const o = await kunai.ownership();
@@ -141,13 +168,13 @@ export async function refreshAccount() {
   if (o.state === 'none') return;
   await kunai.ready;
   const key = kunai.K.account_id(await kunai.getSeed());
-  $('.account .key').textContent = short(key);
+  await showWho();
   try {
     const u = await kunai.usage();
     const words = u.percent === null ? planName(u.account.plan) : `${planName(u.account.plan)}, ${u.percent}%`;
     $('.account .words').textContent = words;
     $('.account .meter span').style.width = `${u.percent || 0}%`;
-    $('.account').setAttribute('aria-label', `Account ${short(key)}, ${words}`);
+    $('.account').setAttribute('aria-label', `Account ${$('.account .key').textContent}, ${words}`);
   } catch (e) {
     // The panel works without it: the account page says why.
     $('.account .words').textContent = planName();
@@ -227,6 +254,7 @@ export async function shell() {
   document.addEventListener('keydown', keys);
   $('#q').addEventListener('input', showMine);
   $('#q').addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && ev.target.value.trim()) $('#mine-list a')?.click(); });
+  document.addEventListener('book-changed', () => { showPhase(); refreshPins().then(showWho).catch(console.error); });
   document.addEventListener('pins-changed', () => refreshAccount().catch(console.error));
   // Another tab may have made a pin or signed in.
   window.addEventListener('pageshow', (ev) => { if (ev.persisted) refreshAccount().catch(console.error); });

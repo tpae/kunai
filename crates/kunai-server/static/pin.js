@@ -4,6 +4,7 @@
 // token of a link and the key are never put in a request.
 import * as kunai from './kunai.js';
 import { $, $$, el, icon, copy, flash, size, count, day, short, span, phone, save, fileIcon, secretsIn, KIND_ICON, wireView, wireLines } from './ui.js';
+import * as book from './book.js';
 import { openSheet, openRail } from './shell.js';
 
 const SHOW_MAX = 25 * 1024 * 1024;
@@ -532,15 +533,24 @@ async function page({ owner, index, d, href, open, old }) {
 
   // The list of pins learns what this page found out about an own pin.
   if (owner && got && !old) {
-    const entry = await kunai.localPin(pin);
-    const kind = repo ? 'folder' : $('#content').dataset.kind;
-    const { title } = got.version.meta();
-    const { v } = got.state;
-    if (!entry || entry.n !== v.n || entry.kind !== kind || entry.title !== (title || null)) {
-      await kunai.rememberPin({ pin, index, title: title || null, kind, n: v.n, updated: v.created });
-      document.dispatchEvent(new Event('pins-changed'));
-    }
+    await learn(index, got, $('#content').dataset.kind).catch((e) => console.warn(e));
   }
+}
+
+/// Put what a page found about an own pin in the list, when the list says
+/// something else.
+async function learn(index, got, shown) {
+  const kind = got.target.v.tree ? 'folder' : shown;
+  if (kunai.K.is_account_index(index)) return;
+  const { title } = got.version.meta();
+  const { v } = got.state;
+  const { result } = await kunai.resolvePath(got.version, '');
+  const now = { name: title || '', kind, size: result.entry.size, n: v.n };
+  await book.open();
+  let was = book.row(got.access.pin());
+  if (!was) { await book.all(); was = book.row(got.access.pin()); }
+  if (was && Object.entries(now).every(([k, x]) => was[k] === x || (k === 'name' && x.startsWith(was[k]) && was[k]))) return;
+  await book.change({ op: 'put', row: { i: index, ...now, created: v.n === 1 ? v.created : 0, updated: was && was.n === v.n ? Math.max(was.updated + 1, v.created) : v.created } });
 }
 
 /// One question at a time, where the button was.

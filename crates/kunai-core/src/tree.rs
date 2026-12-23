@@ -902,21 +902,36 @@ pub fn read_file(src: &mut Fetch, c: &Child) -> Result<Vec<u8>> {
 /// Read bytes `start..end` of a file, checking the hash of each block read.
 /// The git blob ID covers the whole file, so it is not checked here.
 pub fn read_range(src: &mut Fetch, c: &Child, start: u64, end: u64) -> Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(end.min(c.entry.size).saturating_sub(start) as usize);
+    read_range_with(src, c, start, end, &mut |b| {
+        out.extend_from_slice(b);
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+/// The blocks that hold bytes `start..end` of a file, in order.
+pub fn range_leaves(src: &mut Fetch, c: &Child, start: u64, end: u64) -> Result<Vec<Cid>> {
     let e = &c.entry;
     let end = end.min(e.size);
     if start >= end {
         return Ok(vec![]);
     }
     let chunk = CHUNK as u64;
-    let leaves = match e.kind {
-        Kind::File | Kind::Symlink => vec![c.cid],
-        Kind::Chunked => {
-            chunk_leaves(src, &c.cid, e.size, (start / chunk) as usize, end.div_ceil(chunk) as usize, CHUNK, FANOUT)?
-        }
-        _ => return Err(Error::Invalid(format!("{:?} is not a file", e.name))),
-    };
+    match e.kind {
+        Kind::File | Kind::Symlink => Ok(vec![c.cid]),
+        Kind::Chunked => chunk_leaves(src, &c.cid, e.size, (start / chunk) as usize, end.div_ceil(chunk) as usize, CHUNK, FANOUT),
+        _ => Err(Error::Invalid(format!("{:?} is not a file", e.name))),
+    }
+}
+
+/// [`read_range`], a block at a time.
+pub fn read_range_with(src: &mut Fetch, c: &Child, start: u64, end: u64, sink: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> {
+    let e = &c.entry;
+    let end = end.min(e.size);
+    let chunk = CHUNK as u64;
+    let leaves = range_leaves(src, c, start, end)?;
     let first = if e.kind == Kind::Chunked { start / chunk * chunk } else { 0 };
-    let mut out = Vec::with_capacity((end - start) as usize);
     for (i, leaf) in leaves.iter().enumerate() {
         let bytes = src(leaf)?;
         check(leaf, &bytes)?;
@@ -925,10 +940,10 @@ pub fn read_range(src: &mut Fetch, c: &Child, start: u64, end: u64) -> Result<Ve
         let lo = start.saturating_sub(base) as usize;
         let hi = ((end - base) as usize).min(pt.len());
         if lo < hi {
-            out.extend_from_slice(&pt[lo..hi]);
+            sink(&pt[lo..hi])?;
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 // ---------------------------------------------------------------- sealing again

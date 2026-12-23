@@ -228,8 +228,8 @@ pre.plain{max-width:760px;margin:0 auto;padding:36px 40px 120px;font-family:var(
 .clone{border:1px solid var(--g2a);border-radius:14px;background:var(--g10);overflow:hidden}
 .clone>div{display:flex;align-items:center;gap:12px;padding:6px 6px 6px 18px}
 .clone>div>svg{color:var(--g8f)}
-#clone-line{flex:1;min-width:0;overflow-x:auto;white-space:nowrap;font-size:14px;color:var(--gff);padding:10px 0}
-#copy-clone{height:40px;flex-shrink:0;padding:0 16px;border-radius:10px;background:var(--gff);color:var(--g11);font-size:14px;font-weight:600}
+#clone-line,#get-line{flex:1;min-width:0;overflow-x:auto;white-space:nowrap;font-size:14px;color:var(--gff);padding:10px 0}
+#copy-clone,#copy-get{height:40px;flex-shrink:0;padding:0 16px;border-radius:10px;background:var(--gff);color:var(--g11);font-size:14px;font-weight:600}
 #copy-clone svg{display:none}
 .clone>p{border-top:1px solid var(--g1f);padding:10px 18px;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;font-size:13px;color:var(--ga8)}
 .clone code,.terminal code{font-family:var(--mono);font-size:12px;color:var(--gf2);background:var(--g1c);border-radius:7px;padding:4px 9px;overflow-wrap:anywhere}
@@ -269,6 +269,7 @@ li[data-kind="dir"] .row>svg{color:var(--gff)}
 .nopreview .round{width:56px;height:56px;color:var(--gd0)}
 .nopreview strong{font-size:18px;font-weight:500}
 .nopreview p{font-size:14px;color:var(--ga8)}
+.nopreview .clone{width:100%;max-width:720px;text-align:left}
 
 /* Details */
 .rail{flex-shrink:0;border-left:1px solid var(--g1f);background:var(--g0f)}

@@ -20,6 +20,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub mod account;
+pub mod blocks;
 pub mod car;
 pub mod dir;
 pub mod open;
@@ -297,6 +298,8 @@ pub fn index_of(seed: &Seed, pin: &PinId) -> Result<u64> {
 pub struct Instance {
     pub base: String,
     http: Http,
+    /// Where this instance's blocks are read.
+    pub blocks: blocks::BlockAddress,
     /// When set, every IPNS record read through this instance is checked
     /// against the remembered sequences, and every head this machine
     /// publishes through it is remembered.
@@ -312,7 +315,8 @@ pub enum PublishError {
 
 impl Instance {
     pub fn new(base: &str) -> Self {
-        Instance { base: base.trim_end_matches('/').to_string(), http: http(), fresh: None, patience: Patience::cli() }
+        let http = http();
+        Instance { base: base.trim_end_matches('/').to_string(), blocks: blocks::BlockAddress::new(base, http.clone()), http, fresh: None, patience: Patience::cli() }
     }
 
     /// Check reads against, and record writes in, `fresh`.
@@ -351,6 +355,7 @@ impl Instance {
             .patience
             .send(&mut || Ok(build()?.on(self.http.post(&url))))
             .map_err(PublishError::Other)?;
+        self.blocks.heard(&r);
         let status = r.status();
         let v: Value = r.json().unwrap_or(Value::Null);
         if status.as_u16() == 409 {
@@ -418,7 +423,19 @@ impl Instance {
 
     pub(crate) fn get_paced(&self, path: &str) -> Result<reqwest::blocking::Response> {
         let url = format!("{}{path}", self.base);
-        self.patience.send(&mut || Ok(self.http.get(&url)))
+        let r = self.patience.send(&mut || Ok(self.http.get(&url)))?;
+        self.blocks.heard(&r);
+        Ok(r)
+    }
+
+    /// Fetches one block, for [`blocks::Ahead`].
+    pub fn getter(&self) -> blocks::Get {
+        let at = self.blocks.clone();
+        std::sync::Arc::new(move |c| match at.get(c)? {
+            blocks::Got::Bytes(b) => Ok(b),
+            blocks::Got::Missing => bail!("GET {}/ipfs/{c}: 404 Not Found (its author may have removed it)", at.at()),
+            blocks::Got::Gone => bail!("GET {}/ipfs/{c}: 410 Gone: removed by its author", at.at()),
+        })
     }
 
     fn get(&self, path: &str) -> kunai_core::Result<Vec<u8>> {
@@ -449,9 +466,7 @@ impl Source for Instance {
         Ok(rec)
     }
     fn block(&self, cid: &Cid) -> kunai_core::Result<Vec<u8>> {
-        let b = self.get(&format!("/ipfs/{cid}"))?;
-        cids::check(cid, &b)?;
-        Ok(b)
+        self.getter()(cid).map_err(blocks::core)
     }
 }
 
@@ -637,6 +652,49 @@ pub fn get(src: &dyn Source, base: &str, r: &Reader) -> Result<Got> {
         permalink: links::format(base, &Target::Version(r.version_cid)),
         text: String::from_utf8(r.text).context("content is not UTF-8")?,
     })
+}
+
+/// Bytes `range` of the file at `path` (empty for a pin of one file), read
+/// from the blocks that hold them and nothing more. Every block is checked;
+/// the git ID of the file covers all of it and is not.
+pub fn read_range(inst: &Instance, r: &Reader, path: &str, range: std::ops::Range<u64>, out: &mut dyn std::io::Write) -> Result<()> {
+    read_part(inst, r, path, out, |_| Ok(range))
+}
+
+/// [`read_range`], with the range chosen when the file's size is known.
+pub fn read_part(inst: &Instance, r: &Reader, path: &str, out: &mut dyn std::io::Write, choose: impl FnOnce(u64) -> Result<std::ops::Range<u64>>) -> Result<()> {
+    let rv = dir::open_version(inst, r)?;
+    if !rv.record.is_tree() {
+        if !path.is_empty() {
+            bail!("version {} is a single file; it has no paths", rv.record.n);
+        }
+        let text = fetch::read(inst, &r.pin, r.which, &r.access, now())?.text;
+        let g = choose(text.len() as u64)?;
+        let end = g.end.min(text.len() as u64);
+        out.write_all(&text[g.start.min(end) as usize..end as usize])?;
+        return Ok(());
+    }
+    match dir::resolve(inst, &rv, path)? {
+        dir::At::File(c) => {
+            let g = choose(c.entry.size)?;
+            dir::read_file_to(inst, &c, Some(g), out)
+        }
+        dir::At::Dir(_) => bail!("a range is of one file; name the file"),
+    }
+}
+
+/// `<first>-<last>`, `<first>-` or `-<count>`, counted from 0 with the last
+/// byte included, as in HTTP: the bytes of a file of `size` it names.
+pub fn parse_range(spec: &str, size: u64) -> Result<std::ops::Range<u64>> {
+    let bad = || anyhow!("range {spec:?}: give <first>-<last>, <first>- or -<count>, counted from 0 (the file has {size} bytes)");
+    let (a, b) = spec.trim().split_once('-').ok_or_else(bad)?;
+    let num = |s: &str| s.parse::<u64>().map_err(|_| bad());
+    let r = match (a, b) {
+        ("", b) => size.saturating_sub(num(b)?)..size,
+        (a, "") => num(a)?..size,
+        (a, b) => num(a)?..num(b)?.saturating_add(1).min(size),
+    };
+    if r.is_empty() { Err(bad()) } else { Ok(r) }
 }
 
 #[derive(Debug, Clone, Serialize)]

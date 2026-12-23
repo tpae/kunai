@@ -136,7 +136,7 @@ pub fn shell(s: &AppState, title: &str, page: &str, main: Markup) -> Markup {
     let (plan, limits) = s.plans.resolve(None);
     html! {
         (DOCTYPE)
-        html lang="en" data-theme="auto" {
+        html lang="en" data-theme="auto" data-blocks=[s.cfg.block_url.as_deref().map(|u| u.trim_end_matches('/'))] {
             head {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
@@ -609,7 +609,8 @@ struct Frame<'a> {
     name: &'a str,
     kind: &'static str,
     size: Option<u64>,
-    download: String,
+    /// Where it is read whole, unless it is too large for that.
+    download: Option<String>,
     /// `/files/<path>` in a folder, to stay on it across versions.
     at: String,
     fixed: bool,
@@ -639,7 +640,7 @@ impl Frame<'_> {
                         a.ib #raw-link hidden href="#" aria-label="Download" title="Download" { (icon("down", 18)) }
                     } @else {
                         button.copylink.js #copy-link type="button" { (icon("link", 16)) span { "Copy link" } }
-                        a.ib #raw-link href=(self.download) download aria-label="Download" title="Download" { (icon("down", 18)) }
+                        @if let Some(d) = &self.download { a.ib #raw-link href=(d) download aria-label="Download" title="Download" { (icon("down", 18)) } }
                     }
                     button.ib.js #details-toggle type="button" data-do="rail" aria-label="Details" title="Details" aria-pressed="false" { (icon("panel", 18)) }
                 }
@@ -776,7 +777,7 @@ pub fn link_page(s: &AppState, c: LinkPage) -> Response {
         name,
         kind,
         size: Some(c.top.entry.size),
-        download: if folder { format!("{}/bundle", c.base) } else { format!("{}/raw", c.base) },
+        download: (c.top.entry.size <= s.cfg.link_max_bytes).then(|| format!("{}/{}", c.base, if folder { "bundle" } else { "raw" })),
         at: if c.path.is_empty() { String::new() } else { format!("/files/{}", encode_path(c.path)) },
         fixed: c.fixed,
         ends: c.ends,
@@ -793,7 +794,7 @@ pub fn link_page(s: &AppState, c: LinkPage) -> Response {
                 @match (&whole, file) {
                     (Some(view), _) => div #rendered { (Markup::from_already_escaped(view.html.clone())) },
                     (None, Some((ch, Some(t)))) if ch.entry.kind == Kind::Symlink => p.none #symlink { "A symbolic link to " code { (t) } },
-                    (None, Some((ch, _))) => (no_preview(&raw_url(""), name, ch.entry.size)),
+                    (None, Some((ch, _))) => (no_preview(s, &c.base, "", name, ch.entry.size)),
                     _ => {},
                 }
             } @else {
@@ -813,7 +814,7 @@ pub fn link_page(s: &AppState, c: LinkPage) -> Response {
                         span.filemeta #file-meta { @if let Some((child, text)) = file {
                             @if let (Some(t), true) = (text, child.entry.kind != Kind::Symlink) { (kunai_render::line_count(t)) " lines · " } (size(child.entry.size))
                         } }
-                        @if file.is_some() { a.ib #download href=(raw_url(c.path)) download=(segs.last().copied().unwrap_or_default()) aria-label="Download this file" title="Download this file" { (icon("dwn", 18)) } }
+                        @if file.is_some_and(|(ch, _)| ch.entry.size <= s.cfg.link_max_bytes) { a.ib #download href=(raw_url(c.path)) download=(segs.last().copied().unwrap_or_default()) aria-label="Download this file" title="Download this file" { (icon("dwn", 18)) } }
                     }
                     div #at-path {
                         @match &c.view {
@@ -826,7 +827,7 @@ pub fn link_page(s: &AppState, c: LinkPage) -> Response {
                                     (Kind::Symlink, Some(t)) => p.none #symlink { "A symbolic link to " code { (t) } },
                                     (Kind::Gitlink, _) => p.none { "A submodule. Its content is not part of this pin." },
                                     (_, Some(t)) => div #rendered { (Markup::from_already_escaped(shown(child, t).html)) },
-                                    (_, None) => (no_preview(&raw_url(c.path), &child.entry.name, child.entry.size)),
+                                    (_, None) => (no_preview(s, &c.base, c.path, &child.entry.name, child.entry.size)),
                                 }
                             },
                         }
@@ -859,7 +860,23 @@ pub fn dead_link(s: &AppState) -> Response {
     r
 }
 
-fn no_preview(href: &str, name: &str, bytes: u64) -> Markup {
+/// A file whose bytes are not shown: a download, or above
+/// `KUNAI_LINK_MAX_BYTES` the command that fetches it.
+fn no_preview(s: &AppState, base: &str, path: &str, name: &str, bytes: u64) -> Markup {
+    if bytes > s.cfg.link_max_bytes {
+        return html! {
+            div.nopreview #too-large {
+                span.round { (icon("term", 24)) }
+                strong { (name) }
+                p { (size(bytes)) ". This is too large for a browser. Fetch it in a terminal:" }
+                div.clone { div {
+                    span.mono #get-line { (crate::link::get_command(s, base, path)) }
+                    button.js #copy-get type="button" aria-label="Copy the command" { span { "Copy" } }
+                } }
+            }
+        };
+    }
+    let href = if path.is_empty() { format!("{base}/raw") } else { format!("{base}/raw/{}", encode_path(path)) };
     html! {
         div.nopreview #binary {
             span.round { (icon("doc", 24)) }

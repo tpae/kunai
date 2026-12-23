@@ -68,6 +68,10 @@ async function ok(r) {
   throw e;
 }
 
+/// Where blocks are read: the server, or the store's own public address. The
+/// page says which.
+const blocksAt = document.documentElement.dataset.blocks || '';
+
 export async function getBytes(path) {
   const r = await ok(await fetch(path, { cache: 'no-store' }));
   return new Uint8Array(await r.arrayBuffer());
@@ -194,10 +198,19 @@ export function setRollbackHandler(fn) { rollbackHandler = fn; }
 
 export async function fetchState(pin) {
   await ready;
-  const ipns = await getBytes(`/api/v1/ipns/${pin}`);
-  const info = K.verify_ipns(pin, ipns, now());
-  checkFresh(pin, Number(info.sequence));
-  const head = await getBytes(`/ipfs/${info.head}`);
+  let [ipns, info, head] = [];
+  // A publish deletes the head record of before: when the one that was named
+  // is not there, the newest IPNS record may name another.
+  for (let tries = 0, last = null; ; tries++) {
+    ipns = await getBytes(`/api/v1/ipns/${pin}`);
+    info = K.verify_ipns(pin, ipns, now());
+    checkFresh(pin, Number(info.sequence));
+    if (last && last.head === info.head) throw last.error;
+    try { head = await getBytes(`/ipfs/${info.head}`); break; } catch (error) {
+      if (error.status !== 404 || tries >= 3) throw error;
+      last = { head: info.head, error };
+    }
+  }
   const h = K.verify_head(pin, info.head, head);
   const version = await getBytes(`/ipfs/${h.version}`);
   const v = K.verify_version(pin, h.version, version);
@@ -433,8 +446,8 @@ export async function rekey(index, path, progress) {
     const s = await fetchState(pin);
     const job = new K.Rekey(seed, index, s.ipns, s.head, s.version, path, now());
     try {
-      for (let want = job.want(8); want.length; want = job.want(8)) {
-        const got = await Promise.all(want.map(getBlock));
+      for (let want = job.want(PARALLEL); want.length; want = job.want(PARALLEL)) {
+        const got = await getBlocks(want);
         want.forEach((c, i) => job.put(c, got[i]));
         if (job.waiting() >= STREAM) await stage(job);
         if (progress) progress(...job.progress());
@@ -535,10 +548,48 @@ export const picker = () => lazily('kunai_pick_wasm');
 
 // --- Paths ------------------------------------------------------------------------------
 
-/// A block by CID. Blocks are immutable, so the browser's cache may keep them.
+/// How many blocks are fetched at a time.
+const PARALLEL = 6;
+
+/// A block by CID, from the block address. Blocks are immutable, so the
+/// browser's cache may keep them. Whoever uses the bytes checks them against
+/// the CID: every call of kunai-core that takes a block does.
 export async function getBlock(cid) {
-  const r = await ok(await fetch(`/ipfs/${cid}`));
-  return new Uint8Array(await r.arrayBuffer());
+  const url = `${blocksAt}/ipfs/${cid}`;
+  for (let tries = 0; ; tries++) {
+    let r = null;
+    try {
+      r = await fetch(url, { credentials: 'omit' });
+      if (r.ok) return new Uint8Array(await r.arrayBuffer());
+    } catch (e) {
+      if (tries >= 3) throw new Error(`the block address ${blocksAt || location.origin} cannot be reached (${e.message})`);
+    }
+    if (r && !r.ok && ((r.status < 500 && r.status !== 429) || tries >= 3)) {
+      // A plain store cannot say why. The server can.
+      if (blocksAt && (r.status === 403 || r.status === 404)) await ok(await fetch(`/ipfs/${cid}`, { method: 'HEAD', cache: 'no-store' }));
+      await ok(r);
+    }
+    await new Promise((done) => setTimeout(done, 300 * 3 ** tries));
+  }
+}
+
+/// Several blocks, in the order asked, no more than `PARALLEL` at a time.
+/// `each(i, bytes)` is called as they arrive.
+async function getBlocks(cids, each) {
+  const out = new Array(each ? 0 : cids.length);
+  let next = 0;
+  let failed = false;
+  const one = async () => {
+    while (next < cids.length && !failed) {
+      const i = next++;
+      try {
+        const b = await getBlock(cids[i]);
+        if (each) each(i, b); else out[i] = b;
+      } catch (e) { failed = true; throw e; }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(PARALLEL, cids.length) }, one));
+  return out;
 }
 
 /// Run a step of a version, or of the account pin, until it has every block it needs: each round
@@ -550,13 +601,11 @@ export async function untilDone(version, step, onFetch) {
     const r = step();
     if (!r || !r.need) return { result: r, fetched };
     const need = r.need;
-    for (let i = 0; i < need.length; i += 8) {
-      const batch = need.slice(i, i + 8);
-      const bytes = await Promise.all(batch.map(getBlock));
-      batch.forEach((c, j) => version.put(c, bytes[j]));
-      fetched += batch.length;
+    await getBlocks(need, (i, bytes) => {
+      version.put(need[i], bytes);
+      fetched++;
       if (onFetch) onFetch(fetched, need.length);
-    }
+    });
   }
 }
 

@@ -320,6 +320,10 @@ s8() {
   scripts/minio.sh stop
   step "S8 B: a stock Kubo told only a pin's name fetches every block from the block address; kunai's Kubo sends and keeps none"
   scripts/stranger.sh
+  step "S8 C: the CLI and git read blocks from the block address, ranges read only their blocks, a wrong block is refused, large files behind a link"
+  t -p kunai-cli --lib --test direct
+  step "S8 C: browser: blocks from another origin, six at a time; a wrong block; files too large for a page"
+  scripts/browser-test.sh tests/browser/s8-blocks.cjs
 }
 # The same with the blocks in the S3 store that scripts/minio.sh started.
 s3store() { (eval "$(scripts/minio.sh env)"; t "$@"); }

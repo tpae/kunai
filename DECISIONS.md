@@ -2533,3 +2533,45 @@ the directory was then ignored by both Kubo versions (found by
 Kubo's node announces an HTTPS address it does not serve itself, and speaks no
 Bitswap. This is stock configuration, not a patch. See SPEC.md for what was
 tried and what fails with Bitswap on.
+
+### D210: which bytes the server still sends
+
+The CLI and the app read the IPNS, head and version records, lists and grants
+at the server; every encrypted block comes from the block address. The records
+could come from there too. They stay at the server because they are small and it
+gives them fresh, while a CDN may keep the older ones for a while.
+
+### D211: reading ahead with a window
+
+A file is fetched 16 blocks at a time, at most 48 MiB ahead of the reader, in
+the order it is written. The window is what bounds the memory of `kunai get`,
+`verify` and `git clone`, whatever the size of the file.
+
+### D212: no second source for a bad block
+
+A block that does not match its hash ends the read with an error that names the
+address and the block. Asking the server for the same block would hide a store or a
+CDN that is broken, and its operator is the one who has to know.
+
+### D213: above KUNAI_LINK_MAX_BYTES, 413 and the command
+
+The limit is there because one `curl` of a large link costs the server the
+whole file in traffic and decryption. 413 has a plain-text body on every form
+of the address, the bundle of a folder included. A `Range` request for such a
+file is refused as well: otherwise the limit is one header away from nothing.
+`kunai get --range` is the way to read a part.
+
+### D214: the page names the block address
+
+The app reads the account pin before the first answer of the API, so the
+`Kunai-Blocks` header came too late for it. The page has the address in
+`data-blocks`; the content policy of the same page allows exactly that origin.
+
+### D215: a reader that meets a publish asks again
+
+A publish replaces the head record and the old one is deleted. A reader that had
+the older IPNS record then got a 404, and with two machines writing the account
+pin at once one of them gave up (seen once in 20 runs with the S3 store, on the
+code of session 7 too). `fetch::latest` and the app now ask for the IPNS record
+again and go on only if it names another head; a head that is really missing is
+still an error.

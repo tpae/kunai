@@ -173,8 +173,13 @@ fn removed_blocks_leave_the_store_before_the_purge() {
     // (url, whether the store still had the block when the hook was called)
     let seen: Arc<Mutex<Vec<(String, bool)>>> = Default::default();
     {
-        let (state, seen) = (state.clone(), seen.clone());
-        let app = axum::Router::new().route(
+        let (state, seen, reads) = (state.clone(), seen.clone(), state.clone());
+        // The block address: the store and nothing else.
+        let block = axum::routing::get(move |axum::extract::Path(c): axum::extract::Path<String>| async move {
+            let store = Store::open(reads.get().unwrap()).unwrap();
+            store.get_block(&c).await.unwrap().ok_or(axum::http::StatusCode::NOT_FOUND)
+        });
+        let app = axum::Router::new().route("/ipfs/{cid}", block).route(
             "/purge",
             axum::routing::post(move |axum::Json(b): axum::Json<serde_json::Value>| {
                 let (state, seen) = (state.clone(), seen.clone());
@@ -199,16 +204,17 @@ fn removed_blocks_leave_the_store_before_the_purge() {
             rt().block_on(async move { axum::serve(tokio::net::TcpListener::from_std(hook).unwrap(), app).await.unwrap() })
         });
     }
+    let blocks = addr.trim_end_matches("/purge").to_string();
     let srv = start(|c| {
-        c.purge_hook = Some(addr);
-        c.block_url = Some("https://blocks.example".into());
+        c.purge_hook = Some(addr.clone());
+        c.block_url = Some(blocks.clone());
     });
     let _ = state.set(srv.cfg.clone());
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
     let there = |cid: &str| rt().block_on(Store::open(&srv.cfg).unwrap().get_block(cid)).unwrap().is_some();
     let purged = |cid: &str| {
-        let want = [format!("https://blocks.example/ipfs/{cid}"), format!("https://blocks.example/ipfs/{cid}?format=raw")];
+        let want = [format!("{blocks}/ipfs/{cid}"), format!("{blocks}/ipfs/{cid}?format=raw")];
         for _ in 0..100 {
             let s = seen.lock().unwrap().clone();
             if want.iter().all(|w| s.iter().any(|(u, _)| u == w)) {
@@ -251,7 +257,7 @@ fn a_store_of_an_older_kunai_is_refused_by_name() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = Config::for_tests(dir.path().to_str().unwrap(), None);
     let store = Store::open(&cfg).unwrap();
-    rt().block_on(store.put_raw_for_tests("blocks/bafyold", b"x")).unwrap();
+    rt().block_on(store.put_raw_for_tests("blocks/bafyold", &b"x"[..])).unwrap();
     let e = rt().block_on(AppState::open(cfg)).err().expect("refused").to_string();
     assert!(e.contains("older kunai") && e.contains("blocks/"), "{e}");
 }

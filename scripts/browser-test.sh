@@ -30,6 +30,10 @@ one() {
   local port=$1 file arg dir=$WORK/$1 server status=0
   read -r file arg <<< "$2"
   mkdir "$dir"
+  # The block address of this one is another origin (the same server by its
+  # number), and a link's address reads out little.
+  case $file in */s8-*) printf 'default = "any"\n[plans.any]\n' > "$dir/plans.toml"
+    export KUNAI_PLANS=$dir/plans.toml KUNAI_BLOCK_URL=http://127.0.0.1:$port KUNAI_LINK_MAX_BYTES=2097152 ;; esac
   # Everybody in a test comes from one address, which no real instance sees.
   KUNAI_RATE_IP_BURST=1000 KUNAI_DATA=$dir/data KUNAI_BIND=127.0.0.1:$port KUNAI_PUBLIC_URL=http://localhost:$port RUST_LOG=warn \
     target/debug/kunai-server serve > "$dir/server" 2>&1 & server=$!

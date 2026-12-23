@@ -16,11 +16,27 @@ pub trait Source {
     fn block(&self, cid: &Cid) -> Result<Vec<u8>>;
 }
 
-/// The verified latest state of a pin.
+/// The verified latest state of a pin. A publish deletes the head record of
+/// before, so a head that is not there is asked for again under the name the
+/// newest IPNS record gives, if that is another one.
 pub fn latest<S: Source + ?Sized>(src: &S, pin: &PinId, now: u64) -> Result<(PinState, HeadRecord, VersionRecord)> {
-    let ipns = src.ipns(pin)?;
-    let info = verify::verify_ipns(pin, &ipns, now)?;
-    let head_bytes = src.block(&info.head)?;
+    let mut ipns = src.ipns(pin)?;
+    let mut info = verify::verify_ipns(pin, &ipns, now)?;
+    let mut tries = 0;
+    let head_bytes = loop {
+        match src.block(&info.head) {
+            Ok(b) => break b,
+            Err(e) => {
+                let newer = src.ipns(pin)?;
+                let next = verify::verify_ipns(pin, &newer, now)?;
+                if next.head == info.head || tries == 3 {
+                    return Err(e);
+                }
+                (ipns, info) = (newer, next);
+                tries += 1;
+            }
+        }
+    };
     let head = verify::verify_head(pin, &info.head, &head_bytes)?;
     let vbytes = src.block(&head.head)?;
     verify::verify_state(pin, &ipns, &head_bytes, &vbytes, now)

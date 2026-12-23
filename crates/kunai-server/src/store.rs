@@ -115,8 +115,8 @@ impl Store {
     }
 
     #[doc(hidden)]
-    pub async fn put_raw_for_tests(&self, name: &str, bytes: &'static [u8]) -> Result<()> {
-        self.objects.put(&Path::from(name), PutPayload::from_static(bytes)).await?;
+    pub async fn put_raw_for_tests(&self, name: &str, bytes: impl Into<Bytes>) -> Result<()> {
+        self.objects.put(&Path::from(name), PutPayload::from_bytes(bytes.into())).await?;
         Ok(())
     }
 

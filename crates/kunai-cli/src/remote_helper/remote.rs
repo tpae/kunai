@@ -5,6 +5,7 @@
 
 use anyhow::{Context, Result, anyhow, bail};
 use crate::car::{CarSource, Spool};
+use crate::blocks::{BlockAddress, Got as Found};
 use crate::pace::Patience;
 use crate::{Fresh, SeenSeqs};
 use kunai_core::cids::{self, Cid};
@@ -13,6 +14,7 @@ use kunai_core::grant::Token;
 use kunai_core::keys::Seed;
 use kunai_core::pinid::PinId;
 use reqwest::blocking::Client;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// What a remote URL names on its instance.
@@ -87,16 +89,20 @@ pub trait Blocks: Send + Sync {
     fn describe(&self) -> String;
     /// This source as one of whole-version streams.
     fn car(&self) -> CarSource;
+    /// Whether blocks are read somewhere else than where streams are.
+    fn elsewhere(&self) -> bool {
+        false
+    }
 }
 
 /// Blocks from streams, and one at a time from `rest` when no stream
 /// brought them.
-pub struct Streamed<'a> {
+pub struct Streamed {
     pub spool: Spool,
-    pub rest: &'a dyn Blocks,
+    pub rest: Arc<dyn Blocks>,
 }
 
-impl Blocks for Streamed<'_> {
+impl Blocks for Streamed {
     fn block(&self, cid: &Cid) -> Result<Option<Vec<u8>>> {
         match self.spool.block(cid)? {
             Some(b) => Ok(Some(b)),
@@ -130,9 +136,9 @@ enum Got {
     Gone,
 }
 
-/// GET with a few retries for connection errors and 5xx answers, waiting
+/// GET what is no block, with a few retries for connection errors and 5xx answers, waiting
 /// out 429 answers (`KUNAI_WAIT`); never a retry for another 4xx.
-fn get(http: &Client, url: &str, accept: Option<&str>) -> Result<Got> {
+fn get(http: &Client, url: &str, accept: Option<&str>, tell: Option<&BlockAddress>) -> Result<Got> {
     let patience = Patience { retries: 2, ..Patience::cli() };
     let r = patience
         .send(&mut || {
@@ -143,6 +149,9 @@ fn get(http: &Client, url: &str, accept: Option<&str>) -> Result<Got> {
             })
         })
         .with_context(|| format!("GET {url}"))?;
+    if let Some(at) = tell {
+        at.heard(&r);
+    }
     match r.status().as_u16() {
         200 => Ok(Got::Bytes(r.bytes().with_context(|| format!("GET {url}"))?.to_vec())),
         404 => Ok(Got::Missing),
@@ -152,30 +161,32 @@ fn get(http: &Client, url: &str, accept: Option<&str>) -> Result<Got> {
     }
 }
 
-/// A kunai instance's block and IPNS endpoints.
+/// A kunai instance's IPNS endpoint, and the address of its blocks.
 pub struct InstanceBlocks {
     base: String,
     http: Client,
+    at: BlockAddress,
 }
 
 impl InstanceBlocks {
     pub fn new(base: &str) -> Self {
-        InstanceBlocks { base: base.trim_end_matches('/').into(), http: client() }
+        let http = client();
+        InstanceBlocks { base: base.trim_end_matches('/').into(), at: BlockAddress::new(base, http.clone()), http }
     }
 }
 
 impl Blocks for InstanceBlocks {
     fn block(&self, cid: &Cid) -> Result<Option<Vec<u8>>> {
-        match get(&self.http, &format!("{}/ipfs/{cid}", self.base), None)? {
-            Got::Missing | Got::Gone => Ok(None),
-            Got::Bytes(b) => {
-                cids::check(cid, &b)?;
-                Ok(Some(b))
-            }
+        match self.at.get(cid)? {
+            Found::Missing | Found::Gone => Ok(None),
+            Found::Bytes(b) => Ok(Some(b)),
         }
     }
+    fn elsewhere(&self) -> bool {
+        self.at.elsewhere()
+    }
     fn ipns(&self, pin: &PinId) -> Result<Option<Vec<u8>>> {
-        match get(&self.http, &format!("{}/api/v1/ipns/{pin}", self.base), None)? {
+        match get(&self.http, &format!("{}/api/v1/ipns/{pin}", self.base), None, Some(&self.at))? {
             Got::Bytes(b) => Ok(Some(b)),
             Got::Missing => Ok(None),
             Got::Gone => bail!("the pin {pin} was removed by its author"),
@@ -239,7 +250,7 @@ impl GatewayBlocks {
 
 impl Blocks for GatewayBlocks {
     fn block(&self, cid: &Cid) -> Result<Option<Vec<u8>>> {
-        match get(&self.http, &format!("{}/ipfs/{cid}?format=raw", self.base), Some("application/vnd.ipld.raw"))? {
+        match get(&self.http, &format!("{}/ipfs/{cid}?format=raw", self.base), Some("application/vnd.ipld.raw"), None)? {
             Got::Missing | Got::Gone => Ok(None),
             Got::Bytes(b) => {
                 cids::check(cid, &b)?;
@@ -248,7 +259,7 @@ impl Blocks for GatewayBlocks {
         }
     }
     fn ipns(&self, pin: &PinId) -> Result<Option<Vec<u8>>> {
-        match get(&self.http, &format!("{}/ipns/{pin}?format=ipns-record", self.base), Some("application/vnd.ipfs.ipns-record"))? {
+        match get(&self.http, &format!("{}/ipns/{pin}?format=ipns-record", self.base), Some("application/vnd.ipfs.ipns-record"), None)? {
             Got::Missing | Got::Gone => Ok(None),
             Got::Bytes(b) => Ok(Some(b)),
         }

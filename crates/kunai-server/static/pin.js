@@ -9,6 +9,10 @@ import { showStar, star } from './panel.js';
 import { openSheet, openRail } from './shell.js';
 
 const SHOW_MAX = 25 * 1024 * 1024;
+/// A file above this is not read in the browser at all: its page has the
+/// command that fetches it.
+const READ_MAX = 100 * 1024 * 1024;
+const quoted = (t) => `'${t.replaceAll("'", "'\\''")}'`;
 const encodePath = (p) => p.split('/').filter(Boolean).map(encodeURIComponent).join('/');
 const join = (a, b) => (a ? `${a}/${b}` : b);
 const utc = (ts) => `${new Date(ts * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
@@ -312,7 +316,8 @@ async function page({ owner, index, d, href, open, old }) {
     const picture = fileIcon(name) === 'img';
     if (e.size > SHOW_MAX || (!owner && !picture && e.size > 1 << 20)) {
       step(`Entry ${e.name}: ${size(e.size)}, ${e.cid.slice(0, 16)}…; \`kunai get\` checks the whole file`);
-      if (owner) at.replaceChildren(noPreview(name, e.size, async () => (await kunai.readPath(got.version, path)).result.bytes));
+      if (owner && e.size > READ_MAX) at.replaceChildren(byCommand(name, e.size, path));
+      else if (owner) at.replaceChildren(noPreview(name, e.size, async () => (await kunai.readPath(got.version, path)).result.bytes));
       return;
     }
     const progress = el('p', { class: 'none', id: 'file-progress', role: 'status' }, 'Opening…');
@@ -374,6 +379,21 @@ async function page({ owner, index, d, href, open, old }) {
         b.disabled = false;
       } }, icon('dwn', 18), el('span', {}, `Download ${size(bytes)}`)));
   }
+
+  /// A file too large for a browser, as the server shows it at a link.
+  function byCommand(name, bytes, path) {
+    const address = `${location.origin}${d.base}${path ? `/files/${encodePath(path)}` : ''}`;
+    const line = `kunai get ${quoted(address)} -o ${quoted(name)}`;
+    return el('div', { class: 'nopreview', id: 'too-large' }, el('span', { class: 'round' }, icon('term', 24)),
+      el('strong', {}, name),
+      el('p', {}, `${size(bytes)}. This is too large for a browser. Fetch it in a terminal:`),
+      el('div', { class: 'clone' }, el('div', {}, el('span', { class: 'mono', id: 'get-line' }, line),
+        el('button', { type: 'button', id: 'copy-get', 'aria-label': 'Copy the command' }, el('span', {}, 'Copy')))));
+  }
+  document.addEventListener('click', async (ev) => {
+    const b = ev.target.closest('#copy-get');
+    if (b) flash($('span', b), (await copy($('#get-line').textContent)) ? 'Copied' : 'Copy failed');
+  });
 
   /// The owner's download buttons hand over bytes this browser opened.
   function downloads(f, name, whole) {

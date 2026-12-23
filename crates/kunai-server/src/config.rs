@@ -30,6 +30,10 @@ pub struct Config {
     /// store, with a CDN in front. Unset: this server (KUNAI_PUBLIC_URL).
     #[arg(long, env = "KUNAI_BLOCK_URL")]
     pub block_url: Option<String>,
+    /// Files and folders larger than this are not read out through a share
+    /// link's own address: it answers with the `kunai get` command instead.
+    #[arg(long, env = "KUNAI_LINK_MAX_BYTES", default_value_t = 1 << 30)]
+    pub link_max_bytes: u64,
     /// Called after blocks were deleted, to purge a CDN: `POST` with
     /// `{"urls": [...]}`, up to 1000 at a time.
     #[arg(long, env = "KUNAI_PURGE_HOOK", hide_env_values = true)]
@@ -203,6 +207,7 @@ impl Config {
             s3_bucket: None,
             s3_endpoint: None,
             block_url: None,
+            link_max_bytes: 1 << 30,
             purge_hook: None,
             kubo_offline: true,
             kubo_write_timeout_secs: 15,

@@ -34,7 +34,7 @@ function leaks(requests) {
 /// may do: console errors, broken content policy, requests to other hosts,
 /// and the token of a share link in any request but one to the link's own
 /// address.
-async function person(browser, { signedIn = false, theme = null, viewport = { width: 1440, height: 900 }, scale = 1, phone = false, expected = null, bodies = true } = {}) {
+async function person(browser, { signedIn = false, theme = null, viewport = { width: 1440, height: 900 }, scale = 1, phone = false, expected = null, bodies = true, blocksAt = null } = {}) {
   const ctx = await browser.newContext({ viewport, deviceScaleFactor: scale, hasTouch: phone, acceptDownloads: true, colorScheme: 'dark' });
   await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
   const bad = [];
@@ -62,7 +62,7 @@ async function person(browser, { signedIn = false, theme = null, viewport = { wi
     const u = r.url();
     me.requests.push(Buffer.concat([Buffer.from(`${u} `), r.postDataBuffer() || Buffer.alloc(0)]));
     if (/^(data|blob):/.test(u)) return;
-    if (new URL(u).origin !== base) bad.push(`request to another host: ${u}`);
+    if (new URL(u).origin !== base && !(blocksAt && u.startsWith(`${blocksAt}/ipfs/`) && r.method() === 'GET')) bad.push(`request to another host: ${u}`);
     if (/[?&#]k=/.test(u)) bad.push(`a key in an address: ${u}`);
     const { pathname } = new URL(u);
     learn(pathname);

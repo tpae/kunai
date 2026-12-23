@@ -3,8 +3,9 @@
 //! unchanged subtree of the current version without reading it, write a
 //! verified version back to disk, and per-path history and diff.
 
-use crate::car::{self, CarSource, Job, Spool, Transfer};
-use crate::now;
+use crate::blocks::{self, Ahead, Whole};
+use crate::car::Job;
+use crate::{Instance, now};
 use crate::open::Reader;
 use crate::repo::{FileNode, Summary, TreeDraft};
 use anyhow::{Context, Result, anyhow, bail};
@@ -349,10 +350,9 @@ pub struct Written {
 /// ID and size, each file's git blob ID. The tree is written next to
 /// `dest` and moved into place only once all of it has been verified.
 ///
-/// With `car`, the blocks of a whole version come on one stream where the
-/// source offers it (a directory inside it is fetched block by block:
-/// a stream would bring the rest too).
-pub fn write_tree(src: &dyn Source, car: Option<&CarSource>, rv: &RepoVersion, path: &str, dest: &Path) -> Result<Written> {
+/// With `inst`, blocks are fetched ahead, many at once or as one stream of a
+/// whole version, and only checked records come through `src`.
+pub fn write_tree(src: &dyn Source, inst: Option<&Instance>, rv: &RepoVersion, path: &str, dest: &Path) -> Result<Written> {
     if dest.exists() {
         bail!("{} already exists; choose a new directory", dest.display());
     }
@@ -363,21 +363,20 @@ pub fn write_tree(src: &dyn Source, car: Option<&CarSource>, rv: &RepoVersion, p
     }
     std::fs::create_dir_all(&tmp)?;
     let mut w = Written::default();
-    let mode = car::transfer()?;
-    let spool = match car {
-        Some(c) if mode != Transfer::PerBlock && rv.whole() && tree::segments(path)?.is_empty() => {
+    let below: Vec<Cid> = node.children.iter().map(|c| c.cid).collect();
+    let whole = match inst {
+        // A stream of the version would bring more than one directory of it.
+        Some(i) if rv.whole() && tree::segments(path)?.is_empty() => {
             let near = tmp.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-            Some(Spool::start(c, vec![Job { version: rv.cid, body: rv.record.body_cid(), have: None }], near, mode == Transfer::Stream)?)
+            let size = node.children.iter().map(|c| c.entry.size).fold(0, u64::saturating_add);
+            Some(Whole::start(&i.blocks, &i.car(), Job { version: rv.cid, body: rv.record.body_cid(), have: None }, &below, size, near, i.getter())?)
         }
-        _ => None,
+        Some(i) => Some(Whole::Ahead(Ahead::below(&below, i.getter()))),
+        None => None,
     };
-    let mut fetch = |c: &Cid| {
-        if let Some(s) = &spool
-            && let Some(b) = s.block(c).map_err(|e| kunai_core::Error::Invalid(format!("{e:#}")))?
-        {
-            return Ok(b);
-        }
-        src.block(c)
+    let mut fetch = |c: &Cid| match &whole {
+        Some(w) => w.block(c).map_err(blocks::core),
+        None => src.block(c),
     };
     let res = write_node(&mut fetch, &node, &tmp, &mut w);
     if let Err(e) = res {
@@ -429,6 +428,53 @@ fn write_node(src: &mut tree::Fetch, node: &Node, dir: &Path, w: &mut Written) -
 /// The bytes of one file, verified.
 pub fn read_file(src: &dyn Source, c: &Child) -> Result<Vec<u8>> {
     Ok(tree::read_file(&mut |x: &Cid| src.block(x), c)?)
+}
+
+/// The bytes of a file of any size, or a range of them, written to `out` as
+/// they arrive. Each block is checked before a byte of it is written; the
+/// file's git ID only at the end.
+pub fn read_file_to(inst: &Instance, c: &Child, range: Option<std::ops::Range<u64>>, out: &mut dyn Write) -> Result<()> {
+    let mut lists: HashMap<Cid, Vec<u8>> = HashMap::new();
+    let r = range.clone().unwrap_or(0..c.entry.size);
+    let leaves = tree::range_leaves(
+        &mut |x: &Cid| {
+            let b = inst.block(x)?;
+            lists.insert(*x, b.clone());
+            Ok(b)
+        },
+        c,
+        r.start,
+        r.end,
+    )?;
+    let ahead = Ahead::these(&leaves, inst.getter());
+    let mut src = |x: &Cid| match lists.get(x) {
+        Some(b) => Ok(b.clone()),
+        // An empty file has a block all the same.
+        None => ahead.block(x).map_err(blocks::core),
+    };
+    let mut sink = |b: &[u8]| out.write_all(b).map_err(|e| kunai_core::Error::Invalid(format!("writing: {e}")));
+    match range {
+        Some(r) => tree::read_range_with(&mut src, c, r.start, r.end, &mut sink)?,
+        None => tree::read_file_with(&mut src, c, &mut sink)?,
+    }
+    out.flush()?;
+    Ok(())
+}
+
+/// Write `path` through a file next to it, which takes its place only when
+/// `write` has succeeded.
+pub fn replace_file(path: &Path, write: impl FnOnce(&mut dyn Write) -> Result<()>) -> Result<()> {
+    if path.metadata().is_ok_and(|m| !m.is_file()) {
+        // A pipe or a device.
+        return write(&mut std::fs::OpenOptions::new().write(true).open(path)?);
+    }
+    let tmp = PathBuf::from(format!("{}.kunai-partial-{}", path.display(), std::process::id()));
+    let mut f = std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+    let r = write(&mut f).and_then(|_| Ok(std::fs::rename(&tmp, path)?));
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
 }
 
 /// The entries of a directory, verified.

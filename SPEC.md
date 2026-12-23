@@ -373,7 +373,7 @@ After the publish has answered, Kubo gets the version's records and its root tre
 
 **Verification before writing.** The head is read and checked as everywhere else: the IPNS record's signature, the head record and the version record's pin signature, the link of every `prev`, and the rollback check against the sequences this machine has seen (`KUNAI_ACCEPT_ROLLBACK=1` accepts a rollback). Every block's hash is checked against the CID that named it. Every tree object is computed from the verified entries and must match the git ID and size the parent entry claims; every commit is computed and must match `meta.git.id`; every file must hash to its entry's blob ID. A single-file version's text is checked against its commit as the CLI checks it. A fetch writes nothing unless every check passes: the objects go into one temporary pack, which is indexed (one `git index-pack`) only after the whole fetch verified.
 
-**Fetching.** The helper walks back from `main` to the first version whose commit git already has (or to version 1, or to a removed version). Tree blocks are fetched a level at a time, 16 requests in parallel, for all those versions together; a directory whose tree object git already has is skipped with everything under it, and so is a file git has. Small files are fetched in parallel batches, large files 16 chunks at a time and streamed into the pack. With an instance, or a gateway that serves CAR, the blocks come on one stream per version (see One-stream fetch), four at a time, each leaving out what the version before it holds; the steps above are the same, reading blocks from the streams as they arrive, and any block a stream did not bring is requested on its own. Existence checks go through one `git cat-file --batch-command` process (git 2.36 or later).
+**Fetching.** The helper walks back from `main` to the first version whose commit git already has (or to version 1, or to a removed version). Tree blocks are fetched a level at a time, 16 requests in parallel, for all those versions together; a directory whose tree object git already has is skipped with everything under it, and so is a file git has. Small files are fetched in parallel batches, large files 16 chunks at a time and streamed into the pack. Blocks come from the block address (see Direct reads). Where that is the instance itself, or a gateway that serves CAR, the blocks come on one stream per version (see One-stream fetch), four at a time, each leaving out what the version before it holds; the steps above are the same, reading blocks from the streams as they arrive, and any block a stream did not bring is requested on its own. Existence checks go through one `git cat-file --batch-command` process (git 2.36 or later).
 
 **Pushing.** A push needs the pin's key (the seed). Each pushed commit becomes one version, published in order; the commit's author, committer, extra headers (such as `gpgsig`) and message are stored as raw bytes in `meta.git`, so the version's commit ID is the pushed commit's ID and a clone gets the same commits back. The version's title is the commit's subject line (at most 200 characters; none if empty); `created` is the time of the publish.
 
@@ -717,6 +717,8 @@ This is what [Reading through the server](#reading-through-the-server) serves. A
 
 **Ranges.** Raw files take one `Range: bytes=` range (`a-b`, `a-`, `-n`) and answer 206 with `Content-Range`, or 416 with `bytes */<size>` when it cannot be satisfied. Several ranges or another unit get the whole file. A range of a large file reads only the chunks it covers; one answer holds at most 16 MiB, and a longer range gets its first 16 MiB (a shorter 206 is allowed; clients ask again). A file of one block is read and checked whole.
 
+**Too large for a link.** A file or a folder's bundle of more than `KUNAI_LINK_MAX_BYTES` (default 1 GiB) is not read out: 413, plain text, with the `kunai get` command that reads it. The page of such a file shows its name, its size and that command, and no download.
+
 **Large files.** A raw file of more than one block is streamed one chunk at a time; every chunk is hash-checked and the whole file against its git blob ID. A mismatch ends the stream with an error, so a client never sees a clean end.
 
 **Takedowns.** A denied block is refused on every path (451), so denying one file of a repository holds whatever path names it. Since blocks are sealed per path, denying a block does not touch the same bytes at another path or in another pin.
@@ -754,14 +756,15 @@ The server adds what a plain store cannot: 410 for a removed block and 451 for a
 
 **What must not be reachable.** Only `/ipfs/` and `/ipns/`. An S3 bucket policy can say so; a public address of an R2 bucket serves every object by name, so it needs the CDN rule in [docs/self-hosting.md](docs/self-hosting.md). `kunai-server check-block-url` tests the address from outside.
 
-**Clients learn it** from the header `Kunai-Blocks` on every answer of the API. They use it only if it is `https`, or if the instance itself is plain `http`. It need not be trusted: every block is checked against its hash by whoever fetches it.
+**Clients learn it** from the header `Kunai-Blocks` on every answer of the API; a page of the app has it as `data-blocks`. The CLI uses it only if it is `https`, or if the instance itself is plain `http`. It need not be trusted: every block is checked against its hash by whoever fetches it.
 
 ### Direct reads
 
 - `kunai get`, `kunai verify`, `git clone` and `fetch`, and the app ask the server for the signed IPNS record, the version list and a link's grant. Everything else is a block, fetched from the block address, a bounded number at a time (16; 6 in a browser), checked and decrypted on the device.
 - Where the block address is the server itself, the CLI may take a whole version as [one stream](#one-stream-fetch) instead. Where it is not, it never does.
 - A block that does not match its hash is an error. It is not asked for elsewhere.
-- A block that the address does not have (404) is asked for once at the server with `HEAD`, only for the reason: removed, denied, or lost.
+- The app reads files of up to 100 MiB. For its owner a larger one is a name, a size and the `kunai get` command, as at a link.
+- A block that the address does not have (404, or the 403 of a store that lists nothing) is asked for once at the server with `HEAD`, only for the reason: removed, denied, or lost.
 - **A range** of a file needs the trees on the way to it, the file's chunk lists that cover the range, and the chunks in it: `kunai get --range <first>-<last>`, and `read_range` in the library.
 - **Through a share link's address** (`curl`) the server decrypts and streams, with `Range`. It holds one chunk at a time. Above `KUNAI_LINK_MAX_BYTES` (default 1 GiB) a file or a bundle is answered with 413 and plain text: the `kunai get` command that reads it.
 
@@ -846,7 +849,7 @@ Server-rendered pages, then plain ES modules on top. No framework, no bundler, n
 
 **Without scripts** a share link shows its content, versions, clone line and downloads. Controls that need a script are not shown.
 
-**Content-Security-Policy** of every page: `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`. No inline script or style. Images in a pin are shown from a `blob:` of bytes the browser fetched as ciphertext, checked and opened; no element is pointed at a URL that serves user bytes.
+**Content-Security-Policy** of every page: `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' <the block address, if it is another>; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`. No inline script or style. Images in a pin are shown from a `blob:` of bytes the browser fetched as ciphertext, checked and opened; no element is pointed at a URL that serves user bytes.
 
 **The token** of a share link is read from the page's own address and stays in the page. No request but those to the link's own address carries it: the page's verification asks for the grant by its lookup ID.
 
@@ -935,6 +938,7 @@ kunai update <pin> notes.md        a new version; for a folder, uploads only wha
 kunai get <pin or link>            fetches, verifies signatures and hashes, decrypts locally
 kunai get <link> -o ./copy         writes a verified copy of a folder
 kunai get <link>/files/src/a.rs    prints one file; a directory prints its listing
+kunai get <link>/files/model.bin --range 0-1023   these bytes, fetching only the blocks that hold them
 kunai history <pin or link> [--path src]
 kunai diff <pin or link> [--from N] [--to M] [--path P] [--name-only]
 kunai verify <pin or link> [--gateway <url>]
@@ -947,7 +951,7 @@ kunai account | claim | unclaim    your account's plan and usage; link pins to i
 
 - **`<pin>`** is a pin ID or its address, with `/v/<n>` or `/files/<path>` after it. The owner's seed opens it. Without the seed the CLI says that the pin is private and that its owner can create a share link.
 - **`<link>`** is a share link. The CLI sends only its lookup ID and never the token.
-- `get` never trusts the server. It fetches raw blocks, checks them with `kunai-core`, and decrypts on the machine. For a link that covers one path it checks the route and says that names above it were not checked.
+- `get` never trusts the server or the block address. It fetches raw blocks, sixteen at a time, checks them with `kunai-core`, and decrypts on the machine. A file goes to standard output or into `-o` as it arrives and is never held whole: `-o` names it only once all of it was checked, and standard output that ends in an error is not a whole file. For a link that covers one path it checks the route and says that names above it were not checked.
 - `verify --gateway` reads blocks and IPNS records from any public IPFS gateway. For a share link the grant still comes from the instance; the owner needs no instance at all.
 - **Directories.** `publish` and `update` take a directory. `.git` is always skipped. Left out by default, with a line that says what and how many: what `.gitignore` files name (in any directory, with git's rules; global excludes and `.git/info/exclude` are not read), system files, files that may hold secrets such as `.env`, dependencies and build output. The list is `kunai-core::pick`, the same as the browser's folder chooser. `--include-all` keeps all of them; `--no-ignore` keeps only what `.gitignore` names. `update` uses the same rules, so a pin made with `--include-all` is updated with it. Names are normalized to NFC and must be valid names; non-UTF-8 names are refused. Symlinks are stored as symlinks, never followed; other special files are skipped with a note. Empty directories are left out, as in git.
 - **Uploads** go as in Uploading a repository: `have` from the root down, then four parallel staging requests of up to 64 blocks and 15 MiB, or, when there is more than one, CAR streams of up to 10,000 blocks and 64 MiB each. Progress is shown on a terminal. An interrupted upload resumes when the same command runs again: staged blocks are kept for a day and are not sent twice. Before uploading, the CLI asks the instance for the pin's plan and usage and refuses early what the plan would refuse.

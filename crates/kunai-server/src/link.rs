@@ -265,6 +265,9 @@ async fn answer(s: &AppState, ip: &str, req: Option<Req<'_>>, page: bool, query:
         Mode::Ls => listing_json(s, &at.v, &base, &path, &o),
         Mode::Bundle => {
             let Found::Dir(node, _) = o.found else { return Err(grants::dead()) };
+            if o.top.entry.size > s.cfg.link_max_bytes {
+                return Ok(too_large(s, &base, "", o.top.entry.size));
+            }
             let name = name.unwrap_or_else(|| pin[pin.len() - 8..].to_string());
             bundle(s, format!("{name}-v{}", at.v.n), at.v.created, node)
         }
@@ -310,6 +313,7 @@ async fn answer(s: &AppState, ip: &str, req: Option<Req<'_>>, page: bool, query:
         _ => match o.found {
             Found::Dir(_, children) => index_text(&children).into_response(),
             Found::Small(c, b) => raw_small(&c, b, headers),
+            Found::Large(c) if c.entry.size > s.cfg.link_max_bytes => too_large(s, &base, &path, c.entry.size),
             Found::Large(c) => raw_large(s, c, headers).await?,
             Found::Gitlink(_) => {
                 return Err(ApiError::new(StatusCode::NOT_FOUND, "not_found", "this is a submodule; its content is not part of this pin"));
@@ -478,6 +482,30 @@ fn raw_small(c: &Child, bytes: Vec<u8>, headers: &HeaderMap) -> Response {
     };
     content_headers(r.headers_mut(), c, text);
     r
+}
+
+/// The command that reads what a link shows at `path` (all of it when
+/// empty), for a shell. `base` is the link, with its version if it has one.
+pub fn get_command(s: &AppState, base: &str, path: &str) -> String {
+    let quote = |t: &str| format!("'{}'", t.replace('\'', "'\\''"));
+    let (at, name) = match path.rsplit('/').next() {
+        None | Some("") => (String::new(), "folder"),
+        Some(n) => (format!("/files/{}", encode_path(path)), n),
+    };
+    format!("kunai get {} -o {}", quote(&s.url(&format!("{base}{at}"))), quote(name))
+}
+
+/// The answer for what is too large to read through the server
+/// (`KUNAI_LINK_MAX_BYTES`). The command repeats the link to whoever just
+/// used it; like every answer here it is `no-store`, and nothing logs it.
+fn too_large(s: &AppState, base: &str, path: &str, size: u64) -> Response {
+    let what = if path.is_empty() { "This folder" } else { "This file" };
+    let t = format!(
+        "{what} has {size} bytes, more than this server reads out for a link ({}).\nRead it with the kunai command, which fetches it in parallel and checks it:\n\n  {}\n",
+        s.cfg.link_max_bytes,
+        get_command(s, base, path)
+    );
+    (StatusCode::PAYLOAD_TOO_LARGE, [(header::CONTENT_TYPE, "text/plain; charset=utf-8")], t).into_response()
 }
 
 async fn raw_large(s: &AppState, c: Child, headers: &HeaderMap) -> ApiResult<Response> {

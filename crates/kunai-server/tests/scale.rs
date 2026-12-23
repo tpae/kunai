@@ -411,7 +411,7 @@ fn scale_repository() {
     let out2 = work.path().join("restored-copy");
     let rv = dir::open_version(&inst2, &Reader::owner(&seed, &pin, Which::Latest).unwrap()).unwrap();
     let t = Instant::now();
-    let w = dir::write_tree(&inst2, Some(&inst2.car()), &rv, "", &out2).unwrap();
+    let w = dir::write_tree(&inst2, Some(&inst2), &rv, "", &out2).unwrap();
     let get_secs = t.elapsed().as_secs_f64();
     assert_eq!(w.files, 9996, "9,994 generated files, README and the binary; version 12 added one and deleted one");
     assert_eq!(std::fs::read(out2.join(BIG)).unwrap(), std::fs::read(src.join(BIG)).unwrap());
@@ -429,7 +429,7 @@ fn scale_repository() {
     let t = Instant::now();
     let rv = dir::open_version(&inst, &open::open(&inst, &link).unwrap()).unwrap();
     let out = work.path().join("shared-copy");
-    dir::write_tree(&inst, Some(&inst.car()), &rv, "", &out).unwrap();
+    dir::write_tree(&inst, Some(&inst), &rv, "", &out).unwrap();
     let shared_secs = t.elapsed().as_secs_f64();
     assert_eq!(std::fs::read(out.join(BIG)).unwrap(), std::fs::read(src.join(BIG)).unwrap());
     assert_eq!(std::fs::read_link(out.join("pkg05/up")).unwrap(), Path::new("../pkg04"));

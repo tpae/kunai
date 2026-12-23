@@ -74,6 +74,11 @@ enum Cmd {
         /// (or one directory of it), a file otherwise.
         #[arg(short = 'o', long)]
         output: Option<std::path::PathBuf>,
+        /// Only these bytes of one file: <first>-<last> (counted from 0, the
+        /// last one included), <first>- or -<count>. Fetches only the blocks
+        /// that hold them.
+        #[arg(long, value_name = "FIRST-LAST", allow_hyphen_values = true)]
+        range: Option<String>,
         /// Accept a head older than one this machine verified before (after the
         /// instance was restored from a backup). Says which sequence is accepted
         /// and which is abandoned; later versions are lost on that instance.
@@ -139,7 +144,12 @@ enum Cmd {
     /// List the share links of one of your pins.
     Links { pin: String },
     /// Turn off a share link: give the link itself, or its ID from `kunai links`.
-    Unshare { pin: String, link: String },
+    Unshare {
+        pin: String,
+        // One in 64 of the short IDs starts with a "-".
+        #[arg(allow_hyphen_values = true)]
+        link: String,
+    },
     /// Lock out whoever kept a key of a pin you own, or of one file or
     /// folder in it: everything under the path is sealed again under new keys
     /// and uploaded, as a new version. Share links to it end; make new ones
@@ -378,23 +388,27 @@ fn report_upload(p: &repo::TreePublished) {
 fn get_repo(json: bool, inst: &Instance, rv: &dir::RepoVersion, path: &str, output: Option<&std::path::Path>) -> Result<()> {
     if let Some(o) = output {
         if let dir::At::File(c) = dir::resolve(inst, rv, path)? {
-            let bytes = dir::read_file(inst, &c)?;
-            std::fs::write(o, &bytes)?;
-            let v = serde_json::json!({ "path": path, "bytes": bytes.len(), "version": rv.cid.to_string() });
-            return print(json, &v, |_| eprintln!("wrote {} ({} bytes, verified)", o.display(), bytes.len()));
+            dir::replace_file(o, |f| dir::read_file_to(inst, &c, None, f))?;
+            let v = serde_json::json!({ "path": path, "bytes": c.entry.size, "version": rv.cid.to_string() });
+            return print(json, &v, |_| eprintln!("wrote {} ({} bytes, verified)", o.display(), c.entry.size));
         }
-        let w = dir::write_tree(inst, Some(&inst.car()), rv, path, o)?;
+        let w = dir::write_tree(inst, Some(inst), rv, path, o)?;
         return print(json, &w, |w| {
             eprintln!("wrote {}: {} files, {} directories, {} symlinks, {} (every block verified)", o.display(), w.files, w.dirs, w.symlinks, repo::human(w.bytes))
         });
     }
     match dir::resolve(inst, rv, path)? {
         dir::At::File(c) => {
-            let bytes = dir::read_file(inst, &c)?;
             if json {
-                let v = serde_json::json!({ "path": path, "kind": dir::kind_name(&c), "size": c.entry.size, "text": String::from_utf8(bytes).ok() });
+                // Text is a file of one block (`tree::is_text`).
+                let text = if c.entry.kind == kunai_core::tree::Kind::Chunked { None } else { String::from_utf8(dir::read_file(inst, &c)?).ok() };
+                let v = serde_json::json!({ "path": path, "kind": dir::kind_name(&c), "size": c.entry.size, "text": text });
                 return print(true, &v, |_| {});
             }
+            if c.entry.kind == kunai_core::tree::Kind::Chunked {
+                return dir::read_file_to(inst, &c, None, &mut std::io::stdout());
+            }
+            let bytes = dir::read_file(inst, &c)?;
             std::io::Write::write_all(&mut std::io::stdout(), &bytes)?;
             Ok(())
         }
@@ -564,7 +578,7 @@ fn verify_report(src: &dyn Source, r: &Reader, source: String) -> Result<Report>
             dir::At::Dir(_) if rv.access.whole_pin() => "the root directory opens and matches the signed commit; files are checked when read",
             dir::At::Dir(_) => "a folder of the signed version, opened with the link's key; names above it were not checked",
             dir::At::File(c) => {
-                dir::read_file(src, &c)?;
+                kunai_core::tree::read_file_with(&mut |x| src.block(x), &c, &mut |_| Ok(()))?;
                 "a file of the signed version, read and checked with the link's key; names above it were not checked"
             }
         }
@@ -685,10 +699,17 @@ fn main() -> Result<()> {
             account::pin_changed(&inst.base, &seed, &pin);
             print(json, &p, |p| println!("{}", p.permanent))
         }
-        Cmd::Get { link, output, accept_rollback } => {
+        Cmd::Get { link, output, range, accept_rollback } => {
             let (l, inst) = parse_link(&link, &cli.instance)?;
             let inst = inst.with_fresh(fresh(accept_rollback));
             let r = open(&inst, &l)?;
+            if let Some(spec) = range {
+                let part = |out: &mut dyn std::io::Write| read_part(&inst, &r, l.path.as_deref().unwrap_or(""), out, |size| parse_range(&spec, size));
+                return match output {
+                    Some(o) => dir::replace_file(&o, part),
+                    None => part(&mut std::io::stdout()),
+                };
+            }
             let rv = dir::open_version(&inst, &r)?;
             if !rv.access.whole_pin() {
                 eprintln!("this link covers one path of a pin: it is checked to belong to the signed version; names above it are not shown and were not checked");

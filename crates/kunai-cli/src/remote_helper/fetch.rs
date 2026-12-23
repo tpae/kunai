@@ -13,6 +13,7 @@ use crate::remote_helper::pack::{self, Kind as ObjKind, PackWriter};
 use crate::remote_helper::remote::{Blocks, Name, Src, Streamed, Url};
 use anyhow::{Context, Result, anyhow, bail};
 use crate::Fresh;
+use crate::blocks::{self, Ahead, STREAM_MAX};
 use crate::car::{self, Spool, Transfer};
 use kunai_core::access::Access;
 use kunai_core::cids::Cid;
@@ -24,15 +25,13 @@ use kunai_core::records::{Meta, VersionRecord};
 use kunai_core::tree::{self, Child, Kind};
 use kunai_core::verify;
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Parallel block requests.
 pub const CONCURRENCY: usize = 16;
 /// Small files are fetched in batches of at most this many bytes.
 const BATCH_BYTES: u64 = 64 << 20;
-/// Chunks of a large file are fetched this many at a time.
-const CHUNK_WINDOW: usize = 16;
 
 /// One version as a commit.
 #[derive(Clone, Debug)]
@@ -57,7 +56,7 @@ pub struct Session {
     /// The instance.
     pub base: String,
     pub pin: PinId,
-    pub blocks: Box<dyn Blocks>,
+    pub blocks: Arc<dyn Blocks>,
     pub fresh: Option<Fresh>,
     /// The key that made the pin, when this machine has it.
     pub owner: Option<(Seed, u64)>,
@@ -68,6 +67,8 @@ pub struct Session {
     pub which: Which,
     pub progress: bool,
     pub listed: Option<Listed>,
+    /// The body block read last, to see whether a version is still there.
+    body: Mutex<Option<(Cid, Vec<u8>)>>,
     /// Counters for the last fetch.
     pub stats: Stats,
 }
@@ -80,7 +81,7 @@ pub struct Stats {
 }
 
 impl Session {
-    pub fn open(url: &Url, blocks: Box<dyn Blocks>, fresh: Option<Fresh>) -> Result<Self> {
+    pub fn open(url: &Url, blocks: Arc<dyn Blocks>, fresh: Option<Fresh>) -> Result<Self> {
         let new = |pin, owner, shared, access, which| Session {
             base: url.base.clone(),
             pin,
@@ -92,6 +93,7 @@ impl Session {
             which,
             progress: false,
             listed: None,
+            body: Default::default(),
             stats: Stats::default(),
         };
         match &url.name {
@@ -145,7 +147,11 @@ impl Session {
     }
 
     fn body_present(&self, v: &Version) -> Result<bool> {
-        Ok(self.blocks.block(&v.rec.body_cid())?.is_some())
+        let cid = v.rec.body_cid();
+        let b = self.blocks.block(&cid)?;
+        let there = b.is_some();
+        *self.body.lock().unwrap() = b.map(|b| (cid, b));
+        Ok(there)
     }
 
     /// The pin's verified state, or `None` if the source has no such pin
@@ -184,7 +190,7 @@ impl Session {
         let mut s = Session {
             base: self.base.clone(),
             pin: self.pin,
-            blocks: Box::new(crate::remote_helper::remote::InstanceBlocks::new(&self.base)),
+            blocks: Arc::new(crate::remote_helper::remote::InstanceBlocks::new(&self.base)),
             fresh: self.fresh.clone(),
             owner: self.owner.clone(),
             shared: self.shared,
@@ -192,6 +198,7 @@ impl Session {
             which: self.which,
             progress: false,
             listed: None,
+            body: Default::default(),
             stats: Stats::default(),
         };
         Ok(s.list()?.and_then(|l| l.main.clone()))
@@ -240,6 +247,17 @@ impl Session {
         }
         self.note(&format!("fetching {} version(s)", versions.len()));
 
+        // Streams of a very large version would keep it on disk twice.
+        let root = versions[0].0.clone();
+        let large = root.rec.is_tree() && {
+            let cid = root.rec.body_cid();
+            let bytes = match self.body.lock().unwrap().take_if(|(c, _)| *c == cid) {
+                Some((_, b)) => b,
+                None => kunai_core::fetch::Source::block(&self.src(), &cid)?,
+            };
+            let node = tree::open_node(&cid, &bytes, &access.root_key(&root.rec)?)?;
+            node.children.iter().map(|c| c.entry.size).fold(0, u64::saturating_add) > STREAM_MAX
+        };
         // One stream per version, each leaving out what the version before
         // it holds when git has that one or gets it from the next stream.
         let mode = car::transfer()?;
@@ -257,15 +275,16 @@ impl Session {
             .collect::<Result<_>>()?;
         let streamed = match mode {
             Transfer::PerBlock => None,
+            Transfer::Auto if large || self.blocks.elsewhere() => None,
             _ if jobs.is_empty() => None,
-            _ => Some(Streamed {
+            _ => Some(Arc::new(Streamed {
                 spool: Spool::start(&self.blocks.car(), jobs, &pack::git_dir().join("objects"), mode == Transfer::Stream)?,
-                rest: &*self.blocks,
-            }),
+                rest: self.blocks.clone(),
+            })),
         };
-        let blocks: &dyn Blocks = match &streamed {
-            Some(s) => s,
-            None => &*self.blocks,
+        let blocks: Arc<dyn Blocks> = match &streamed {
+            Some(s) => s.clone(),
+            None => self.blocks.clone(),
         };
 
         let pin_s = self.pin.to_string();
@@ -375,7 +394,7 @@ pub fn fetch_many(blocks: &dyn Blocks, cids: &[Cid]) -> Result<HashMap<Cid, Vec<
 }
 
 struct Writer<'a> {
-    blocks: &'a dyn Blocks,
+    blocks: Arc<dyn Blocks>,
     db: &'a mut GitDb,
     pack: &'a mut PackWriter,
     /// Git IDs of directories and files already handled in this fetch.
@@ -410,7 +429,7 @@ impl Writer<'_> {
                 let mut s = HashSet::new();
                 level.iter().map(|(_, j)| j.cid).filter(|c| s.insert(*c)).collect()
             };
-            let mut got = fetch_many(self.blocks, &want)?;
+            let mut got = fetch_many(&*self.blocks, &want)?;
             self.count(&got);
             let mut next = vec![];
             let mut opened = Vec::with_capacity(level.len());
@@ -418,7 +437,7 @@ impl Writer<'_> {
                 let bytes = got.get(&job.cid).cloned().ok_or_else(|| anyhow!("block {} not fetched", job.cid))?;
                 let node = tree::open_node(&job.cid, &bytes, &job.key)?;
                 let children = if node.is_index() {
-                    let blocks = self.blocks;
+                    let blocks = self.blocks.clone();
                     let mut fetched = 0usize;
                     let mut src = |c: &Cid| -> kunai_core::Result<Vec<u8>> {
                         if let Some(b) = got.get(c) {
@@ -506,7 +525,7 @@ impl Writer<'_> {
                 j += 1;
             }
             let cids: Vec<Cid> = small[i..j].iter().map(|c| c.cid).collect();
-            let got = fetch_many(self.blocks, &cids)?;
+            let got = fetch_many(&*self.blocks, &cids)?;
             self.count(&got);
             // Verified, opened and compressed in parallel; written in order.
             let objects = crate::par::map(&small[i..j], |c| -> Result<Vec<u8>> {
@@ -525,7 +544,7 @@ impl Writer<'_> {
     }
 
     fn large_file(&mut self, c: &Child) -> Result<()> {
-        let blocks = self.blocks;
+        let blocks = self.blocks.clone();
         let chunk = tree::CHUNK as u64;
         let n = c.entry.size.div_ceil(chunk) as usize;
         // The chunk lists, read once and kept for `read_file_with`.
@@ -542,23 +561,13 @@ impl Writer<'_> {
             Ok(b)
         };
         let leaves = tree::chunk_leaves(&mut |c: &Cid| fetch_list(c), &c.cid, c.entry.size, 0, n, tree::CHUNK, tree::FANOUT)?;
-        let pos: HashMap<Cid, usize> = leaves.iter().enumerate().map(|(i, c)| (*c, i)).collect();
-        let mut window: HashMap<Cid, Vec<u8>> = HashMap::new();
-        let mut fetched_blocks = 0usize;
-        let mut fetched_bytes = 0u64;
+        let from = self.blocks.clone();
+        let ahead = Ahead::these(&leaves, Arc::new(move |cid| from.block(cid)?.ok_or_else(|| anyhow!("block {cid} is missing on {}", from.describe()))));
         let mut src = |cid: &Cid| -> kunai_core::Result<Vec<u8>> {
-            if let Some(b) = window.remove(cid) {
-                return Ok(b);
+            if let Some(b) = lists.lock().unwrap().get(cid) {
+                return Ok(b.clone());
             }
-            if let Some(&i) = pos.get(cid) {
-                let end = (i + CHUNK_WINDOW).min(leaves.len());
-                let got = fetch_many(blocks, &leaves[i..end]).map_err(|e| kunai_core::Error::Invalid(format!("{e:#}")))?;
-                fetched_blocks += got.len();
-                fetched_bytes += got.values().map(|b| b.len() as u64).sum::<u64>();
-                window = got;
-                return window.remove(cid).ok_or_else(|| kunai_core::Error::Invalid(format!("block {cid} not fetched")));
-            }
-            fetch_list(cid)
+            ahead.block(cid).map_err(blocks::core)
         };
         let mut obj = self.pack.object(ObjKind::Blob, c.entry.size)?;
         let mut werr = None;
@@ -573,8 +582,9 @@ impl Writer<'_> {
         }
         r.with_context(|| format!("file {:?}", c.entry.name))?;
         obj.finish()?;
-        self.stats.blocks += fetched_blocks + lists.lock().unwrap().len();
-        self.stats.bytes += fetched_bytes;
+        let (n, bytes) = ahead.fetched();
+        self.stats.blocks += n + lists.lock().unwrap().len();
+        self.stats.bytes += bytes;
         Ok(())
     }
 

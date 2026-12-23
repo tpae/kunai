@@ -223,7 +223,7 @@ run('s5-screens', async (browser, ok) => {
     await q.fill('#text', '# Everything we logged\n\nPasting the rest below.\n');
     await q.evaluate(() => navigator.clipboard.writeText('a line of text that goes on\n'.repeat(1e6)));
     await q.focus('#text');
-    await q.keyboard.press('Control+V');
+    await q.keyboard.press('ControlOrMeta+V');
     await shot('AppLimit', '#note[data-note="limit"]');
     me.clean(theme);
     await me.ctx.close();

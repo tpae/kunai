@@ -198,7 +198,7 @@ run('s5-shell', async (browser, ok) => {
   await tabTo((f) => f.id === 'passkey-go');
   await p.keyboard.press('Enter');
   await p.waitForURL(`${base}/pins`);
-  await p.waitForSelector('#pinlist li');
+  await p.waitForSelector('#pinlist li:not(.wait)');
   ok('signing out and in with a passkey, from the keyboard alone');
 
   await go(p, '/');

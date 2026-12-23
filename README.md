@@ -78,6 +78,7 @@ kunai share <pin>                         # the whole pin, for 7 days; prints <i
 kunai share <pin> docs/setup.md --expires never --label 'for the team'
 kunai share <pin> --window 10m            # ends 10 minutes after it is first used, too
 kunai share <pin> --version 2             # that version alone, instead of following the latest
+kunai pins --search notes                 # your pins, from the encrypted list in your account pin
 kunai links <pin>                         # the pin's links: what each covers, when it ends, last use
 kunai unshare <pin> <link or its ID>      # turn one off
 kunai publish --share 7d notes.md         # publish and share at once

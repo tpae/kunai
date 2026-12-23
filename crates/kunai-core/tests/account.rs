@@ -351,3 +351,24 @@ fn one_change_to_ten_thousand_pins_is_small() {
         assert!(sent < 60_000, "{sent} bytes for {op:?}");
     }
 }
+
+/// Two devices can fill the favorites together. What no longer fits is left
+/// out and named, and does not hold up what comes after it in the queue.
+#[test]
+fn a_queue_goes_on_past_what_does_not_fit() {
+    let (s, mut w) = (seed(), World::default());
+    let full = account::MAX_FAVORITES as u64;
+    let mut ops: Vec<Op> = (0..full + 2).map(|i| put(i, &format!("p{i}"), 1, T)).collect();
+    ops.extend((0..full).map(|i| Op::Star { i, on: true, at: T }));
+    w.write(&s, &ops);
+    let queue = [Op::Star { i: full, on: true, at: T + 1 }, put(full + 1, "renamed", 2, T + 2), Op::Star { i: 0, on: false, at: T + 3 }, Op::Star { i: full + 1, on: true, at: T + 4 }];
+    let mut a = w.open(&s);
+    assert!(a.apply(&mut w.src(), &queue[..1]).is_err());
+    let mut a2 = w.open(&s);
+    let (blocks, refused) = a2.apply_queue(&mut w.src(), &queue).unwrap();
+    assert!(refused.len() <= 1 && refused.iter().all(|(i, _)| *i == 0), "{refused:?}");
+    assert!(w.publish(&a2, blocks));
+    let l = w.open(&s).favorites(&mut w.src()).unwrap();
+    assert_eq!((l.len(), l[0].row.name.as_str()), (full as usize, "renamed"));
+    assert_eq!(w.rows(&s)[full as usize + 1].n, 2);
+}

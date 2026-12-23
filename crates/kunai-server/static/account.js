@@ -1,8 +1,9 @@
 // Signing in, the account page, and your pins as a page of their own.
 import * as kunai from './kunai.js';
-import { $, $$, el, icon, copy, flash, short, day, human, count, save, planName } from './ui.js';
+import { $, $$, el, icon, copy, flash, short, human, count, save, planName } from './ui.js';
 import * as book from './book.js';
-import { pinName, pinIcon, matching, showWho } from './shell.js';
+import { panel } from './panel.js';
+import { showWho } from './shell.js';
 
 const changed = () => document.dispatchEvent(new Event('pins-changed'));
 
@@ -275,28 +276,34 @@ export async function mePage() {
 // --- /pins ---------------------------------------------------------------------------
 
 export async function pinsPage() {
-  let pins = [];
-  let type = '';
-  const show = () => {
-    const some = matching(pins, $('#pq').value).filter((p) => !type || (p.kind || 'text') === type);
-    $('#types [data-type=""]').textContent = String(pins.length);
-    $('#pinlist').replaceChildren(...some.map((p) => el('li', {}, el('a', { href: `/p/${p.pin}` },
-      icon(pinIcon(p), 22),
-      el('span', { class: 'words' }, el('span', { class: 'name' }, pinName(p)),
-        el('span', { class: 'sub' }, el('span', {}, `v${p.n || 1}`), el('span', {}, day(p.updated || p.created || 0))))))));
-    $('#pins-empty').hidden = pins.length > 0;
-    $('#pins-none').hidden = !pins.length || some.length > 0;
-  };
-  $('#pq').addEventListener('input', show);
+  const p = panel({
+    scroller: $('.scroll'), search: $('#pq'), list: $('#pinlist'), count: $('#types [data-type=""]'), empty: $('#pins-empty'), none: $('#pins-none'),
+    favorites: $('#page-favorites'), saved: $('#page-saved'), height: 69, large: true,
+  });
   $('#types').addEventListener('click', (ev) => {
     const b = ev.target.closest('button');
     if (!b) return;
-    type = b.dataset.type;
     for (const x of $$('#types button')) x.setAttribute('aria-pressed', String(x === b));
-    show();
+    p.only(b.dataset.type);
   });
-  const refresh = async () => { pins = (await book.all()).rows; show(); };
-  document.addEventListener('book-changed', () => refresh().catch(console.error));
-  await refresh();
+  await book.reach(20);
+  p.show();
   await book.sync(true).catch((e) => console.warn(e)); // the page says so
+}
+
+// --- A link that is off -----------------------------------------------------------------
+
+/// The page of a link that does not work. When it was kept, the list says
+/// from now on that it ended.
+export async function deadPage() {
+  const token = location.pathname.match(/^\/s\/([^/]+)/)?.[1];
+  // Other pages that only say something, such as "slow down" or "no such
+  // file", say nothing about the link.
+  if (!token || !$('#turned-off') || !(await kunai.getSeed())) return;
+  await book.isOpen();
+  const link = `${location.origin}/s/${token}`;
+  const s = book.savedAt(link);
+  if (!s) return;
+  if (!s.ended) await book.change({ op: 'ended', link, at: kunai.now() });
+  $('.notice .words').append(el('p', { id: 'was-saved' }, 'You saved it as ', el('b', {}, s.name), '.'));
 }

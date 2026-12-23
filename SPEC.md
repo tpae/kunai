@@ -784,6 +784,14 @@ Server-rendered pages, then plain ES modules on top. No framework, no bundler, n
 
 **The token** of a share link is read from the page's own address and stays in the page. No request but those to the link's own address carries it: the page's verification asks for the grant by its lookup ID.
 
+**The panel.** Beside every page, and as a page of its own at `/pins`: favorites, saved links, then every pin with the last changed first. All of it comes from the [account pin](#the-account-pin); no pin is opened to list it.
+
+- Favorites and saved links are read with the directory of the index, before any of its files. The panel shows the first 8 favorites and 5 links (5 and 5 on `/pins`) and a button for the others.
+- The list reads the files with the newest changes first, as many as the rows in view need, and more as it is scrolled. Only rows in view, and a few around them, are elements. A place whose file was not read yet is drawn as an empty row.
+- Search and the filters by kind run in the browser. The whole list is read when the search field gets the focus, before the first letter, so that no request can depend on what is typed. Words match anywhere in a name, all of them have to.
+- A star is on each row and in the header of an own pin. In the same place a reader's page has "Save this link", which asks for a name.
+- A saved link is not looked up to list it. When it is opened and the instance says that it was turned off, the entry is marked as ended. Any other failure changes nothing.
+
 **What the browser keeps.** The seed, the newest records of the account pin and the operations not yet written to it are in IndexedDB; the account pin's sealed blocks are in the browser's HTTP cache. Search filters that list in the browser; nothing about it is sent. Usage comes from `/api/v1/usage`, for the account and for pins of this key not linked to it, as a share of the plan's `live_bytes_per_account`. The account pin is not in the figure.
 
 **Pinning**

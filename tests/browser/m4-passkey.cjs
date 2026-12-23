@@ -42,7 +42,7 @@ run('m4-passkey', async (browser, ok) => {
   await go(page, '/signin');
   await page.click('#passkey-go');
   await page.waitForURL(`${base}/pins`);
-  await page.waitForSelector('#pinlist li');
+  await page.waitForSelector('#pinlist li:not(.wait)');
   assert.match(await page.textContent('#pinlist'), /browser\.md/);
   const after = await (await kunai(page)).evaluate((k) => k.getSeed().then((s) => [...s]));
   assert.deepStrictEqual(after, before);
@@ -66,7 +66,7 @@ run('m4-passkey', async (browser, ok) => {
   await other.page.waitForSelector('#key-status[data-state="bad"]');
   await other.page.setInputFiles('#seed-import', await file.path());
   await other.page.waitForURL(`${base}/pins`);
-  await other.page.waitForSelector('#pinlist li');
+  await other.page.waitForSelector('#pinlist li:not(.wait)');
   await go(other.page, own);
   assert.strictEqual((await verdict(other.page)).state, 'verified');
   assert.match(await other.page.textContent('#rendered'), /version two/);

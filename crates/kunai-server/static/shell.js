@@ -2,7 +2,8 @@
 // panel, the shortcuts, the theme, and who is signed in here.
 import * as kunai from './kunai.js';
 import * as book from './book.js';
-import { $, $$, el, icon, short, planName, mac, phone, KIND_ICON } from './ui.js';
+import { panel } from './panel.js';
+import { $, $$, el, short, planName, mac, phone } from './ui.js';
 
 const root = document.documentElement;
 
@@ -92,38 +93,17 @@ function switchTheme() {
 
 // --- Your pins -----------------------------------------------------------------------
 
-export const pinName = (p) => p.name || (p.kind === 'folder' ? 'Untitled folder' : 'Untitled pin');
-export const pinIcon = (p) => KIND_ICON[p.kind] || 'doc';
-
-/// Which of `pins` the words name. Runs here, on names this browser already
-/// has: a search is never sent anywhere.
-export function matching(pins, words) {
-  const all = words.toLowerCase().split(/\s+/).filter(Boolean);
-  return pins.filter((p) => all.every((w) => pinName(p).toLowerCase().includes(w)));
-}
-
-let listed = [];
-
-function showMine() {
-  const words = $('#q').value;
-  const here = $('#pin') ? $('#pin').dataset.pin : null;
-  const some = matching(listed, words);
-  $('#mine-list').replaceChildren(...some.map((p) => el('li', {},
-    el('a', { href: `/p/${p.pin}`, 'aria-current': p.pin === here ? 'page' : null, title: pinName(p) },
-      icon(pinIcon(p), 18), el('span', { class: 'name' }, pinName(p))))));
-  $('#mine-count').textContent = String(book.list().total);
-  $('#mine-empty').hidden = listed.length > 0;
-  $('#mine-none').hidden = !(listed.length && !some.length);
-}
+let side = null;
 
 export async function refreshPins() {
-  listed = (await book.more()).rows;
-  const total = book.list().total;
+  side.show();
+  await book.reach(20);
+  side.show();
+  const { total } = book.list();
   const badge = $('#rail-pins .badge');
   badge.hidden = !total;
   badge.textContent = total > 99 ? '99+' : String(total);
   $('#rail-pins').setAttribute('aria-label', `Pins, ${total}`);
-  showMine();
 }
 
 // --- Who is here ---------------------------------------------------------------------
@@ -213,7 +193,7 @@ function keys(ev) {
     search();
   } else if (ev.key === 'Escape') {
     if (root.dataset.sheet) openSheet(null);
-    else if (ev.target.id === 'q' && ev.target.value) { ev.target.value = ''; showMine(); }
+    else if (ev.target.id === 'q' && ev.target.value) { ev.target.value = ''; side.show(); }
     else if (root.dataset.rail && !matchMedia('(min-width:1041px)').matches) { openRail(false); railButton().focus(); }
   }
 }
@@ -236,6 +216,10 @@ const DO = {
 };
 
 export async function shell() {
+  side = panel({
+    scroller: $('.side .lists'), search: $('#q'), list: $('#mine-list'), count: $('#mine-count'), empty: $('#mine-empty'), none: $('#mine-none'),
+    favorites: $('#favorites'), saved: $('#saved'), height: 46,
+  });
   for (const k of $$('kbd[data-key]')) k.textContent = LABELS[k.dataset.key];
   for (const a of $$('[data-do="new"]')) a.setAttribute('aria-keyshortcuts', 'Alt+N');
   $('#q').setAttribute('aria-keyshortcuts', mac ? 'Meta+K' : 'Control+K');
@@ -252,8 +236,7 @@ export async function shell() {
     if (DO[b.dataset.do]) DO[b.dataset.do]();
   });
   document.addEventListener('keydown', keys);
-  $('#q').addEventListener('input', showMine);
-  $('#q').addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && ev.target.value.trim()) $('#mine-list a')?.click(); });
+  $('#q').addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && ev.target.value.trim()) side.first()?.click(); });
   document.addEventListener('book-changed', () => { showPhase(); refreshPins().then(showWho).catch(console.error); });
   document.addEventListener('pins-changed', () => refreshAccount().catch(console.error));
   // Another tab may have made a pin or signed in.

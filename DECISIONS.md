@@ -2428,3 +2428,26 @@ are the choices behind it.
 - The WebAssembly modules carried the names of their functions, over a third
   of their size, which nothing reads. `scripts/build-web.sh` now leaves them
   out: 2.2 MB became 1.5 MB with the account pin added.
+
+### D189. A saved link is only found to have ended when it is opened
+- Asking after every saved link when the panel opens would tell an instance
+  which links one person keeps, and spend each link's first-use window. The
+  page of a link that was turned off knows its own address, so it marks the
+  entry. Pages for other failures look alike and do not (`s7-panel`).
+
+### D190. The list is read before the first letter of a search
+- Reading more files while someone types would let the requests follow the
+  words. The search field reads the rest of the list when it gets the focus.
+  At 10,000 pins that is 1.3 MB and about half a second on localhost, once.
+
+### D191. Saving a link uses the star's place
+- The canvas has no board for favorites or saved links. A pin's header has
+  one star: for its owner it is the favorite, for a reader it keeps the link.
+  They are never both there, since an owner sees their pin at its own address.
+
+### D192. The measurements use real pins
+- `scripts/many-pins.sh` publishes 10,000 signed and encrypted pins and finds
+  them by the scan, instead of writing 10,000 rows. The first shape of the
+  list is the kind one (numbers and times in the same order), so it measures
+  again after 200 old pins changed, which spreads the newest rows over most
+  files.

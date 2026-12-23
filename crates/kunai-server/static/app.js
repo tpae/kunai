@@ -11,6 +11,7 @@ const pages = {
   own: () => import('./pin.js').then((m) => m.ownPage()),
   me: () => import('./account.js').then((m) => m.mePage()),
   signin: () => import('./account.js').then((m) => m.signinPage()),
+  notice: () => import('./account.js').then((m) => m.deadPage()),
   pins: () => import('./account.js').then((m) => m.pinsPage()),
 };
 

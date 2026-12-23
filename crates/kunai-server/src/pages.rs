@@ -38,6 +38,7 @@ fn assets() -> &'static (HashMap<&'static str, Asset>, String) {
             ("pin.js", Asset { bytes: include_bytes!("../static/pin.js"), ctype: JS }),
             ("account.js", Asset { bytes: include_bytes!("../static/account.js"), ctype: JS }),
             ("book.js", Asset { bytes: include_bytes!("../static/book.js"), ctype: JS }),
+            ("panel.js", Asset { bytes: include_bytes!("../static/panel.js"), ctype: JS }),
             ("kunai.js", Asset { bytes: include_bytes!("../static/kunai.js"), ctype: JS }),
             ("kunai_wasm.js", Asset { bytes: include_bytes!("../static/kunai_wasm.js"), ctype: JS }),
             ("kunai_render_wasm.js", Asset { bytes: include_bytes!("../static/kunai_render_wasm.js"), ctype: JS }),
@@ -184,6 +185,11 @@ fn side_shut() -> Markup {
     }
 }
 
+/// A few rows that the browser fills in, with a button for the others.
+fn short_list(id: &str, title: &str) -> Markup {
+    html! { section id=(id) hidden { h2.cap { (title) span {} } ul {} button.all.linkish type="button" hidden {} } }
+}
+
 fn theme_button() -> Markup {
     html! {
         button.ib.js type="button" data-do="theme" aria-label="Switch theme" title="Switch theme" {
@@ -206,9 +212,11 @@ fn side_open(s: &AppState) -> Markup {
             }
             div.lists {
                 p.rebuilding role="status" hidden {}
+                (short_list("favorites", "Favorites"))
+                (short_list("saved", "Saved links"))
                 section #mine hidden {
                     h2.cap { "Your pins" span #mine-count {} }
-                    ul #mine-list {}
+                    ul.lane #mine-list {}
                     p #mine-empty hidden { "Nothing pinned yet. Your pins will show up here." }
                     p #mine-none hidden { (icon_labelled("search", 22, "Nothing found")) }
                 }
@@ -406,7 +414,7 @@ pub async fn pins(State(s): State<AppState>) -> Response {
                     @for (t, label, i) in types { button type="button" data-type=(t) aria-label=(label) title=(label) aria-pressed="false" { (icon(i, 20)) } }
                 }
             }
-            div.scroll { p.rebuilding #rebuilding role="status" hidden {} ul.pinlist #pinlist {} p.none #pins-empty hidden { "Nothing pinned yet. Your pins will show up here." } p.none #pins-none hidden { (icon_labelled("search", 28, "Nothing found")) }
+            div.scroll { p.rebuilding #rebuilding role="status" hidden {} div.pinlist { (short_list("page-favorites", "Favorites")) (short_list("page-saved", "Saved links")) } h2.cap.page-cap { "All pins" } ul.pinlist.lane #pinlist {} p.none #pins-empty hidden { "Nothing pinned yet. Your pins will show up here." } p.none #pins-none hidden { (icon_labelled("search", 28, "Nothing found")) }
                 (note_noscript("Your pins are listed from the key in this browser, so this page needs JavaScript."))
             }
         }
@@ -615,6 +623,8 @@ impl Frame<'_> {
             header.bar.pinbar {
                 span.kind #kind-icon { (icon(kind_icon(self.kind), 20)) }
                 h1 #pin-title { (self.name) }
+                @if self.owner { button.ib.star.js #star type="button" aria-label="Favorite" aria-pressed="false" hidden { (icon("star", 18)) } }
+                @else { button.ib.star.js #save-link type="button" aria-label="Save this link" title="Save this link" aria-pressed="false" { (icon("star", 18)) } }
                 span.chip.old[self.n != self.latest] #version-chip { @if !self.owner { "v" (self.n) } }
                 span.meta #version-label {
                     @if self.owner { time {} } @else { time datetime=(utc(self.created)) title=(utc(self.created)) { (day(self.created)) } }

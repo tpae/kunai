@@ -88,7 +88,7 @@ run('s7-account', async (browser, ok) => {
   const a = await publish(page, 'from-a.md', '# one\n', { share: false });
   const b = await publish(t.page, 'from-b.rs', 'fn main() {}\n', { share: false });
   await go(page, '/pins');
-  await page.waitForFunction(() => document.querySelectorAll('#pinlist li').length === 2);
+  await page.waitForFunction(() => document.querySelectorAll('#pinlist li:not(.wait)').length === 2);
   assert.deepStrictEqual((await listed(page)).sort(), ['from-a.md', 'from-b.rs']);
   await go(page, a.own);
   await details(page);
@@ -100,7 +100,7 @@ run('s7-account', async (browser, ok) => {
   const c = await publish(t.page, 'later.md', 'x\n', { share: false });
   await synced(t.page);
   await go(t.page, '/pins');
-  await t.page.waitForFunction(() => document.querySelectorAll('#pinlist li').length === 2);
+  await t.page.waitForFunction(() => document.querySelectorAll('#pinlist li:not(.wait)').length === 2);
   assert.deepStrictEqual(await listed(t.page), ['later.md', 'from-b.rs']);
   ok('two devices keep one list; a pin removed on one does not come back from the other');
   assert.deepStrictEqual(JSON.parse(cli('--json', 'pins')).map((p) => p.name), ['later.md', 'from-b.rs']);
@@ -113,7 +113,7 @@ run('s7-account', async (browser, ok) => {
   assert(Date.now() - t0 < 10000, 'the pin did not wait for the list');
   assert((await fetch(`${base}/api/v1/pins/${d.pin}`)).ok);
   await go(page, '/pins');
-  await page.waitForFunction(() => document.querySelectorAll('#pinlist li').length === 3);
+  await page.waitForFunction(() => document.querySelectorAll('#pinlist li:not(.wait)').length === 3);
   assert.deepStrictEqual(JSON.parse(cli('--json', 'pins')).length, 2, 'it is not in the account yet');
   await page.unroute('**/api/v1/stage/car');
   await go(page, '/pins');
@@ -134,7 +134,7 @@ run('s7-account', async (browser, ok) => {
   await w.page.waitForSelector('.side .rebuilding:not([hidden])', { state: 'attached' });
   assert.match(await w.page.textContent('.side .rebuilding'), /Looking for your pins/);
   await w.page.waitForURL(`${base}/pins`);
-  await w.page.waitForFunction(() => document.querySelectorAll('#pinlist li').length === 2);
+  await w.page.waitForFunction(() => document.querySelectorAll('#pinlist li:not(.wait)').length === 2);
   assert.deepStrictEqual((await listed(w.page)).sort(), ['old-1.md', 'old-2.md']);
   assert.deepStrictEqual(JSON.parse((await cliFor(w.page))('--json', 'pins')).map((p) => p.name).sort(), ['old-1.md', 'old-2.md']);
   ok('a missing list is found again from the key, the page says that it is looking, and it is written down');

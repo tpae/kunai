@@ -5,6 +5,7 @@
 import * as kunai from './kunai.js';
 import { $, $$, el, icon, copy, flash, size, count, day, short, span, phone, save, fileIcon, secretsIn, KIND_ICON, wireView, wireLines } from './ui.js';
 import * as book from './book.js';
+import { showStar, star } from './panel.js';
 import { openSheet, openRail } from './shell.js';
 
 const SHOW_MAX = 25 * 1024 * 1024;
@@ -63,6 +64,7 @@ export async function ownPage() {
     n = shown.n;
   } catch (e) {
     if (e.status === 404 || e.status === 410 || e.status === 451) notHere(e.status); else trouble(e);
+    if (e.status === 410) await unlist(index).catch((x) => console.warn(x));
     return;
   }
 
@@ -86,6 +88,14 @@ export async function ownPage() {
   blanks({ pin, n, cid, v, name, old, info, latest, before, path });
   document.dispatchEvent(new Event('pins-changed'));
   await page({ owner: true, index, d: box.dataset, href: (p) => `${base}#/${encodePath(p)}`, open: async () => got, old });
+}
+
+/// The list still has this pin, removed from somewhere that could not say
+/// so. Only a pin that is gone whole is taken off.
+async function unlist(index) {
+  if (kunai.K.is_account_index(index)) return;
+  const op = await book.found(await kunai.getSeed(), index);
+  if (op?.op === 'gone') await book.change(op);
 }
 
 function notHere(status) {
@@ -535,6 +545,61 @@ async function page({ owner, index, d, href, open, old }) {
   if (owner && got && !old) {
     await learn(index, got, $('#content').dataset.kind).catch((e) => console.warn(e));
   }
+  if (owner && !K.is_account_index(index)) {
+    const b = $('#star');
+    const show = () => { showStar(b, book.isFavorite(index)); b.hidden = !book.row(pin); };
+    b.addEventListener('click', () => star(index, !book.isFavorite(index)).catch((e) => { b.title = e.message; }));
+    document.addEventListener('book-changed', show);
+    await book.isOpen();
+    if (!book.row(pin)) await book.all();
+    show();
+  }
+  if (!owner) keepLink(d, link);
+}
+
+/// A reader keeps this link, under a name of their own. It is a secret of
+/// whoever made it: it goes into the account pin, sealed, and nowhere else.
+function keepLink(d, address) {
+  const b = $('#save-link');
+  // The plain link, without a version or a path behind it.
+  const link = address.replace(/^(https?:\/\/[^/]+\/s\/[^/?#]+).*$/, '$1');
+  const show = () => {
+    const s = book.savedAt(link);
+    b.setAttribute('aria-pressed', String(!!s));
+    b.setAttribute('aria-label', s ? `Saved as ${s.name}` : 'Save this link');
+    b.title = s ? `Saved as ${s.name}` : 'Save this link';
+    b.replaceChildren(icon(s ? 'starf' : 'star', 18));
+  };
+  const close = () => { $('#save-form')?.remove(); b.setAttribute('aria-expanded', 'false'); b.focus(); };
+  b.addEventListener('click', () => {
+    if ($('#save-form')) { close(); return; }
+    const s = book.savedAt(link);
+    const problem = el('p', { class: 'strong', role: 'alert' });
+    const name = el('input', { type: 'text', id: 'save-name', maxlength: 200, autocomplete: 'off' });
+    name.value = s ? s.name : d.name || 'Untitled';
+    const act = (op) => async (ev) => {
+      ev.preventDefault();
+      try {
+        await kunai.ensureSeed();
+        await book.change(op());
+        close();
+        show();
+      } catch (e) { problem.textContent = e.message; }
+    };
+    const form = el('form', { id: 'save-form', onsubmit: act(() => ({ op: 'save', link, name: name.value, at: kunai.now() })) },
+      el('label', { for: 'save-name' }, s ? 'Saved as' : 'Save this link as'), name,
+      el('div', { class: 'two' }, el('button', { type: 'submit', class: 'solid', id: 'save-it' }, 'Save'),
+        s ? el('button', { type: 'button', class: 'ghost strong', onclick: act(() => ({ op: 'forget', link, at: kunai.now() })) }, 'Remove') : null,
+        el('button', { type: 'button', class: 'ghost strong', onclick: close }, 'Cancel')),
+      el('p', { class: 'small' }, icon('lock', 14), 'It is kept encrypted with your own list of pins. Whoever made the link can still end it.'), problem);
+    form.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { ev.stopPropagation(); close(); } });
+    $('#scroll').before(form);
+    b.setAttribute('aria-expanded', 'true');
+    name.focus();
+    name.select();
+  });
+  document.addEventListener('book-changed', show);
+  book.isOpen().then(show).catch((e) => console.warn(e));
 }
 
 /// Put what a page found about an own pin in the list, when the list says

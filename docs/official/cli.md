@@ -31,6 +31,13 @@ $ kunai links <pin>
 $ kunai unshare <pin> <link>
 ```
 
+Your pins are listed in an encrypted pin of your own, the same list as in the app:
+
+```console
+$ kunai pins
+$ kunai pins --search notes
+```
+
 ## 4. Clone it with git
 
 Anyone with a share link of a folder can clone it.

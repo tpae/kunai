@@ -47,12 +47,14 @@ const locked = (work) => (navigator.locks ? navigator.locks.request('kunai-accou
 
 async function look(a) {
   const t = await need(a, () => a.top());
+  t.stars = new Set(t.favorites.map((f) => f.index));
   const live = new Set(t.shards.map((s) => s.cid));
   for (const cid of files.keys()) if (!live.has(cid)) files.delete(cid);
   // Files that were read stay read when a change gave them another CID.
   const again = top ? t.shards.filter((s) => !files.has(s.cid) && top.shards.some((o) => o.shard === s.shard && o.read)) : [];
   if (again.length) await read(a, again);
   for (const s of t.shards) s.read = files.has(s.cid);
+  listed = null;
   return t;
 }
 
@@ -64,41 +66,53 @@ async function read(a, shards) {
 /// Favorites, saved links, profile and the number of pins; null until open.
 export const seen = () => top;
 
+/// Whether a pin comes before everything in a file that was not read: the
+/// one that changed last is first, then the one with the higher number.
+const before = (r, s) => r.updated > s.updated || (r.updated === s.updated && r.index > s.shard * 64 + 63);
+
+let listed = null;
 /// The pins read so far whose place in the list, newest change first, is
 /// settled: `{rows, total, whole}`.
 export function list() {
   if (!top) return { rows: [], total: 0, whole: false };
-  const rows = [];
-  let next = 0;
-  for (const s of top.shards) {
-    if (s.read) rows.push(...files.get(s.cid)); else next = Math.max(next, s.updated);
-  }
-  const whole = top.shards.every((s) => s.read);
+  if (listed) return listed;
+  const rows = top.shards.filter((s) => s.read).flatMap((s) => files.get(s.cid));
   rows.sort((a, b) => b.updated - a.updated || b.index - a.index);
-  // Another file may hold a pin that changed later than these.
-  const settled = whole ? rows : rows.filter((r) => r.updated > next);
-  return { rows: settled, total: top.live, whole };
+  const next = top.shards.find((s) => !s.read); // they are in the same order
+  let n = rows.length;
+  if (next) for (n = 0; n < rows.length && before(rows[n], next); n++);
+  listed = { rows: n < rows.length ? rows.slice(0, n) : rows, total: top.live, whole: !next };
+  return listed;
 }
 
-/// Read the files with the newest changes until `n` more pins are settled,
-/// or all of them. Returns `list()`.
-export async function more(n = 50) {
+/// Read the files with the newest changes until the first `n` pins are
+/// settled, or all are. Returns `list()`.
+export async function reach(n) {
   await isOpen();
-  await inTurn(async () => {
-    if (!account) return;
-    const want = n === Infinity ? Infinity : list().rows.length + n;
-    for (;;) {
-      const left = top.shards.filter((s) => !s.read);
-      if (!left.length || list().rows.length >= want) return;
-      const some = left.slice(0, n === Infinity ? 32 : AT_ONCE);
-      await read(account, some);
-      for (const s of some) s.read = true;
+  try {
+    const enough = () => !account || !top || list().whole || list().rows.length >= n;
+    while (!enough()) {
+      // A turn for each few files, so that a change is not kept waiting.
+      await inTurn(async () => {
+        if (enough()) return; // whoever was before in the queue read them
+        const missing = top.shards.filter((s) => !s.read);
+        // As many files as could hold the rows, and one that settles them.
+        let some = 0;
+        for (let left = n - list().rows.length; left > 0 && some < missing.length; some++) left -= missing[some].live;
+        some = missing.slice(0, Math.min(some + 1, n === Infinity ? 32 : AT_ONCE));
+        await read(account, some);
+        for (const s of some) s.read = true;
+        listed = null;
+      });
     }
-  }).catch(async (e) => { if (!broken(e)) throw e; await sync(true); });
+  } catch (e) {
+    if (!broken(e)) throw e;
+    await sync(true);
+  }
   return list();
 }
 
-export const all = () => more(Infinity);
+export const all = () => reach(Infinity);
 
 /// One pin this browser has read about, by its ID.
 export function row(pin) {
@@ -106,7 +120,10 @@ export function row(pin) {
   return (top && top.favorites.find((x) => x.pin === pin)) || null;
 }
 
-export const isFavorite = (index) => !!top && top.favorites.some((f) => f.index === index);
+export const isFavorite = (index) => !!top && top.stars.has(index);
+
+/// The saved link at an address of this page's host, or nothing.
+export const savedAt = (link) => top?.saved.find((s) => s.link === link);
 
 /// The profile's picture as `{bytes, type}`, or null.
 export async function avatar() {
@@ -167,6 +184,7 @@ export async function reopen() {
   opening = null;
   account = null;
   top = null;
+  listed = null;
   files.clear();
   Object.assign(state, { phase: 'closed', found: 0, trouble: null });
   opened = new Promise((done) => { settle = done; });
@@ -392,7 +410,7 @@ export async function found(seed, index) {
 /// What the pins read so far store, of those that count against the plan.
 /// `ask(index)` is asked for at most `most` that are not known yet.
 export async function stored(ask, most) {
-  await more();
+  await reach(most);
   const known = (await kvGet(STORED)) || {};
   const { rows, total } = list();
   let bytes = 0;

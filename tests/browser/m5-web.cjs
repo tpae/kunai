@@ -180,7 +180,7 @@ run('m5-web', async (browser, ok) => {
 
   // --- Your pins and the plan
   await go(page, '/pins');
-  await page.waitForFunction(() => document.querySelectorAll('#pinlist li').length === 4);
+  await page.waitForFunction(() => document.querySelectorAll('#pinlist li:not(.wait)').length === 4);
   const rows = await page.$$eval('#pinlist a', (as) => as.map((a) => [a.getAttribute('href').split('/')[2], a.querySelector('.name').textContent]));
   assert.deepStrictEqual(rows.find((r) => r[0] === pin1), [pin1, 'first.md']);
   assert.deepStrictEqual(rows.find((r) => r[0] === pin3), [pin3, 'plan.md']);

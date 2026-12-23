@@ -8,8 +8,8 @@ const zlib = require('zlib');
 const OUT = process.env.KUNAI_SCREENS;
 const THEMES = process.argv[3] ? [process.argv[3]] : ['dark', 'light'];
 
-/// Screens of session 6 that the canvas has no artboard for.
-const NO_BOARD = ['AppLandedLink', 'AppShare', 'AppShareSecret', 'MLinks', 'MShare'];
+/// Screens of sessions 6 and 7 that the canvas has no artboard for.
+const NO_BOARD = ['AppFavorites', 'AppLandedLink', 'AppProfile', 'AppProfileEdit', 'AppRekey', 'AppSaveLink', 'AppSavedOff', 'AppShare', 'AppShareSecret', 'MFavorites', 'MLinks', 'MProfile', 'MProfileEdit', 'MSaveLink', 'MShare'];
 
 const SPEC = (more) => `# Kunai v1 spec
 
@@ -102,6 +102,39 @@ run('s5-screens', async (browser, ok) => {
   const leak = await pin(p, 'deploy.md', '# Deploy\n\n    AWS_ACCESS_KEY_ID=AKIAQQQQQQQQQQQQQQQQ\n', { share: false, anyway: true });
   const state = await profile(p);
   owner.clean('while pinning');
+  // Somebody with favorites, saved links and a profile. Not the owner above:
+  // the canvas shows a panel without them.
+  const fan = await person(browser, { signedIn: true });
+  const f = fan.page;
+  const fans = {};
+  for (const [name, text] of [['trip.md', '# Trip\n\nTrain at nine.\n'], ['budget.csv', 'item,cost\ntrain,40\n'], ['deploy.rs', 'fn main() {}\n'], ['reading.md', '# Reading\n\nThree books for the train.\n']]) fans[name] = await pin(f, name, text, { share: false });
+  await go(f, fans['reading.md'].own);
+  await newLink(f, { label: 'For the family' });
+  const keep = async (link, name) => { await go(f, link); await f.click('#save-link'); await f.fill('#save-name', name); await f.click('#save-it'); await f.waitForSelector('#save-link[aria-pressed="true"]'); };
+  await go(p, spec);
+  const soon = await newLink(p, { label: 'Soon off' });
+  await keep(specLink, 'The spec, from Ada');
+  await keep(repoLink, 'kunai-cli');
+  await keep(soon, 'Notes from the meeting');
+  await go(p, spec);
+  await p.locator('#links li', { hasText: 'Soon off' }).locator('.revoke').click();
+  await p.click('#really-revoke');
+  await p.waitForFunction(() => !/Soon off/.test(document.querySelector('#links').textContent));
+  await go(f, soon);
+  await f.waitForSelector('#was-saved');
+  for (const name of ['deploy.rs', 'reading.md']) { await go(f, fans[name].own); await f.click('#star'); await f.waitForSelector('#star[aria-pressed="true"]'); }
+  await go(f, '/me');
+  await f.click('#edit-profile');
+  await f.fill('#profile-name', 'Zanzibar Quill');
+  await f.fill('#profile-bio', 'Keeps notes on tides, trains and small tools.');
+  await f.setInputFiles('#profile-picture', { name: 'me.png', mimeType: 'image/png', buffer: png(256, 256) });
+  await f.waitForSelector('#profile-form .disc img');
+  await f.click('#save-profile');
+  await f.waitForSelector('#me-picture img');
+  await (await f.evaluateHandle(() => import(document.querySelector('script[type=module]').src.replace(/app\.js$/, 'book.js')))).evaluate((b) => b.sync(true));
+  const fanState = await profile(f);
+  // One of these requests is for a link that was revoked: the page is a 410.
+  fan.clean('while saving links');
   ok('pinned a text with three versions, code, data, HTML and a folder with two versions');
 
   for (const theme of THEMES) await screens(theme);
@@ -249,6 +282,47 @@ run('s5-screens', async (browser, ok) => {
     out.clean(theme);
     await out.ctx.close();
 
+    // Session 7: favorites, saved links, the profile, locking out.
+    const kept = await person(browser, desk);
+    const k = kept.page;
+    const its = at(kept);
+    await assume(k, fanState);
+    await go(k, fans['reading.md'].own); await verdict(k);
+    await k.click('.side.shut [data-do="side"]');
+    await its('AppFavorites', '#saved li.ended');
+    await k.click('#details-toggle');
+    await k.click('#links .lockout');
+    await its('AppRekey', '#really-lock');
+    await k.evaluate(() => localStorage.removeItem('kunai-rail'));
+    await go(k, specLink); await verdict(k);
+    await k.click('#save-link');
+    await its('AppSaveLink', '#save-form');
+    await go(k, soon);
+    await its('AppSavedOff', '#was-saved');
+    await go(k, '/me');
+    await k.waitForFunction(() => document.querySelector('#plan-pct').textContent !== '');
+    await its('AppProfile', '#me-picture img');
+    await k.click('#edit-profile');
+    await its('AppProfileEdit', '#profile-form .disc img');
+    kept.clean(theme);
+    await kept.ctx.close();
+    const held2 = await person(browser, { theme, phone: true, viewport: { width: 390, height: 844 }, scale: OUT ? 2 : 1 });
+    const g = held2.page;
+    const tiny = at(held2);
+    await assume(g, fanState);
+    await go(g, '/pins');
+    await tiny('MFavorites', '#page-saved li.ended');
+    await go(g, specLink); await verdict(g);
+    await g.click('#save-link');
+    await tiny('MSaveLink', '#save-form');
+    await go(g, '/me');
+    await g.waitForFunction(() => document.querySelector('#plan-pct').textContent !== '');
+    await tiny('MProfile', '#me-picture img');
+    await g.click('#edit-profile');
+    await tiny('MProfileEdit', '#profile-form .disc img');
+    held2.clean(theme);
+    await held2.ctx.close();
+
     // On a phone.
     const pocket = await person(browser, { theme, phone: true, viewport: { width: 390, height: 844 }, scale: OUT ? 2 : 1 });
     const h = pocket.page;
@@ -271,7 +345,7 @@ run('s5-screens', async (browser, ok) => {
     await h.waitForFunction(() => [...document.querySelectorAll('#listing .v')].every((v) => v.textContent));
     await small('MFolder', '#readme');
     await go(h, '/pins');
-    await small('MPins', '#pinlist li');
+    await small('MPins', '#pinlist li:not(.wait)');
     await go(h, '/me');
     await h.waitForFunction(() => document.querySelector('#plan-pct').textContent !== '');
     await small('MAccount');

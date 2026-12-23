@@ -32,11 +32,13 @@ Protocol 2 replaces protocol 1 and does not read it: see [Schema versions](#sche
 - A CLI that publishes, shares, fetches and verifies, and a git remote helper
 - A verified panel on every pin: signer, hash, history
 - “Your pins” from a key in the browser, with optional passkey backup
+- An account pin per key: the list of its pins, favorites, saved links and a profile, sealed
+- Re-keying a path, so that keys kept from before open no later version
 - Size cap, rate limits, denylist, and unpin
 
 **Not built**
 
-- View counts, profiles, favorites, search and discovery
+- View counts, public profile pages, likes, follows and discovery
 - Running a pin's HTML
 - AI moderation and spam detection
 - An MCP server (the CLI and share links cover agents for now)
@@ -45,7 +47,6 @@ Protocol 2 replaces protocol 1 and does not read it: see [Schema versions](#sche
 
 - An optional author signature slot on every version record, for profiles
 - A schema version field on every signed record
-- A key epoch on every folder and file, for re-keying
 
 ## Architecture
 
@@ -284,13 +285,18 @@ A path that no longer exists in the latest version has no such tag, and the link
 
 ### Re-keying a path
 
-**Described here, not built.** After a leak, an owner wants new versions to be out of reach of a key somebody kept. Each entry has an `epoch`, and the root's is in `enc.epoch`:
+A key that somebody kept opens later versions too, because a path keeps its key. Re-keying a path ends that: from the next version on, the old key opens nothing new. Each entry has an `epoch`, and the root's is `enc.epoch`:
 
-1. To re-key a path, a client raises the epoch in that path's entry (or `enc.epoch` for the whole pin) and seals everything below it again, under the keys that follow. Everything beside it keeps its blocks.
-2. Keys taken from before open nothing sealed after. The old versions stay readable to whoever kept the old key and has the blocks.
-3. A grant for a directory above the path keeps working, since its holder finds the new epoch in the entry. A grant at or below the path wraps an old key and dies: it answers as a link that does not exist. The owner's client keeps no tokens, so it cannot wrap the new key for the old links; the owner makes new ones.
+1. The client raises the epoch in that path's entry (or `enc.epoch` for the whole pin) and seals everything below it again, under the keys that follow. Everything beside the path keeps its blocks. The names, contents and git IDs do not change, so the new version has the tree of the one before.
+2. Keys taken from before open nothing sealed after. **Versions already published stay readable with the old key**, for whoever has their blocks; only unpinning them takes them off the instance.
+3. A grant for a directory above the path keeps working, since its holder finds the new epoch in the entry. For the same reason somebody who kept the key of a directory above is not locked out: re-key that directory, or the whole pin.
+4. Share links at or below the path are ended. The owner's client keeps no tokens, so it cannot wrap the new key for them; the owner makes new ones.
 
-Readers already honour epochs: builders carry the epochs they find over into new versions, and a key that no longer opens its path answers as a link that does not exist. What is missing is only the client that raises one. It is left out because it is not small: it needs its own command in the CLI and the app, a clear account of which links it ends, and a full upload of the folder, which an interrupted run must be able to resume.
+**Order of steps.** (1) Read what is under the path, seal it under the new keys and stage the blocks. (2) Revoke every grant at or below the path. (3) Publish the version. A client that stops before (2) has changed nothing; one that stops between (2) and (3) has ended links and not yet locked anyone out, and says so when it can. Running the command again finishes: sealing is deterministic, so the new blocks are the same and those already staged are not sent twice. The publish itself is one transaction.
+
+**An epoch is never used twice at a path.** An entry's epoch goes with the entry when a path is deleted, and a path made again would start at 0, where an old key opens it. So the owner's note of every version (`enc.own`) has, beside `findings`, a list `rekeyed` of `{path, epoch}`: the epoch a path starts at when it does not exist. It is left out while empty, is carried from version to version, and every builder of a version honours it. Re-keying a path drops the entries below it, whose keys changed with it; re-keying the whole pin empties the list. At most 200 paths are remembered; after that a client asks to re-key a folder above.
+
+Re-keying costs the upload of everything under the path, and the instance stores it twice until older versions are unpinned. A pin that is a single file is re-keyed whole.
 
 ### Versions as git commits
 
@@ -401,7 +407,7 @@ Every key a user needs derives from one 32-byte seed. The seed lives in the brow
 | Pin signing key | info `kunai/v2/pin/<index>` | Signing records, grants and commands of pin number `index` |
 | Root key | info `kunai/v2/enc/<index>/<epoch>` | The top of a pin's [node keys](#node-keys). Epoch 0 until the pin is re-keyed |
 | Owner's key | info `kunai/v2/own/<index>` | Notes only the owner reads: `enc.own` and a grant's `own` |
-| Profile key | info `kunai/v2/profile` | The account key (see Plans and accounts); reserved for author signatures |
+| Profile key | info `kunai/v2/profile` | The account key (see Plans and accounts); reserved for author signatures. Not the [account pin](#the-account-pin)'s key |
 
 **Where the seed lives**
 
@@ -415,7 +421,7 @@ A passkey does not sign records. It unlocks the seed.
 
 1. The browser asks the passkey for a PRF output with a fixed salt.
 2. That output derives a wrapping key.
-3. The seed and the next pin index are encrypted with it and stored on the server, keyed by the passkey’s credential ID.
+3. The seed is encrypted with it and stored on the server, keyed by the passkey’s credential ID. The keychain `{schema: 3, seed}` says nothing about how many pins there are: only the account pin does, so the two cannot disagree. A keychain of schema 2, which had a count, is refused by name.
 4. On a new device, the same passkey returns the same PRF output, which unwraps the seed.
 
 The server holds only the encrypted keychain. It cannot read the seed or tell which pins belong together.
@@ -438,6 +444,83 @@ In the browser, the code that handles the seed is served by kunai, so the web cl
 **Loss**
 
 If the seed is lost and no passkey was added, the pins can never be updated, shared or unpinned by the author. Share links that exist keep working until they end. There is no recovery path.
+
+## The account pin
+
+Every seed has one **account pin**: an ordinary folder pin that holds what belongs to the person and not to one pin. It is where the list of pins lives, so that no device has to guess it.
+
+### Finding it
+
+It is pin number `4294967295 - g` of the seed, with `g` its generation, 0 for a new one. Its signing key, root key and owner's key derive as any pin's. Any device with the seed computes its ID and asks for it: there is nothing to look up and nothing to scan.
+
+- The numbers from 4294967040 up are kept for this. Ordinary pins count up from 0 and never reach them.
+- The account pin is the first generation that the instance does not answer with 410 (removed). A client remembers which one it found.
+- A client starts a new generation when the history has 4,000 versions, because every version leaves a signed record behind: it publishes the newest contents as generation `g + 1`, then unpins generation `g` whole. If it stops in between, `g` is still the account pin and the next attempt publishes on top of `g + 1`. Share links to the profile end with a generation.
+
+**It is not the account key.** Claims and usage are signed by the profile key, which is what an instance knows an account by. The account pin has a key of its own, and clients never claim it. If the two were one key, a claimed pin's account would be the ID of a pin, and the instance could read off whose account pin it is. As it is, the instance holds one more folder pin with sealed names, no claim and no mark.
+
+### What is in it
+
+```
+index/                    for the owner only
+  favorites
+  saved
+  pins/
+    000012-1766500000-63  one file for 64 pins
+profile/                  may be shared
+  profile.json
+  avatar.png
+```
+
+- **`profile/`** can be shared by an ordinary share link to that path or below it. It has its own node key, so such a link opens nothing else: not `index/`, not the title, not the names beside it. `kunai-core` refuses to make a grant for any other path of an account pin, the whole pin included.
+- **Never in it:** the seed, any signing key, a passkey's secret or anything derived from one. It names pins by public key and number.
+- **The title** is `Kunai account`, sealed like any title.
+
+All files but the profile's are canonical DAG-CBOR with `schema: 1`; a file with another schema is refused by name.
+
+**`index/pins/<shard>-<updated>-<live>`** holds the pins whose number divided by 64 is `shard` (six digits): `{schema, pins: [row]}` in order of their numbers. The name also says when a pin in it last changed (Unix seconds) and how many of its pins are not removed. The directory alone therefore gives the number of pins and which files hold the newest ones. A row:
+
+| Field | Contents |
+| --- | --- |
+| `i` | The pin's number in the derivation |
+| `pin` | Its public key, 32 bytes |
+| `name` | Its title, cut to 200 bytes; empty when it has none |
+| `kind` | `text`, `code`, `data`, `html` or `folder` |
+| `size` | Bytes of the latest version |
+| `n` | How many versions it has |
+| `created`, `updated` | Unix seconds |
+| `gone` | Only when the pin was removed; every other field but `i` and `pin` is then empty or 0 |
+
+**`index/favorites`**: `{schema, pins: [{i, pin, on, at}]}`, at most 1,000. A pin that lost its star stays with `on: false` until the list is full.
+
+**`index/saved`**: `{schema, links: [{id, link, name, at, ended, on}]}`, at most 500. `id` is the first 16 bytes of the SHA-256 of the link. The `link` is somebody else's secret: it is in this file and nowhere else, and is emptied when the entry is removed.
+
+**`profile/profile.json`**: `{"schema": 1, "name": …, "bio": …, "avatar": "avatar.png"}`, a name of at most 64 characters and a bio of at most 280. The avatar is a PNG, JPEG, GIF or WebP image of at most 256 kB (262,144 bytes), checked by its bytes.
+
+### Writing to it
+
+A pin is published first. The account pin follows, and its failure never fails or delays the publish.
+
+1. A change is an **operation**: put this row, this pin is gone, star, unstar, save, forget, this link ended, set the profile. It is written to the device's queue before anything is sent.
+2. The client fetches the newest account pin, applies every queued operation to it, stages the changed blocks and publishes on top.
+3. On a 409 another device was first: back to step 2. The operations say what changed, not what the files should be, so applying them to the other device's version is the merge.
+4. Operations leave the queue when the publish succeeds. Otherwise they stay, and the next command or page tries again.
+
+Applying an operation follows these rules, so that a late one does no harm:
+
+- **Rows:** a pin that is gone stays gone, whatever arrives later. Otherwise the row with more versions wins, then the later `updated`.
+- **Stars and saved links:** the later `at` wins.
+- An operation that changes nothing publishes nothing.
+
+Adding or changing one pin rewrites the one file of its 64 pins, and the directories above it.
+
+**Size.** A version may hold at most 4 MiB, room for about 25,000 pins. After each write the client unpins all but the newest 4 versions. With at most 4,000 records of history the account pin stays below a fixed 16 MiB. It is not counted as plan usage: it is linked to no account, so the instance does not count it in an account's total, and the app and the CLI leave it out of the figure they show. The instance cannot be asked to treat it differently, because it would have to be told which pin it is. It is bounded like any unlinked pin.
+
+**Rebuilding.** When the account pin does not exist although the seed has made pins, or its index does not open, the client rebuilds the index from the seed: it derives pins 0, 1, 2, … and asks the instance for each until 20 in a row were never used, reads each one's newest signed record, and says that it is doing so. Removed pins are recorded as gone. Favorites, saved links and the profile are kept if they still open; nothing can bring them back if they do not.
+
+### What an instance can still infer
+
+Nothing it stores links the account pin to other pins. Its requests can: a client that publishes a pin and then writes to its account pin does both from one address within seconds, and an operator who logs addresses, or compares the times at which pins change, can guess that they belong together. Clients wait for no fixed delay and add no traffic to hide this. The scan that this replaces told more: it asked for every pin of a seed in a row. The number and sizes of the sealed blocks also give a rough count of the pins, to somebody who knows that this is an account pin.
 
 ## Share links
 
@@ -516,7 +599,7 @@ This request counts as a use: it starts the window and sets `last_used`.
 
 ### What revoking does and does not do
 
-After a revoke or an end, the link answers as if it never existed, on the instance and for clients that ask it for the wrapped key. The server can no longer read what only that link covered. It does not reach into other machines: someone who used the link may have kept the text, and someone who unwrapped the key and kept it can still open this path in the pin's ciphertext, in later versions too, until the path is [re-keyed](#re-keying-a-path). A grant that names one version limits what the server and honest clients serve, not what its key could open. The app says this where links are revoked.
+After a revoke or an end, the link answers as if it never existed, on the instance and for clients that ask it for the wrapped key. The server can no longer read what only that link covered. It does not reach into other machines: someone who used the link may have kept the text, and someone who unwrapped the key and kept it can still open this path in the pin's ciphertext, in later versions too, until the path is [re-keyed](#re-keying-a-path) (`kunai rekey`, or "Lock out past readers" beside Revoke). A grant that names one version limits what the server and honest clients serve, not what its key could open. The app says this where links are revoked.
 
 ### Pins without a link
 
@@ -699,7 +782,7 @@ Server-rendered pages, then plain ES modules on top. No framework, no bundler, n
 
 **The token** of a share link is read from the page's own address and stays in the page. No request but those to the link's own address carries it: the page's verification asks for the grant by its lookup ID.
 
-**What the browser keeps.** The seed and the list of pins are in IndexedDB. Search filters that list in the browser; nothing about it is sent. Usage comes from `/api/v1/usage`, for the account and for pins of this key not linked to it, as a share of the plan's `live_bytes_per_account`.
+**What the browser keeps.** The seed, the newest records of the account pin and the operations not yet written to it are in IndexedDB; the account pin's sealed blocks are in the browser's HTTP cache. Search filters that list in the browser; nothing about it is sent. Usage comes from `/api/v1/usage`, for the account and for pins of this key not linked to it, as a share of the plan's `live_bytes_per_account`. The account pin is not in the figure.
 
 **Pinning**
 
@@ -709,7 +792,7 @@ Server-rendered pages, then plain ES modules on top. No framework, no bundler, n
 4. While the key is in this browser only, "Keep this pin yours" offers a passkey.
 5. Text over 1 MiB is not a text pin; the app offers to pin it as a file. Something over the plan is refused before upload.
 
-**Share links.** The owner's panel lists the pin's live links: label, what each covers, when it ends, when it was last used, and Revoke. "New link" offers the whole pin or the file or folder in view; an end after 1 hour, 1 day, 7 days or none; a label; and "ends 10 minutes after it is first opened". When the pin has scan findings the link would reach, they are named first and the button becomes "Share anyway". A link is shown and copied once, when it is made: the server cannot give it back, and the browser does not keep it.
+**Share links.** The owner's panel lists the pin's live links: label, what each covers, when it ends, when it was last used, and Revoke. Beside Revoke is "Lock out past readers", which [re-keys](#re-keying-a-path) what that link covers: it asks first, and says that the links to it end, that everything under it is uploaded again, and that versions already published stay readable to whoever kept the old key. "New link" offers the whole pin or the file or folder in view; an end after 1 hour, 1 day, 7 days or none; a label; and "ends 10 minutes after it is first opened". When the pin has scan findings the link would reach, they are named first and the button becomes "Share anyway". A link is shown and copied once, when it is made: the server cannot give it back, and the browser does not keep it.
 
 **A new version** opens with the current text and shows the difference as it is edited. Folders get new versions from the CLI or git.
 
@@ -779,6 +862,9 @@ kunai get <link>/files/src/a.rs    prints one file; a directory prints its listi
 kunai history <pin or link> [--path src]
 kunai diff <pin or link> [--from N] [--to M] [--path P] [--name-only]
 kunai verify <pin or link> [--gateway <url>]
+kunai rekey <pin> [path]           locks out whoever kept a key of the pin, or of one file or folder
+kunai pins [--search words]        lists your pins, from the account pin
+           [--favorites] [--rebuild]
 kunai unpin <pin>
 kunai account | claim | unclaim    your account's plan and usage; link pins to it
 ```

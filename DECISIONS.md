@@ -2311,3 +2311,57 @@ are the choices behind it.
 ### D171. Links made in one second are listed in the order they were made
 - The list was sorted by the second and then by the grant's ID, which is random, so
   the newest link could be under older ones. The order of the rows decides now.
+
+## Iteration 2, session 7: the account pin
+
+### D172. A re-key ends links first and publishes last
+- Order: stage the resealed blocks, revoke the grants at or below the path,
+  publish. Publishing first would leave a moment, and after a crash a state, in
+  which the owner's list shows links as live that open old versions only.
+- The price is a state in which links have ended and the re-key has not
+  happened. It is the safe one of the two, and running the command again
+  finishes. The CLI and the app say so when the publish fails.
+
+### D173. The owner's note remembers the epochs of re-keyed paths
+- Found while writing the design: an epoch lives in the entry, so deleting a
+  re-keyed path and making it again started at epoch 0, where the locked-out
+  key works. A version whose predecessor was unpinned has the same gap, since
+  the old tree is not there to read epochs from.
+- The alternative was to start every new path at the number of its version.
+  That needs no memory, but every link to a file that is deleted and comes back
+  would end, re-keyed or not.
+- `rekeyed` is absent while empty, so notes and vectors of pins that were never
+  re-keyed do not change, and no schema number does.
+
+### D174. The account pin is an ordinary pin at a reserved number
+- `4294967295 - generation`. It could have had a derivation string of its own;
+  a number needs no second path through signing, staging, sharing or verifying,
+  and the browser's 32-bit indices hold it.
+- It is not the account key. An account key is what claims name, so a pin with
+  that ID would tell the instance whose account pin it is.
+
+### D175. The passkey's keychain no longer counts pins
+- It was written once, when the passkey was made, and its count was wrong from
+  the next pin on. Keeping it right would take a passkey prompt per pin. Two
+  counts can disagree, one cannot: the keychain is `{schema: 3, seed}` and the
+  account pin alone says how many pins there are.
+
+### D176. An index file's name says when it last changed
+- The panel wants the newest pins first without reading every file, and one
+  change should rewrite one file. A separate list of recent pins would be a
+  second file to rewrite and to disagree. With the time of the newest change
+  and the number of live pins in the (sealed) name, the directory answers both.
+
+### D177. The account pin's history is bounded by starting over
+- A removed version leaves its signed record, about 1 kB, for good, and an
+  instance allows 10,000 versions per pin. One write per change would reach
+  that at the size this session is meant for. So after 4,000 versions the
+  client moves to the next generation. "Removed" (410) is what sends a client
+  onward, so there is no pointer to keep and nothing to look up.
+
+### D178. The account pin is left out of the plan's figure by the clients
+- The task asks that its storage does not count, and that the instance cannot
+  tell it from another pin. Both hold only if the instance is not asked: it is
+  never claimed, so it is in no account's total, and the clients leave it out
+  of what they show and keep it under 16 MiB themselves. An instance's limits
+  for unlinked pins hold for it as for any other.

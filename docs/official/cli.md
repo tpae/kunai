@@ -28,7 +28,7 @@ Make a link for the whole pin, or for one file or folder in it. It ends after 7 
 $ kunai share <pin>
 $ kunai share <pin> docs --expires 1h --label 'For Sam'
 $ kunai links <pin>
-$ kunai unshare <link>
+$ kunai unshare <pin> <link>
 ```
 
 ## 4. Clone it with git

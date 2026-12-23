@@ -498,6 +498,18 @@ fn the_owner_lists_a_pins_links() {
     assert_eq!(v["grants"].as_array().map_or(0, |a| a.len()), 0);
 }
 
+/// The newest link is first, also among those made in one second.
+#[test]
+fn links_are_listed_newest_first() {
+    let s = Server::start(&[]);
+    let (inst, seed) = (s.inst(), Seed::generate());
+    let pin = a_text(&inst, &seed, "text\n", "t");
+    let mut made: Vec<String> = (0..8).map(|_| share::create(&inst, &seed, &pin, &Ask::default()).unwrap().id).collect();
+    made.reverse();
+    let listed: Vec<String> = share::list(&inst, &seed, &pin).unwrap().0.into_iter().map(|r| r.id).collect();
+    assert_eq!(listed, made);
+}
+
 #[test]
 fn links_are_limited_by_plan() {
     let d = tempfile::tempdir().unwrap();
@@ -508,12 +520,12 @@ fn links_are_limited_by_plan() {
     let pin = a_text(&inst, &seed, "text\n", "t");
     let other = a_text(&inst, &seed, "text\n", "t");
     let first = link(&inst, &seed, &pin, "");
-    let gone = share::create(&inst, &seed, &pin, &Ask { expires: Some(now() + 1), ..Default::default() }).unwrap();
+    let gone = share::create(&inst, &seed, &pin, &Ask { expires: Some(now() + 3), ..Default::default() }).unwrap();
     let e = share::create(&inst, &seed, &pin, &Ask::default()).unwrap_err().to_string();
     assert!(e.contains("2 share links"), "{e}");
     assert_eq!(get(&first.link).status(), 200);
     link(&inst, &seed, &other, "");
-    std::thread::sleep(Duration::from_millis(2100));
+    std::thread::sleep(Duration::from_millis(3100));
     link(&inst, &seed, &pin, "");
     assert_dead(&s, &gone.link);
     share::revoke(&inst, &seed, &pin, &cids::parse(&first.id).unwrap()).unwrap();

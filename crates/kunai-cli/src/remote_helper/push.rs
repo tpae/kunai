@@ -14,7 +14,7 @@
 use crate::remote_helper::Options;
 use crate::remote_helper::fetch::{Listed, Session, Version};
 use crate::remote_helper::gitdb::GitDb;
-use crate::remote_helper::remote::{Blocks, InstanceBlocks, Src};
+use crate::remote_helper::remote::{Blocks, InstanceBlocks, Once, Src};
 use anyhow::{Context, Result, anyhow, bail};
 use crate::pace::{self, Body, Patience};
 use crate::repo::Summary;
@@ -123,7 +123,7 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
 
     // The pin's state, read from the instance (pushes go to the instance
     // even when reads come from a gateway).
-    let inst_blocks = InstanceBlocks::new(&s.base);
+    let inst_blocks = Once::new(InstanceBlocks::new(&s.base));
     let isrc = Src { blocks: &inst_blocks, fresh: s.fresh.clone() };
     let state: Option<PinState> = match inst_blocks.ipns(&pin)? {
         Some(_) => Some(kunai_core::fetch::latest(&isrc, &pin, crate::now()).map_err(|e| anyhow!("{e}"))?.0),

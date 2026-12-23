@@ -189,6 +189,42 @@ impl Blocks for InstanceBlocks {
     }
 }
 
+/// Blocks that are asked for once and kept, for a push: it reads the
+/// directories it changes to derive their keys, and again to rebuild them.
+/// A block that is missing is asked for again.
+pub struct Once<B> {
+    pub inner: B,
+    kept: std::sync::Mutex<std::collections::HashMap<Cid, Vec<u8>>>,
+}
+
+impl<B> Once<B> {
+    pub fn new(inner: B) -> Self {
+        Once { inner, kept: Default::default() }
+    }
+}
+
+impl<B: Blocks> Blocks for Once<B> {
+    fn block(&self, cid: &Cid) -> Result<Option<Vec<u8>>> {
+        if let Some(b) = self.kept.lock().unwrap().get(cid) {
+            return Ok(Some(b.clone()));
+        }
+        let got = self.inner.block(cid)?;
+        if let Some(b) = &got {
+            self.kept.lock().unwrap().insert(*cid, b.clone());
+        }
+        Ok(got)
+    }
+    fn ipns(&self, pin: &PinId) -> Result<Option<Vec<u8>>> {
+        self.inner.ipns(pin)
+    }
+    fn describe(&self) -> String {
+        self.inner.describe()
+    }
+    fn car(&self) -> CarSource {
+        self.inner.car()
+    }
+}
+
 /// Any IPFS trustless gateway: no kunai server involved.
 pub struct GatewayBlocks {
     base: String,

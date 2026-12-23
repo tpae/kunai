@@ -1228,10 +1228,14 @@ fn a_long_push_is_paced_and_can_be_retried() {
 
 // ------------------------------------------------------------------ bulk transfer
 
+/// The lines clients sent.
+fn sent(srv: &Srv) -> Vec<String> {
+    String::from_utf8_lossy(&srv.log.as_ref().unwrap().lock().unwrap()).lines().map(str::to_owned).collect()
+}
+
 /// How many requests the client sent whose line starts with `what`.
 fn requests(srv: &Srv, what: &str) -> usize {
-    let log = srv.log.as_ref().unwrap().lock().unwrap();
-    String::from_utf8_lossy(&log).lines().filter(|l| l.contains(what)).count()
+    sent(srv).iter().filter(|l| l.contains(what)).count()
 }
 
 /// Clones and fetches use one stream per version, bring the objects that
@@ -1315,6 +1319,38 @@ fn a_push_of_several_commits_is_one_batch() {
     assert_eq!(log(&e), log(&d));
     assert_eq!(log(&e).len(), 13);
     git(&e, &me, &["fsck", "--full", "--strict"]);
+}
+
+/// A push and `kunai update` ask for each block of the version before
+/// once: every one is a round trip. Git's listing before a push is apart:
+/// the push reads the record, the body and the root again, to build on what
+/// the pin is now.
+#[test]
+fn no_block_is_fetched_twice() {
+    let srv = start(true, |_| {});
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let pin = publish(&inst, &seed, &sample(2, 2, "once"));
+    let me = Who::owner(&seed);
+    let (_a, d) = clone(&srv, &pin, &me);
+    let again = |from: usize| {
+        let mut asked: Vec<String> = sent(&srv)[from..].iter().filter(|l| l.contains("GET /api/v1/blocks/")).cloned().collect();
+        assert!(asked.len() > 2, "{asked:?}");
+        asked.sort();
+        asked.windows(2).filter(|w| w[0] == w[1]).map(|w| w[0].clone()).collect::<Vec<_>>()
+    };
+    write(&d, "deep/a/b/one.txt", b"1\n");
+    git(&d, &me, &["add", "-A"]);
+    git(&d, &me, &["commit", "-q", "-m", "one"]);
+    git(&d, &me, &["push", "-q", "origin", "main"]);
+    write(&d, "deep/a/b/one.txt", b"2\n");
+    git(&d, &me, &["commit", "-qam", "two"]);
+    let from = sent(&srv).len();
+    git(&d, &me, &["push", "-q", "origin", "main"]);
+    assert_eq!(again(from).len(), 3, "{:?}", again(from));
+    let from = sent(&srv).len();
+    change(&inst, &seed, &pin, "deep/a/b/one.txt", b"3\n");
+    assert_eq!(again(from), Vec::<String>::new());
 }
 
 // ------------------------------------------------------------------ scale

@@ -132,6 +132,9 @@ enum Cmd {
         /// Make the link although it reaches possible secrets.
         #[arg(long)]
         allow_secrets: bool,
+        /// See `kunai get --help`.
+        #[arg(long)]
+        accept_rollback: bool,
     },
     /// List the share links of one of your pins.
     Links { pin: String },
@@ -689,11 +692,11 @@ fn main() -> Result<()> {
                 }
             })
         }
-        Cmd::Share { pin, path, expires, window, version, label, allow_secrets } => {
+        Cmd::Share { pin, path, expires, window, version, label, allow_secrets, accept_rollback } => {
             let life = lifetime(&expires)?;
             let window = window.map(|w| span(&w).with_context(|| format!("{w:?} is not a length of time: give 10m, 1h or 1d"))).transpose()?;
             let (l, inst) = parse_link(&pin, &cli.instance)?;
-            let inst = inst.with_fresh(fresh(false));
+            let inst = inst.with_fresh(fresh(accept_rollback));
             let pin = own_pin(&inst, &l)?;
             let seed = load_seed(false)?;
             let ask = share::Ask { path: path.or(l.path).unwrap_or_default(), expires: life.map(|s| now() + s), window, version, label };

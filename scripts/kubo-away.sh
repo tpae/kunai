@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The real server next to a real Kubo container that is stopped, paused and
 # started again: every write answers quickly all the same, and Kubo has
-# exactly the right pins once it is back. Its own container and ports.
+# exactly the right pins once it is back. What is served meanwhile is checked
+# through share links. Its own container and ports.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo build --quiet -p kunai-server -p kunai-cli
@@ -13,6 +14,7 @@ RPC=http://127.0.0.1:5019/api/v0
 export KUNAI_DATA=$WORK/data KUNAI_BIND=127.0.0.1:$PORT KUNAI_PUBLIC_URL=http://127.0.0.1:$PORT RUST_LOG=error
 export KUNAI_KUBO_API=http://127.0.0.1:5019 KUNAI_KUBO_OFFLINE=true KUNAI_KUBO_GC_MIN_GAP_SECS=0
 export KUNAI_CONFIG_DIR=$WORK/cli KUNAI_INSTANCE=http://127.0.0.1:$PORT
+unset KUNAI_SEED
 SERVER=
 cleanup() { [ -n "$SERVER" ] && kill "$SERVER" 2>/dev/null; scripts/kubo-offline.sh stop; rm -rf "$WORK"; }
 trap cleanup EXIT
@@ -26,6 +28,8 @@ health() { curl -s "$KUNAI_INSTANCE/healthz"; }
 field() { sed -n "s/.*\"$1\":\([0-9a-z]*\).*/\1/p"; }
 content() { sed -n 's/.*"content": "\([^"]*\)".*/\1/p'; }
 pin() { sed -n 's/.*"pin": "\([^"]*\)".*/\1/p' | head -1; }
+link() { sed -n 's/.*"link": "\([^"]*\)".*/\1/p'; }
+code() { curl -s -o /dev/null -w '%{http_code}' "$1"; }
 pinned() { curl -s -m 20 -X POST "$RPC/pin/ls?type=direct&arg=$1" | grep -q '"Keys"'; }
 has() { curl -s -m 20 -X POST "$RPC/block/stat?offline=true&arg=$1" | grep -q '"Size"'; }
 quick() { # what, command...: fails if it takes over 3 s (a debug build)
@@ -48,23 +52,27 @@ caught_up() {
 
 for how in stop pause; do
   echo "one $how" > "$WORK/a"; echo "two $how" > "$WORK/b"; echo "three $how" > "$WORK/c"; echo "four $how" > "$WORK/d"
-  A=$($BIN/kunai --json publish --public "$WORK/a"); PA=$(echo "$A" | pin); CA=$(echo "$A" | content)
-  B=$($BIN/kunai --json publish --public "$WORK/b"); PB=$(echo "$B" | pin); CB=$(echo "$B" | content)
-  R=$($BIN/kunai publish "$WORK/a")
+  A=$($BIN/kunai --json publish --share never "$WORK/a" 2>/dev/null); PA=$(echo "$A" | pin); CA=$(echo "$A" | content); LA=$(echo "$A" | link)
+  B=$($BIN/kunai --json publish --share never "$WORK/b" 2>/dev/null); PB=$(echo "$B" | pin); CB=$(echo "$B" | content); LB=$(echo "$B" | link)
+  R=$($BIN/kunai share "$PA" 2>/dev/null)
+  [ "$(curl -s "$LA")" = "one $how" ] && [ "$(curl -s "$LB")" = "two $how" ] && [ "$(code "$R")" = 200 ] || fail "the links before the $how"
   caught_up >/dev/null
   pinned "$CA" && pinned "$CB" || fail "not pinned before the $how"
 
   TOOK=
   docker "$how" "$KUNAI_KUBO_CONTAINER" >/dev/null
-  quick publish $BIN/kunai --json publish --public "$WORK/c"; CC=$(content < "$WORK/out")
+  quick publish $BIN/kunai --json publish "$WORK/c"; CC=$(content < "$WORK/out")
   quick update $BIN/kunai --json update "$KUNAI_INSTANCE/p/$PA" "$WORK/d"; CD=$(content < "$WORK/out")
-  quick revoke $BIN/kunai revoke "$R"
+  quick share $BIN/kunai share "$PA"; LN=$(cat "$WORK/out")
+  quick unshare $BIN/kunai unshare "$PA" "$R"
   quick unpin $BIN/kunai unpin "$KUNAI_INSTANCE/p/$PA" --version 1
   quick deny $BIN/kunai-server deny "$PB" --reason test
   pass "docker $how: every write succeeded:${TOOK%,}"
-  [ "$(curl -s "$KUNAI_INSTANCE/p/$PA")" = "four $how" ] && [ "$(curl -s -o /dev/null -w '%{http_code}' "$KUNAI_INSTANCE/p/$PB")" = 451 ] \
-    && [ "$(curl -s -o /dev/null -w '%{http_code}' "$KUNAI_INSTANCE/p/$PA/v/1/raw")" = 410 ] || fail "what is served"
-  pass "removed and denied content is not served"
+  [ "$(curl -s "$LA")" = "four $how" ] && [ "$(curl -s "$LN")" = "four $how" ] && [ "$($BIN/kunai get "$PA")" = "four $how" ] || fail "the new version is not served"
+  [ "$(code "$LA/v/1/raw")" = 404 ] && [ "$(code "$KUNAI_INSTANCE/api/v1/blocks/$CA")" = 404 ] || fail "the removed version: $(code "$LA/v/1/raw") $(code "$KUNAI_INSTANCE/api/v1/blocks/$CA")"
+  [ "$(code "$LB")" = 404 ] && [ "$(code "$KUNAI_INSTANCE/api/v1/blocks/$CB")" = 451 ] || fail "the denied pin: $(code "$LB") $(code "$KUNAI_INSTANCE/api/v1/blocks/$CB")"
+  [ "$(code "$R")" = 404 ] || fail "the link that was turned off"
+  pass "new content and links are served; removed and denied content and the link turned off are not"
   sleep 2
   H=$(health); D=$(echo "$H" | field depth); O=$(echo "$H" | field oldest_secs)
   [ "$D" -ge 5 ] && [ "$O" -ge 1 ] && pass "/healthz: $D operations queued, the oldest for $O s" || fail "healthz"

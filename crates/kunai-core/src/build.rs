@@ -82,7 +82,6 @@ fn enc(seed: &Seed, index: u64, prev: Option<&PinState>, n: u64, root: &NodeKey,
     }
 }
 
-/// [`Finding`]s of one file, from the scanner's.
 /// Which findings a share link reaches: those under `path`, for a link to
 /// one version none first found after it.
 pub fn reached<'a>(findings: &'a [Finding], path: &str, version: Option<u64>) -> Vec<&'a Finding> {
@@ -90,6 +89,7 @@ pub fn reached<'a>(findings: &'a [Finding], path: &str, version: Option<u64>) ->
     findings.iter().filter(|f| under(&f.path) && version.is_none_or(|n| f.n <= n)).collect()
 }
 
+/// [`Finding`]s of one file, from the scanner's.
 pub fn findings(path: &str, found: &[crate::scan::Finding]) -> Vec<Finding> {
     found.iter().map(|f| Finding { n: 0, path: path.into(), line: f.line as u64, kind: f.kind.into() }).collect()
 }

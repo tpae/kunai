@@ -19,6 +19,7 @@ use kunai_core::tree::{Child, ChunkList, TreeBlock, decode_block};
 use kunai_core::verify::PinState;
 use kunai_core::wire::MAX_HAVE;
 use serde_json::Value;
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -521,7 +522,12 @@ pub fn apply_changes(
         .collect();
     let build = |root_key: &NodeKey, state: &PinState| -> Result<TreeDraft> {
         let root = state.record.tree.ok_or_else(|| anyhow!("the latest version is not a repository"))?;
-        let mut src = |c: &Cid| inst.block(c);
+        // Read once: for the keys, and again to rebuild.
+        let mut kept: HashMap<Cid, Vec<u8>> = HashMap::new();
+        let mut src = |c: &Cid| match kept.entry(*c) {
+            Entry::Occupied(e) => Ok(e.get().clone()),
+            Entry::Vacant(e) => inst.block(c).map(|b| e.insert(b).clone()),
+        };
         let old = root_child(&mut src, &root, root_key)?;
         let mut keys = tree::PathKeys::new(&old);
         let mut blocks = HashMap::new();

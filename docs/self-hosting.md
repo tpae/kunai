@@ -22,8 +22,8 @@ cp deploy/env.example deploy/.env
 
 Edit `deploy/.env`: at least `KUNAI_PUBLIC_URL`, the URL people use to
 reach the instance (`https://pin.example`). Its origin is part of every
-signed unpin command: the server refuses a command signed for another
-origin, so one seen here cannot be replayed at another instance. The web
+signed command (unpin, share, unshare and the like): the server refuses a
+command signed for another origin, so one seen here cannot be replayed at another instance. The web
 client signs for the page's origin and the CLI for its `--instance` URL, so
 both must be this public URL (any path or letter case; a default port may
 be left out). Then:
@@ -121,54 +121,53 @@ Cloudflare documentation describes, and the names in its dashboard change.
 
 What kunai sends:
 
+- **Ciphertext and signed records may be cached.** `/api/v1/blocks/<cid>` never
+  changes and is `public, immutable`. `/api/v1/pins/<pin>` and
+  `/api/v1/ipns/<pin>` are `public, max-age=5`. `/static/<build>/<file>`, the
+  app's scripts and styles, is immutable.
+- **Nothing decrypted is ever cached.** Every answer below `/s/`, whatever its
+  status, is `no-store`, and so are the grant routes and a pin's own address.
 - Only the canonical spelling of a URL, with no query string, is ever
   `Cache-Control: public`. Pin IDs are lower-case base36 (`k51…`), CIDs
-  lower-case base32 (`bafy…`, `bafk…`), version numbers plain decimal. Other
-  spellings of an ID are refused with 400; a query string or a
-  percent-encoded path gets `no-store` (DECISIONS D62).
+  lower-case base32 (`bafy…`, `bafk…`). Other spellings of an ID are refused
+  with 400; a query string or a percent-encoded path gets `no-store`
+  (DECISIONS D62).
 - Purges name those canonical URLs, so a purge reaches every cached copy
   only if the cache key is the canonical URL.
-- Anything with a `k` (link key) in the query is `no-store`.
-
-The cacheable routes: `/p/<pin>/raw`, `/p/<pin>/v/<n>/raw`, `/v/<cid>/raw`,
-`/api/v1/blocks/<cid>`, `/api/v1/pins/<pin>`, `/api/v1/ipns/<pin>`,
-`/s/<alias>` and `/static/<build>/<file>`. Pages (`/p/<pin>` and the like)
-are `private, no-cache`.
 
 Rules to set in the zone (Caching → Cache Rules):
 
-1. **Bypass when a key is present.** Match: URI query string contains `k=`.
-   Action: bypass cache. kunai already says `no-store`; this rule keeps a
-   query-blind cache key (rule 3) from ever answering a keyed request with a
-   cached keyless response.
+1. **Never cache share links.** Match: URI path starts with `/s/` or
+   `/api/v1/grants`. Action: bypass cache. kunai already says `no-store`; this
+   rule keeps any other rule in the zone from overriding it, so that a link that
+   was turned off cannot live on at the edge.
 2. **Cache extension-less URLs.** By default Cloudflare caches by file
-   extension only, so `/p/<pin>/raw` and `/api/v1/...` are never cached.
-   Match: URI path starts with `/p/`, `/v/`, `/s/`, `/api/v1/blocks/`,
-   `/api/v1/pins/`, `/api/v1/ipns/` or `/static/`. Action: eligible for
-   cache; edge TTL "use cache-control header if present, bypass if not";
-   browser TTL "respect origin".
-3. **Cache key ignores query strings.** In the same rule: cache key → query
-   string → ignore. A `?utm=…` variant is then answered from the canonical
-   entry, which the purge reaches. (kunai answers such variants itself with
-   `no-store`, so without this rule they are simply not cached.)
+   extension only, so `/api/v1/...` is never cached. Match: URI path starts with
+   `/api/v1/blocks/`, `/api/v1/pins/`, `/api/v1/ipns/` or `/static/`. Action:
+   eligible for cache; edge TTL "use cache-control header if present, bypass if
+   not"; browser TTL "respect origin".
 
-Leave "Cache deception armor" and "Origin cache control" on.
+Leave the cache key alone: `/api/v1/pins/<pin>` answers differently with
+`?before=` and `?limit=`, so a key that ignores the query string would mix up
+its pages. Leave "Cache deception armor" and "Origin cache control" on.
 
-Check that caching and purges work, with a public pin `$PIN` (no key in the
-URL):
+Check that caching and purges work. `$PIN` is a pin's ID, and `$LINK` a share
+link of it. The block is the pin's current head record, which a publish
+replaces and purges:
 
 ```bash
-curl -sI https://your.host/p/$PIN/raw | grep -i -E '^(cf-cache-status|cache-control|age)'
-curl -sI https://your.host/p/$PIN/raw | grep -i '^cf-cache-status'
+HEAD=$(curl -s https://your.host/api/v1/pins/$PIN | sed -n 's/.*"head":"\([^"]*\)".*/\1/p')
+curl -sD - -o /dev/null https://your.host/api/v1/blocks/$HEAD | grep -i -E '^(cf-cache-status|cache-control|age)'
+curl -sD - -o /dev/null https://your.host/api/v1/blocks/$HEAD | grep -i '^cf-cache-status'
+curl -sD - -o /dev/null "$LINK" | grep -i -E '^(cf-cache-status|cache-control)'
 ```
 
-The second request should say `HIT`. Then publish a new version of that
-pin (or `unpin`, or `deny`) and request again: it should say `MISS` or
-`EXPIRED`, and serve the new text. If it still says `HIT` with the old text,
-the purge did not reach the cache entry: check `KUNAI_CF_ZONE`, the token's
-"Cache Purge" permission, kunai's log (`cloudflare purge failed` warnings), and that
-the cache key is the URL as written above. The same check applies to
-`/api/v1/pins/$PIN` and `/api/v1/ipns/$PIN`, which change on every publish.
+The second request should say `HIT`. The link should say `no-store`, and never
+`HIT`. Then publish a new version of the pin, wait a minute, and ask for the
+same block again: it should be 404. If it still says `HIT`, the purge did not
+reach the cache entry: check `KUNAI_CF_ZONE`, the token's "Cache Purge"
+permission, kunai's log (`cloudflare purge failed` warnings), and that the cache
+key is the URL as written above.
 
 ## Block store
 
@@ -220,15 +219,11 @@ protect the server:
 | `KUNAI_KUBO_GC_MIN_GAP_SECS` | 600 | Least time between two garbage collections in Kubo. While one runs, Kubo keeps its own pin calls waiting |
 | `KUNAI_KUBO_GC_CEILING_SECS` | 3600 | Removed content leaves Kubo no later than this. At least twice the gap |
 
-Content is capped at 1 MiB per version and must be text. That cap is fixed
-in `kunai-core`.
+A block is capped at 1 MiB, and a pin of one text is one block. That cap is
+fixed in `kunai-core`. A folder may hold any files, within the pin's plan.
 
-A private pin's share link can be revoked at most 744 times. Every head
-record carries one wrapped content key per revocation (88 bytes each), and a
-record must fit in the 64 KiB record cap. The clients refuse a 745th
-revocation, and the server answers 413 (`too_large`) to a head record over
-the cap, naming the limit. Past it, publish the text as a new pin. This is
-fixed in `kunai-core` (`MAX_GENERATION`) and follows from the record format.
+A pin may have as many share links at a time as its plan says
+(`grants_per_pin`, see [plans.md](plans.md)).
 
 ## IPNS republishing
 
@@ -264,8 +259,10 @@ Kubo's own copy. Raise `KUNAI_REPUBLISH_CONCURRENCY` if
 
 When someone unpins a version or a pin, or you `deny` one:
 
-- **It is gone from the instance at once.** Its links and its blocks are
-  refused as soon as the request or the command has answered.
+- **It is gone from the instance at once.** Its blocks are refused as soon as
+  the request or the command has answered. Removing or denying a pin deletes its
+  share links; removing or denying one version deletes the links to that
+  version.
 - **Cloudflare**, if it is in front, is asked to purge its cached copies. That
   needs `KUNAI_CF_ZONE` and `KUNAI_CF_TOKEN`; without them its copies live on until they expire.
 - **It is gone from the instance's IPFS node within the ceiling**
@@ -290,8 +287,10 @@ publish is half imported, and Kubo does not know when that is.
 ## Official pins
 
 An instance can name pins as its own: a welcome page, the CLI guide, About, or
-any other public pin. They are listed for visitors who are not signed in and
-carry an "Official" badge. Only the file that `KUNAI_OFFICIAL` names gives the badge.
+any other pin of yours. They are listed for visitors who are not signed in and
+carry an "Official" badge. Only the file that `KUNAI_OFFICIAL` names gives the
+badge. For each pin the file also has a share link with no end, by which
+visitors read it.
 
 On the machine that holds your key, not on the server, with `kunai` and
 `kunai-server` on the path and the server's own settings for the text:
@@ -303,7 +302,10 @@ KUNAI_PUBLIC_URL=https://pin.example KUNAI_CONTACT_EMAIL=abuse@pin.example scrip
 Copy `official.toml` to the server, set `KUNAI_OFFICIAL` to its path (with
 Compose, mount the file into the `kunai` container) and restart kunai. Run the
 script again after an upgrade that changes the guides: changed guides get a new
-version of the same pin. Pins you added to the file by hand are kept.
+version of the same pin. Pins you added to the file by hand are kept: such an
+entry needs a `name`, the `pin`'s ID and a `link`, which
+`kunai share <pin> --expires never` makes. A restore from a backup drops share
+links, these too, unless you pass `--keep-grants`: put new ones in the file.
 
 Without `KUNAI_OFFICIAL`, `/welcome`, `/cli` and `/about` show the text that
 comes with the server.
@@ -324,7 +326,7 @@ because below that they write out what they handle.
 
 **What must be backed up.** The index database (`/data/kunai.db`) is the only
 copy of three things:
-- short aliases;
+- share links: without them every link is dead, and owners make new ones;
 - passkey keychains: losing one means an author cannot restore their key on
   a new device with their passkey;
 - the denylist.
@@ -372,13 +374,14 @@ the IPNS records; it skips denied content. Run it after `reindex` or `restore` t
 queue of work for Kubo is part of the index.
 
 `scripts/m7-compose.sh` runs this whole cycle: back up from the running
-stack, delete the data volume, restore, and check that the links still work.
+stack, delete the data volume, restore, and check that every pin opens for its
+owner, that share links are gone, and that `--keep-grants` brings them back.
 
 ## Recovery without a backup
 
 | Lost | Command | Comes back | Does not come back |
 | --- | --- | --- | --- |
-| Index database | `reindex` | Pins and versions, from the records in the block store | Aliases, keychains, denylist |
+| Index database | `reindex` | Pins and versions, from the records in the block store | Share links, keychains, denylist, account plans and claims |
 | Block store | `restore-store` | Every block Kubo still holds. It reads only Kubo's local copy and never fetches from the network | Blocks Kubo lost too |
 | Kubo datastore | `resync-kubo` | Every block and IPNS record, from the block store | Nothing |
 
@@ -391,17 +394,12 @@ docker compose -f deploy/compose.yaml up -d
 ```
 
 Back up first. The index database carries a schema version
-(`PRAGMA user_version`). A newer kunai-server upgrades an older index in
-place when it starts, in one transaction, and refuses to open an index newer
-than itself.
+(`PRAGMA user_version`), and kunai-server refuses to open one it does not read.
 
-The change to schema 4 moves the removals Kubo still owed into the new
-queue. An older kunai-server cannot open the index afterwards.
-
-After upgrading from a milestone 7 build (schema 0), run `resync-kubo` once.
-It turns kunai's old recursive Kubo pins into direct pins, so that unpinning
-a version also removes its content from IPFS (DECISIONS D59 to D61):
-
-```bash
-docker compose -f deploy/compose.yaml exec kunai kunai-server resync-kubo
-```
+**From a kunai before protocol 2.** Protocol 2 encrypts every pin and has other
+keys, records and pin IDs. It does not read or convert the pins of protocol 1:
+kunai-server refuses to start on their index, says so, and changes nothing.
+Start with an empty `KUNAI_DATA` directory (with Compose, new `kunai` and `kubo`
+volumes) and an empty block store, and publish again. Key files and passkeys stay
+valid, but they make new pins. Keep the old volumes, or a backup of them, for as
+long as somebody needs what is in them: only the old version reads them.

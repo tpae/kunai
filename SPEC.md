@@ -479,7 +479,7 @@ A **grant** is a DAG-CBOR record the pin key signs (domain `kunai/v2/grant\0`). 
 
 **Creating.** `POST /api/v1/grants` with `GrantBody {schema, grant}`. The server checks the signature, the origin, that `created` is within five minutes of its clock, that the pin exists and is not denied, that a named version is one of its live versions, that the grant has not already ended, and the plan's `grants_per_pin`. It answers when the grant is durably stored. Sending the same grant again is a no-op, so a client that did not hear the answer can ask again. A different grant with a lookup ID in use is refused.
 
-**Listing.** `POST /api/v1/grants/list` with a signed command (op `grants`). The answer has, for each live grant, the signed record and the server's `first_used`, `last_used` and `ends`. The owner's client opens `own`. `last_used` is kept to the minute.
+**Listing.** `POST /api/v1/grants/list` with a signed command (op `grants`). The answer has, for each live grant, the newest first, the signed record and the server's `first_used`, `last_used` and `ends`. The owner's client opens `own`. `last_used` is kept to the minute.
 
 **Revoking.** `POST /api/v1/grants/revoke` with a signed command (op `unshare`, `target` = the grant's CID). The row is deleted, and deleted bytes are overwritten in the index (`secure_delete`), before the answer. Revoking a grant that is not there succeeds. So that a copy of the creating request cannot bring the grant back, its lookup ID is remembered as revoked until the signed `created` is too old to be accepted. The same is kept for a grant that ended or went with its pin.
 

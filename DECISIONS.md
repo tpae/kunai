@@ -2298,3 +2298,16 @@ are the choices behind it.
 - Whoever reads a pin that holds a share link can open the pin behind it, so
   the scan warns, as it did for links with a key. Links with `?k=` open
   nothing any more and are no longer named.
+
+### D170. A push and an update read each block of the old version once
+- The keys of new files come from the directories above them, so those
+  directories are read before they are rebuilt. The first version asked the
+  instance twice, which made a push of ten files 59 requests, against 37 before
+  a key per folder. Blocks read are now kept until the push ends. The record,
+  the body and the root are still read again after git's listing: the push must
+  see what the pin is at that moment, or whether a version was removed.
+- `kunai share` takes `--accept-rollback`, as its own error message says.
+
+### D171. Links made in one second are listed in the order they were made
+- The list was sorted by the second and then by the grant's ID, which is random, so
+  the newest link could be under older ones. The order of the rows decides now.

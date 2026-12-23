@@ -1,5 +1,14 @@
 #!/usr/bin/env bash
-# Build an index with an older kunai-server, for migration tests.
+# Build an index with an older kunai-server, for tests of how a newer one
+# takes it.
+#
+# Only for revisions before protocol 2 (session 6). The scenario below drives
+# the CLI of those revisions: `--public`, `alias`, links with a key. A current
+# build has none of that, so this script cannot make a fixture of the current
+# schema, and a fixture of protocol 2 would need a scenario of its own. It is
+# kept because it says exactly how index-v2 was made: that fixture now tests
+# that kunai-server refuses the index of a protocol 1 kunai and leaves it alone
+# (`an_index_made_by_an_older_kunai_is_refused`).
 #
 #   scripts/make-index-fixture.sh <git revision> <output dir>
 #
@@ -14,6 +23,7 @@
 # Fixtures made with it so far (index-v0 and index-v1 were retired, D73):
 #   scripts/make-index-fixture.sh e943c11 crates/kunai-server/tests/fixtures/index-v0 (schema 0)
 #   scripts/make-index-fixture.sh 5d13e9f crates/kunai-server/tests/fixtures/index-v1 (schema 1)
+#   scripts/make-index-fixture.sh f92edb4 crates/kunai-server/tests/fixtures/index-v2 (schema 2)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 REV=${1:?usage: $0 <git revision> <output dir>}
@@ -33,6 +43,7 @@ git worktree add --detach "$TREE" "$REV" >/dev/null
 # Share the build cache with this checkout: only changed crates rebuild.
 (cd "$TREE" && CARGO_TARGET_DIR=$WORK/target cargo build --quiet -p kunai-server -p kunai-cli)
 BIN=$WORK/target/debug
+"$BIN/kunai" publish --help | grep -q -- --public || { echo "$REV is protocol 2 or later: this script only makes fixtures of older revisions" >&2; exit 1; }
 
 export KUNAI_DATA=$WORK/data KUNAI_BIND=127.0.0.1:$PORT KUNAI_PUBLIC_URL=http://127.0.0.1:$PORT
 export KUNAI_INSTANCE=http://127.0.0.1:$PORT RUST_LOG=warn

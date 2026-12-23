@@ -1,12 +1,42 @@
 #!/usr/bin/env bash
 # Milestone gates. Each gate must pass before work on the next milestone
-# starts. Usage: scripts/verify.sh 1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|all
+# starts. Usage: scripts/verify.sh 1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|all
 # Requires Docker (offline Kubo), the wasm32 target, wasm-bindgen-cli, Node
 # with Playwright, and the Python venv for the reference vectors
 # (KUNAI_VECTOR_PYTHON, see crates/kunai-core/vectors/gen_vectors.py).
+# KUNAI_KUBO_CONTAINER, KUNAI_KUBO_RPC_PORT and KUNAI_KUBO_GW_PORT move the
+# offline Kubo, for a machine where the default ports are taken. (Gate 2 and
+# scripts/scale-test.sh always use the default ports.)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 step() { echo; echo "=== $*"; }
+
+# cargo test, which must run something. cargo passes when a filter matches no
+# test, so a test that is renamed or removed would leave its gate green. Here
+# every filter after `--` must match a test that ran and passed; without
+# filters at least one must have.
+#   t <cargo test arguments> [-- <filter>...]
+t() {
+  local log=$TMP/cargo-test f n a args=() filters=()
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do args+=("$1"); shift; done
+  [ $# -eq 0 ] || shift
+  filters=("$@")
+  if ! cargo test "${args[@]}" -- "${filters[@]}" > "$log" 2>&1; then cat "$log"; return 1; fi
+  # "test name ... ok"; a test that prints to stdout itself may split the line.
+  sed -nE 's/^test (.*[^ ]) +\.\.\. ok$/\1/p' "$log" > "$log.ran"
+  for f in "${filters[@]}"; do
+    grep -qF -- "$f" "$log.ran" || { echo "FAIL no test that ran matches \"$f\": cargo test ${args[*]} -- ${filters[*]}" >&2; return 1; }
+  done
+  n=$(wc -l < "$log.ran")
+  [ "$n" -gt 0 ] || { echo "FAIL no test ran: cargo test ${args[*]}" >&2; return 1; }
+  echo "ok   $n tests: cargo test ${args[*]}${filters:+ -- ${filters[*]}}"
+}
+
+# The same with offline Kubo, which the tests find through these variables.
+# (scripts/kubo-offline.sh must be running.)
+k() {
+  KUNAI_TEST_KUBO=http://127.0.0.1:${KUNAI_KUBO_RPC_PORT:-5001} KUNAI_TEST_GATEWAY=http://127.0.0.1:${KUNAI_KUBO_GW_PORT:-8088} t "$@"
+}
 
 m1() {
   step "M1: reference vectors regenerate identically from the Python reference"
@@ -14,10 +44,10 @@ m1() {
   "$PY" -I crates/kunai-core/vectors/gen_vectors.py > "$TMP/v2.json"
   diff -q "$TMP/v2.json" crates/kunai-core/vectors/v2.json
   step "M1: kunai-core tests (native)"
-  cargo test -p kunai-core --quiet
+  t -p kunai-core
   step "M1: kunai-core vectors under wasm32 (Node)"
-  cargo test -p kunai-core --target wasm32-unknown-unknown --test vectors
-  step "M1: CID parity, IPNS acceptance, private pin round trip and revocation against offline Kubo"
+  t -p kunai-core --target wasm32-unknown-unknown --test vectors
+  step "M1: CID parity, IPNS acceptance, and a pin published to and read from offline Kubo with no kunai server"
   scripts/m1-offline.sh
 }
 
@@ -28,11 +58,11 @@ m2() {
 
 m3() {
   step "M3: server and CLI tests without Kubo"
-  cargo test -q -p kunai-server
-  cargo test -q -p kunai-cli --lib --bins
+  t -p kunai-server
+  t -p kunai-cli --lib --bins
   step "M3: server tests against offline Kubo"
   scripts/kubo-offline.sh start
-  KUNAI_TEST_KUBO=http://127.0.0.1:5001 KUNAI_TEST_GATEWAY=http://127.0.0.1:8088 cargo test -q -p kunai-server
+  k -p kunai-server
   scripts/kubo-offline.sh stop
   step "M3: real binaries end to end, including recovery"
   scripts/m3-e2e.sh
@@ -54,49 +84,49 @@ m4() {
   step "M4: committed browser assets are reproducible from source"
   assets_reproducible
   step "M4: kunai-core vectors under wasm32 (same bytes as native)"
-  cargo test -p kunai-core --target wasm32-unknown-unknown --test vectors
+  t -p kunai-core --target wasm32-unknown-unknown --test vectors
   step "M4: keychain endpoint tests"
-  cargo test -q -p kunai-core keychain
-  cargo test -q -p kunai-server --test e2e keychain_endpoints
+  t -p kunai-core -- keychain
+  t -p kunai-server --test e2e -- keychain_endpoints
   step "M4: browser: publish from the page, passkey create and restore (headless Chromium)"
   scripts/browser-test.sh tests/browser/m4-passkey.cjs
 }
 
 m5() {
   step "M5: rendering: Markdown, sanitizing, highlighting"
-  cargo test -q -p kunai-render
+  t -p kunai-render
   cargo build -q -p kunai-render-wasm --target wasm32-unknown-unknown --profile wasm
   step "M5: committed browser assets are reproducible from source"
   assets_reproducible
-  step "M5: server: pin page, private pages, cache headers, assets"
-  cargo test -q -p kunai-server --test e2e pin_pages
+  step "M5: server: the pin page that names nothing, cache headers, assets"
+  t -p kunai-server --test e2e -- pin_pages
   step "M5: browser: editor, pin page, verified panel, versions with diff, your pins (headless Chromium)"
   scripts/browser-test.sh tests/browser/m5-web.cjs
 }
 
 m6() {
   step "M6: secret patterns, seed text format (native)"
-  cargo test -q -p kunai-core --lib -- scan seed_text
+  t -p kunai-core --lib -- scan seed_text
   step "M6: the same scanner results under wasm32 (the browser scans with this build)"
-  cargo test -p kunai-core --target wasm32-unknown-unknown --test vectors secret_scan
+  t -p kunai-core --target wasm32-unknown-unknown --test vectors -- secret_scan
   step "M6: scanner false positives on real code"
   scripts/scan-corpus.sh
   step "M6: committed browser assets are reproducible from source"
   assets_reproducible
-  step "M6: CLI: refuses public publishes and updates with secrets, key file formats, rotation on every link form"
+  step "M6: CLI: a publish warns about secrets and a share link that reaches one is refused; links turned off; no token in logs or files; key file formats"
   scripts/m6-e2e.sh
-  step "M6: browser: #k= on every link form, replace share link, secret warnings (headless Chromium)"
-  scripts/browser-test.sh tests/browser/m6-private.cjs
+  step "M6: browser: share links: make, open, list, turn off; secret warnings (headless Chromium)"
+  scripts/browser-test.sh tests/browser/m6-links.cjs
 }
 
 m7() {
-  step "M7: hardening: rate limits before parsing, IPv6 by /64, trusted client-IP header, keys never cached on any route,"
+  step "M7: hardening: rate limits before parsing, IPv6 by /64, trusted client-IP header, a token on any route is never cached,"
   step "    slow clients cut off, connection cap, denylist on every path, Cloudflare purges, backup and restore"
-  cargo test -q -p kunai-server --test e2e -- invalid_writes client_address keys_on_any_route slow_clients connections_over \
+  t -p kunai-server --test e2e -- invalid_writes client_address keys_on_any_route slow_clients connections_over \
     cloudflare_purges denylist_covers backup_and_restore
   step "M7: the whole server suite against offline Kubo (IPNS puts now run outside the write lock)"
   scripts/kubo-offline.sh start
-  KUNAI_TEST_KUBO=http://127.0.0.1:5001 KUNAI_TEST_GATEWAY=http://127.0.0.1:8088 cargo test -q -p kunai-server
+  k -p kunai-server
   scripts/kubo-offline.sh stop
   step "M7: Docker image (set KUNAI_BUILD_CA behind a TLS-intercepting proxy)"
   scripts/docker-build.sh >/dev/null
@@ -107,30 +137,33 @@ m7() {
 # Review fixes after milestone 7 (REPORT.md, "Review fixes"). Each test
 # below failed on the code before its fix.
 fixes() {
-  step "Fixes: must 1, shared blocks: reference counts, deny, codecs in Kubo, direct pins, reindex, backup, migration (schema 0 and 1 fixtures retired in D73; now from schema 2)"
+  step "Fixes: must 1, shared blocks: reference counts, deny, codecs in Kubo, direct pins, reindex, backup; two pins share none"
   scripts/kubo-offline.sh start
-  KUNAI_TEST_KUBO=http://127.0.0.1:5001 KUNAI_TEST_GATEWAY=http://127.0.0.1:8088 cargo test -q -p kunai-server --test e2e -- \
-    shared_public_text copied_ciphertext repeated_text same_bytes deny_spares shared_blocks_survive unpinned_version_leaves \
-    reindex_rebuilds migrates_a_schema_2_index
+  k -p kunai-server --test e2e -- \
+    the_same_text_in_two_pins copied_ciphertext repeated_text same_bytes deny_spares shared_blocks_survive unpinned_version_leaves \
+    reindex_rebuilds
   scripts/kubo-offline.sh stop
+  step "Fixes: an index, a backup or a record made by a protocol 1 kunai is refused by name and left as it was"
+  t -p kunai-server --test e2e -- an_index_made_by_an_older_kunai a_backup_that_cannot_be_read protocol_1_records
+  t -p kunai-core --test vectors -- protocol_1_is_refused
   step "Fixes: must 2, only canonical URLs with no query string are publicly cacheable"
-  cargo test -q -p kunai-server --test e2e -- only_canonical_urls
-  step "Fixes: must 3, IPNS republishing: bounded concurrency, per-put timeout, stalest first, cycle time in /healthz, schema 2"
-  cargo test -q -p kunai-server --test e2e -- republishing_is_bounded migrates_a_schema_2_index
+  t -p kunai-server --test e2e -- only_canonical_urls
+  step "Fixes: must 3, IPNS republishing: bounded concurrency, per-put timeout, stalest first, cycle time in /healthz"
+  t -p kunai-server --test e2e -- republishing_is_bounded
   step "Fixes: should 1, byte budgets per address and per pin, disk high-water mark for new pins"
-  cargo test -q -p kunai-server --test e2e -- byte_budgets
+  t -p kunai-server --test e2e -- byte_budgets
   step "Fixes: should 2, a write lock per pin and per block; Kubo timeouts on the write path; queued Kubo unpins"
-  cargo test -q -p kunai-server --test e2e -- writes_to_one_pin
+  t -p kunai-server --test e2e -- writes_to_one_pin
   step "Fixes: should 3 and 4, rollback detection in the CLI; paged version lists"
-  cargo test -q -p kunai-server --test e2e -- the_cli_refuses pin_history_is_paged
-  step "Fixes: should 5, the revocation limit: a clear error from the builders and the server"
-  cargo test -q -p kunai-core --test vectors -- revocations_stop_at_the_record_size_cap
-  cargo test -q -p kunai-server --test e2e -- an_oversized_head_record
+  t -p kunai-server --test e2e -- the_cli_refuses pin_history_is_paged
+  step "Fixes: should 5, a record over the size cap: a clear error from the builders and the server"
+  t -p kunai-core --test vectors -- size_caps
+  t -p kunai-server --test e2e -- an_oversized_head_record
   step "Fixes: should 6, a removed latest version points to the newest that remains"
-  cargo test -q -p kunai-server --test e2e -- a_removed_latest_version
+  t -p kunai-server --test e2e -- a_removed_latest_version
   step "Fixes: should 7, unpin commands are bound to the instance origin"
-  cargo test -q -p kunai-core --test vectors -- instance_origins_are_canonical
-  cargo test -q -p kunai-server --test e2e -- an_unpin_signed_for_another_origin
+  t -p kunai-core --test vectors -- instance_origins_are_canonical
+  t -p kunai-server --test e2e -- an_unpin_signed_for_another_origin
   step "Fixes: browser: rollback refused, freshness note, shown version verified first, history walked on demand, removed latest version (headless Chromium)"
   scripts/browser-test.sh tests/browser/fixes.cjs
 }
@@ -139,7 +172,7 @@ fixes() {
 i2m0() {
   step "I2 M0: the CLI records the sequences it publishes; --accept-rollback after a restore; the whole recovery path"
   scripts/m0-rollback.sh
-  cargo test -q -p kunai-server --test e2e -- the_cli_refuses
+  t -p kunai-server --test e2e -- the_cli_refuses
   step "I2 M0: the browser records the sequences it publishes and asks before accepting a rollback (headless Chromium)"
   scripts/browser-test.sh tests/browser/m0-rollback.cjs tests/browser/fixes.cjs
 }
@@ -148,13 +181,11 @@ i2m0() {
 i2b() {
   step "I2 B: staged uploads, tree checks, held counts that follow links, unpin and GC, plans, claims, deny/reindex/backup with trees"
   step "    (against offline Kubo: batched puts, recursive root pins, removal of unused blocks)"
-  cargo test -q -p kunai-server --lib plans
+  t -p kunai-server --lib -- plans
   scripts/kubo-offline.sh start
-  KUNAI_TEST_KUBO=http://127.0.0.1:5001 KUNAI_TEST_GATEWAY=http://127.0.0.1:8088 cargo test -q -p kunai-server --test repos -- \
-    versions_cost shared_blocks_at plans_limits staging_rules private_repository reindex_backup
+  k -p kunai-server --test repos -- \
+    versions_cost the_same_files_in_two_pins plans_limits staging_rules names_are_never_stored reindex_backup
   scripts/kubo-offline.sh stop
-  step "I2 B: migration from a real schema 2 index"
-  cargo test -q -p kunai-server --test e2e -- migrates_a_schema_2_index
   step "I2 B: browser: plan and usage on /me (headless Chromium)"
   scripts/browser-test.sh tests/browser/m5-web.cjs
 }
@@ -162,28 +193,28 @@ i2b() {
 # Iteration 2, milestone C: serving paths, the CLI on directories, the repository browser.
 i2c() {
   step "I2 C: link paths (native and wasm32)"
-  cargo test -q -p kunai-core --test vectors -- link_forms
-  cargo test -p kunai-core --target wasm32-unknown-unknown --test vectors link_forms
-  step "I2 C: paths, listings, JSON, bundles, content types, ranges, caching, private repositories never read by the server"
-  cargo test -q -p kunai-server --test repos -- serving_repository_paths
+  t -p kunai-core --test vectors -- link_forms
+  t -p kunai-core --target wasm32-unknown-unknown --test vectors -- link_forms
+  step "I2 C: paths under a share link: listings, JSON, bundles, content types, ranges, no-store; nothing at the pin's own address"
+  t -p kunai-server --test repos -- serving_repository_paths
   step "I2 C: CLI on directories: .git and .gitignore, updates that send only the change, get -o, history and diff per path,"
   step "    secret scanning of every text file, resume"
-  cargo test -q -p kunai-server --test repos -- cli_publishes_directories
+  t -p kunai-server --test repos -- cli_publishes_directories
   step "I2 C: committed browser assets are reproducible from source"
   assets_reproducible
-  step "I2 C: browser: repository browser, verified paths, private repositories in the browser (headless Chromium)"
+  step "I2 C: browser: repository browser, verified paths, the owner's repositories decrypted in the browser (headless Chromium)"
   scripts/browser-test.sh tests/browser/m7-repo.cjs
 }
 
 # Iteration 2, session 2: the plan bypass, and the git bridge.
 s2() {
   step "S2 0: claims and unclaims are checked against the plan they move the pin to"
-  cargo test -q -p kunai-server --test repos -- unclaim_cannot_park claims_check_the_receiving unpublished_claims plans_limits_and_downgrade
-  step "S2 A+B: git clone, fetch and push against a real server: objects equal to git's, private pins, revocation,"
+  t -p kunai-server --test repos -- unclaim_cannot_park claims_check_the_receiving unpublished_claims plans_limits_and_downgrade
+  step "S2 A+B: git clone, fetch and push against a real server: objects equal to git's, the owner's seed, share links until they are turned off,"
   step "    removed versions as shallow history, corrupted blocks, refused pushes, pacing and retry, recorded requests,"
   step "    and identical clones from the instance and from offline Kubo's gateway"
   scripts/kubo-offline.sh start
-  KUNAI_TEST_KUBO=http://127.0.0.1:5001 KUNAI_TEST_GATEWAY=http://127.0.0.1:8088 cargo test -q -p kunai-cli --test git
+  k -p kunai-cli --test git
   scripts/kubo-offline.sh stop
   step "S2 B: browser: a pin published in the browser, cloned and pushed to with git (headless Chromium)"
   scripts/browser-test.sh tests/browser/s2-git.cjs
@@ -191,17 +222,17 @@ s2() {
 
 # Iteration 2, session 3: bulk transfer. (Benchmarks: scripts/bench.sh.)
 s3() {
-  step "S3 0: a git push makes private pins, pushes after a removed latest version, Retry-After"
-  cargo test -q -p kunai-cli --test git -- a_new_pin_from_git_push push_after clients_honour a_long_push
+  step "S3 0: a pin made by a git push opens for its owner only, pushes after a removed latest version, Retry-After"
+  t -p kunai-cli --test git -- a_new_pin_from_git_push push_after clients_honour a_long_push
   step "S3: secret scanning by literals finds what every pattern on every line finds"
-  cargo test -q -p kunai-core -- scan car
+  t -p kunai-core -- scan car
   step "S3 B+C: one-stream fetch (instance and offline Kubo's gateway), staging from a stream, batch publish"
   scripts/kubo-offline.sh start
-  KUNAI_TEST_KUBO=http://127.0.0.1:5001 KUNAI_TEST_GATEWAY=http://127.0.0.1:8088 cargo test -q -p kunai-server --test transfer
-  KUNAI_TEST_KUBO=http://127.0.0.1:5001 KUNAI_TEST_GATEWAY=http://127.0.0.1:8088 cargo test -q -p kunai-cli --test git -- \
+  k -p kunai-server --test transfer
+  k -p kunai-cli --test git -- \
     by_stream one_batch identical corrupted
   step "S3 D: deletions left to the background survive a killed server"
-  KUNAI_TEST_KUBO=http://127.0.0.1:5001 cargo test -q -p kunai-server --test repos pending_deletes
+  k -p kunai-server --test repos -- pending_deletes
   scripts/kubo-offline.sh stop
 }
 
@@ -211,15 +242,15 @@ s4() {
   step "S4 1+2: writes answer with Kubo down, paused and slow; a kill at every step; publishes racing collections;"
   step "    the ceiling, a forced collection, denied blocks inside repositories; the index of the version before"
   scripts/kubo-offline.sh start
-  KUNAI_TEST_KUBO=http://127.0.0.1:5001 cargo test -q -p kunai-server --test kubo_queue
-  cargo test -q -p kunai-server --lib
+  k -p kunai-server --test kubo_queue
+  t -p kunai-server --lib
   scripts/kubo-offline.sh stop
   step "S4 1: the same with a real Kubo container stopped, paused and started again"
   scripts/kubo-away.sh
   step "S4: a staging request costs the same whatever is staged"
-  cargo test -q --release -p kunai-server --test staging
-  step "S4: a push to a public pin is scanned for secrets"
-  cargo test -q -p kunai-cli --test git -- a_secret
+  t --release -p kunai-server --test staging
+  step "S4: a push is scanned for secrets, and what it finds stops a share link"
+  t -p kunai-cli --test git -- a_secret
 }
 
 # Session 5: the web app.
@@ -227,21 +258,43 @@ s5() {
   step "S5 0: the documented install command gives kunai and git-remote-kunai"
   scripts/install-test.sh
   step "S5 0: /healthz is 200 with only Kubo down, 503 when the index takes no writes"
-  cargo test -q -p kunai-server --test e2e -- healthz_is
-  step "S5 A-D, F: every browser test: each artboard's screen in both themes and at phone width, keyboard-only use, folders, memory"
-  cargo test -q -p kunai-pick-wasm
+  t -p kunai-server --test e2e -- healthz_is
+  step "S5 A-D, F: what a folder leaves out; every browser test: each artboard's screen in both themes and at phone width, keyboard-only use, folders, memory"
+  t -p kunai-core --features pick -- pick
+  t -p kunai-wasm -- folder
   scripts/browser-test.sh
   step "S5 E: official pins: the file is checked; published by script, listed, badged only by configuration"
-  cargo test -q -p kunai-server --lib -- official
+  t -p kunai-server --lib -- official
   scripts/official-test.sh
+}
+
+# Session 6: every pin encrypted with a key per path, and share links.
+s6() {
+  step "S6: a key for a path opens that path and nothing else; grants and derivations as the reference has them"
+  t -p kunai-core --test repo -- a_subtree_key_opens a_subtree_is_proved an_access_finds unchanged_files
+  t -p kunai-core --test vectors -- rule_node_keys rule_sealing rule_grants
+  step "S6: share links on the server (always without Kubo): what a link opens, ends, limits, the owner's list, a kill at every step,"
+  step "    nothing secret stored or logged, the token never leaves the machine"
+  t -p kunai-server --test links
+  step "S6: the CLI: share, links, unshare, publish --share, secrets asked about, what a folder leaves out"
+  t -p kunai-cli --test cli
+  step "S6: git: clone by share link until it is turned off, read-only, no token printed or sent, secrets in a push"
+  t -p kunai-cli --test git -- share_link token secret
+  step "S6: with offline Kubo: git by share link, and a repository read through one"
+  scripts/kubo-offline.sh start
+  k -p kunai-cli --test git -- share_link token secret
+  k -p kunai-server --test repos -- serving_repository_paths
+  scripts/kubo-offline.sh stop
+  step "S6: real binaries next to offline Kubo: secrets, links, no token in the server's log or files"
+  scripts/m6-e2e.sh
 }
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"; scripts/kubo-offline.sh stop >/dev/null 2>&1 || true' EXIT
 case "${1:-all}" in
-  i2m0) i2m0 ;; i2b) i2b ;; i2c) i2c ;; s2) s2 ;; s3) s3 ;; s4) s4 ;; s5) s5 ;;
+  i2m0) i2m0 ;; i2b) i2b ;; i2c) i2c ;; s2) s2 ;; s3) s3 ;; s4) s4 ;; s5) s5 ;; s6) s6 ;;
   1) m1 ;; 2) m2 ;; 3) m3 ;; 4) m4 ;; 5) m5 ;; 6) m6 ;; 7) m7 ;; fixes) fixes ;;
-  all) m1; m2; m3; m4; m5; m6; m7; fixes; i2m0; i2b; i2c; s2; s3; s4; s5 ;;
-  *) echo "usage: $0 1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|all" >&2; exit 2 ;;
+  all) m1; m2; m3; m4; m5; m6; m7; fixes; i2m0; i2b; i2c; s2; s3; s4; s5; s6 ;;
+  *) echo "usage: $0 1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|all" >&2; exit 2 ;;
 esac
 echo; echo "verify ${1:-all}: passed"

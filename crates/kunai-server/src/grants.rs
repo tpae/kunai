@@ -255,7 +255,7 @@ pub async fn list(State(s): State<AppState>, headers: HeaderMap, addr: Addr, bod
     if delete(&c, "pin = ?1 AND ends <= ?2", &[&pin, &now()])? > 0 {
         erase(&c);
     }
-    let mut st = c.prepare_cached("SELECT id, record, first_used, last_used, ends FROM grants WHERE pin = ?1 ORDER BY created DESC, id")?;
+    let mut st = c.prepare_cached("SELECT id, record, first_used, last_used, ends FROM grants WHERE pin = ?1 ORDER BY created DESC, rowid DESC")?;
     let rows: Vec<_> = st
         .query_map([&pin], |r| {
             Ok(json!({

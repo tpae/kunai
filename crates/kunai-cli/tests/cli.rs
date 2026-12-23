@@ -291,3 +291,18 @@ fn a_folder_leaves_out_what_is_not_source() {
     let e = m.err(&["publish", only.to_str().unwrap()]);
     assert!(e.contains("no files to publish") && e.contains("--include-all"), "{e}");
 }
+
+/// After an instance was restored from a backup, `share` refuses the older
+/// state, and the way out that it names works on `share` itself.
+#[test]
+fn a_link_can_be_made_after_a_rollback() {
+    let s = start();
+    let m = Machine::new(&s);
+    let pin = m.ok(&["publish", &m.file("a.txt", "one\n")]);
+    let id = pin.rsplit('/').next().unwrap();
+    std::fs::write(m.dir.path().join("cfg/seen.json"), format!("{{\"{id}\": 9}}")).unwrap();
+    let e = m.err(&["share", &pin]);
+    assert!(e.contains("rollback") && e.contains("--accept-rollback"), "{e}");
+    let link = m.ok(&["share", &pin, "--accept-rollback"]);
+    assert_eq!(m.ok(&["get", &link]), "one");
+}

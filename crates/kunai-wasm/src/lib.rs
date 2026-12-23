@@ -6,6 +6,8 @@
 //! Tokens and lookup IDs are base64url strings. Times are Unix seconds.
 
 pub mod folder;
+pub mod outbox;
+pub mod rekey;
 
 use kunai_core::access::{Access as CoreAccess, Found};
 use kunai_core::build::{self, Draft, Prepared, find_index as core_find_index, prepare_publish as core_publish, prepare_unpin as core_unpin};
@@ -588,7 +590,9 @@ impl Version {
         let c = cid(prev_cid)?;
         let pv = verify::verify_version(&self.pin, &c, prev).map_err(err)?;
         verify::verify_link(&self.record, &c, &pv).map_err(err)?;
-        if let Some(m) = self.access.meta(&pv).map_err(err)? {
+        // A link reaches back to the last re-key of the whole pin.
+        let locked = matches!(self.access, CoreAccess::Shared(_)) && pv.enc.epoch != self.record.enc.epoch;
+        if let Some(m) = if locked { None } else { self.access.meta(&pv).map_err(err)? } {
             self.parent = Some(Some(m.git.id20().map_err(err)?));
         }
         Ok(())

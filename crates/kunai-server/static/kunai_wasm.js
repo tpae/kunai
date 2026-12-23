@@ -297,6 +297,187 @@ export class Folder {
 }
 if (Symbol.dispose) Folder.prototype[Symbol.dispose] = Folder.prototype.free;
 
+export class Rekey {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        RekeyFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_rekey_free(ptr, 0);
+    }
+    /**
+     * @param {number} id
+     */
+    arrived(id) {
+        wasm.rekey_arrived(this.__wbg_ptr, id);
+    }
+    /**
+     * @param {number} id
+     * @returns {Uint8Array}
+     */
+    body(id) {
+        const ret = wasm.rekey_body(this.__wbg_ptr, id);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * @param {number} id
+     * @param {string} instance
+     * @param {number} now
+     * @returns {string}
+     */
+    command(id, instance, now) {
+        let deferred5_0;
+        let deferred5_1;
+        try {
+            const val2 = +id;
+            const val3 = +now;
+            const ptr0 = passStringToWasm0(instance, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.rekey_command(this.__wbg_ptr, val2, ptr0, len0, val3);
+            var ptr4 = ret[0];
+            var len4 = ret[1];
+            if (ret[3]) {
+                ptr4 = 0; len4 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred5_0 = ptr4;
+            deferred5_1 = len4;
+            return getStringFromWasm0(ptr4, len4);
+        } finally {
+            wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
+        }
+    }
+    finish() {
+        const ret = wasm.rekey_finish(this.__wbg_ptr);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * Of the version these three records name as the latest.
+     * @param {Uint8Array | number[]} seed
+     * @param {number} index
+     * @param {Uint8Array | number[]} ipns
+     * @param {Uint8Array | number[]} head
+     * @param {Uint8Array | number[]} version
+     * @param {string} path
+     * @param {number} now
+     */
+    constructor(seed, index, ipns, head, version, path, now) {
+        const val6 = +index;
+        const val7 = +now;
+        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4;
+        try {
+            ptr0 = passArray8ToWasm0(seed, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArray8ToWasm0(ipns, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
+            len2 = WASM_VECTOR_LEN;
+            ptr3 = passArray8ToWasm0(version, wasm.__wbindgen_malloc);
+            len3 = WASM_VECTOR_LEN;
+            ptr4 = passStringToWasm0(path, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len4 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr4) { wasm.__wbindgen_free(ptr4, len4 * 1, 1); }
+            if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.rekey_new(ptr0, len0, val6, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, val7);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        this.__wbg_ptr = ret[0];
+        RekeyFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * @param {number} max
+     * @returns {Uint32Array}
+     */
+    pack(max) {
+        const ret = wasm.rekey_pack(this.__wbg_ptr, max);
+        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * `[sealed, all]`.
+     * @returns {Uint32Array}
+     */
+    progress() {
+        const ret = wasm.rekey_progress(this.__wbg_ptr);
+        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * @param {number} now
+     * @returns {any}
+     */
+    publish(now) {
+        const ret = wasm.rekey_publish(this.__wbg_ptr, now);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return takeFromExternrefTable0(ret[0]);
+    }
+    /**
+     * @param {string} cid
+     * @param {Uint8Array | number[]} bytes
+     */
+    put(cid, bytes) {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(cid, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.rekey_put(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * Bytes sealed and not yet in a stream.
+     * @returns {number}
+     */
+    waiting() {
+        const ret = wasm.rekey_waiting(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @param {number} max
+     * @returns {string[]}
+     */
+    want(max) {
+        const ret = wasm.rekey_want(this.__wbg_ptr, max);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v1 = getArrayJsValueFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+}
+if (Symbol.dispose) Rekey.prototype[Symbol.dispose] = Rekey.prototype.free;
+
 /**
  * One version, verified, opened with an [`Access`], and the blocks fetched
  * for it so far. JavaScript fetches blocks; every one is hash-checked
@@ -1156,6 +1337,28 @@ export function read_grant(s, index, record) {
 }
 
 /**
+ * Whether a share link to `path` ends when `rekeyed` is re-keyed.
+ * @param {string} path
+ * @param {string} rekeyed
+ * @returns {boolean}
+ */
+export function rekey_ends(path, rekeyed) {
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passStringToWasm0(path, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passStringToWasm0(rekeyed, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.rekey_ends(ptr0, len0, ptr1, len1);
+    return ret !== 0;
+}
+
+/**
  * Possible secrets in one file of a folder.
  * @param {string} path
  * @param {Uint8Array | number[]} data
@@ -1512,6 +1715,9 @@ const AskFinalization = (typeof FinalizationRegistry === 'undefined')
 const FolderFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_folder_free(ptr, 1));
+const RekeyFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_rekey_free(ptr, 1));
 const VersionFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_version_free(ptr, 1));
@@ -1526,6 +1732,17 @@ function _assertClass(instance, klass) {
     if (!(instance instanceof klass)) {
         throw new Error(`expected instance of ${klass.name}`);
     }
+}
+
+function getArrayJsValueFromWasm0(ptr, len) {
+    ptr = ptr >>> 0;
+    const mem = getDataViewMemory0();
+    const result = [];
+    for (let i = ptr; i < ptr + 4 * len; i += 4) {
+        result.push(wasm.__wbindgen_externrefs.get(mem.getUint32(i, true)));
+    }
+    wasm.__externref_drop_slice(ptr, len);
+    return result;
 }
 
 function getArrayU32FromWasm0(ptr, len) {

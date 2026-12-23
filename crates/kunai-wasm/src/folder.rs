@@ -6,22 +6,15 @@
 //! never in memory whole. Everything is built by kunai-core, as in the CLI.
 
 use kunai_core::build;
+use crate::outbox::Outbox;
+#[cfg(test)]
 use kunai_core::cids::Cid;
 use kunai_core::keys::{NodeKey, Seed};
 use kunai_core::records;
-use kunai_core::tree::{self, Block, Child};
+use kunai_core::tree::{self, Child};
 use kunai_core::{Error, Result};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use wasm_bindgen::prelude::*;
-
-/// Blocks in one stream. The instance takes up to 10,000.
-const STREAM_BLOCKS: usize = 2_000;
-
-/// A stream on its way: kept until the page says it arrived.
-struct Stream {
-    cids: Vec<Cid>,
-    blocks: Vec<Block>,
-}
 
 /// Something that looks like a secret in a file of a folder.
 #[derive(serde::Serialize, Debug, PartialEq, Eq)]
@@ -37,11 +30,7 @@ pub struct Builder {
     root_key: NodeKey,
     findings: Vec<records::Finding>,
     files: BTreeMap<String, Child>,
-    waiting: Vec<Block>,
-    waiting_bytes: usize,
-    known: BTreeSet<Cid>,
-    streams: BTreeMap<u32, Stream>,
-    next: u32,
+    out: Outbox,
     root: Option<Child>,
 }
 
@@ -49,25 +38,13 @@ impl Builder {
     pub fn new(seed: Seed, index: u64) -> Self {
         let root_key = build::root_key(&seed, index, None);
         Builder {
+            out: Outbox::new(&seed, index),
             seed,
             index,
             root_key,
             findings: vec![],
             files: Default::default(),
-            waiting: vec![],
-            waiting_bytes: 0,
-            known: Default::default(),
-            streams: Default::default(),
-            next: 0,
             root: None,
-        }
-    }
-
-    fn push(&mut self, (c, b): Block) {
-        // The same bytes twice in a folder are one block.
-        if self.known.insert(c) {
-            self.waiting_bytes += b.len();
-            self.waiting.push((c, b));
         }
     }
 
@@ -82,7 +59,7 @@ impl Builder {
         let (c, blocks) = tree::build_file(&name, data, false, &tree::path_key(&self.root_key, &path)?)?;
         self.findings.extend(scan(&path, data).into_iter().map(|f| records::Finding { n: 0, path: f.path, line: f.line as u64, kind: f.kind }));
         for b in blocks {
-            self.push(b);
+            self.out.push(b);
         }
         self.files.insert(path, c);
         Ok(())
@@ -94,63 +71,9 @@ impl Builder {
         let mut blocks = vec![];
         self.root = Some(tree::build_root(files, &self.root_key, &mut |b| blocks.push(b))?);
         for b in blocks {
-            self.push(b);
+            self.out.push(b);
         }
         Ok(())
-    }
-
-    pub fn waiting(&self) -> (usize, usize) {
-        (self.waiting.len(), self.waiting_bytes)
-    }
-
-    /// Close a stream of the blocks waiting, at most `max` bytes of them
-    /// (always one block). `None` when none wait.
-    pub fn pack(&mut self, max: usize) -> Option<(u32, usize)> {
-        let mut size = 0;
-        let mut n = 0;
-        for (_, b) in self.waiting.iter().take(STREAM_BLOCKS) {
-            if n > 0 && size + b.len() > max {
-                break;
-            }
-            size += b.len();
-            n += 1;
-        }
-        if n == 0 {
-            return None;
-        }
-        let blocks: Vec<Block> = self.waiting.drain(..n).collect();
-        self.waiting_bytes -= size;
-        let id = self.next;
-        self.next += 1;
-        self.streams.insert(id, Stream { cids: blocks.iter().map(|b| b.0).collect(), blocks });
-        Some((id, size))
-    }
-
-    fn stream(&self, id: u32) -> Result<&Stream> {
-        self.streams.get(&id).ok_or_else(|| Error::Invalid(format!("no stream {id}")))
-    }
-
-    /// The signed command that goes in the stream's header.
-    pub fn command(&self, id: u32, instance: &str, now: u64) -> Result<String> {
-        let target = kunai_core::wire::batch_target(&self.stream(id)?.cids);
-        let cmd = build::sign_command(&self.seed.pin_key(self.index), instance, "stage", Some(target), now)?;
-        Ok(kunai_core::util::b64url(&kunai_core::records::to_cbor(&cmd)))
-    }
-
-    /// The stream itself.
-    pub fn body(&self, id: u32) -> Result<Vec<u8>> {
-        let s = self.stream(id)?;
-        let mut out = kunai_core::car::header(&s.cids);
-        out.reserve(s.blocks.iter().map(|b| b.1.len() + 48).sum());
-        for (c, b) in &s.blocks {
-            kunai_core::car::put_block(&mut out, c, b);
-        }
-        Ok(out)
-    }
-
-    /// The stream arrived: forget its blocks.
-    pub fn arrived(&mut self, id: u32) {
-        self.streams.remove(&id);
     }
 
     pub fn root(&self) -> Option<&Child> {
@@ -200,28 +123,28 @@ impl Folder {
 
     /// Bytes built and not yet in a stream.
     pub fn waiting(&self) -> f64 {
-        self.0.waiting().1 as f64
+        self.0.out.waiting().1 as f64
     }
 
     pub fn waiting_blocks(&self) -> usize {
-        self.0.waiting().0
+        self.0.out.waiting().0
     }
 
     /// Close a stream: `[id, bytes]`, or nothing when no block waits.
     pub fn pack(&mut self, max: usize) -> Vec<u32> {
-        self.0.pack(max).map(|(id, n)| vec![id, n as u32]).unwrap_or_default()
+        self.0.out.pack(max).map(|(id, n)| vec![id, n as u32]).unwrap_or_default()
     }
 
     pub fn command(&self, id: u32, instance: &str, now: f64) -> crate::R<String> {
-        self.0.command(id, instance, now as u64).map_err(crate::err)
+        self.0.out.command(id, instance, now as u64).map_err(crate::err)
     }
 
     pub fn body(&self, id: u32) -> crate::R<Vec<u8>> {
-        self.0.body(id).map_err(crate::err)
+        self.0.out.body(id).map_err(crate::err)
     }
 
     pub fn arrived(&mut self, id: u32) {
-        self.0.arrived(id)
+        self.0.out.arrived(id)
     }
 
     /// The root tree's CID, once finished.
@@ -276,12 +199,12 @@ mod tests {
         for (p, n) in files.iter().rev() {
             let FileNode::File { data, .. } = n else { panic!() };
             b.add(p, data).unwrap();
-            while b.waiting().1 > 1 << 20 {
+            while b.out.waiting().1 > 1 << 20 {
                 take(&mut b, &mut sent, &mut biggest);
             }
         }
         b.finish().unwrap();
-        while b.waiting().0 > 0 {
+        while b.out.waiting().0 > 0 {
             take(&mut b, &mut sent, &mut biggest);
         }
         assert_eq!(b.root().unwrap(), &cli.root);
@@ -301,16 +224,16 @@ mod tests {
     }
 
     fn take(b: &mut Builder, sent: &mut BTreeMap<Cid, Vec<u8>>, biggest: &mut usize) {
-        let (id, n) = b.pack(1 << 20).unwrap();
+        let (id, n) = b.out.pack(1 << 20).unwrap();
         *biggest = (*biggest).max(n);
         let mut d = kunai_core::car::Decoder::new(1 << 20);
-        d.feed(&b.body(id).unwrap());
+        d.feed(&b.out.body(id).unwrap());
         while let Some((c, x)) = d.next_block().unwrap() {
             kunai_core::cids::check(&c, &x).unwrap();
             assert!(sent.insert(c, x).is_none());
         }
-        b.arrived(id);
-        assert!(b.body(id).is_err());
+        b.out.arrived(id);
+        assert!(b.out.body(id).is_err());
     }
 
     #[test]

@@ -140,6 +140,19 @@ enum Cmd {
     Links { pin: String },
     /// Turn off a share link: give the link itself, or its ID from `kunai links`.
     Unshare { pin: String, link: String },
+    /// Lock out whoever kept a key of a pin you own, or of one file or
+    /// folder in it: everything under the path is sealed again under new keys
+    /// and uploaded, as a new version. Share links to it end; make new ones
+    /// afterwards. Versions already published stay readable with the old key.
+    Rekey {
+        /// The pin's ID or address.
+        pin: String,
+        /// A file or folder in the pin. All of it when left out.
+        path: Option<String>,
+        /// See `kunai get --help`.
+        #[arg(long)]
+        accept_rollback: bool,
+    },
     /// Remove one version (--version N) or the whole pin from the instance.
     Unpin {
         link: String,
@@ -613,7 +626,7 @@ fn main() -> Result<()> {
                 title,
                 &|root, state| {
                     let mut src = |c: &kunai_core::cids::Cid| inst.block(c);
-                    Ok(repo::TreeDraft { findings: found.clone(), ..dir::build_update(&mut src, state.record.tree, &files, root)? })
+                    Ok(repo::TreeDraft { findings: found.clone(), ..dir::build_update(&mut src, state.record.tree, &rekey::floors(&seed, &pin, state)?, &files, root)? })
                 },
                 &progress,
             )?;
@@ -728,6 +741,30 @@ fn main() -> Result<()> {
             let r = share::find(&share::list(&inst, &seed, &pin)?.0, &link)?;
             share::revoke(&inst, &seed, &pin, &kunai_core::cids::parse(&r.id)?)?;
             print(json, &serde_json::json!({ "revoked": r.id }), |_| println!("revoked {}: that link no longer opens {}", r.short, covers(&r.path)))
+        }
+        Cmd::Rekey { pin, path, accept_rollback } => {
+            let (l, inst) = parse_link(&pin, &cli.instance)?;
+            let inst = inst.with_fresh(fresh(accept_rollback));
+            let seed = load_seed(false)?;
+            let pin = own_pin(&inst, &l)?;
+            let r = rekey::rekey(&inst, &seed, &pin, &path.or(l.path).unwrap_or_default(), &progress)?;
+            eprintln!(
+                "version {} seals {} under new keys: a key kept from before opens nothing in it or after it",
+                r.published.n,
+                covers(&r.path)
+            );
+            let old = r.published.n - 1;
+            eprintln!(
+                "{} readable with the old key; `kunai unpin --version <n>` takes one off this instance",
+                if old == 1 { "version 1 stays".to_string() } else { format!("versions 1 to {old} stay") }
+            );
+            if !r.ended.is_empty() {
+                eprintln!("{} to it ended; `kunai share` makes new ones", plural(r.ended.len() as u64, "share link"));
+            }
+            for a in &r.above {
+                eprintln!("the link {} to {} still opens it, and so does a key kept from there: re-key that to end both", a.short, covers(&a.path));
+            }
+            print(json, &r, |r| println!("{}", r.published.permanent))
         }
         Cmd::Unpin { link, version } => {
             let (l, inst) = parse_link(&link, &cli.instance)?;

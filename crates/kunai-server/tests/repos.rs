@@ -945,7 +945,7 @@ fn cli_publishes_directories() {
     let (files, _) = kunai_cli::dir::read_dir(&src, kunai_cli::dir::Keep::Source).unwrap();
     let state = kunai_core::fetch::latest(&inst, &pin, kunai_cli::now()).unwrap().0;
     let mut fetch = |c: &Cid| inst.block(c);
-    let draft = kunai_cli::dir::build_update(&mut fetch, state.record.tree, &files, &seed.root_key(index, 0)).unwrap();
+    let draft = kunai_cli::dir::build_update(&mut fetch, state.record.tree, &Default::default(), &files, &seed.root_key(index, 0)).unwrap();
     let (need, _) = repo::missing(&inst, &seed, index, &draft.root.cid, &draft.blocks).unwrap();
     assert_eq!(need.len(), 4, "README.md (changed for the pin above), src/new.rs, src/ and the root");
     repo::stage_all(&inst, &seed, index, &need[..2], &draft.blocks, &serde_json::Value::Null, &no_progress).unwrap();

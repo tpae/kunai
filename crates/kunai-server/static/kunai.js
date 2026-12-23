@@ -378,6 +378,68 @@ export async function unshare(index, id) {
   await postCBOR('/api/v1/grants/revoke', K.prepare_unshare(await getSeed(), index, location.origin, id, now()));
 }
 
+/// Send every block that `from` (a `K.Rekey` or the account pin's writer)
+/// has waiting, in signed streams, one after the other.
+const STREAM = 4 << 20;
+export async function stage(from) {
+  for (;;) {
+    const [id] = from.pack(STREAM);
+    if (id === undefined) return;
+    const body = from.body(id);
+    for (let failures = 0; ;) {
+      let r = null;
+      try {
+        r = await fetch('/api/v1/stage/car', { method: 'POST', body, headers: { 'Content-Type': 'application/vnd.ipld.car', 'Kunai-Command': from.command(id, location.origin, now()) } });
+      } catch (e) { if (failures >= 3) throw e; }
+      if (r && r.ok) { await r.arrayBuffer(); break; }
+      if (r && r.status === 429 && Number(r.headers.get('Retry-After')) <= 60) {
+        await new Promise((done) => setTimeout(done, 1000 * Number(r.headers.get('Retry-After') || 1)));
+        continue;
+      }
+      if (r && ((r.status < 500 && r.status !== 408) || failures >= 3)) await ok(r);
+      await new Promise((done) => setTimeout(done, 1000 * 2 ** failures++));
+    }
+    from.arrived(id);
+  }
+}
+
+/// Lock out past readers of `path` ('' for the whole pin): fetch what is
+/// under it, seal it again under new keys, end the links to it, publish.
+/// Links end before the new version is out; a run that stops can be made
+/// again. `progress(sealed, all)`. Returns `{n, ended}`.
+export async function rekey(index, path, progress) {
+  const seed = await getSeed();
+  const pin = K.pin_id(seed, index);
+  let ended = 0;
+  for (let tries = 0; tries < 3; tries++) {
+    const s = await fetchState(pin);
+    const job = new K.Rekey(seed, index, s.ipns, s.head, s.version, path, now());
+    try {
+      for (let want = job.want(8); want.length; want = job.want(8)) {
+        const got = await Promise.all(want.map(getBlock));
+        want.forEach((c, i) => job.put(c, got[i]));
+        if (job.waiting() >= STREAM) await stage(job);
+        if (progress) progress(...job.progress());
+      }
+      job.finish();
+      await stage(job);
+      for (const l of (await shareLinks(index)).links.filter((x) => K.rekey_ends(x.path, path))) { await unshare(index, l.id); ended++; }
+      const p = job.publish(now());
+      await upload(p);
+      recordSeq(pin, p.seq);
+      await kvSet('usage', null);
+      return { n: p.n, ended };
+    } catch (e) {
+      if (e.status === 409) continue; // someone published in between
+      if (ended) e.message = `${e.message}. The links to it have ended, but it is not locked yet: do it again to finish`;
+      throw e;
+    } finally {
+      job.free();
+    }
+  }
+  throw new Error('The pin kept changing. Try again.');
+}
+
 // --- Opening a pin ----------------------------------------------------------------------
 
 export async function ownerAccess(index) {

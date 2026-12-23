@@ -358,7 +358,9 @@ async fn store_staged(s: &AppState, ip: &str, pin: &str, blocks: &[(Cid, Bytes)]
     }
     let keys: Vec<String> = blocks.iter().map(|b| format!("cid:{}", b.0)).collect();
     let _locks = s.locks.lock_all(keys).await;
+    crate::grants::step("stage.received");
     s.store.put_blocks(new.iter().map(|b| (b.0, b.1.clone())).collect()).await?;
+    crate::grants::step("stage.stored");
     let expires = now() + s.cfg.staged_ttl_secs;
     let mut c = s.db.conn();
     let tx = c.transaction()?;
@@ -375,6 +377,7 @@ async fn store_staged(s: &AppState, ip: &str, pin: &str, blocks: &[(Cid, Bytes)]
         }
     }
     tx.commit()?;
+    crate::grants::step("stage.committed");
     Ok(Stored { blocks: new.len(), bytes, expires })
 }
 

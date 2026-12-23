@@ -36,7 +36,7 @@ pub fn dead() -> ApiError {
 
 /// A place where tests kill the server: `KUNAI_TEST_KILL_AT` names it. Not
 /// in release builds.
-fn step(_name: &str) {
+pub(crate) fn step(_name: &str) {
     #[cfg(debug_assertions)]
     if std::env::var("KUNAI_TEST_KILL_AT").is_ok_and(|v| v == _name) {
         // SAFETY: ends this process at once, as a power cut would.

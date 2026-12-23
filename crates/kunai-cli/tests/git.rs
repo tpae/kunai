@@ -1513,3 +1513,72 @@ fn a_corrupted_block_fails_the_clone_and_writes_nothing() {
     assert!(packs.is_empty(), "{packs:?}");
     assert!(git_in(&d, &Who::reader(), &["rev-parse", "--verify", "origin/main"]).ok == false);
 }
+
+/// A push honours a re-key: a folder that was locked, deleted and made again
+/// by git stays out of reach of an old key, and so does what is built when
+/// the re-keyed version itself was removed.
+#[test]
+fn a_push_after_a_rekey_does_not_bring_an_old_key_back() {
+    use kunai_core::access::{Access, Shared};
+    use kunai_core::fetch::{Source, Which, at};
+    let srv = start(false, |_| {});
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let me = Who::owner(&seed);
+    let pin = publish(&inst, &seed, &sample(2, 3, "one"));
+    change(&inst, &seed, &pin, "team/plan.txt", b"plan\n");
+    let owner = Access::Owner { seed: seed.clone(), index: 0 };
+    let key_of = |path: &str| {
+        let v = at(&inst, &pin, Which::Latest, 0).unwrap().version;
+        if path.is_empty() {
+            return Access::Shared(Shared { key: owner.root_key(&v).unwrap(), name: None, route: vec![], version: None });
+        }
+        let f = owner.find(&mut |c| inst.block(c), &v, path).unwrap().unwrap();
+        Access::Shared(Shared { name: Some(f.child.entry.name.clone()), key: f.child.key, route: f.route, version: None })
+    };
+    let opens = |a: &Access| {
+        let v = at(&inst, &pin, Which::Latest, 0).unwrap().version;
+        matches!(a.top(&mut |c| inst.block(c), &v), Ok(Some(_)))
+    };
+    let rekey = |path: &str| kunai_cli::rekey::rekey(&inst, &seed, &pin, path, &|_, _, _, _| {}).unwrap().published.n;
+    let push = |d: &Path, what: &str| {
+        git(d, &me, &["add", "-A"]);
+        git(d, &me, &["commit", "-q", "-m", what]);
+        let o = git_in(d, &me, &["push", "origin", "main"]);
+        assert!(o.ok, "{what}: {}", o.stderr);
+    };
+    let old = key_of("team");
+    assert!(opens(&old));
+    rekey("team");
+    let (_a, d) = clone(&srv, &pin, &me);
+    assert_eq!(std::fs::read(d.join("team/plan.txt")).unwrap(), b"plan\n");
+    std::fs::remove_dir_all(d.join("team")).unwrap();
+    push(&d, "delete");
+    write(&d, "team/plan.txt", b"plan again\n");
+    push(&d, "make again");
+    assert!(!opens(&old), "made again with git, the old key opens it");
+
+    // The version that re-keyed is unpinned: the next one is built from the
+    // files, not from the tree before the re-key.
+    let old = key_of("team");
+    let n = rekey("team");
+    kunai_cli::unpin(&inst, &seed, &pin, Some(n)).unwrap();
+    let (_b, d) = clone(&srv, &pin, &me);
+    write(&d, "note.txt", b"1\n");
+    push(&d, "on top of a removed re-key");
+    assert!(!opens(&old), "built on the version before the re-key");
+    let whole = key_of("");
+    let n = rekey("");
+    kunai_cli::unpin(&inst, &seed, &pin, Some(n)).unwrap();
+    let (_c, d) = clone(&srv, &pin, &me);
+    write(&d, "note.txt", b"2\n");
+    push(&d, "on top of a removed re-key of the whole pin");
+    assert!(!opens(&whole) && opens(&key_of("team")));
+    let (_e, d) = clone(&srv, &pin, &me);
+    assert_eq!(std::fs::read(d.join("note.txt")).unwrap(), b"2\n");
+
+    // Share links made after a re-key clone too: their history starts at it.
+    let (_f, d) = clone_shared(&srv, &seed, &pin);
+    assert_eq!(std::fs::read(d.join("note.txt")).unwrap(), b"2\n");
+    git(&d, &Who::reader(), &["fsck", "--full"]);
+}

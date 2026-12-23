@@ -891,3 +891,145 @@ fn bins() -> PathBuf {
     })
     .clone()
 }
+
+// ------------------------------------------------------------ re-keying
+
+/// What somebody who read through `kunai get` or `git clone` keeps.
+fn kept(inst: &Instance, link: &str) -> kunai_core::access::Access {
+    let t = token(link);
+    inst.grant(&t).unwrap().open(&t.wrap()).unwrap()
+}
+
+/// Whether a kept key opens version `n` with nothing but public blocks.
+fn opens(inst: &Instance, a: &kunai_core::access::Access, pin: &PinId, n: u64) -> bool {
+    use kunai_core::fetch::{Source, Which, at};
+    let v = at(inst, pin, Which::Number(n), now()).unwrap().version;
+    matches!(a.top(&mut |c| inst.block(c), &v), Ok(Some(_)))
+}
+
+fn rekey(inst: &Instance, seed: &Seed, pin: &PinId, path: &str) -> anyhow::Result<kunai_cli::rekey::Rekeyed> {
+    kunai_cli::rekey::rekey(inst, seed, pin, path, &|_, _, _, _| {})
+}
+
+#[test]
+fn a_rekey_ends_links_and_kept_keys_from_the_next_version_on() {
+    let s = Server::start(&[]);
+    let (inst, seed) = (s.inst(), Seed::generate());
+    let pin = a_folder(&inst, &seed, &sample());
+    let all = link(&inst, &seed, &pin, "").link;
+    let api = link(&inst, &seed, &pin, "src/api").link;
+    let file = link(&inst, &seed, &pin, "src/api/v1/get.rs").link;
+    let zebra = link(&inst, &seed, &pin, "zebra").link;
+    let fixed = share::create(&inst, &seed, &pin, &Ask { path: "src/api".into(), version: Some(1), ..Default::default() }).unwrap().link;
+    let (k_all, k_api, k_file) = (kept(&inst, &all), kept(&inst, &api), kept(&inst, &file));
+
+    let r = rekey(&inst, &seed, &pin, "/src/api/").unwrap();
+    assert_eq!((r.published.n, r.path.as_str(), r.ended.len(), r.above.len()), (2, "src/api", 3, 1));
+    // Four new files and folders below it, and the three folders above.
+    assert_eq!(r.sent.blocks, 4 + 2, "{:?}", r.sent);
+    for l in [&api, &file, &fixed] {
+        assert_dead(&s, l);
+    }
+    assert_eq!(text(&format!("{all}/raw/src/api/mod.rs")).1, "pub mod v1;\n");
+    assert_eq!(text(&format!("{zebra}/raw/keep.txt")).1, "elsewhere\n");
+    for k in [&k_api, &k_file] {
+        assert!(opens(&inst, k, &pin, 1) && !opens(&inst, k, &pin, 2));
+    }
+    assert!(opens(&inst, &k_all, &pin, 2));
+    // The next version stays out of reach as well, and so does the path
+    // once it was deleted and made again.
+    let mut f = sample();
+    f.insert("src/api/more.rs".into(), FileNode::File { data: b"more\n".to_vec(), exec: false });
+    kunai_cli::repo::apply_changes(&inst, &seed, &pin, None, &[("src/api/more.rs".into(), f.get("src/api/more.rs").cloned())], &|_, _, _, _| {}).unwrap();
+    assert!(!opens(&inst, &k_api, &pin, 3));
+    let gone: Vec<_> = ["src/api/more.rs", "src/api/mod.rs", "src/api/v1/get.rs"].map(|p| (p.to_string(), None)).into();
+    kunai_cli::repo::apply_changes(&inst, &seed, &pin, None, &gone, &|_, _, _, _| {}).unwrap();
+    let floors = |st: &kunai_core::verify::PinState| kunai_cli::rekey::floors(&seed, &pin, st).unwrap();
+    update_tree(&inst, &seed, &pin, None, &|k, st| {
+        kunai_cli::dir::build_update(&mut |c| kunai_core::fetch::Source::block(&inst, c), st.record.tree, &floors(st), &f, k)
+    }, &|_, _, _, _| {}).unwrap();
+    assert!(!opens(&inst, &k_api, &pin, 5) && !opens(&inst, &k_file, &pin, 5));
+
+    // A new link reads from the re-key on, and says nothing of before.
+    let new = link(&inst, &seed, &pin, "src/api").link;
+    assert_eq!(text(&format!("{new}/raw/mod.rs")).1, "pub mod v1;\n");
+    assert_eq!(text(&format!("{new}/v/3/raw/more.rs")).1, "more\n");
+    assert_eq!(get(&format!("{new}/v/1")).status(), 404);
+
+    // The whole pin.
+    let r = rekey(&inst, &seed, &pin, "").unwrap();
+    assert_eq!((r.published.n, r.ended.len(), r.above.len()), (6, 3, 0));
+    for l in [&all, &zebra, &new] {
+        assert_dead(&s, l);
+    }
+    assert!(!opens(&inst, &k_all, &pin, 6) && opens(&inst, &k_all, &pin, 5));
+    let whole = link(&inst, &seed, &pin, "").link;
+    assert_eq!(text(&format!("{whole}/raw/zebra/keep.txt")).1, "elsewhere\n");
+    let r = page(&whole);
+    assert_eq!(r.status(), 200);
+    assert!(r.text().unwrap().contains("README.md"));
+    assert_eq!(get(&format!("{whole}/v/5")).status(), 404, "an older version is under a key this link does not hold");
+    assert_eq!(page(&format!("{whole}/v/5")).status(), 404);
+    assert!(rekey(&inst, &seed, &pin, "nope").unwrap_err().to_string().contains("no such path"));
+}
+
+#[test]
+fn a_rekey_of_a_single_file() {
+    let s = Server::start(&[]);
+    let (inst, seed) = (s.inst(), Seed::generate());
+    let pin = a_text(&inst, &seed, "plans\n", "plans.md");
+    let l = link(&inst, &seed, &pin, "").link;
+    let k = kept(&inst, &l);
+    assert!(rekey(&inst, &seed, &pin, "a").unwrap_err().to_string().contains("single file"));
+    let r = rekey(&inst, &seed, &pin, "").unwrap();
+    assert_eq!((r.published.n, r.ended.len()), (2, 1));
+    assert_dead(&s, &l);
+    assert!(opens(&inst, &k, &pin, 1) && !opens(&inst, &k, &pin, 2));
+    let new = link(&inst, &seed, &pin, "").link;
+    assert_eq!(text(&new), (200, "plans\n".into()));
+    assert!(page(&new).text().unwrap().contains("plans.md"));
+    assert_eq!(get(&format!("{new}/v/1")).status(), 404);
+}
+
+/// Kill the server at every step of a re-key. After a restart the pin is as
+/// it was or re-keyed, links outside the path work, and running it again
+/// finishes.
+#[test]
+fn a_kill_at_any_step_of_a_rekey_leaves_a_pin_whole() {
+    let mut s = Server::start(&[]);
+    let seed = Seed::generate();
+    let inst = s.inst();
+    // (step, links ended by then, whether the version is there)
+    let steps = [
+        ("stage.received", false, false), ("stage.stored", false, false), ("stage.committed", false, false),
+        ("grant.revoke.received", false, false), ("grant.revoke.written", false, false), ("grant.revoke.committed", true, false), ("grant.revoke.erased", true, false),
+        ("publish.received", true, false), ("publish.stored", true, false), ("publish.written", true, false), ("publish.committed", true, true),
+    ];
+    for (at, ended, done) in steps {
+        let pin = a_folder(&inst, &seed, &sample());
+        let (api, all) = (link(&inst, &seed, &pin, "src/api").link, link(&inst, &seed, &pin, "").link);
+        let k = kept(&inst, &api);
+        s.stop();
+        s.run(&[("KUNAI_TEST_KILL_AT", at)]);
+        let e = rekey(&inst, &seed, &pin, "src/api").expect_err(at);
+        let st = s.child.as_mut().unwrap().wait().unwrap();
+        assert_eq!(std::os::unix::process::ExitStatusExt::signal(&st), Some(9), "{at}: {e:#}");
+        s.child = None;
+        s.run(&[]);
+        assert_eq!(text(&format!("{all}/raw/src/api/mod.rs")), (200, "pub mod v1;\n".into()), "{at}");
+        assert_eq!(text(&format!("{all}/raw/zebra/keep.txt")).0, 200, "{at}");
+        assert_eq!(get(&api).status().as_u16(), if ended { 404 } else { 200 }, "{at}");
+        let n = inst.pin_info(&pin).unwrap()["latest"].as_u64().unwrap();
+        assert_eq!(n, if done { 2 } else { 1 }, "{at}");
+        assert_eq!(opens(&inst, &k, &pin, n), !done, "{at}");
+        let r = rekey(&inst, &seed, &pin, "src/api").unwrap();
+        assert_eq!(r.published.n, n + 1, "{at}");
+        if at.starts_with("publish") && !done || at.starts_with("grant") || at == "stage.committed" {
+            assert_eq!(r.sent.blocks, 0, "{at}: staged blocks are sent again");
+        }
+        assert_dead(&s, &api);
+        assert!(!opens(&inst, &k, &pin, n + 1) && opens(&inst, &k, &pin, 1), "{at}");
+        assert_eq!(text(&format!("{all}/raw/src/api/v1/get.rs")).1, "fn get() {}\n", "{at}");
+        assert_eq!(s.count("SELECT count(*) FROM staged"), 0, "{at}");
+    }
+}

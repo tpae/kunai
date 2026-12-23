@@ -504,3 +504,187 @@ fn reserved_kinds_and_fields_are_accepted() {
     }), "origin after version 1");
     assert!(bad(&|x| x.enc.alg = "none".into()), "unknown algorithm");
 }
+
+/// A pin with the test files, as versions are published on it.
+struct Pin {
+    seed: Seed,
+    blocks: Blocks,
+    root: Child,
+    state: verify::PinState,
+    v: VersionRecord,
+}
+
+const T: u64 = 1_800_000_000;
+
+impl Pin {
+    fn new() -> Pin {
+        let seed = Seed::from_bytes([12; 32]);
+        let mut blocks = Blocks::new();
+        let root = build(&seed.root_key(0, 0), &mut blocks);
+        let p = kunai_core::build::prepare_publish_tree(&seed, 0, None, &root, Some("a title".into()), &[], T).unwrap();
+        let (state, _, v) = verify::verify_state(&p.pin, &p.body.ipns, &p.body.head, &p.body.version, T).unwrap();
+        Pin { seed, blocks, root, state, v }
+    }
+    fn next(&mut self, p: kunai_core::build::Prepared, root: Child) {
+        (self.state, _, self.v) = verify::verify_state(&p.pin, &p.body.ipns, &p.body.head, &p.body.version, T).unwrap();
+        self.root = root;
+    }
+    /// Re-key a path; returns the CIDs of the blocks written.
+    fn rekey(&mut self, path: &str) -> std::collections::BTreeSet<Cid> {
+        let mut new = vec![];
+        let r = kunai_core::rekey::reseal(&self.seed, 0, &self.state, &self.root, path, &mut get(&self.blocks), &mut |b| { new.push(b); Ok(()) }).unwrap();
+        let p = kunai_core::rekey::prepare(&self.seed, 0, &self.state, &r, T).unwrap();
+        let cids = new.iter().map(|b| b.0).collect();
+        self.blocks.extend(new);
+        self.next(p, r.root);
+        cids
+    }
+    fn apply(&mut self, changes: Vec<(&str, Option<&[u8]>)>) {
+        let floors = kunai_core::rekey::floors(&self.seed, 0, Some(&self.state));
+        let mut keys = tree::PathKeys::new(&self.root).starting_at(floors.clone());
+        let mut list = vec![];
+        for (path, data) in changes {
+            let Some(data) = data else { list.push(Change::Delete(path.into())); continue };
+            let key = keys.key(&mut get(&self.blocks), path).unwrap();
+            let c = keep(&mut self.blocks, tree::build_file(path.rsplit('/').next().unwrap(), data, false, &key).unwrap());
+            list.push(Change::Put(path.into(), c));
+        }
+        let r = tree::apply_with(&mut get(&self.blocks), &self.root, &floors, list).unwrap();
+        let root = keep(&mut self.blocks, r);
+        let p = kunai_core::build::prepare_publish_tree(&self.seed, 0, Some(&self.state), &root, None, &[], T).unwrap();
+        self.next(p, root);
+    }
+    /// What a reader of `path` has: its key and the way to it.
+    fn reader(&self, path: &str) -> Access {
+        let owner = Access::Owner { seed: self.seed.clone(), index: 0 };
+        if path.is_empty() {
+            return Access::Shared(Shared { key: owner.root_key(&self.v).unwrap(), name: None, route: vec![], version: None });
+        }
+        let f = owner.find(&mut get(&self.blocks), &self.v, path).unwrap().unwrap();
+        Access::Shared(Shared { name: Some(f.child.entry.name.clone()), key: f.child.key, route: f.route, version: None })
+    }
+    fn opens(&self, a: &Access, v: &VersionRecord) -> bool {
+        matches!(a.top(&mut get(&self.blocks), v), Ok(Some(_)))
+    }
+    /// No key below `k` opens any block of the newest version.
+    fn shut_out(&self, k: &NodeKey, paths: &[&str]) {
+        let mut todo = vec![self.root.cid];
+        while let Some(c) = todo.pop() {
+            for key in paths.iter().map(|p| tree::path_key(k, p).unwrap()) {
+                assert!(tree::open_node(&c, &self.blocks[&c], &key).is_err() && tree::open_text(&key, &self.blocks[&c]).is_err());
+            }
+            if let Ok(kunai_core::car::Links::Tree(l) | kunai_core::car::Links::Chunks(l)) = kunai_core::car::links(&c, &self.blocks[&c]) {
+                todo.extend(l);
+            }
+        }
+    }
+}
+
+/// The blocks a path is made of, itself included.
+fn under(p: &Pin, path: &str) -> std::collections::BTreeSet<Cid> {
+    let mut todo = vec![tree::resolve(&mut get(&p.blocks), &p.root.cid, &p.root.key, path).unwrap().child.unwrap().cid];
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(c) = todo.pop() {
+        if seen.insert(c)
+            && let Ok(kunai_core::car::Links::Tree(l) | kunai_core::car::Links::Chunks(l)) = kunai_core::car::links(&c, &p.blocks[&c])
+        {
+            todo.extend(l);
+        }
+    }
+    seen
+}
+
+/// A key taken before a re-key opens nothing after it, still opens what was
+/// published before it, and nothing beside the path is sealed again.
+#[test]
+fn a_rekey_locks_out_keys_taken_before_it() {
+    let mut p = Pin::new();
+    let (all, src, file, up) = (p.reader(""), p.reader("src"), p.reader("src/a/b/c.txt"), p.reader("assets"));
+    let v1 = p.v.clone();
+    let before = p.root.clone();
+    let beside: Vec<_> = ["assets", "docs", "README.md", "src.rs"].map(|x| under(&p, x)).into();
+    let old_src = under(&p, "src");
+
+    let written = p.rekey("src");
+    assert_eq!(p.v.n, 2);
+    assert_eq!(p.v.enc.epoch, 0);
+    assert_eq!(p.root.entry.git, before.entry.git, "the same files");
+    for (x, was) in ["assets", "docs", "README.md", "src.rs"].iter().zip(&beside) {
+        assert_eq!(&under(&p, x), was, "{x} keeps its blocks");
+        assert!(written.is_disjoint(was));
+    }
+    assert!(under(&p, "src").is_disjoint(&old_src), "everything under the path is new");
+    for (a, name) in [(&src, "src"), (&file, "a file below")] {
+        assert!(!p.opens(a, &p.v), "{name}: the old key opens the version after");
+        assert!(p.opens(a, &v1), "{name}: the old key still opens the version before");
+    }
+    let Access::Shared(k) = &src else { unreachable!() };
+    p.shut_out(&k.key, &["", "main.rs", "a", "a/b", "a/b/c.txt"]);
+    // A folder above and one beside go on as they were.
+    assert!(p.opens(&all, &p.v) && p.opens(&up, &p.v));
+    let now = p.reader("src/a/b/c.txt");
+    assert!(p.opens(&now, &p.v) && !p.opens(&now, &v1));
+
+    // One file, in the folder that was re-keyed already.
+    let v2 = p.v.clone();
+    let dir = p.reader("src");
+    p.rekey("src/a/b/c.txt");
+    assert!(!p.opens(&now, &p.v) && p.opens(&now, &v2) && p.opens(&dir, &p.v));
+
+    // The whole pin, chunked file included.
+    let v3 = p.v.clone();
+    let had = under(&p, "assets");
+    p.rekey("");
+    assert_eq!(p.v.enc.epoch, 1);
+    assert!(under(&p, "assets").is_disjoint(&had));
+    for a in [&all, &up, &dir] {
+        assert!(!p.opens(a, &p.v) && p.opens(a, &v3));
+    }
+    let r = tree::resolve(&mut get(&p.blocks), &p.root.cid, &p.root.key, "assets/big.bin").unwrap();
+    assert_eq!(tree::read_file(&mut get(&p.blocks), &r.child.unwrap()).unwrap(), files()[8].1);
+    let m = verify::open_meta(&p.v, &p.seed.root_key(0, 1)).unwrap();
+    assert_eq!(m.title.as_deref(), Some("a title"), "a re-key keeps the title");
+    verify::check_tree_git(&p.v, &m, &p.root.entry.oid(), Some(&verify::open_meta(&v3, &p.seed.root_key(0, 0)).unwrap().git.id20().unwrap())).unwrap();
+}
+
+/// A path that was re-keyed, deleted and made again does not go back to a
+/// key that was locked out.
+#[test]
+fn a_rekeyed_path_made_again_keeps_out_the_old_key() {
+    let mut p = Pin::new();
+    let (old, inner) = (p.reader("src"), p.reader("src/a/b/c.txt"));
+    p.rekey("src/a/b/c.txt");
+    p.apply(vec![("src/a/b/c.txt", None)]);
+    p.apply(vec![("src/a/b/c.txt", Some(b"again\n"))]);
+    assert!(!p.opens(&inner, &p.v), "the file's old key opens it again");
+    assert!(p.opens(&old, &p.v), "a folder above goes on");
+    p.rekey("src");
+    p.apply(vec![("src/main.rs", None), ("src/a/b/c.txt", None)]);
+    assert!(tree::resolve(&mut get(&p.blocks), &p.root.cid, &p.root.key, "src").is_err());
+    p.apply(vec![("src/main.rs", Some(b"new\n")), ("src/a/b/c.txt", Some(b"new\n"))]);
+    assert!(!p.opens(&old, &p.v) && !p.opens(&inner, &p.v));
+    let Access::Shared(k) = &old else { unreachable!() };
+    p.shut_out(&k.key, &["", "main.rs", "a", "a/b", "a/b/c.txt"]);
+}
+
+#[test]
+fn a_single_file_pin_is_rekeyed_whole() {
+    let seed = Seed::from_bytes([13; 32]);
+    let d = kunai_core::build::Draft { text: b"secret plans\n", meta: kunai_core::lang::meta_for("markdown", Some("plans.md".into())), findings: vec![] };
+    let p = kunai_core::build::prepare_publish(&seed, 0, None, &d, T).unwrap();
+    let (s1, _, v1) = verify::verify_state(&p.pin, &p.body.ipns, &p.body.head, &p.body.version, T).unwrap();
+    let old = p.body.content.clone().unwrap();
+    assert!(kunai_core::rekey::prepare_text(&seed, 0, &s1, &old, T).is_ok());
+    let p2 = kunai_core::rekey::prepare_text(&seed, 0, &s1, &old, T).unwrap();
+    let (s2, _, v2) = verify::verify_state(&p2.pin, &p2.body.ipns, &p2.body.head, &p2.body.version, T).unwrap();
+    let new = p2.body.content.unwrap();
+    assert_eq!((v2.n, v2.enc.epoch), (2, 1));
+    assert!(verify::open_version(&v2, &seed.root_key(0, 0), &new).is_err());
+    let o = verify::open_version(&v2, &seed.root_key(0, 1), &new).unwrap();
+    assert_eq!((o.text.as_slice(), o.meta.title.as_deref()), (&b"secret plans\n"[..], Some("plans.md")));
+    assert!(verify::open_version(&v1, &seed.root_key(0, 0), &old).is_ok());
+    // The next version stays in the new epoch.
+    let p3 = kunai_core::build::prepare_publish(&seed, 0, Some(&s2), &d, T).unwrap();
+    let (_, _, v3) = verify::verify_state(&p3.pin, &p3.body.ipns, &p3.body.head, &p3.body.version, T).unwrap();
+    assert_eq!(v3.enc.epoch, 1);
+}

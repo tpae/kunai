@@ -547,13 +547,13 @@ async function page({ owner, index, d, href, open, old }) {
 function ask(where, words, buttons) {
   $('#ask')?.remove();
   const back = document.activeElement;
-  const box = el('div', { class: 'confirm', id: 'ask', role: 'group', 'aria-label': 'Are you sure?' }, el('p', { role: 'alert' }, words));
+  const box = el('div', { class: 'confirm', id: 'ask', role: 'group', 'aria-label': 'Are you sure?' }, el('p', { role: 'alert' }, ...[words].flat()));
   const close = () => { box.remove(); if (back && back.isConnected) back.focus(); };
   const problem = el('p', { class: 'strong', role: 'alert' });
   box.append(el('div', { class: 'two' }, ...buttons.map(([label, id, run]) => el('button', { type: 'button', id, class: 'sure', onclick: async (ev) => {
     const b = ev.currentTarget;
     b.disabled = true;
-    try { await run(); close(); } catch (e) { problem.textContent = `Not done: ${e.message}`; b.disabled = false; }
+    try { await run(b); close(); } catch (e) { problem.textContent = `Not done: ${e.message}`; b.disabled = false; b.textContent = label; }
   } }, label)), el('button', { type: 'button', onclick: close }, 'Cancel')), problem);
   where.after(box);
   $('button', box).focus();
@@ -597,8 +597,9 @@ function linkPanel({ index, d, version, old }) {
       el('div', { class: 'l' }, el('strong', { class: 'label' }, l.label || `Link ${l.short}`), el('button', { type: 'button', class: 'linkish revoke', 'aria-label': `Revoke ${l.label || `link ${l.short}`}` }, 'Revoke')),
       el('span', { class: 'covers' }, [what, only].filter(Boolean).join(', ')),
       el('span', { class: 'ends', title: l.ends ? utc(l.ends) : null }, ends + opened),
-      el('span', { class: 'used' }, used));
-    $('.revoke', li).addEventListener('click', () => ask($('.used', li),
+      el('div', { class: 'l' }, el('span', { class: 'used' }, used), el('button', { type: 'button', class: 'linkish lockout', 'aria-label': `Lock out past readers of ${what}` }, 'Lock out past readers')));
+    $('.lockout', li).addEventListener('click', () => lockOut(l, li));
+    $('.revoke', li).addEventListener('click', () => ask(li.lastChild,
       'This link stops working for everybody. Whoever opened it may have kept what they read, and a key they kept still opens this part of the pin wherever its encrypted blocks are.',
       [['Revoke it', 'really-revoke', async () => {
         await kunai.unshare(index, l.id);
@@ -607,6 +608,24 @@ function linkPanel({ index, d, version, old }) {
         add.focus();
       }]]));
     return li;
+  }
+
+  /// Re-key what a link covers. Said before: what it does, what it costs,
+  /// which links end, and what it does not undo.
+  function lockOut(l, li) {
+    const what = l.path || 'the whole pin';
+    const all = rows.filter((x) => kunai.K.rekey_ends(x.path, l.path)).length;
+    const above = rows.filter((x) => !kunai.K.rekey_ends(x.path, l.path) && kunai.K.rekey_ends(l.path, x.path) && !x.version).map((x) => `“${x.label || `Link ${x.short}`}”`);
+    const cost = el('span', { id: 'lock-size' }, 'everything under it');
+    ask(li.lastChild, ['From the next version on, a key somebody kept opens nothing of ', el('b', {}, what), ': ', cost, ` is uploaded again, and the ${all === 1 ? 'link to it ends' : `${all} links to it end`}. Versions already published stay readable with the old key.`],
+      [['Lock them out', 'really-lock', async (b) => {
+        const { n } = await kunai.rekey(index, l.path, (done, of) => { if (of) b.textContent = `Sealing ${done} of ${of}…`; });
+        const go = above.length ? ` ${above.join(', ')} still ${above.length === 1 ? 'opens' : 'open'} it, being for a folder above.` : '';
+        try { sessionStorage.setItem('kunai-note', `v${n} seals ${what} under new keys. Links made from now on open it from v${n} on.${go}`); } catch (_) { /* only the words are lost */ }
+        if (old) location.href = `/p/${d.pin}`; else location.reload();
+        await new Promise(() => {});
+      }]]);
+    kunai.resolvePath(version, l.path).then(({ result }) => { if (result) cost.textContent = size(result.entry.size); }).catch(() => {});
   }
 
   const seg = (label, id, options, on) => {
@@ -680,5 +699,8 @@ function linkPanel({ index, d, version, old }) {
 
   add.addEventListener('click', () => showForm(true));
   $('#share-link').addEventListener('click', () => { openRail(true); showForm(true); });
-  refresh();
+  let said = null;
+  try { said = sessionStorage.getItem('kunai-note'); sessionStorage.removeItem('kunai-note'); } catch (_) { /* nothing was left */ }
+  if (said) openRail(true);
+  refresh().then(() => { if (said) note.textContent = said; });
 }

@@ -306,3 +306,31 @@ fn a_link_can_be_made_after_a_rollback() {
     let link = m.ok(&["share", &pin, "--accept-rollback"]);
     assert_eq!(m.ok(&["get", &link]), "one");
 }
+
+/// `kunai rekey` says what it does, what it ends and what it cannot undo.
+#[test]
+fn a_rekey_says_what_it_does_and_does_not() {
+    let s = start();
+    let (m, other) = (Machine::new(&s), Machine::new(&s));
+    let dir = m.dir.path().join("p");
+    write(&dir, &[("docs/a.md", "a\n"), ("docs/b.md", "b\n"), ("top.md", "top\n")]);
+    let pin = m.ok(&["publish", dir.to_str().unwrap(), "--title", "Project"]);
+    let (docs, all) = (m.ok(&["share", &pin, "docs"]), m.ok(&["share", &pin]));
+    assert_eq!(other.ok(&["get", &format!("{docs}/files/a.md")]), "a");
+    let o = m.run(&["rekey", &pin, "docs"]);
+    assert!(o.ok, "{}", o.err);
+    assert!(o.out.starts_with(&format!("{}/v/bafy", s.base)), "{}", o.out);
+    for w in ["version 2 seals docs under new keys", "version 1 stays readable with the old key", "1 share link to it ended", "to the whole pin still opens it"] {
+        assert!(o.err.contains(w), "{w}: {}", o.err);
+    }
+    assert!(other.err(&["get", &docs]).contains("this link does not work"));
+    assert_eq!(other.ok(&["get", &format!("{all}/files/docs/a.md")]), "a");
+    let j = m.json(&["rekey", &pin]);
+    assert_eq!((j["n"].as_u64(), j["path"].as_str(), j["ended"].as_array().unwrap().len()), (Some(3), Some(""), 1), "{j}");
+    assert!(!j.to_string().contains("/s/"), "no link is printed");
+    assert!(other.err(&["get", &all]).contains("this link does not work"));
+    assert_eq!(m.ok(&["get", &format!("{pin}/files/docs/b.md")]), "b");
+    assert!(m.ok(&["history", &pin]).lines().all(|l| l.contains("Project")), "the title stays");
+    assert!(m.err(&["rekey", &pin, "nope"]).contains("no such path"));
+    assert!(other.err(&["rekey", &pin]).contains("no key file"));
+}

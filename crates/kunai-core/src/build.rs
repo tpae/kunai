@@ -6,7 +6,7 @@ use crate::crypto::{ALG, ad_meta, ad_own, seal, seal_padded};
 use crate::ipns::{DEFAULT_TTL_NS, DEFAULT_VALIDITY_SECS, IpnsRecord};
 use crate::keys::{NodeKey, Seed};
 use crate::pinid::PinId;
-use crate::records::{Command, Enc, Finding, HeadRecord, MAX_FINDINGS, Meta, Note, Signed, VersionRecord, to_cbor};
+use crate::records::{Command, Enc, Finding, HeadRecord, MAX_FINDINGS, Meta, Note, Rekeyed, Signed, VersionRecord, to_cbor};
 use crate::git::{self, Oid};
 use crate::tree::{Child, Kind};
 use crate::verify::{PinState, check_text};
@@ -50,7 +50,7 @@ pub fn parent_commit(seed: &Seed, index: u64, prev: Option<&PinState>) -> Result
     Ok(Some(meta.git.id20()?))
 }
 
-fn check_prev(pin: &crate::pinid::PinId, prev: Option<&PinState>) -> Result<()> {
+pub(crate) fn check_prev(pin: &crate::pinid::PinId, prev: Option<&PinState>) -> Result<()> {
     match prev {
         Some(p) if &p.pin != pin => Err(Error::Invalid("state belongs to another pin".into())),
         _ => Ok(()),
@@ -60,9 +60,10 @@ fn check_prev(pin: &crate::pinid::PinId, prev: Option<&PinState>) -> Result<()> 
 /// Everything the scans of this pin have found: what the version before
 /// carried, then what is new in version `n`. Older findings stay, because a
 /// link to the pin reaches older versions too.
-fn note(seed: &Seed, index: u64, prev: Option<&PinState>, n: u64, new: &[Finding]) -> Note {
+fn note(seed: &Seed, index: u64, prev: Option<&PinState>, n: u64, new: &[Finding], rekeyed: Option<Vec<Rekeyed>>) -> Note {
     // A note that does not open (it is ours, so a damaged one) starts over.
-    let mut all = prev.and_then(|p| crate::verify::open_note(&p.record, &seed.owner_key(index)).ok()).unwrap_or_default().findings;
+    let old = prev.and_then(|p| crate::verify::open_note(&p.record, &seed.owner_key(index)).ok()).unwrap_or_default();
+    let mut all = old.findings;
     for f in new {
         if !all.iter().any(|a| (&a.path, a.line, &a.kind) == (&f.path, f.line, &f.kind)) {
             all.push(Finding { n, ..f.clone() });
@@ -70,15 +71,17 @@ fn note(seed: &Seed, index: u64, prev: Option<&PinState>, n: u64, new: &[Finding
     }
     // The newest are what the owner can still act on.
     let drop = all.len().saturating_sub(MAX_FINDINGS);
-    Note { findings: all.split_off(drop) }
+    Note { findings: all.split_off(drop), rekeyed: rekeyed.unwrap_or(old.rekeyed) }
 }
 
-fn enc(seed: &Seed, index: u64, prev: Option<&PinState>, n: u64, root: &NodeKey, meta: &Meta, findings: &[Finding]) -> Enc {
+/// `rekeyed` replaces what the note before remembers of re-keyed paths.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn enc(seed: &Seed, index: u64, prev: Option<&PinState>, n: u64, root: &NodeKey, meta: &Meta, findings: &[Finding], rekeyed: Option<Vec<Rekeyed>>) -> Enc {
     Enc {
         alg: ALG.into(),
         epoch: root.epoch,
         meta: seal(&root.meta_key(), &ad_meta(&root.pin, n), &to_cbor(meta)),
-        own: seal_padded(&seed.owner_key(index), &ad_own(&root.pin, n), &to_cbor(&note(seed, index, prev, n, findings))),
+        own: seal_padded(&seed.owner_key(index), &ad_own(&root.pin, n), &to_cbor(&note(seed, index, prev, n, findings, rekeyed))),
     }
 }
 
@@ -115,7 +118,7 @@ pub fn prepare_publish(seed: &Seed, index: u64, prev: Option<&PinState>, draft: 
     meta.check_shape(false)?;
     let root = root_key(seed, index, prev);
     let (cid, content) = crate::tree::seal_text(&root, draft.text);
-    let enc = enc(seed, index, prev, n, &root, &meta, &draft.findings);
+    let enc = enc(seed, index, prev, n, &root, &meta, &draft.findings, None);
     finish(seed, index, prev, n, Some(content), cid, None, enc, now)
 }
 
@@ -166,12 +169,12 @@ pub fn prepare_publish_commit(
     let parent = parent_commit(seed, index, prev)?;
     git::stamp(&mut meta, &pin.to_string(), now, &root.entry.oid(), parent.as_ref());
     meta.check_shape(true)?;
-    let enc = enc(seed, index, prev, n, &root.key, &meta, findings);
+    let enc = enc(seed, index, prev, n, &root.key, &meta, findings, None);
     finish(seed, index, prev, n, None, root.cid, Some(root.cid), enc, now)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn finish(
+pub(crate) fn finish(
     seed: &Seed,
     index: u64,
     prev: Option<&PinState>,

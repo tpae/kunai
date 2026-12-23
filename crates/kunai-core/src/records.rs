@@ -138,7 +138,20 @@ pub struct Enc {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 pub struct Note {
     pub findings: Vec<Finding>,
+    /// Paths that were re-keyed, and the epoch each starts at when it does
+    /// not exist (SPEC.md, "Re-keying a path").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rekeyed: Vec<Rekeyed>,
 }
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Rekeyed {
+    pub path: String,
+    pub epoch: u64,
+}
+
+/// Most re-keyed paths a note remembers.
+pub const MAX_REKEYED: usize = 200;
 
 /// Something the secret scan found, without the secret.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]

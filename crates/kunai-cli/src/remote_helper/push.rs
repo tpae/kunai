@@ -216,6 +216,7 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
         note(&format!("new pin {pin}: nobody else can open it until `kunai share {}/p/{pin}` makes a link", s.base));
     }
     let root_key = build::root_key(&seed, index, state.as_ref());
+    let floors = kunai_core::rekey::floors(&seed, index, state.as_ref());
 
     // Build every version before sending anything.
     let mut blocks: HashMap<Cid, Vec<u8>> = HashMap::new();
@@ -223,7 +224,8 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
     // remains if git has its commit, or nothing.
     let from = match (&state, &main) {
         (Some(st), _) if !removed => remote_head.map(|h| (&st.record, h)),
-        (_, Some(m)) if db.has(&m.commit)? => Some((&m.rec, m.commit)),
+        // Not from a tree that is older than a re-key: its keys were locked out.
+        (_, Some(m)) if floors.0.is_empty() && m.rec.enc.epoch == root_key.epoch && db.has(&m.commit)? => Some((&m.rec, m.commit)),
         _ => None,
     };
     let (mut base, mut base_tree) = match from {
@@ -251,10 +253,10 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
             Some(b) => Ok(b.clone()),
             None => kunai_core::fetch::Source::block(&isrc, cid),
         };
-        let mut keys = PathKeys::new(&base);
+        let mut keys = PathKeys::new(&base).starting_at(floors.clone());
         let mut found = Found { src: &mut src, keys: &mut keys, changes: &mut changes, blocks: &mut fresh, secrets: &mut secrets };
         diff(&mut db, base_tree, c.tree, "", &mut found).map_err(|e| anyhow!("commit {}: {e:#}", short(oid)))?;
-        let (root, new) = tree::apply(&mut src, &base, changes).map_err(|e| anyhow!("commit {}: {e}", short(oid)))?;
+        let (root, new) = tree::apply_with(&mut src, &base, &floors, changes).map_err(|e| anyhow!("commit {}: {e}", short(oid)))?;
         blocks.extend(fresh);
         blocks.extend(new);
         if root.entry.oid() != c.tree {

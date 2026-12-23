@@ -443,17 +443,41 @@ pub fn path_key(root: &NodeKey, path: &str) -> Result<NodeKey> {
     Ok(segments(path)?.iter().fold(root.clone(), |k, s| k.child(s, 0)))
 }
 
+/// The epochs that paths which do not exist start at, where that is not 0:
+/// paths that were re-keyed and may be deleted and made again (SPEC.md,
+/// "Re-keying a path").
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Floors(pub std::collections::BTreeMap<String, u64>);
+
+impl Floors {
+    pub fn at(&self, path: &str) -> u64 {
+        self.0.get(path).copied().unwrap_or(0)
+    }
+}
+
+/// `dir/name`, or `name` in the root.
+pub fn join(dir: &str, name: &str) -> String {
+    if dir.is_empty() { name.into() } else { format!("{dir}/{name}") }
+}
+
 /// Keys of paths in an existing version, for building what goes there next:
 /// each part of a path keeps the epoch its entry has; what does not exist
-/// yet starts at 0. Directories are read once.
+/// yet starts at 0, or where [`Floors`] say. Directories are read once.
 pub struct PathKeys {
     root: (Cid, NodeKey),
+    floors: Floors,
     dirs: std::collections::HashMap<String, Option<Node>>,
 }
 
 impl PathKeys {
     pub fn new(root: &Child) -> Self {
-        PathKeys { root: (root.cid, root.key.clone()), dirs: Default::default() }
+        PathKeys { root: (root.cid, root.key.clone()), floors: Floors::default(), dirs: Default::default() }
+    }
+
+    /// With the epochs that paths which do not exist start at.
+    pub fn starting_at(mut self, floors: Floors) -> Self {
+        self.floors = floors;
+        self
     }
 
     pub fn key(&mut self, src: &mut Fetch, path: &str) -> Result<NodeKey> {
@@ -468,9 +492,10 @@ impl PathKeys {
                 Some(n) => lookup(src, n, s)?,
                 None => None,
             };
-            key = key.child(s, c.as_ref().map_or(0, |c| c.entry.epoch));
+            let next = join(&at, s);
+            key = key.child(s, c.as_ref().map_or(self.floors.at(&next), |c| c.entry.epoch));
             if i + 1 < segs.len() {
-                at = format!("{at}/{s}");
+                at = next;
                 if !self.dirs.contains_key(&at) {
                     let n = match c {
                         Some(c) if c.entry.kind == Kind::Dir => Some(load_node(src, &c.cid, &c.key)?),
@@ -906,6 +931,80 @@ pub fn read_range(src: &mut Fetch, c: &Child, start: u64, end: u64) -> Result<Ve
     Ok(out)
 }
 
+// ---------------------------------------------------------------- sealing again
+
+/// What [`reseal`] reads from and writes to.
+pub trait Resealing {
+    fn block(&mut self, cid: &Cid) -> Result<Vec<u8>>;
+    fn put(&mut self, b: Block) -> Result<()>;
+    /// Seal one piece of a file, or a symlink's target, again: `cid` of
+    /// `old`, under `key`. Returns the new piece's CID.
+    fn leaf(&mut self, old: &Child, key: &NodeKey, cid: &Cid) -> Result<Cid> {
+        let bytes = self.block(cid)?;
+        let b = reseal_leaf(old.entry.kind, &old.key, key, cid, &bytes)?;
+        let cid = b.0;
+        self.put(b)?;
+        Ok(cid)
+    }
+}
+
+/// [`Resealing`] with a source and a sink.
+pub struct Through<'a, 'b> {
+    pub src: &'a mut Fetch<'b>,
+    pub sink: &'a mut dyn FnMut(Block) -> Result<()>,
+}
+
+impl Resealing for Through<'_, '_> {
+    fn block(&mut self, cid: &Cid) -> Result<Vec<u8>> {
+        (self.src)(cid)
+    }
+    fn put(&mut self, b: Block) -> Result<()> {
+        (self.sink)(b)
+    }
+}
+
+/// Open a piece sealed under `old` and seal it under `new`.
+pub fn reseal_leaf(kind: Kind, old: &NodeKey, new: &NodeKey, cid: &Cid, bytes: &[u8]) -> Result<Block> {
+    check(cid, bytes)?;
+    let pt = open_leaf(kind, old, bytes)?;
+    Ok(if kind == Kind::Symlink { link_block(new, &pt) } else { leaf_block(new, &pt) })
+}
+
+/// Everything that `old` holds, sealed again under `key`: one chunk is in
+/// memory at a time. Entries below keep their epochs, names and git IDs;
+/// their keys change with the key above.
+pub fn reseal(io: &mut dyn Resealing, old: &Child, key: &NodeKey) -> Result<Child> {
+    let e = &old.entry;
+    let cid = match e.kind {
+        Kind::File | Kind::Symlink => io.leaf(old, key, &old.cid)?,
+        Kind::Chunked => {
+            let n = usize::try_from(e.size.div_ceil(CHUNK as u64)).map_err(|_| Error::TooLarge("file".into()))?;
+            let mut leaves = chunk_leaves(&mut |c| io.block(c), &old.cid, e.size, 0, n, CHUNK, FANOUT)?;
+            for l in &mut leaves {
+                *l = io.leaf(old, key, l)?;
+            }
+            let mut lists = vec![];
+            let top = chunk_lists(&leaves, e.size, CHUNK, FANOUT, &mut lists);
+            lists.into_iter().try_for_each(|b| io.put(b))?;
+            top
+        }
+        Kind::Dir => {
+            let kids = {
+                let mut src = |c: &Cid| io.block(c);
+                let node = load_node(&mut src, &old.cid, &old.key)?;
+                list_dir(&mut src, &node)?
+            };
+            let kids = kids.iter().map(|c| reseal(io, c, &key.child(&c.entry.name, c.entry.epoch))).collect::<Result<Vec<_>>>()?;
+            let (d, blocks) = build_dir(&e.name, kids, key)?;
+            blocks.into_iter().try_for_each(|b| io.put(b))?;
+            d.cid
+        }
+        Kind::Gitlink => old.cid,
+        Kind::Part => return Err(Error::Record("a part inside a directory listing".into())),
+    };
+    Ok(Child { entry: Entry { epoch: key.epoch, ..e.clone() }, cid, key: key.clone() })
+}
+
 // ---------------------------------------------------------------- updating
 
 /// A change to a repository: put a finished child at a path (replacing
@@ -922,6 +1021,11 @@ pub enum Change {
 /// left empty is removed, as git does. Every path keeps its epoch, and a new
 /// child must have been built with the key [`PathKeys`] gives for its path.
 pub fn apply(src: &mut Fetch, root: &Child, changes: Vec<Change>) -> Result<(Child, Vec<Block>)> {
+    apply_with(src, root, &Floors::default(), changes)
+}
+
+/// [`apply`], with the epochs that paths which do not exist start at.
+pub fn apply_with(src: &mut Fetch, root: &Child, floors: &Floors, changes: Vec<Change>) -> Result<(Child, Vec<Block>)> {
     let mut tree = Edit::default();
     for ch in changes {
         let (path, put) = match ch {
@@ -937,7 +1041,7 @@ pub fn apply(src: &mut Fetch, root: &Child, changes: Vec<Change>) -> Result<(Chi
         at.leaf.insert((*last).to_string(), put);
     }
     let mut blocks = Vec::new();
-    let root = match rebuild(src, Some(root), "", &root.key, &tree, &mut blocks)? {
+    let root = match rebuild(src, Some(root), "", "", &root.key, floors, &tree, &mut blocks)? {
         Some(r) => r,
         None => {
             let (r, b) = build_dir("", vec![], &root.key)?;
@@ -954,7 +1058,8 @@ struct Edit {
     sub: std::collections::BTreeMap<String, Edit>,
 }
 
-fn rebuild(src: &mut Fetch, old: Option<&Child>, name: &str, key: &NodeKey, edit: &Edit, out: &mut Vec<Block>) -> Result<Option<Child>> {
+#[allow(clippy::too_many_arguments)]
+fn rebuild(src: &mut Fetch, old: Option<&Child>, path: &str, name: &str, key: &NodeKey, floors: &Floors, edit: &Edit, out: &mut Vec<Block>) -> Result<Option<Child>> {
     if edit.leaf.is_empty() && edit.sub.is_empty() {
         return Ok(old.cloned());
     }
@@ -966,7 +1071,7 @@ fn rebuild(src: &mut Fetch, old: Option<&Child>, name: &str, key: &NodeKey, edit
         }
         _ => Default::default(),
     };
-    let epoch = |kids: &std::collections::BTreeMap<String, Child>, n: &str| kids.get(n).map_or(0, |c| c.entry.epoch);
+    let epoch = |kids: &std::collections::BTreeMap<String, Child>, n: &str| kids.get(n).map_or_else(|| floors.at(&join(path, n)), |c| c.entry.epoch);
     for (n, put) in &edit.leaf {
         match put {
             Some(c) => {
@@ -983,7 +1088,7 @@ fn rebuild(src: &mut Fetch, old: Option<&Child>, name: &str, key: &NodeKey, edit
     for (n, sub) in &edit.sub {
         let prev = kids.get(n).cloned();
         let k = key.child(n, epoch(&kids, n));
-        match rebuild(src, prev.as_ref(), n, &k, sub, out)? {
+        match rebuild(src, prev.as_ref(), &join(path, n), n, &k, floors, sub, out)? {
             Some(c) => kids.insert(n.clone(), c),
             None => kids.remove(n),
         };

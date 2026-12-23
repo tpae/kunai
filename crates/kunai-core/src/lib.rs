@@ -23,6 +23,7 @@ pub mod links;
 pub mod pick;
 pub mod pinid;
 pub mod records;
+pub mod rekey;
 pub mod scan;
 pub mod tree;
 pub mod util;

@@ -14,6 +14,7 @@ use kunai_core::cids::Cid;
 use kunai_core::fetch::{self, Source};
 use kunai_core::keys::{NodeKey, Seed};
 use kunai_core::records::Finding;
+use kunai_core::rekey;
 use kunai_core::pinid::PinId;
 use kunai_core::tree::{Child, ChunkList, TreeBlock, decode_block};
 use kunai_core::verify::PinState;
@@ -73,7 +74,7 @@ pub const BATCH_BYTES: usize = 15 << 20;
 /// a refusal, and what a client holds in memory for each one.
 pub const STREAM_BYTES: usize = 64 << 20;
 
-fn links_of(cid: &Cid, bytes: &[u8]) -> Vec<Cid> {
+pub(crate) fn links_of(cid: &Cid, bytes: &[u8]) -> Vec<Cid> {
     if cid.codec() != kunai_core::cids::DAG_CBOR {
         return vec![];
     }
@@ -346,6 +347,18 @@ pub struct TreePublished {
     pub summary: Summary,
 }
 
+/// Stage what pin `index` lacks of a version, after checking its plan.
+pub(crate) fn upload(inst: &Instance, seed: &Seed, index: u64, draft: &TreeDraft, progress: Progress) -> Result<Sent> {
+    let (need, mut sent) = missing(inst, seed, index, &draft.root.cid, &draft.blocks)?;
+    let adding: u64 = need.iter().map(|c| draft.blocks[c].len() as u64).sum();
+    let usage = inst.usage(seed, Some(index))?;
+    precheck(&usage, &draft.summary, adding)?;
+    let (n, bytes) = stage_all(inst, seed, index, &need, &draft.blocks, &usage, progress)?;
+    sent.blocks = n;
+    sent.bytes = bytes;
+    Ok(sent)
+}
+
 /// Upload and publish one version of pin `index`.
 fn send(
     inst: &Instance,
@@ -357,13 +370,7 @@ fn send(
     progress: Progress,
 ) -> std::result::Result<(build::Prepared, Sent), PublishError> {
     let o = |e: anyhow::Error| PublishError::Other(e);
-    let (need, mut sent) = missing(inst, seed, index, &draft.root.cid, &draft.blocks).map_err(o)?;
-    let adding: u64 = need.iter().map(|c| draft.blocks[c].len() as u64).sum();
-    let usage = inst.usage(seed, Some(index)).map_err(o)?;
-    precheck(&usage, &draft.summary, adding).map_err(o)?;
-    let (n, bytes) = stage_all(inst, seed, index, &need, &draft.blocks, &usage, progress).map_err(o)?;
-    sent.blocks = n;
-    sent.bytes = bytes;
+    let sent = upload(inst, seed, index, draft, progress).map_err(o)?;
     let p = prepare_publish_tree(seed, index, prev, &draft.root, title, &draft.findings, now()).map_err(|e| o(e.into()))?;
     inst.publish(&p)?;
     Ok((p, sent))
@@ -529,7 +536,8 @@ pub fn apply_changes(
             Entry::Vacant(e) => inst.block(c).map(|b| e.insert(b).clone()),
         };
         let old = root_child(&mut src, &root, root_key)?;
-        let mut keys = tree::PathKeys::new(&old);
+        let floors = rekey::floors(seed, crate::index_of(seed, pin)?, Some(state));
+        let mut keys = tree::PathKeys::new(&old).starting_at(floors.clone());
         let mut blocks = HashMap::new();
         let mut list = vec![];
         let mut largest = 0;
@@ -550,7 +558,7 @@ pub fn apply_changes(
                 }
             }
         }
-        let (new_root, b) = tree::apply(&mut src, &old, list)?;
+        let (new_root, b) = tree::apply_with(&mut src, &old, &floors, list)?;
         blocks.extend(b);
         let summary = Summary { files: 0, bytes: new_root.entry.size, largest };
         Ok(TreeDraft { root: new_root, blocks, summary, findings: findings.clone() })

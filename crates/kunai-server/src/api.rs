@@ -228,6 +228,7 @@ pub async fn publish(
     let size = body.len();
     let body = PublishBody::decode(&body)?;
     let head = verify_head_and_ipns(&body.head, &body.ipns)?;
+    crate::grants::step("publish.received");
     commit(&s, head, vec![BatchVersion { content: body.content, version: body.version }], size).await
 }
 
@@ -406,6 +407,7 @@ async fn commit(s: &AppState, head: Head, versions: Vec<BatchVersion>, size: usi
     s.store.put_block(&hs, &head.bytes).await?;
     s.store.put_ipns(&pin_s, &head.ipns).await?;
 
+    crate::grants::step("publish.stored");
     // 6. Index.
     let stored = started.elapsed();
     let t = now();
@@ -438,8 +440,10 @@ async fn commit(s: &AppState, head: Head, versions: Vec<BatchVersion>, size: usi
             unhold_record(s, &tx, &pin_s, &r.head_cid)?;
         }
         kubo_queue::ipns(s, &tx, &pin_s)?;
+        crate::grants::step("publish.written");
         tx.commit()?;
     }
+    crate::grants::step("publish.committed");
     drop(block_locks);
     drop(_pin_lock);
     s.kubo_wake.notify_one();

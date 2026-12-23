@@ -198,7 +198,8 @@ fn summarize(d: &mut DirNode) -> Result<(Oid, u64)> {
 /// the same name keeps that entry and its blocks, unread; only directories
 /// that differ are opened, one block each (and their parts). So an update
 /// reads, builds and uploads in proportion to what changed.
-pub fn build_update(src: &mut tree::Fetch, old_root: Option<Cid>, files: &BTreeMap<String, FileNode>, root_key: &NodeKey) -> Result<TreeDraft> {
+/// Paths that are new start at the epoch `floors` gives.
+pub fn build_update(src: &mut tree::Fetch, old_root: Option<Cid>, floors: &tree::Floors, files: &BTreeMap<String, FileNode>, root_key: &NodeKey) -> Result<TreeDraft> {
     let mut local = tree_of(files)?;
     summarize(&mut local)?;
     let old = old_root.map(|cid| tree::load_node(src, &cid, root_key)).transpose()?;
@@ -212,14 +213,17 @@ pub fn build_update(src: &mut tree::Fetch, old_root: Option<Cid>, files: &BTreeM
             summary.largest = summary.largest.max(b.len() as u64);
         }
     }
-    let root = build_against("", &local, old.as_ref(), src, root_key, &mut blocks)?;
+    let root = build_against("", "", &local, old.as_ref(), floors, src, root_key, &mut blocks)?;
     Ok(TreeDraft { root, blocks, summary, findings: vec![] })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_against(
+    path: &str,
     name: &str,
     d: &DirNode,
     old: Option<&Node>,
+    floors: &tree::Floors,
     src: &mut tree::Fetch,
     key: &NodeKey,
     out: &mut HashMap<Cid, Vec<u8>>,
@@ -229,7 +233,7 @@ fn build_against(
         None => HashMap::new(),
     };
     // A name keeps the epoch it has.
-    let key_of = |n: &str| key.child(n, old_children.get(n).map_or(0, |o| o.entry.epoch));
+    let key_of = |n: &str| key.child(n, old_children.get(n).map_or_else(|| floors.at(&tree::join(path, n)), |o| o.entry.epoch));
     let mut children = vec![];
     for (n, (f, id)) in &d.files {
         let (kind, exec, bytes) = file_kind(f);
@@ -263,7 +267,7 @@ fn build_against(
             Some(o) => Some(tree::load_node(src, &o.cid, &o.key)?),
             None => None,
         };
-        children.push(build_against(n, sub, sub_old.as_ref(), src, &key_of(n), out)?);
+        children.push(build_against(&tree::join(path, n), n, sub, sub_old.as_ref(), floors, src, &key_of(n), out)?);
     }
     let (c, b) = tree::build_dir(name, children, key)?;
     out.extend(b);

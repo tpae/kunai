@@ -287,7 +287,7 @@ fn scale_repository() {
             None,
             &|root, state| {
                 let mut fetch = |c: &Cid| inst.block(c);
-                let d = dir::build_update(&mut fetch, state.record.tree, &files, root)?;
+                let d = dir::build_update(&mut fetch, state.record.tree, &Default::default(), &files, root)?;
                 Ok(d)
             },
             &no_progress,

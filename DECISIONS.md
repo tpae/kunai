@@ -2365,3 +2365,20 @@ are the choices behind it.
   never claimed, so it is in no account's total, and the clients leave it out
   of what they show and keep it under 16 MiB themselves. An instance's limits
   for unlinked pins hold for it as for any other.
+
+### D179. The browser re-keys a folder piece by piece
+- Reading a folder whole and sealing it again would need its size in the page
+  twice. Which blocks are folders and which are pieces of files is in the
+  clear, so the page fetches the folders, makes a list of pieces with both of
+  their keys, and then opens, seals and lets go of each piece as it comes. It
+  gives the same blocks as the CLI (`same_as_the_cli` in `kunai-wasm`).
+- Streams go up one after another, at most 4 MiB each. The page says how many
+  pieces are sealed; it reloads when the version is out, since everything on
+  it was opened with the old key.
+
+### D180. A push on top of a removed re-key starts from the files
+- After the latest version is removed, a push normally builds on the newest
+  one left, to reuse its blocks. When the removed one had re-keyed something,
+  the tree before it is under keys that were locked out, so the push seals
+  everything again. It costs an upload; the other way would undo the re-key
+  without a word.

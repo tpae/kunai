@@ -11,14 +11,14 @@
 //! again, and a retry starts after the last version that was published.
 //! Requests the instance rate-limits are paced and retried.
 
+use crate::pace::{self, Body, Patience};
+use crate::pieces::{self, Both, Pieces};
 use crate::remote_helper::Options;
 use crate::remote_helper::fetch::{Listed, Session, Version};
 use crate::remote_helper::gitdb::{Blob, GitDb, Spool};
-use crate::pieces::{self, Both, Pieces};
 use crate::remote_helper::remote::{Blocks, InstanceBlocks, Once, Src};
-use anyhow::{Context, Result, anyhow, bail};
-use crate::pace::{self, Body, Patience};
 use crate::repo::Summary;
+use anyhow::{Context, Result, anyhow, bail};
 use kunai_core::build::{self, Prepared};
 use kunai_core::cids::Cid;
 use kunai_core::git::{self, Oid, hex};
@@ -154,18 +154,14 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
         if Some(cur) == remote_head || Some(cur) == main_commit {
             break;
         }
-        let (kind, body) = db.read(&cur)?.ok_or_else(|| {
-            anyhow!("commit {} is missing from this repository (a shallow clone cannot push past its boundary)", short(&cur))
-        })?;
+        let (kind, body) =
+            db.read(&cur)?.ok_or_else(|| anyhow!("commit {} is missing from this repository (a shallow clone cannot push past its boundary)", short(&cur)))?;
         if kind != "commit" {
             bail!("{src} is a {kind}, not a commit");
         }
         let c = git::parse_commit(&body).map_err(|e| anyhow!("commit {}: {e}", short(&cur)))?;
         if c.parents.len() > 1 {
-            bail!(
-                "commit {} is a merge: kunai versions form a line, so merge commits are refused (kunai rule: no merges; rebase instead)",
-                short(&cur)
-            );
+            bail!("commit {} is a merge: kunai versions form a line, so merge commits are refused (kunai rule: no merges; rebase instead)", short(&cur));
         }
         let parent = c.parents.first().copied();
         commits.push((cur, c));
@@ -257,7 +253,8 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
             None => kunai_core::fetch::Source::block(&isrc, cid),
         };
         let mut keys = PathKeys::new(&base).starting_at(floors.clone());
-        let mut found = Found { src: &mut src, keys: &mut keys, changes: &mut changes, blocks: &mut fresh, pieces: &mut large, spool: &mut spool, secrets: &mut secrets };
+        let mut found =
+            Found { src: &mut src, keys: &mut keys, changes: &mut changes, blocks: &mut fresh, pieces: &mut large, spool: &mut spool, secrets: &mut secrets };
         diff(&mut db, base_tree, c.tree, "", &mut found).map_err(|e| anyhow!("commit {}: {e:#}", short(oid)))?;
         let (root, new) = tree::apply_with(&mut src, &base, &floors, changes).map_err(|e| anyhow!("commit {}: {e}", short(oid)))?;
         blocks.extend(fresh);
@@ -294,18 +291,14 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
     let mut need = vec![];
     for chunk in candidates.chunks(MAX_HAVE) {
         let v = poster.ask("/api/v1/have", &mut || Ok(build::prepare_have(&seed, index, &s.base, chunk, crate::now())?.encode()))?;
-        let set: HashSet<String> = ["held", "staged"]
-            .iter()
-            .flat_map(|k| v[*k].as_array().cloned().unwrap_or_default())
-            .filter_map(|c| c.as_str().map(String::from))
-            .collect();
+        let set: HashSet<String> =
+            ["held", "staged"].iter().flat_map(|k| v[*k].as_array().cloned().unwrap_or_default()).filter_map(|c| c.as_str().map(String::from)).collect();
         need.extend(chunk.iter().filter(|c| !set.contains(&c.to_string())).copied());
     }
     let adding = crate::repo::total(&need, &stock);
     let usage = poster.ask("/api/v1/usage", &mut || Ok(build::prepare_usage(&seed.pin_key(index), &s.base, crate::now())?.encode()))?;
     for d in &drafts {
-        crate::repo::precheck(&usage, &d.summary, adding)
-            .map_err(|e| anyhow!("commit {}: {e} (kunai rule: the instance's plan limits)", short(&d.commit)))?;
+        crate::repo::precheck(&usage, &d.summary, adding).map_err(|e| anyhow!("commit {}: {e} (kunai rule: the instance's plan limits)", short(&d.commit)))?;
     }
     if opts.dry_run {
         note(&format!("dry run: {} version(s), {} block(s) to send", drafts.len(), need.len()));
@@ -682,9 +675,8 @@ fn diff(db: &mut GitDb, old: Option<Oid>, new: Oid, prefix: &str, out: &mut Foun
         }
     }
     for e in &new_entries {
-        let n = String::from_utf8(e.name.clone()).map_err(|_| {
-            anyhow!("the name {:?} in {prefix:?} is not UTF-8 (kunai rule: file names are UTF-8 in NFC)", String::from_utf8_lossy(&e.name))
-        })?;
+        let n = String::from_utf8(e.name.clone())
+            .map_err(|_| anyhow!("the name {:?} in {prefix:?} is not UTF-8 (kunai rule: file names are UTF-8 in NFC)", String::from_utf8_lossy(&e.name)))?;
         let path = format!("{prefix}{n}");
         let before = old_entries.get(&e.name);
         if before.is_some_and(|(m, o)| *m == e.mode && *o == e.oid) {
@@ -709,12 +701,9 @@ fn diff(db: &mut GitDb, old: Option<Oid>, new: Oid, prefix: &str, out: &mut Foun
                 let known = before.is_some_and(|(m, o)| m.starts_with("100") && *o == e.oid);
                 let c = match blob {
                     Blob::Here(data) => {
-                        let (c, b) = if e.mode == "120000" {
-                            tree::build_symlink(&n, &data, &key)
-                        } else {
-                            tree::build_file(&n, &data, e.mode == "100755", &key)
-                        }
-                        .map_err(|err| anyhow!("{path}: {err}"))?;
+                        let (c, b) =
+                            if e.mode == "120000" { tree::build_symlink(&n, &data, &key) } else { tree::build_file(&n, &data, e.mode == "100755", &key) }
+                                .map_err(|err| anyhow!("{path}: {err}"))?;
                         out.blocks.extend(b);
                         if e.mode.starts_with("100") && !known {
                             out.secrets.file(&path, data);
@@ -847,10 +836,7 @@ impl Poster {
     /// `Ok(Err(body))` for a 409 conflict.
     fn send(&self, path: &str, build: &mut dyn FnMut() -> Result<Body>) -> Result<std::result::Result<Value, Value>> {
         let url = format!("{}{path}", self.base);
-        let r = self
-            .patience
-            .send(&mut || Ok(build()?.on(self.http.post(&url))))
-            .with_context(|| format!("POST {path}"))?;
+        let r = self.patience.send(&mut || Ok(build()?.on(self.http.post(&url)))).with_context(|| format!("POST {path}"))?;
         let status = r.status().as_u16();
         let v: Value = r.json().unwrap_or(Value::Null);
         let text = match status {

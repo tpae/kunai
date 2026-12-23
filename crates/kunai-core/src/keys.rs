@@ -30,9 +30,7 @@ pub const INFO_PROFILE: &str = "kunai/v2/profile";
 /// HKDF-SHA256 with no salt and 32 bytes of output.
 pub fn hkdf32(ikm: &[u8], info: &str) -> [u8; 32] {
     let mut out = [0u8; 32];
-    Hkdf::<Sha256>::new(None, ikm)
-        .expand(info.as_bytes(), &mut out)
-        .expect("32 bytes is a valid HKDF-SHA256 output length");
+    Hkdf::<Sha256>::new(None, ikm).expand(info.as_bytes(), &mut out).expect("32 bytes is a valid HKDF-SHA256 output length");
     out
 }
 
@@ -170,8 +168,7 @@ impl PinKey {
 pub fn verify_sig(public: &[u8; 32], msg: &[u8], sig: &[u8], what: &'static str) -> Result<()> {
     let vk = ed25519_dalek::VerifyingKey::from_bytes(public).map_err(|_| Error::Signature(what))?;
     let sig: [u8; 64] = sig.try_into().map_err(|_| Error::Signature(what))?;
-    vk.verify_strict(msg, &ed25519_dalek::Signature::from_bytes(&sig))
-        .map_err(|_| Error::Signature(what))
+    vk.verify_strict(msg, &ed25519_dalek::Signature::from_bytes(&sig)).map_err(|_| Error::Signature(what))
 }
 
 #[cfg(test)]

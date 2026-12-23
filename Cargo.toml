@@ -7,6 +7,14 @@ version = "0.1.0"
 edition = "2024"
 license = "UNLICENSED"
 
+# Warnings are errors in CI (scripts/verify.sh a). Allowed here is only what
+# asks for a matter of taste; every other exception is at its place, with a reason.
+[workspace.lints.clippy]
+# A tuple of a query's columns, read in the next line, needs no name.
+type_complexity = "allow"
+# These enums live in short lists for a moment; a Box would buy nothing.
+large_enum_variant = "allow"
+
 [workspace.dependencies]
 kunai-core = { path = "crates/kunai-core" }
 kunai-render = { path = "crates/kunai-render" }

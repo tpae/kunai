@@ -56,8 +56,13 @@ pub fn put(s: &AppState, tx: &Connection, pin: &str, head: &str, first: i64, las
     if s.kubo.is_none() {
         return Ok(());
     }
-    tx.prepare_cached("INSERT INTO kubo_queue (pin, op, cid, first, last, created) VALUES (?1, 'put', ?2, ?3, ?4, ?5)")?
-        .execute(params![pin, head, first, last, now()])?;
+    tx.prepare_cached("INSERT INTO kubo_queue (pin, op, cid, first, last, created) VALUES (?1, 'put', ?2, ?3, ?4, ?5)")?.execute(params![
+        pin,
+        head,
+        first,
+        last,
+        now()
+    ])?;
     Ok(())
 }
 
@@ -119,17 +124,7 @@ fn read_op(s: &AppState, id: i64) -> Result<Option<Op>> {
     Ok(s.db
         .conn()
         .prepare_cached("SELECT id, pin, op, cid, first, last, attempts FROM kubo_queue WHERE id = ?1")?
-        .query_row([id], |r| {
-            Ok(Op {
-                id: r.get(0)?,
-                pin: r.get(1)?,
-                op: r.get(2)?,
-                cid: r.get(3)?,
-                first: r.get(4)?,
-                last: r.get(5)?,
-                attempts: r.get(6)?,
-            })
-        })
+        .query_row([id], |r| Ok(Op { id: r.get(0)?, pin: r.get(1)?, op: r.get(2)?, cid: r.get(3)?, first: r.get(4)?, last: r.get(5)?, attempts: r.get(6)? }))
         .optional()?)
 }
 
@@ -240,15 +235,9 @@ async fn ipns_op(s: &AppState, k: &Kubo, pin: &str, id: i64) -> Result<bool> {
         if let Err(e) = k.within(Duration::from_secs(s.cfg.republish_put_timeout_secs)).put_ipns(pin, &r.ipns).await {
             tracing::warn!("ipns put for {pin} failed, will retry: {e:#}");
             let c = s.db.conn();
-            let n: u32 = c.query_row(
-                "SELECT coalesce(max(attempts), 0) FROM kubo_queue WHERE pin = ?1 AND op = 'ipns' AND id <= ?2",
-                params![pin, id],
-                |r| r.get(0),
-            )?;
-            c.execute(
-                "UPDATE kubo_queue SET attempts = ?3, next = ?4 WHERE pin = ?1 AND op = 'ipns' AND id <= ?2",
-                params![pin, id, n + 1, retry_at(n, 600)],
-            )?;
+            let n: u32 =
+                c.query_row("SELECT coalesce(max(attempts), 0) FROM kubo_queue WHERE pin = ?1 AND op = 'ipns' AND id <= ?2", params![pin, id], |r| r.get(0))?;
+            c.execute("UPDATE kubo_queue SET attempts = ?3, next = ?4 WHERE pin = ?1 AND op = 'ipns' AND id <= ?2", params![pin, id, n + 1, retry_at(n, 600)])?;
             return Ok(false);
         }
         s.db.ipns_put_ok(pin, &r.ipns, now())?;
@@ -395,9 +384,8 @@ async fn finished(what: &str, f: impl Future<Output = Result<bool>>) -> bool {
 /// have all failed several times.
 fn settled(s: &AppState) -> Result<bool> {
     let c = s.db.conn();
-    let (left, tries): (u64, u64) = c
-        .prepare_cached("SELECT count(*), coalesce(min(attempts), 0) FROM kubo_queue WHERE op != 'ipns'")?
-        .query_row([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let (left, tries): (u64, u64) =
+        c.prepare_cached("SELECT count(*), coalesce(min(attempts), 0) FROM kubo_queue WHERE op != 'ipns'")?.query_row([], |r| Ok((r.get(0)?, r.get(1)?)))?;
     if left > 0 && tries >= 5 {
         bail!("{left} operation(s) on Kubo keep failing (see the log); they stay queued");
     }

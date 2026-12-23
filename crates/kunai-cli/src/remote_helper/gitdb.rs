@@ -111,9 +111,9 @@ impl GitDb {
         }
         let (file, at) = spool.place(size)?;
         let mut w = BufWriter::with_capacity(1 << 20, OffsetWriter { f: &file, at });
-        let copied = std::io::copy(&mut self.output.by_ref().take(size), &mut w).and_then(|n| w.flush().map(|_| n)).with_context(|| {
-            format!("keeping {name} ({}) in the repository's folder until it is sent", crate::repo::human(size))
-        })?;
+        let copied = std::io::copy(&mut self.output.by_ref().take(size), &mut w)
+            .and_then(|n| w.flush().map(|_| n))
+            .with_context(|| format!("keeping {name} ({}) in the repository's folder until it is sent", crate::repo::human(size)))?;
         if copied != size {
             bail!("git cat-file ended inside {name}");
         }

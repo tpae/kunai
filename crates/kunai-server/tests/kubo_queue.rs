@@ -59,15 +59,7 @@ const CHANGES: [&str; 5] = ["block/put", "pin/add", "pin/rm", "block/rm", "routi
 fn proxy(to: &str) -> Proxy {
     use axum::extract::{Request, State};
     use axum::response::{IntoResponse, Response};
-    let st = Arc::new(Mutex::new(ProxyState {
-        mode: Mode::Pass,
-        kill: None,
-        pid: None,
-        changes: 0,
-        killed: false,
-        log: vec![],
-        foreign_gc: None,
-    }));
+    let st = Arc::new(Mutex::new(ProxyState { mode: Mode::Pass, kill: None, pid: None, changes: 0, killed: false, log: vec![], foreign_gc: None }));
     type S = (Arc<Mutex<ProxyState>>, String, reqwest::Client);
     async fn pass(State((st, to, http)): State<S>, req: Request) -> Response {
         let start = Instant::now();
@@ -139,9 +131,7 @@ fn proxy(to: &str) -> Proxy {
     let url = format!("http://{}", l.local_addr().unwrap());
     l.set_nonblocking(true).unwrap();
     std::thread::spawn(move || {
-        tokio::runtime::Runtime::new()
-            .unwrap()
-            .block_on(async move { axum::serve(tokio::net::TcpListener::from_std(l).unwrap(), app).await.unwrap() })
+        tokio::runtime::Runtime::new().unwrap().block_on(async move { axum::serve(tokio::net::TcpListener::from_std(l).unwrap(), app).await.unwrap() })
     });
     Proxy { url, st }
 }
@@ -294,12 +284,9 @@ impl Server {
         let (mut want, mut others): (HashSet<String>, HashSet<String>) = Default::default();
         {
             let c = db.conn();
-            let mut st =
-                c.prepare("SELECT v.cid, v.content_cid, v.tree, v.removed, p.removed FROM versions v JOIN pins p ON p.id = v.pin").unwrap();
+            let mut st = c.prepare("SELECT v.cid, v.content_cid, v.tree, v.removed, p.removed FROM versions v JOIN pins p ON p.id = v.pin").unwrap();
             for r in st
-                .query_map([], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?, r.get::<_, bool>(3)?, r.get::<_, bool>(4)?))
-                })
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?, r.get::<_, bool>(3)?, r.get::<_, bool>(4)?)))
                 .unwrap()
             {
                 let (v, content, tree, removed, pin_removed) = r.unwrap();
@@ -412,9 +399,7 @@ fn writes_do_not_wait_for_kubo() {
 
         // A debug build on a busy machine; one call to Kubo takes longer.
         let ms = 3000;
-        within(ms, "first publish of a file", || {
-            kunai_cli::publish_new(&inst, &Seed::generate(), unique().as_bytes(), meta(), &[]).unwrap()
-        });
+        within(ms, "first publish of a file", || kunai_cli::publish_new(&inst, &Seed::generate(), unique().as_bytes(), meta(), &[]).unwrap());
         change(&mut f, "d1/f1.txt");
         within(ms, "update of a repository", || update_repo(&inst, &a, &old_repo, &f));
         let g = files(30);

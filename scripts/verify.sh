@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Milestone gates. Each gate must pass before work on the next milestone
-# starts. Usage: scripts/verify.sh 1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|all
+# starts. Usage: scripts/verify.sh lint|deps|debug|release|web|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|all
 # Requires Docker (offline Kubo), the wasm32 target, wasm-bindgen-cli, Node
 # with Playwright, and the Python venv for the reference vectors
 # (KUNAI_VECTOR_PYTHON, see crates/kunai-core/vectors/gen_vectors.py).
@@ -36,6 +36,36 @@ t() {
 # (scripts/kubo-offline.sh must be running.)
 k() {
   KUNAI_TEST_KUBO=http://127.0.0.1:${KUNAI_KUBO_RPC_PORT:-5001} KUNAI_TEST_GATEWAY=http://127.0.0.1:${KUNAI_KUBO_GW_PORT:-8088} t "$@"
+}
+
+# Session 9: what CI runs first (.github/workflows/ci.yml).
+lint() {
+  step "Formatting, and clippy with warnings as errors"
+  cargo fmt --all -- --check
+  cargo clippy --quiet --workspace --all-targets --all-features -- -D warnings
+  for f in scripts/*.sh; do bash -n "$f"; done
+  echo "ok   formatted, no warnings"
+}
+deps() {
+  step "Dependencies: advisories, licences, sources (docs/dependencies.md)"
+  command -v cargo-audit >/dev/null && command -v cargo-deny >/dev/null || cargo install --quiet --locked cargo-audit cargo-deny
+  cargo audit --quiet
+  cargo deny --log-level error check
+}
+debug() {
+  step "Every test of every crate, in debug"
+  t --workspace
+}
+release() {
+  step "Every test of every crate, in release (tests of the kill points are ignored, by name)"
+  t --release --workspace
+  grep -E "^test .* ignored" "$TMP/cargo-test"
+}
+web() {
+  step "The WebAssembly modules build, and are the bytes that are committed"
+  assets_reproducible
+  step "The reference vectors under wasm32"
+  t -p kunai-core --target wasm32-unknown-unknown --test vectors
 }
 
 m1() {
@@ -345,8 +375,9 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"; scripts/minio.sh stop; scripts/kubo-offline.sh stop >/dev/null 2>&1 || true' EXIT
 case "${1:-all}" in
   i2m0) i2m0 ;; i2b) i2b ;; i2c) i2c ;; s2) s2 ;; s3) s3 ;; s4) s4 ;; s5) s5 ;; s6) s6 ;; s7) s7 ;; s8) s8 ;; s9) s9 ;;
+  lint) lint ;; deps) deps ;; debug) debug ;; release) release ;; web) web ;;
   1) m1 ;; 2) m2 ;; 3) m3 ;; 4) m4 ;; 5) m5 ;; 6) m6 ;; 7) m7 ;; fixes) fixes ;;
-  all) m1; m2; m3; m4; m5; m6; m7; fixes; i2m0; i2b; i2c; s2; s3; s4; s5; s6; s7; s8; s9 ;;
-  *) echo "usage: $0 1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|all" >&2; exit 2 ;;
+  all) lint; deps; debug; release; web; m1; m2; m3; m4; m5; m6; m7; fixes; i2m0; i2b; i2c; s2; s3; s4; s5; s6; s7; s8; s9 ;;
+  *) echo "usage: $0 lint|deps|debug|release|web|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|all" >&2; exit 2 ;;
 esac
 echo; echo "verify ${1:-all}: passed"

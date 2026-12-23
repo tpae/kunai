@@ -200,9 +200,7 @@ fn removed_blocks_leave_the_store_before_the_purge() {
             }),
         );
         hook.set_nonblocking(true).unwrap();
-        std::thread::spawn(move || {
-            rt().block_on(async move { axum::serve(tokio::net::TcpListener::from_std(hook).unwrap(), app).await.unwrap() })
-        });
+        std::thread::spawn(move || rt().block_on(async move { axum::serve(tokio::net::TcpListener::from_std(hook).unwrap(), app).await.unwrap() }));
     }
     let blocks = addr.trim_end_matches("/purge").to_string();
     let srv = start(|c| {

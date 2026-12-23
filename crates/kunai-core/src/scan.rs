@@ -64,8 +64,7 @@ fn keep(kind: &str, re: &Regex, line: &str, following: &[&str]) -> bool {
             let after = &line[re.find(line).map_or(0, |m| m.end())..];
             let body = |t: &str| {
                 let t = t.trim_start_matches("\\n").trim();
-                t.starts_with("Proc-Type:")
-                    || t.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '+' || *c == '/').count() >= 40
+                t.starts_with("Proc-Type:") || t.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '+' || *c == '/').count() >= 40
             };
             let next = following.iter().take(4).find(|l| !l.trim().is_empty() && !l.contains(": "));
             body(after) || next.is_some_and(|l| body(l))
@@ -164,11 +163,7 @@ fn scan_all(text: &str) -> Vec<Finding> {
     let mut out = Vec::new();
     let lines: Vec<&str> = text.lines().collect();
     for (i, line) in lines.iter().enumerate() {
-        let kinds: Vec<&'static str> = compiled()
-            .iter()
-            .filter(|(k, re)| re.is_match(line) && keep(k, re, line, &lines[i + 1..]))
-            .map(|(k, _)| *k)
-            .collect();
+        let kinds: Vec<&'static str> = compiled().iter().filter(|(k, re)| re.is_match(line) && keep(k, re, line, &lines[i + 1..])).map(|(k, _)| *k).collect();
         for k in &kinds {
             if SUBSUMES.iter().any(|(a, b)| b == k && kinds.contains(a)) {
                 continue;
@@ -267,7 +262,11 @@ mod tests {
     #[test]
     fn literals_miss_nothing() {
         let r = |c: char, n: usize| c.to_string().repeat(n);
-        let mut cases: Vec<String> = PATTERNS.iter().flat_map(|(_, ls, _)| ls.iter()).flat_map(|l| [r('a', 86), r('A', 40), r('7', 64), r('f', 32)].map(|t| format!("x {l}{t}= {t}"))).collect();
+        let mut cases: Vec<String> = PATTERNS
+            .iter()
+            .flat_map(|(_, ls, _)| ls.iter())
+            .flat_map(|l| [r('a', 86), r('A', 40), r('7', 64), r('f', 32)].map(|t| format!("x {l}{t}= {t}")))
+            .collect();
         cases.push(format!("AWS_Secret_Access_Key: {}\r\nkunai_SEED : {}\r\n", r('a', 40), r('k', 43)));
         cases.push(format!("AccountKey={}==\n\nSG.{}.{}\neyJ{}.eyJ{}.{}", r('A', 86), r('s', 22), r('g', 43), r('a', 12), r('b', 12), r('c', 12)));
         cases.push(format!("-----BEGIN RSA PRIVATE KEY-----\r\n\r\nMIIEow{}\n-----BEGIN PRIVATE KEY-----", r('A', 58)));

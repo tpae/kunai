@@ -4,11 +4,11 @@
 
 use kunai_cli::Instance;
 use kunai_cli::repo::{self, FileNode, TreeDraft};
+use kunai_core::access::Access;
 use kunai_core::cids::Cid;
 use kunai_core::fetch::{self, Source};
-use kunai_core::keys::Seed;
-use kunai_core::access::Access;
 use kunai_core::keys::NodeKey;
+use kunai_core::keys::Seed;
 use kunai_core::links;
 use kunai_core::pinid::PinId;
 use kunai_core::tree;
@@ -330,11 +330,10 @@ fn a_large_pin_is_gone_when_its_unpin_answers() {
     let srv = start(|_| {});
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
-    let files: BTreeMap<String, FileNode> = (0..7000).map(|i| (format!("f{i}.txt"), FileNode::File { data: format!("{i}\n").into_bytes(), exec: false })).collect();
+    let files: BTreeMap<String, FileNode> =
+        (0..7000).map(|i| (format!("f{i}.txt"), FileNode::File { data: format!("{i}\n").into_bytes(), exec: false })).collect();
     let p = publish_new(&inst, &seed, &files, false).unwrap();
-    let held = || -> u64 {
-        srv.state.db.conn().query_row("SELECT count(*) FROM held WHERE pin = ?1", [&p.published.pin], |r| r.get(0)).unwrap()
-    };
+    let held = || -> u64 { srv.state.db.conn().query_row("SELECT count(*) FROM held WHERE pin = ?1", [&p.published.pin], |r| r.get(0)).unwrap() };
     assert!(held() > 7000);
     kunai_cli::unpin(&inst, &seed, &PinId::parse(&p.published.pin).unwrap(), None).unwrap();
     let waiting: u64 = srv.state.db.conn().query_row("SELECT count(*) FROM gc_blocks", [], |r| r.get(0)).unwrap();
@@ -681,13 +680,16 @@ fn serving_repository_paths() {
     };
 
     // The root: a page for browsers, a plain-text index otherwise.
-    let r = get(&format!("{l}"), true, None);
+    let r = get(&l.to_string(), true, None);
     assert_eq!(r.status(), 200);
     assert_eq!(hd(&r, "vary"), "Accept");
     not_public(&r);
     let page = r.text().unwrap();
-    assert!(page.contains("id=\"listing\"") && page.contains(r#"data-kind="dir" data-name="d0""#) && page.contains(r#"data-kind="symlink" data-name="latest""#), "root listing");
-    let r = get(&format!("{l}"), false, None);
+    assert!(
+        page.contains("id=\"listing\"") && page.contains(r#"data-kind="dir" data-name="d0""#) && page.contains(r#"data-kind="symlink" data-name="latest""#),
+        "root listing"
+    );
+    let r = get(&l.to_string(), false, None);
     assert!(hd(&r, "content-type").starts_with("text/plain"));
     let idx = r.text().unwrap();
     assert!(idx.contains("dir\t") && idx.contains("\td0/\n") && idx.contains("symlink\t12\tlatest\n"), "{idx}");
@@ -711,7 +713,9 @@ fn serving_repository_paths() {
     assert_eq!(get(&format!("{l}/raw/{}", links::encode_path(&deep)), false, None).text().unwrap(), "deep\n");
 
     // User bytes are never served as something a browser renders or runs.
-    for (path, ctype) in [("web/page.html", "text/plain; charset=utf-8"), ("web/logo.svg", "text/plain; charset=utf-8"), ("web/blob.dat", "application/octet-stream")] {
+    for (path, ctype) in
+        [("web/page.html", "text/plain; charset=utf-8"), ("web/logo.svg", "text/plain; charset=utf-8"), ("web/blob.dat", "application/octet-stream")]
+    {
         for html in [false, true] {
             let r = get(&format!("{l}/raw/{path}"), html, None);
             assert_eq!(hd(&r, "content-type"), ctype, "{path}");
@@ -815,12 +819,7 @@ fn kunai_bin() -> std::path::PathBuf {
 
 /// Run the CLI with its own key file; Ok(stdout) or Err(stderr).
 fn cli(cfg: &std::path::Path, base: &str, args: &[&str]) -> Result<String, String> {
-    let out = std::process::Command::new(kunai_bin())
-        .args(["--instance", base])
-        .args(args)
-        .env("KUNAI_CONFIG_DIR", cfg)
-        .output()
-        .unwrap();
+    let out = std::process::Command::new(kunai_bin()).args(["--instance", base]).args(args).env("KUNAI_CONFIG_DIR", cfg).output().unwrap();
     let (o, e) = (String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string());
     if out.status.success() { Ok(o) } else { Err(e) }
 }

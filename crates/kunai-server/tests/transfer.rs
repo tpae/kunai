@@ -7,11 +7,11 @@ use kunai_cli::Instance;
 use kunai_cli::car::{self as ccar, CarSource, Job, Spool};
 use kunai_cli::pace::Body;
 use kunai_cli::repo::{self, FileNode, Signed, TreeDraft};
+use kunai_core::access::Access;
 use kunai_core::build;
 use kunai_core::car::{self, Decoder};
 use kunai_core::cids::{self, Cid};
 use kunai_core::fetch::{self, Source};
-use kunai_core::access::Access;
 use kunai_core::keys::{NodeKey, Seed};
 use kunai_core::pinid::PinId;
 use kunai_core::tree;
@@ -239,10 +239,14 @@ fn a_version_is_one_stream() {
     let (v3, _) = version(&inst, &pin, 3);
     let (_, diff) = decode(&get(&format!("{}/api/v1/car/{v3}?have={v2}", srv.base), "").bytes().unwrap());
     let d3 = draft(&files, &k);
-    let lists: Vec<Vec<Cid>> = d3.blocks.iter().filter_map(|(c, b)| match car::links(c, b).unwrap() {
-        car::Links::Chunks(l) => Some(l),
-        _ => None,
-    }).collect();
+    let lists: Vec<Vec<Cid>> = d3
+        .blocks
+        .iter()
+        .filter_map(|(c, b)| match car::links(c, b).unwrap() {
+            car::Links::Chunks(l) => Some(l),
+            _ => None,
+        })
+        .collect();
     assert_eq!((lists.len(), lists[0].len()), (1, 3));
     assert!(lists[0].iter().all(|c| set(&diff).contains(c)));
 }
@@ -505,7 +509,7 @@ fn get_is_the_same_by_stream_and_by_block() {
                 .unwrap();
             assert!(o.status.success(), "{mode}: {}", String::from_utf8_lossy(&o.stderr));
             let mut m = BTreeMap::new();
-            for (path, _) in &files {
+            for path in files.keys() {
                 m.insert(path.clone(), std::fs::read(dest.join(path)).unwrap());
             }
             out.push(m);
@@ -631,7 +635,11 @@ impl Signed for Count<'_> {
 fn staged_streams_are_checked() {
     let pdir = tempfile::tempdir().unwrap();
     let p = pdir.path().join("plans.toml");
-    std::fs::write(&p, "default = \"tight\"\n[plans.tight]\nfiles_per_version = 1000\nbytes_per_version = \"64 MiB\"\nupload_burst = \"3 MiB\"\nupload_per_hour = \"1 KiB\"\n").unwrap();
+    std::fs::write(
+        &p,
+        "default = \"tight\"\n[plans.tight]\nfiles_per_version = 1000\nbytes_per_version = \"64 MiB\"\nupload_burst = \"3 MiB\"\nupload_per_hour = \"1 KiB\"\n",
+    )
+    .unwrap();
     let plans = p.to_str().unwrap().to_string();
     let srv = start(|c| c.plans = Some(plans));
     let inst = Instance::new(&srv.base);
@@ -697,7 +705,8 @@ fn batch(inst: &Instance, seed: &Seed, index: u64, st: &PinState, drafts: &[Tree
         let (need, _) = repo::missing(inst, seed, index, &d.root.cid, &d.blocks).unwrap();
         repo::stage_all(inst, seed, index, &need, &d.blocks, &usage, &no_progress).unwrap();
     }
-    build::prepare_batch(st, drafts.len(), &mut |i, prev| build::prepare_publish_tree(seed, index, Some(prev), &drafts[i].root, None, &[], kunai_cli::now())).unwrap()
+    build::prepare_batch(st, drafts.len(), &mut |i, prev| build::prepare_publish_tree(seed, index, Some(prev), &drafts[i].root, None, &[], kunai_cli::now()))
+        .unwrap()
 }
 
 fn post_batch(srv: &Srv, b: &wire::BatchBody) -> (u16, String) {
@@ -776,7 +785,9 @@ fn versions_are_published_as_a_batch() {
     let (v5, _) = version(&inst, &pin, 5);
     assert_eq!(decode(&get(&format!("{}/api/v1/car/{v5}", srv.base), "").bytes().unwrap()).1.len(), drafts[3].blocks.len() + 1);
     // Made on a head that has moved: a conflict.
-    let old = build::prepare_batch(&st, 2, &mut |i, prev| build::prepare_publish_tree(&seed, index, Some(prev), &drafts[1 + i].root, None, &[], kunai_cli::now())).unwrap();
+    let old =
+        build::prepare_batch(&st, 2, &mut |i, prev| build::prepare_publish_tree(&seed, index, Some(prev), &drafts[1 + i].root, None, &[], kunai_cli::now()))
+            .unwrap();
     assert_eq!(post_batch(&srv, &old.body).0, 409);
 
     // The cap, and no import: a batch cannot start a pin.
@@ -808,7 +819,12 @@ fn tight(c: &mut Config) {
 
 fn mib(n: usize, tag: u32) -> BTreeMap<String, FileNode> {
     (0..n * 2)
-        .map(|f| (format!("{tag}-{f}.bin"), file((0..500_000u32).map(|i| (i.wrapping_add(f as u32 * 7919 + tag * 104_729).wrapping_mul(2654435761) >> 11) as u8).collect::<Vec<u8>>())))
+        .map(|f| {
+            (
+                format!("{tag}-{f}.bin"),
+                file((0..500_000u32).map(|i| (i.wrapping_add(f as u32 * 7919 + tag * 104_729).wrapping_mul(2654435761) >> 11) as u8).collect::<Vec<u8>>()),
+            )
+        })
         .collect()
 }
 

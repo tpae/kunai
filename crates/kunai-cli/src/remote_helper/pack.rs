@@ -59,7 +59,13 @@ pub fn packed(kind: Kind, body: &[u8]) -> Result<Vec<u8>> {
 
 impl PackWriter {
     pub fn create(path: &Path) -> Result<Self> {
-        let f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(path).with_context(|| format!("creating {}", path.display()))?;
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(path)
+            .with_context(|| format!("creating {}", path.display()))?;
         let mut out = BufWriter::with_capacity(1 << 20, f);
         // The object count is written when the pack is finished.
         out.write_all(b"PACK\0\0\0\x02\0\0\0\0")?;

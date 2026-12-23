@@ -8,10 +8,10 @@ mod front;
 use front::*;
 use kunai_cli::Instance;
 use kunai_cli::repo::{self, FileNode, Summary, TreeDraft};
+use kunai_core::MAX_BLOCK;
 use kunai_core::cids::{self, Cid, RAW};
 use kunai_core::keys::Seed;
 use kunai_core::tree::{self, ChunkList, FANOUT};
-use kunai_core::MAX_BLOCK;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::process::Command;
@@ -73,6 +73,7 @@ fn a_measured_child() {
     let n: usize = std::env::var(format!("{MEASURE}_N")).unwrap().parse().unwrap();
     let mut c = Command::new(arg(0));
     c.args((1..n).map(arg)).env_remove(MEASURE).stdout(std::process::Stdio::null());
+    #[allow(clippy::zombie_processes)] // wait4 below waits for it
     let child = c.spawn().unwrap();
     let mut status = 0;
     // SAFETY: a plain system call on a child of ours that nobody else waits for.
@@ -287,7 +288,7 @@ fn a_file_of_64_gib_has_small_blocks_only() {
             "flat" => top.chunks[4] = leaves[n - 1],
             _ => {}
         }
-        if wrong != "" {
+        if !wrong.is_empty() {
             let b = kunai_core::records::to_cbor(&top);
             c.cid = cids::cbor_cid(&b);
             lists.push((c.cid, b));

@@ -81,9 +81,9 @@ pub fn parse_size(s: &str) -> Result<u64> {
 
 /// Bytes in the plain units docs and errors use.
 pub fn human(n: u64) -> String {
-    if n >= 1024 * GIB && n % (1024 * GIB) == 0 {
+    if n >= 1024 * GIB && n.is_multiple_of(1024 * GIB) {
         format!("{} TiB", n / (1024 * GIB))
-    } else if n >= GIB && (n as u128 * 10) % GIB as u128 == 0 {
+    } else if n >= GIB && (n as u128 * 10).is_multiple_of(GIB as u128) {
         format!("{} GiB", trim(n as f64 / GIB as f64))
     } else if n >= MIB {
         format!("{} MiB", trim(n as f64 / MIB as f64))

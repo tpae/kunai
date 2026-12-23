@@ -79,12 +79,8 @@ fn cdn() -> Cdn {
 #[test]
 fn a_failed_purge_is_kept_and_sent_later() {
     let (hook, cf) = (cdn(), cdn());
-    let mut s = Server::start(&[
-        ("KUNAI_PURGE_HOOK", &format!("{}/hook", hook.url)),
-        ("KUNAI_CF_API", &cf.url),
-        ("KUNAI_CF_ZONE", "z"),
-        ("KUNAI_CF_TOKEN", "t"),
-    ]);
+    let mut s =
+        Server::start(&[("KUNAI_PURGE_HOOK", &format!("{}/hook", hook.url)), ("KUNAI_CF_API", &cf.url), ("KUNAI_CF_ZONE", "z"), ("KUNAI_CF_TOKEN", "t")]);
     let seed = Seed::generate();
     let (pin, p) = s.publish(&seed, "one\n");
     kunai_cli::unpin(&s.inst(), &seed, &pin, None).unwrap();

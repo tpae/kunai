@@ -58,7 +58,13 @@ pub async fn healthz(State(s): State<AppState>) -> Response {
     if purge["failed_before"].as_u64().unwrap_or(0) > 0 {
         degraded.push("purge");
     }
-    let status = if !ok { "down" } else if degraded.is_empty() { "ok" } else { "degraded" };
+    let status = if !ok {
+        "down"
+    } else if degraded.is_empty() {
+        "ok"
+    } else {
+        "degraded"
+    };
     let queue = crate::kubo_queue::status(&s).unwrap_or_default();
     let body = json!({
         "ok": ok, "status": status, "degraded": degraded, "index": word(index), "kubo": kubo, "kubo_queue": queue,

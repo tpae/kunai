@@ -468,7 +468,18 @@ pub fn list(b: &mut Book, base: &str, words: &str, favorites: bool) -> Result<Ve
         }
         let pin = r.pin_id()?;
         let address = kunai_core::links::format(base, &kunai_core::links::Target::Latest(pin));
-        out.push(Listed { pin: pin.to_string(), address, index: r.i, name: r.name, kind: r.kind, size: r.size, n: r.n, created: r.created, updated: r.updated, favorite });
+        out.push(Listed {
+            pin: pin.to_string(),
+            address,
+            index: r.i,
+            name: r.name,
+            kind: r.kind,
+            size: r.size,
+            n: r.n,
+            created: r.created,
+            updated: r.updated,
+            favorite,
+        });
     }
     Ok(out)
 }

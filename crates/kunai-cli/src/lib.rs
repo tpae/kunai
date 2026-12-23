@@ -12,8 +12,8 @@ use kunai_core::links::{self, Link, Target};
 use kunai_core::pinid::PinId;
 use kunai_core::records::{Finding, Meta};
 use kunai_core::verify::{self, PinState};
-use reqwest::blocking::Client as Http;
 use pace::Patience;
+use reqwest::blocking::Client as Http;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -124,10 +124,7 @@ impl LocalState {
 }
 
 pub(crate) fn local_state() -> LocalState {
-    std::fs::read_to_string(config_dir().join("state.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    std::fs::read_to_string(config_dir().join("state.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
 
 pub(crate) fn save_local_state(s: &LocalState) -> Result<()> {
@@ -317,7 +314,13 @@ pub enum PublishError {
 impl Instance {
     pub fn new(base: &str) -> Self {
         let http = http();
-        Instance { base: base.trim_end_matches('/').to_string(), blocks: blocks::BlockAddress::new(base, http.clone()), http, fresh: None, patience: Patience::cli() }
+        Instance {
+            base: base.trim_end_matches('/').to_string(),
+            blocks: blocks::BlockAddress::new(base, http.clone()),
+            http,
+            fresh: None,
+            patience: Patience::cli(),
+        }
     }
 
     /// Check reads against, and record writes in, `fresh`.
@@ -352,10 +355,7 @@ impl Instance {
 
     fn post_body(&self, path: &str, build: &mut dyn FnMut() -> Result<pace::Body>) -> std::result::Result<Value, PublishError> {
         let url = format!("{}{path}", self.base);
-        let r = self
-            .patience
-            .send(&mut || Ok(build()?.on(self.http.post(&url))))
-            .map_err(PublishError::Other)?;
+        let r = self.patience.send(&mut || Ok(build()?.on(self.http.post(&url)))).map_err(PublishError::Other)?;
         self.blocks.heard(&r);
         let status = r.status();
         let v: Value = r.json().unwrap_or(Value::Null);
@@ -412,7 +412,7 @@ impl Instance {
             404 => bail!("{}", open::DEAD_LINK),
             _ => {
                 let status = r.status();
-                return Err(pace::refusal(status, &r.json().unwrap_or(Value::Null)).into());
+                return Err(pace::refusal(status, &r.json().unwrap_or(Value::Null)));
             }
         }
         let g = Grant::decode(&r.bytes()?)?;
@@ -483,9 +483,7 @@ impl Gateway {
     }
     fn get(&self, path: &str, accept: &str) -> kunai_core::Result<Vec<u8>> {
         let url = format!("{}{path}", self.base);
-        let r = Patience::cli()
-            .send(&mut || Ok(self.http.get(&url).header("Accept", accept)))
-            .map_err(|e| kunai_core::Error::Invalid(e.to_string()))?;
+        let r = Patience::cli().send(&mut || Ok(self.http.get(&url).header("Accept", accept))).map_err(|e| kunai_core::Error::Invalid(e.to_string()))?;
         if !r.status().is_success() {
             return Err(kunai_core::Error::Invalid(format!("GET {path}: {}", r.status())));
         }
@@ -663,7 +661,13 @@ pub fn read_range(inst: &Instance, r: &Reader, path: &str, range: std::ops::Rang
 }
 
 /// [`read_range`], with the range chosen when the file's size is known.
-pub fn read_part(inst: &Instance, r: &Reader, path: &str, out: &mut dyn std::io::Write, choose: impl FnOnce(u64) -> Result<std::ops::Range<u64>>) -> Result<()> {
+pub fn read_part(
+    inst: &Instance,
+    r: &Reader,
+    path: &str,
+    out: &mut dyn std::io::Write,
+    choose: impl FnOnce(u64) -> Result<std::ops::Range<u64>>,
+) -> Result<()> {
     let rv = dir::open_version(inst, r)?;
     if !rv.record.is_tree() {
         if !path.is_empty() {

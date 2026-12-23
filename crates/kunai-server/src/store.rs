@@ -66,8 +66,8 @@ impl Store {
                 Arc::new(object_store::local::LocalFileSystem::new_with_prefix(dir)?)
             }
             "s3" => {
-                let mut b = object_store::aws::AmazonS3Builder::from_env()
-                    .with_bucket_name(cfg.s3_bucket.clone().context("KUNAI_S3_BUCKET is required for s3")?);
+                let mut b =
+                    object_store::aws::AmazonS3Builder::from_env().with_bucket_name(cfg.s3_bucket.clone().context("KUNAI_S3_BUCKET is required for s3")?);
                 if let Some(e) = &cfg.s3_endpoint {
                     // A store on the same machine or network has no TLS.
                     b = b.with_endpoint(e).with_allow_http(e.starts_with("http://"));
@@ -229,10 +229,10 @@ impl Store {
         let mut out = Vec::new();
         for m in metas {
             let parts: Vec<_> = m.location.parts().map(|p| p.as_ref().to_string()).collect();
-            if let [_, pin, n] = parts.as_slice() {
-                if let Ok(n) = n.parse() {
-                    out.push((pin.clone(), n));
-                }
+            if let [_, pin, n] = parts.as_slice()
+                && let Ok(n) = n.parse()
+            {
+                out.push((pin.clone(), n));
             }
         }
         Ok(out)

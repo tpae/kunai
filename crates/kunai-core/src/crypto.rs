@@ -113,9 +113,7 @@ pub fn seal_det(key: &[u8; 32], ad: &[u8], pt: &[u8]) -> Vec<u8> {
 
 pub fn seal_with_nonce(key: &[u8; 32], nonce: &[u8; NONCE_LEN], ad: &[u8], pt: &[u8]) -> Vec<u8> {
     let c = XChaCha20Poly1305::new_from_slice(key).expect("32-byte key");
-    let ct = c
-        .encrypt(&XNonce::from(*nonce), Payload { msg: pt, aad: ad })
-        .expect("encryption cannot fail for in-memory buffers");
+    let ct = c.encrypt(&XNonce::from(*nonce), Payload { msg: pt, aad: ad }).expect("encryption cannot fail for in-memory buffers");
     let mut out = Vec::with_capacity(NONCE_LEN + ct.len());
     out.extend_from_slice(nonce);
     out.extend_from_slice(&ct);
@@ -133,6 +131,5 @@ pub fn open(key: &[u8; 32], ad: &[u8], sealed: &[u8], what: &'static str) -> Res
     }
     let c = XChaCha20Poly1305::new_from_slice(key).expect("32-byte key");
     let nonce: [u8; NONCE_LEN] = sealed[..NONCE_LEN].try_into().unwrap();
-    c.decrypt(&XNonce::from(nonce), Payload { msg: &sealed[NONCE_LEN..], aad: ad })
-        .map_err(|_| Error::Decrypt(what))
+    c.decrypt(&XNonce::from(nonce), Payload { msg: &sealed[NONCE_LEN..], aad: ad }).map_err(|_| Error::Decrypt(what))
 }

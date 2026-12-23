@@ -73,9 +73,7 @@ pub async fn deny(cfg: Config, target: &str, reason: &str) -> Result<()> {
         let mut c = s.db.conn();
         let tx = c.transaction()?;
         crate::purge::add(&s, &tx, &urls, crate::purge::HOLD)?;
-        let add = |x: &str, why: String| {
-            tx.execute("INSERT OR REPLACE INTO denylist (target, reason, created) VALUES (?1, ?2, ?3)", params![x, why, now()])
-        };
+        let add = |x: &str, why: String| tx.execute("INSERT OR REPLACE INTO denylist (target, reason, created) VALUES (?1, ?2, ?3)", params![x, why, now()]);
         add(&t, reason.to_string())?;
         for b in &own {
             add(b, format!("part of {t}: {reason}"))?;
@@ -117,11 +115,7 @@ pub async fn deny(cfg: Config, target: &str, reason: &str) -> Result<()> {
         evicted.len() - kept.len(),
         candidates.len() - evicted.len(),
         if failed > 0 { format!("; {failed} CDN purge(s) failed and stay queued: the server retries them") } else { String::new() },
-        if s.kubo.is_some() {
-            "\nKubo drops its records as soon as the server has told it"
-        } else {
-            ""
-        }
+        if s.kubo.is_some() { "\nKubo drops its records as soon as the server has told it" } else { "" }
     );
     if !kept.is_empty() {
         bail!("{} block(s) could not be deleted from the block store and may still be served at the block address: run this again", kept.len());
@@ -161,7 +155,14 @@ pub async fn allow(cfg: Config, target: &str) -> Result<()> {
     let s = AppState::open(cfg).await?;
     let t = normalize(target)?;
     let n = s.db.conn().execute("DELETE FROM denylist WHERE target = ?1", [&t])?;
-    println!("{}", if n == 1 { format!("allowed {t}. Its blocks were deleted when it was denied: restore them from a backup, then run resync-kubo") } else { format!("{t} was not denied") });
+    println!(
+        "{}",
+        if n == 1 {
+            format!("allowed {t}. Its blocks were deleted when it was denied: restore them from a backup, then run resync-kubo")
+        } else {
+            format!("{t} was not denied")
+        }
+    );
     Ok(())
 }
 
@@ -260,7 +261,11 @@ pub async fn reindex(cfg: Config) -> Result<()> {
         for (vc, v, present, vsize) in rows {
             // Files and bytes of a repository version are filled in again
             // only for versions published after the reindex.
-            let (files, bytes) = if v.is_tree() { (None, None) } else { (Some(1u64), held.get(&v.body_cid().to_string()).map(|h| h.1.saturating_sub(kunai_core::SEAL_OVERHEAD as u64))) };
+            let (files, bytes) = if v.is_tree() {
+                (None, None)
+            } else {
+                (Some(1u64), held.get(&v.body_cid().to_string()).map(|h| h.1.saturating_sub(kunai_core::SEAL_OVERHEAD as u64)))
+            };
             tx.execute(
                 "INSERT OR REPLACE INTO versions (pin, n, cid, content_cid, created, removed, tree, files, bytes)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -288,10 +293,8 @@ pub async fn resync_kubo(cfg: Config) -> Result<()> {
     let pins = {
         let mut c = s.db.conn();
         let tx = c.transaction()?;
-        let rows: Vec<(String, bool)> = tx
-            .prepare("SELECT id, removed FROM pins ORDER BY id")?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<rusqlite::Result<_>>()?;
+        let rows: Vec<(String, bool)> =
+            tx.prepare("SELECT id, removed FROM pins ORDER BY id")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
         for (pin, removed) in &rows {
             if *removed {
                 crate::kubo_queue::drop_pin(&s, &tx, pin)?;
@@ -311,10 +314,7 @@ pub async fn resync_kubo(cfg: Config) -> Result<()> {
     };
     crate::kubo_queue::settle(&s).await?;
     let r = s.republish_all().await;
-    println!(
-        "re-put the records and tree roots of {pins} pins into Kubo; ipns {} ok, {} failed",
-        r.ok, r.failed
-    );
+    println!("re-put the records and tree roots of {pins} pins into Kubo; ipns {} ok, {} failed", r.ok, r.failed);
     Ok(())
 }
 
@@ -366,7 +366,10 @@ pub async fn backup(cfg: Config, dir: &str) -> Result<()> {
         write_atomic(&root.join("store/ipns").join(pin), &rec)?;
         ipns += 1;
     }
-    let summary = format!("kunai backup\ncreated {}\nblocks copied {copied}, already present {kept}, not in store {missing}\nipns records {ipns}\ntombstones {tombs}\n", now());
+    let summary = format!(
+        "kunai backup\ncreated {}\nblocks copied {copied}, already present {kept}, not in store {missing}\nipns records {ipns}\ntombstones {tombs}\n",
+        now()
+    );
     std::fs::write(root.join("BACKUP.txt"), &summary)?;
     print!("{summary}");
     Ok(())
@@ -573,7 +576,13 @@ pub async fn check_block_url(cfg: &Config, base: &str) -> Result<Vec<Check>> {
     let db = crate::db::Db::open(&format!("{}/kunai.db", cfg.data))?;
     let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(std::time::Duration::from_secs(30)).build()?;
     let get = async |path: &str| -> Result<(reqwest::StatusCode, reqwest::Version, reqwest::header::HeaderMap, bytes::Bytes)> {
-        let r = http.get(format!("{base}{path}")).header("Origin", "https://example.com").send().await.map_err(|e| e.without_url()).with_context(|| format!("{base} does not answer"))?;
+        let r = http
+            .get(format!("{base}{path}"))
+            .header("Origin", "https://example.com")
+            .send()
+            .await
+            .map_err(|e| e.without_url())
+            .with_context(|| format!("{base} does not answer"))?;
         Ok((r.status(), r.version(), r.headers().clone(), r.bytes().await?))
     };
     let mut out: Vec<Check> = vec![];
@@ -583,7 +592,10 @@ pub async fn check_block_url(cfg: &Config, base: &str) -> Result<Vec<Check>> {
     let (st, version, h, body) = get(&format!("/ipfs/{}?format=raw", crate::store::PROBE)).await?;
     say(st.is_success() && body.is_empty(), format!("/ipfs/{} answers with no bytes ({st}): IPFS nodes ask it first", crate::store::PROBE));
     say(base.starts_with("https://") && version == reqwest::Version::HTTP_2, format!("HTTPS with HTTP/2 ({version:?}): IPFS nodes use no other"));
-    say(["*", "https://example.com"].contains(&header(&h, "access-control-allow-origin").as_str()), "pages elsewhere may read it (Access-Control-Allow-Origin: *)".into());
+    say(
+        ["*", "https://example.com"].contains(&header(&h, "access-control-allow-origin").as_str()),
+        "pages elsewhere may read it (Access-Control-Allow-Origin: *)".into(),
+    );
 
     // One known block: a live version's record.
     let known = db.live_pins()?.into_iter().find(|p| !db.denied(&[&p.id, &p.version_cid]).unwrap_or(true));

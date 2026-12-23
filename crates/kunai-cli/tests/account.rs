@@ -50,7 +50,7 @@ fn unlisted(s: &Srv, seed: &Seed, name: &str) {
 fn the_list_follows_every_command() {
     let s = start();
     let m = Machine::new(&s);
-    assert_eq!(m.run(&["pins"]).err.contains("no key file"), true);
+    assert!(m.run(&["pins"]).err.contains("no key file"));
     let a = put(&m, "a.md", "# one\n");
     m.file("d/x.txt", "x\n");
     let d = m.ok(&["publish", "--title", "tools", m.dir.path().join("d").to_str().unwrap()]);

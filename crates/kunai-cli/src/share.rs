@@ -148,7 +148,7 @@ pub fn list(inst: &Instance, seed: &Seed, pin: &PinId) -> Result<(Vec<LinkRow>, 
             ends: r["ends"].as_u64(),
         });
     }
-    out.sort_by(|a, b| b.created.cmp(&a.created));
+    out.sort_by_key(|l| std::cmp::Reverse(l.created));
     Ok((out, v["limit"].as_u64()))
 }
 

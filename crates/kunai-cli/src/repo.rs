@@ -14,9 +14,9 @@ use kunai_core::build::{self, prepare_publish_tree};
 use kunai_core::cids::Cid;
 use kunai_core::fetch::{self, Source};
 use kunai_core::keys::{NodeKey, Seed};
+use kunai_core::pinid::PinId;
 use kunai_core::records::Finding;
 use kunai_core::rekey;
-use kunai_core::pinid::PinId;
 use kunai_core::tree::{Child, ChunkList, TreeBlock, decode_block};
 use kunai_core::verify::PinState;
 use kunai_core::wire::MAX_HAVE;
@@ -231,7 +231,10 @@ fn stage_stream(to: &dyn Signed, seed: &Seed, index: u64, cids: &[Cid], blocks: 
     let stream = if whole.is_none() { Some(Stream::new(cids, blocks)?) } else { None };
     let r = to.post("/api/v1/stage/car", &mut || {
         let cmd = build::sign_command(&seed.pin_key(index), to.base(), "stage", Some(kunai_core::wire::batch_target(cids)), now())?;
-        let headers = vec![("Content-Type", kunai_core::car::MEDIA_TYPE.to_string()), (kunai_core::wire::COMMAND_HEADER, kunai_core::util::b64url(&kunai_core::records::to_cbor(&cmd)))];
+        let headers = vec![
+            ("Content-Type", kunai_core::car::MEDIA_TYPE.to_string()),
+            (kunai_core::wire::COMMAND_HEADER, kunai_core::util::b64url(&kunai_core::records::to_cbor(&cmd))),
+        ];
         moved.store(0, Ordering::Relaxed);
         let payload = match (&whole, &stream) {
             (Some(b), _) => Payload::Here(b.clone()),
@@ -240,9 +243,12 @@ fn stage_stream(to: &dyn Signed, seed: &Seed, index: u64, cids: &[Cid], blocks: 
                     return Err(e);
                 }
                 let moved = moved.clone();
-                Payload::Stream(Box::new(s.read(Arc::new(move |n| {
-                    moved.fetch_add(n, Ordering::Relaxed);
-                }))), s.len)
+                Payload::Stream(
+                    Box::new(s.read(Arc::new(move |n| {
+                        moved.fetch_add(n, Ordering::Relaxed);
+                    }))),
+                    s.len,
+                )
             }
             _ => unreachable!("one of them was made"),
         };
@@ -283,15 +289,7 @@ pub(crate) fn total(cids: &[Cid], blocks: &dyn Stock) -> u64 {
 /// Stage `need`, `PARALLEL` requests at a time: as CAR streams when the
 /// instance takes them (it says so in `usage`) and there is more than one
 /// batch to send, else in batches.
-pub fn stage_all(
-    to: &dyn Signed,
-    seed: &Seed,
-    index: u64,
-    need: &[Cid],
-    blocks: &dyn Stock,
-    usage: &Value,
-    progress: Progress,
-) -> Result<(usize, u64)> {
+pub fn stage_all(to: &dyn Signed, seed: &Seed, index: u64, need: &[Cid], blocks: &dyn Stock, usage: &Value, progress: Progress) -> Result<(usize, u64)> {
     let mode = car::transfer()?;
     let batches = runs(need, blocks, kunai_core::wire::MAX_STAGE_BLOCKS, BATCH_BYTES);
     let takes = usage["transfer"]["stage_car_blocks"].as_u64().unwrap_or(0) as usize;
@@ -566,9 +564,16 @@ pub fn claim(inst: &Instance, seed: &Seed, pin: &PinId, op: &str) -> Result<Valu
 /// symlink's target.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileNode {
-    File { data: Vec<u8>, exec: bool },
+    File {
+        data: Vec<u8>,
+        exec: bool,
+    },
     /// A file that is not read into memory.
-    Disk { path: PathBuf, size: u64, exec: bool },
+    Disk {
+        path: PathBuf,
+        size: u64,
+        exec: bool,
+    },
     Symlink(Vec<u8>),
 }
 

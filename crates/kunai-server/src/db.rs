@@ -310,8 +310,14 @@ pub fn hold(c: &Connection, pin: &str, cid: &str, size: Option<u64>, data: bool,
     if up == 1 {
         return Ok(false);
     }
-    c.prepare_cached("INSERT INTO held (pin, cid, mh, size, count, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?
-        .execute(params![pin, cid, mh(cid), size, n, data])?;
+    c.prepare_cached("INSERT INTO held (pin, cid, mh, size, count, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?.execute(params![
+        pin,
+        cid,
+        mh(cid),
+        size,
+        n,
+        data
+    ])?;
     add_usage(c, pin, 1, size.unwrap_or(0) as i64)?;
     Ok(true)
 }
@@ -331,7 +337,6 @@ pub fn enqueue(c: &Connection, pin: &str, cid: &str, op: &str) -> rusqlite::Resu
     c.prepare_cached("INSERT INTO gc_queue (pin, cid, op) VALUES (?1, ?2, ?3)")?.execute(params![pin, cid, op])?;
     Ok(())
 }
-
 
 #[derive(Debug, Clone)]
 pub struct PinRow {
@@ -461,17 +466,11 @@ impl Db {
     }
 
     pub fn version_by_n(&self, pin: &str, n: u64) -> Result<Option<VersionRow>> {
-        Ok(self
-            .conn()
-            .query_row(&format!("SELECT {VERSION_COLS} FROM versions WHERE pin = ?1 AND n = ?2"), params![pin, n], version_row)
-            .optional()?)
+        Ok(self.conn().query_row(&format!("SELECT {VERSION_COLS} FROM versions WHERE pin = ?1 AND n = ?2"), params![pin, n], version_row).optional()?)
     }
 
     pub fn version_by_cid(&self, cid: &str) -> Result<Option<VersionRow>> {
-        Ok(self
-            .conn()
-            .query_row(&format!("SELECT {VERSION_COLS} FROM versions WHERE cid = ?1"), [cid], version_row)
-            .optional()?)
+        Ok(self.conn().query_row(&format!("SELECT {VERSION_COLS} FROM versions WHERE cid = ?1"), [cid], version_row).optional()?)
     }
 
     /// The pins that hold a block.
@@ -509,8 +508,7 @@ impl Db {
     /// Whether nothing holds or stages a block: it may be deleted.
     pub fn unused(&self, cid: &str) -> Result<bool> {
         let c = self.conn();
-        Ok(!c.prepare_cached("SELECT 1 FROM held WHERE cid = ?1")?.exists([cid])?
-            && !c.prepare_cached("SELECT 1 FROM staged WHERE cid = ?1")?.exists([cid])?)
+        Ok(!c.prepare_cached("SELECT 1 FROM held WHERE cid = ?1")?.exists([cid])? && !c.prepare_cached("SELECT 1 FROM staged WHERE cid = ?1")?.exists([cid])?)
     }
 
     /// Whether a block may be served: some pin holds it, its CID is not
@@ -573,9 +571,7 @@ impl Db {
     /// of the last successful put.
     pub fn pins_to_republish(&self) -> Result<Vec<PinRow>> {
         let c = self.conn();
-        let mut st = c.prepare(&format!(
-            "SELECT {PIN_COLS} FROM pins WHERE removed = 0 ORDER BY ipns_put IS NOT NULL, ipns_put, updated, id"
-        ))?;
+        let mut st = c.prepare(&format!("SELECT {PIN_COLS} FROM pins WHERE removed = 0 ORDER BY ipns_put IS NOT NULL, ipns_put, updated, id"))?;
         let rows = st.query_map([], pin_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
@@ -674,8 +670,7 @@ impl Db {
     pub fn wanted_in_kubo(&self, cid: &str) -> Result<bool> {
         let named = {
             let c = self.conn();
-            c.prepare_cached("SELECT 1 FROM held h JOIN pins p ON p.id = h.pin WHERE h.cid = ?1 AND h.data = 0 AND p.removed = 0")?
-                .exists([cid])?
+            c.prepare_cached("SELECT 1 FROM held h JOIN pins p ON p.id = h.pin WHERE h.cid = ?1 AND h.data = 0 AND p.removed = 0")?.exists([cid])?
                 || c.prepare_cached(
                     "SELECT 1 FROM versions v JOIN pins p ON p.id = v.pin
                      WHERE v.content_cid = ?1 AND v.tree = 1 AND v.removed = 0 AND p.removed = 0",

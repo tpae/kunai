@@ -13,8 +13,8 @@ use kunai_core::build::{Draft, prepare_publish};
 use kunai_core::lang::meta_for;
 
 const WORDS: [&str; 24] = [
-    "atlas", "budget", "cedar", "deploy", "ember", "fjord", "garden", "harbor", "invoice", "juniper", "kernel", "ledger", "meadow", "notes",
-    "orbit", "parser", "quartz", "report", "schema", "tides", "update", "vector", "window", "yarrow",
+    "atlas", "budget", "cedar", "deploy", "ember", "fjord", "garden", "harbor", "invoice", "juniper", "kernel", "ledger", "meadow", "notes", "orbit", "parser",
+    "quartz", "report", "schema", "tides", "update", "vector", "window", "yarrow",
 ];
 const KINDS: [(&str, &str); 5] = [("md", "markdown"), ("rs", "rust"), ("csv", "csv"), ("html", "html"), ("txt", "text")];
 

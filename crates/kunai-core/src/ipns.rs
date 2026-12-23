@@ -148,10 +148,7 @@ impl IpnsRecord {
         if buf.len() > MAX_IPNS_RECORD {
             return Err(Error::TooLarge("ipns record".into()));
         }
-        let mut r = IpnsRecord {
-            value: vec![], validity: vec![], sequence: 0, ttl: 0, data: vec![],
-            sig_v1: None, sig_v2: vec![], pub_key: None,
-        };
+        let mut r = IpnsRecord { value: vec![], validity: vec![], sequence: 0, ttl: 0, data: vec![], sig_v1: None, sig_v2: vec![], pub_key: None };
         let mut p = 0;
         while p < buf.len() {
             let tag = get_varint(buf, &mut p)?;
@@ -167,8 +164,7 @@ impl IpnsRecord {
                 }
                 2 => {
                     let len = get_varint(buf, &mut p)? as usize;
-                    let end = p.checked_add(len).filter(|e| *e <= buf.len())
-                        .ok_or_else(|| Error::Encoding("ipns: truncated".into()))?;
+                    let end = p.checked_add(len).filter(|e| *e <= buf.len()).ok_or_else(|| Error::Encoding("ipns: truncated".into()))?;
                     let b = buf[p..end].to_vec();
                     p = end;
                     match field {
@@ -223,10 +219,7 @@ impl IpnsRecord {
             return Err(Error::Expired(format!("ipns record expired at {validity}")));
         }
         let value = String::from_utf8(d.value).map_err(|_| Error::Record("ipns: value".into()))?;
-        let head = value
-            .strip_prefix("/ipfs/")
-            .ok_or_else(|| Error::Record("ipns: value must be /ipfs/<cid>".into()))
-            .and_then(crate::cids::parse)?;
+        let head = value.strip_prefix("/ipfs/").ok_or_else(|| Error::Record("ipns: value must be /ipfs/<cid>".into())).and_then(crate::cids::parse)?;
         Ok(IpnsInfo { value, head, sequence: d.sequence, eol, ttl_ns: d.ttl })
     }
 }

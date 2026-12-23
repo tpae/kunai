@@ -4,8 +4,25 @@ use crate::records::Meta;
 
 /// Languages the guesser can return. `markdown` and `text` are prose.
 pub const LANGS: &[&str] = &[
-    "markdown", "text", "rust", "python", "javascript", "typescript", "go", "json", "yaml", "toml", "shell",
-    "html", "css", "sql", "diff", "c", "cpp", "java", "ruby",
+    "markdown",
+    "text",
+    "rust",
+    "python",
+    "javascript",
+    "typescript",
+    "go",
+    "json",
+    "yaml",
+    "toml",
+    "shell",
+    "html",
+    "css",
+    "sql",
+    "diff",
+    "c",
+    "cpp",
+    "java",
+    "ruby",
 ];
 
 pub fn guess(text: &str) -> &'static str {
@@ -36,10 +53,8 @@ pub fn guess(text: &str) -> &'static str {
         return "markdown";
     }
     let t = text.trim();
-    if (t.starts_with('{') && t.ends_with('}')) || (t.starts_with('[') && t.ends_with(']') && t.contains('"')) {
-        if t.contains("\":") || t.starts_with('[') {
-            return "json";
-        }
+    if ((t.starts_with('{') && t.ends_with('}')) || (t.starts_with('[') && t.ends_with(']') && t.contains('"'))) && (t.contains("\":") || t.starts_with('[')) {
+        return "json";
     }
     if starts(&["fn ", "pub fn ", "use std", "impl ", "let mut ", "#[derive", "pub struct "]) {
         return "rust";
@@ -72,10 +87,13 @@ pub fn guess(text: &str) -> &'static str {
     if first.starts_with('[') && first.ends_with(']') && any(&[" = "]) {
         return "toml";
     }
-    if starts(&["---"]) || (head.len() > 1 && head.iter().filter(|l| !l.trim().is_empty()).all(|l| {
-        let l = l.trim_start();
-        l.starts_with('#') || l.starts_with("- ") || l.split_once(": ").is_some_and(|(k, _)| !k.contains(' ')) || l.ends_with(':')
-    })) {
+    if starts(&["---"])
+        || (head.len() > 1
+            && head.iter().filter(|l| !l.trim().is_empty()).all(|l| {
+                let l = l.trim_start();
+                l.starts_with('#') || l.starts_with("- ") || l.split_once(": ").is_some_and(|(k, _)| !k.contains(' ')) || l.ends_with(':')
+            }))
+    {
         return "yaml";
     }
     if any(&["{"]) && any(&["}"]) && head.iter().any(|l| l.trim_end().ends_with('{')) && any(&[": "]) && any(&[";"]) && !any(&["("]) {
@@ -95,11 +113,7 @@ pub fn meta_for(lang: &str, title: Option<String>) -> Meta {
 
 /// The language a `Meta` describes, the inverse of `meta_for`.
 pub fn lang_of(meta: &Meta) -> &str {
-    if meta.mime == "text/markdown" {
-        "markdown"
-    } else {
-        meta.lang.as_deref().unwrap_or("text")
-    }
+    if meta.mime == "text/markdown" { "markdown" } else { meta.lang.as_deref().unwrap_or("text") }
 }
 
 /// The type of a picture a browser may show, by its first bytes (for SVG,

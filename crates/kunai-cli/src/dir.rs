@@ -5,10 +5,10 @@
 
 use crate::blocks::{self, Ahead, Whole};
 use crate::car::Job;
-use crate::{Instance, now};
 use crate::open::Reader;
 use crate::pieces::{self, Content, Pieces};
 use crate::repo::{FileNode, Summary, TreeDraft};
+use crate::{Instance, now};
 use anyhow::{Context, Result, anyhow, bail};
 use kunai_core::access::Access;
 use kunai_core::cids::Cid;
@@ -142,9 +142,7 @@ pub fn lone_file(path: &Path) -> Result<Option<BTreeMap<String, FileNode>>> {
 /// valid UTF-8 without NUL bytes is scanned, whatever its size.
 pub fn scan_files(files: &BTreeMap<String, FileNode>) -> Result<Vec<(String, usize, String)>> {
     let files: Vec<_> = files.iter().collect();
-    let found = crate::par::map(&files, |(p, f)| {
-        Ok(scan_node(f)?.into_iter().map(|h| (p.to_string(), h.line, h.kind.to_string())).collect())
-    });
+    let found = crate::par::map(&files, |(p, f)| Ok(scan_node(f)?.into_iter().map(|h| (p.to_string(), h.line, h.kind.to_string())).collect()));
     Ok(found.into_iter().collect::<Result<Vec<Vec<_>>>>()?.into_iter().flatten().collect())
 }
 
@@ -216,7 +214,11 @@ fn summarize(d: &mut DirNode) -> Result<(Oid, u64)> {
     }
     for (n, sub) in d.dirs.iter_mut() {
         let (oid, size) = summarize(sub)?;
-        children.push(Child { entry: tree::Entry { name: n.clone(), kind: Kind::Dir, size, exec: false, git: oid.to_vec(), epoch: 0 }, cid: dummy, key: key.clone() });
+        children.push(Child {
+            entry: tree::Entry { name: n.clone(), kind: Kind::Dir, size, exec: false, git: oid.to_vec(), epoch: 0 },
+            cid: dummy,
+            key: key.clone(),
+        });
     }
     children.sort_by(|a, b| a.entry.name.as_bytes().cmp(b.entry.name.as_bytes()));
     let s = tree::dir_summary(&children)?;
@@ -230,7 +232,13 @@ fn summarize(d: &mut DirNode) -> Result<(Oid, u64)> {
 /// that differ are opened, one block each (and their parts). So an update
 /// reads, builds and uploads in proportion to what changed.
 /// Paths that are new start at the epoch `floors` gives.
-pub fn build_update(src: &mut tree::Fetch, old_root: Option<Cid>, floors: &tree::Floors, files: &BTreeMap<String, FileNode>, root_key: &NodeKey) -> Result<TreeDraft> {
+pub fn build_update(
+    src: &mut tree::Fetch,
+    old_root: Option<Cid>,
+    floors: &tree::Floors,
+    files: &BTreeMap<String, FileNode>,
+    root_key: &NodeKey,
+) -> Result<TreeDraft> {
     let mut local = tree_of(files)?;
     summarize(&mut local)?;
     let old = old_root.map(|cid| tree::load_node(src, &cid, root_key)).transpose()?;
@@ -344,10 +352,7 @@ pub enum At {
 /// version, and everything below it.
 pub fn resolve(src: &dyn Source, rv: &RepoVersion, path: &str) -> Result<At> {
     let mut fetch = |c: &Cid| src.block(c);
-    let f = rv
-        .access
-        .find(&mut fetch, &rv.record, path)?
-        .ok_or_else(|| anyhow!("version {} does not have what this link covers", rv.record.n))?;
+    let f = rv.access.find(&mut fetch, &rv.record, path)?.ok_or_else(|| anyhow!("version {} does not have what this link covers", rv.record.n))?;
     if rv.whole() {
         check_commit(src, rv, &f.top.entry.oid())?;
     }
@@ -426,9 +431,7 @@ fn write_node(src: &mut tree::Fetch, node: &Node, dir: &Path, w: &mut Written) -
             }
             Kind::File | Kind::Chunked => {
                 let mut f = std::fs::File::create_new(&p)?;
-                tree::read_file_with(src, &c, &mut |b| {
-                    f.write_all(b).map_err(|e| kunai_core::Error::Invalid(format!("writing {}: {e}", p.display())))
-                })?;
+                tree::read_file_with(src, &c, &mut |b| f.write_all(b).map_err(|e| kunai_core::Error::Invalid(format!("writing {}: {e}", p.display()))))?;
                 if c.entry.exec {
                     std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755))?;
                 }

@@ -134,9 +134,7 @@ impl Job {
         // The way to the path, one folder at a time.
         let access = Access::Owner { seed: self.seed.clone(), index: self.index };
         let missing = std::cell::Cell::new(None);
-        let mut src = |c: &Cid| {
-            held(&self.nodes, c).inspect_err(|_| missing.set(Some(*c)))
-        };
+        let mut src = |c: &Cid| held(&self.nodes, c).inspect_err(|_| missing.set(Some(*c)));
         let found = access.find(&mut src, &self.state.record, &self.path);
         let at = match (found, missing.get()) {
             (_, Some(c)) if !is_piece(&c) => {
@@ -325,7 +323,12 @@ mod tests {
         let big: Vec<u8> = (0..3_500_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
         let seed = Seed::generate();
         let mut files: Vec<(String, Vec<u8>)> = (0..400).map(|i| (format!("many/f{i:03}.txt"), format!("file {i}\n").into_bytes())).collect();
-        files.extend([("a/b/c.txt".to_string(), b"deep\n".to_vec()), ("a/big.bin".into(), big), ("a/same.bin".into(), vec![7; 2_500_000]), ("top.md".into(), b"# top\n".to_vec())]);
+        files.extend([
+            ("a/b/c.txt".to_string(), b"deep\n".to_vec()),
+            ("a/big.bin".into(), big),
+            ("a/same.bin".into(), vec![7; 2_500_000]),
+            ("top.md".into(), b"# top\n".to_vec()),
+        ]);
         let mut blocks: HashMap<Cid, Vec<u8>> = HashMap::new();
         let key = seed.root_key(0, 0);
         let kids = files

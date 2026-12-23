@@ -188,7 +188,8 @@ impl AppState {
                 self.cfg.republish_warn_secs
             );
         }
-        let meta = serde_json::json!({ "secs": secs, "finished": api::now(), "ok": r.ok, "failed": r.failed, "timed_out": r.timed_out, "over_budget": r.over_budget });
+        let meta =
+            serde_json::json!({ "secs": secs, "finished": api::now(), "ok": r.ok, "failed": r.failed, "timed_out": r.timed_out, "over_budget": r.over_budget });
         if let Err(e) = self.db.set_meta("republish_last_cycle", &meta.to_string()) {
             tracing::warn!("republish: recording the cycle: {e}");
         }
@@ -206,7 +207,6 @@ impl AppState {
             }
         });
     }
-
 }
 
 /// A block address is an origin: IPFS clients ask for `/ipfs/<cid>` there,

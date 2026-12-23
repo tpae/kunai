@@ -3,11 +3,11 @@
 //! only changed paths.
 #![cfg(not(target_arch = "wasm32"))]
 
+use kunai_core::access::{Access, Shared};
 use kunai_core::cids::{self, Cid};
 use kunai_core::git;
-use kunai_core::keys::Seed;
-use kunai_core::access::{Access, Shared};
 use kunai_core::keys::NodeKey;
+use kunai_core::keys::Seed;
 use kunai_core::records::{Signed, VersionRecord};
 use kunai_core::tree::{self, Change, Child, Kind};
 use kunai_core::{Error, verify};
@@ -238,10 +238,11 @@ fn a_subtree_key_opens_its_subtree_and_nothing_else() {
         let mut todo = vec![sub.cid];
         let mut seen = std::collections::BTreeSet::new();
         while let Some(c) = todo.pop() {
-            if seen.insert(c) && c.codec() == cids::DAG_CBOR {
-                if let kunai_core::car::Links::Tree(l) | kunai_core::car::Links::Chunks(l) = kunai_core::car::links(&c, &blocks[&c]).unwrap() {
-                    todo.extend(l);
-                }
+            if seen.insert(c)
+                && c.codec() == cids::DAG_CBOR
+                && let kunai_core::car::Links::Tree(l) | kunai_core::car::Links::Chunks(l) = kunai_core::car::links(&c, &blocks[&c]).unwrap()
+            {
+                todo.extend(l);
             }
         }
         seen
@@ -288,7 +289,13 @@ fn a_subtree_is_proved_from_the_signed_version_without_other_keys() {
         // the only other thing used.
         let mut read = 0;
         let top = access
-            .top(&mut |x: &Cid| { read += 1; Ok(blocks[x].clone()) }, &v1)
+            .top(
+                &mut |x: &Cid| {
+                    read += 1;
+                    Ok(blocks[x].clone())
+                },
+                &v1,
+            )
             .unwrap()
             .unwrap();
         assert!(read <= 5, "{path}: {read} blocks");
@@ -497,11 +504,14 @@ fn reserved_kinds_and_fields_are_accepted() {
     assert!(bad(&|x| x.content = Some(cids::raw_cid(b"x"))), "content and tree both set");
     assert!(bad(&|x| x.tree = None), "neither set");
     assert!(bad(&|x| x.parents = Some(vec![])), "empty parents");
-    assert!(bad(&|x| {
-        x.n = 2;
-        x.prev = Some(p.version_cid);
-        x.origin = Some(p.version_cid);
-    }), "origin after version 1");
+    assert!(
+        bad(&|x| {
+            x.n = 2;
+            x.prev = Some(p.version_cid);
+            x.origin = Some(p.version_cid);
+        }),
+        "origin after version 1"
+    );
     assert!(bad(&|x| x.enc.alg = "none".into()), "unknown algorithm");
 }
 
@@ -532,7 +542,11 @@ impl Pin {
     /// Re-key a path; returns the CIDs of the blocks written.
     fn rekey(&mut self, path: &str) -> std::collections::BTreeSet<Cid> {
         let mut new = vec![];
-        let r = kunai_core::rekey::reseal(&self.seed, 0, &self.state, &self.root, path, &mut get(&self.blocks), &mut |b| { new.push(b); Ok(()) }).unwrap();
+        let r = kunai_core::rekey::reseal(&self.seed, 0, &self.state, &self.root, path, &mut get(&self.blocks), &mut |b| {
+            new.push(b);
+            Ok(())
+        })
+        .unwrap();
         let p = kunai_core::rekey::prepare(&self.seed, 0, &self.state, &r, T).unwrap();
         let cids = new.iter().map(|b| b.0).collect();
         self.blocks.extend(new);
@@ -544,7 +558,10 @@ impl Pin {
         let mut keys = tree::PathKeys::new(&self.root).starting_at(floors.clone());
         let mut list = vec![];
         for (path, data) in changes {
-            let Some(data) = data else { list.push(Change::Delete(path.into())); continue };
+            let Some(data) = data else {
+                list.push(Change::Delete(path.into()));
+                continue;
+            };
             let key = keys.key(&mut get(&self.blocks), path).unwrap();
             let c = keep(&mut self.blocks, tree::build_file(path.rsplit('/').next().unwrap(), data, false, &key).unwrap());
             list.push(Change::Put(path.into(), c));

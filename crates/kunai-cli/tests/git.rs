@@ -713,10 +713,7 @@ fn pushed_commits_round_trip_exactly() {
     assert_eq!(log(&e), local, "identical commit IDs after a round trip");
     git(&e, &Who::reader(), &["fsck", "--full", "--strict"]);
     assert_eq!(std::fs::read(e.join("assets/large.bin")).unwrap(), large);
-    assert_eq!(
-        git(&e, &Who::reader(), &["cat-file", "commit", &local[1]]),
-        git(&d, &Who::reader(), &["cat-file", "commit", &local[1]]),
-    );
+    assert_eq!(git(&e, &Who::reader(), &["cat-file", "commit", &local[1]]), git(&d, &Who::reader(), &["cat-file", "commit", &local[1]]),);
     // The CLI reads what git pushed.
     let (st, _, _) = kunai_core::fetch::latest(&inst, &pin, kunai_cli::now()).unwrap();
     assert_eq!(st.latest_n, 4);
@@ -978,9 +975,7 @@ fn a_secret_in_a_push_is_named_and_remembered() {
         assert!(!o.stderr.contains(secret), "the secret itself is printed:\n{}", o.stderr);
         o.stderr
     };
-    let found = |pin: &PinId| -> Vec<(u64, String, u64)> {
-        share::findings(&inst, &seed, pin).unwrap().into_iter().map(|f| (f.n, f.path, f.line)).collect()
-    };
+    let found = |pin: &PinId| -> Vec<(u64, String, u64)> { share::findings(&inst, &seed, pin).unwrap().into_iter().map(|f| (f.n, f.path, f.line)).collect() };
     let warning = "warning: conf/deploy.env:2 looks like a AWS access key";
 
     // An existing repository. A dry run warns too, and sends nothing.
@@ -1546,10 +1541,13 @@ fn a_corrupted_block_fails_the_clone_and_writes_nothing() {
     assert!(!o.ok, "a corrupted block must fail the fetch");
     assert!(o.stderr.to_lowercase().contains("hash") || o.stderr.contains("does not match"), "{}", o.stderr);
     // No object, no pack and no ref were written.
-    assert_eq!(git(&d, &Who::reader(), &["count-objects", "-v"]).lines().filter(|l| l.starts_with("count:") || l.starts_with("in-pack:")).collect::<Vec<_>>(), vec!["count: 0", "in-pack: 0"]);
+    assert_eq!(
+        git(&d, &Who::reader(), &["count-objects", "-v"]).lines().filter(|l| l.starts_with("count:") || l.starts_with("in-pack:")).collect::<Vec<_>>(),
+        vec!["count: 0", "in-pack: 0"]
+    );
     let packs: Vec<_> = std::fs::read_dir(d.join(".git/objects/pack")).unwrap().collect();
     assert!(packs.is_empty(), "{packs:?}");
-    assert!(git_in(&d, &Who::reader(), &["rev-parse", "--verify", "origin/main"]).ok == false);
+    assert!(!git_in(&d, &Who::reader(), &["rev-parse", "--verify", "origin/main"]).ok);
 }
 
 /// A push honours a re-key: a folder that was locked, deleted and made again

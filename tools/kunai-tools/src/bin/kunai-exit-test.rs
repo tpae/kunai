@@ -115,7 +115,7 @@ fn state_of(pin: &PinId, b: &PublishBody) -> Result<verify::PinState> {
 
 fn fetch_check(gateway: &str, state: &str, wait: u64) -> Result<()> {
     let s: State = serde_json::from_str(&std::fs::read_to_string(state)?)?;
-    let gw = Gateway::new(&gateway, wait);
+    let gw = Gateway::new(gateway, wait);
     let pin = PinId::parse(&s.pin)?;
     let owner = Access::Owner { seed: Seed::from_text(&s.seed)?, index: 0 };
     let t = now();
@@ -134,52 +134,73 @@ fn fetch_check(gateway: &str, state: &str, wait: u64) -> Result<()> {
         }
     };
 
-    check("ipns record resolves, signed by the pin key, points at a signed head", (|| {
-        let (st, _, _) = fetch::latest(&gw, &pin, t)?;
-        ensure!(st.latest_n == 3, "expected 3 versions, got {}", st.latest_n);
-        ensure!(st.version.to_string() == s.version_cids[2], "latest version CID differs");
-        Ok(())
-    })())?;
-    check("the owner decrypts the latest version", (|| {
-        let r = fetch::read(&gw, &pin, Which::Latest, &owner, t)?;
-        ensure!(r.text == s.texts[2].as_bytes(), "text differs");
-        Ok(())
-    })())?;
-    check("the owner decrypts every version before it", (|| {
-        for n in 1..=2u64 {
-            let r = fetch::read(&gw, &pin, Which::Number(n), &owner, t)?;
-            ensure!(r.text == s.texts[n as usize - 1].as_bytes(), "v{n} text differs");
-            ensure!(r.version_cid.to_string() == s.version_cids[n as usize - 1], "v{n} CID changed");
-            ensure!(r.version.body_cid().to_string() == s.content_cids[n as usize - 1], "v{n} content CID changed");
-        }
-        Ok(())
-    })())?;
-    check("a version by its own CID verifies and decrypts", (|| {
-        let c = cids::parse(&s.version_cids[0])?;
-        let r = fetch::read(&gw, &pin, Which::Version(c), &owner, t)?;
-        ensure!(r.n == 1 && r.text == s.texts[0].as_bytes(), "v1 differs");
-        Ok(())
-    })())?;
-    check("history walks back to version 1, each step signed", (|| {
-        let (st, _, latest) = fetch::latest(&gw, &pin, t)?;
-        let h = fetch::walk(&gw, &pin, (st.version, latest), None)?;
-        ensure!(h.iter().map(|(_, v)| v.n).collect::<Vec<_>>() == vec![3, 2, 1], "bad history");
-        Ok(())
-    })())?;
-    check("another seed opens none of it", (|| {
-        let other = Access::Owner { seed: Seed::generate(), index: 0 };
-        for w in [Which::Latest, Which::Number(1)] {
-            ensure!(fetch::read(&gw, &pin, w, &other, t).is_err(), "opened with another seed");
-        }
-        Ok(())
-    })())?;
-    check("no block holds the text or the title in the clear", (|| {
-        let clear = |b: &[u8]| ["Exit test", "straight to IPFS", "markdown"].iter().any(|w| b.windows(w.len()).any(|x| x == w.as_bytes()));
-        for c in s.version_cids.iter().chain(&s.content_cids) {
-            ensure!(!clear(&gw.block(&cids::parse(c)?)?), "{c} has readable text");
-        }
-        Ok(())
-    })())?;
+    check(
+        "ipns record resolves, signed by the pin key, points at a signed head",
+        (|| {
+            let (st, _, _) = fetch::latest(&gw, &pin, t)?;
+            ensure!(st.latest_n == 3, "expected 3 versions, got {}", st.latest_n);
+            ensure!(st.version.to_string() == s.version_cids[2], "latest version CID differs");
+            Ok(())
+        })(),
+    )?;
+    check(
+        "the owner decrypts the latest version",
+        (|| {
+            let r = fetch::read(&gw, &pin, Which::Latest, &owner, t)?;
+            ensure!(r.text == s.texts[2].as_bytes(), "text differs");
+            Ok(())
+        })(),
+    )?;
+    check(
+        "the owner decrypts every version before it",
+        (|| {
+            for n in 1..=2u64 {
+                let r = fetch::read(&gw, &pin, Which::Number(n), &owner, t)?;
+                ensure!(r.text == s.texts[n as usize - 1].as_bytes(), "v{n} text differs");
+                ensure!(r.version_cid.to_string() == s.version_cids[n as usize - 1], "v{n} CID changed");
+                ensure!(r.version.body_cid().to_string() == s.content_cids[n as usize - 1], "v{n} content CID changed");
+            }
+            Ok(())
+        })(),
+    )?;
+    check(
+        "a version by its own CID verifies and decrypts",
+        (|| {
+            let c = cids::parse(&s.version_cids[0])?;
+            let r = fetch::read(&gw, &pin, Which::Version(c), &owner, t)?;
+            ensure!(r.n == 1 && r.text == s.texts[0].as_bytes(), "v1 differs");
+            Ok(())
+        })(),
+    )?;
+    check(
+        "history walks back to version 1, each step signed",
+        (|| {
+            let (st, _, latest) = fetch::latest(&gw, &pin, t)?;
+            let h = fetch::walk(&gw, &pin, (st.version, latest), None)?;
+            ensure!(h.iter().map(|(_, v)| v.n).collect::<Vec<_>>() == vec![3, 2, 1], "bad history");
+            Ok(())
+        })(),
+    )?;
+    check(
+        "another seed opens none of it",
+        (|| {
+            let other = Access::Owner { seed: Seed::generate(), index: 0 };
+            for w in [Which::Latest, Which::Number(1)] {
+                ensure!(fetch::read(&gw, &pin, w, &other, t).is_err(), "opened with another seed");
+            }
+            Ok(())
+        })(),
+    )?;
+    check(
+        "no block holds the text or the title in the clear",
+        (|| {
+            let clear = |b: &[u8]| ["Exit test", "straight to IPFS", "markdown"].iter().any(|w| b.windows(w.len()).any(|x| x == w.as_bytes()));
+            for c in s.version_cids.iter().chain(&s.content_cids) {
+                ensure!(!clear(&gw.block(&cids::parse(c)?)?), "{c} has readable text");
+            }
+            Ok(())
+        })(),
+    )?;
     println!("{ok} checks passed against {gateway} with no kunai server");
     Ok(())
 }
@@ -240,10 +261,7 @@ fn interop(kubo: &str) -> Result<()> {
             kunai_core::ipns::IpnsRecord::sign(&seed.pin_key(99), &head, 1, t + 1000, 1)
         };
         k.ipns_put(&pin, &rec.encode(), true)?;
-        ensure!(
-            k.post("name/resolve", &[("arg", &pin.to_string()), ("nocache", "true")]).is_err(),
-            "kubo resolved a record with a {label}"
-        );
+        ensure!(k.post("name/resolve", &[("arg", &pin.to_string()), ("nocache", "true")]).is_err(), "kubo resolved a record with a {label}");
         n += 1;
     }
     println!("interop: {n} checks passed against {kubo}");

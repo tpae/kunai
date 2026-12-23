@@ -571,7 +571,13 @@ pub fn open_node(cid: &Cid, bytes: &[u8], key: &NodeKey) -> Result<Node> {
     let mut children = Vec::with_capacity(entries.len());
     for ((entry, cid), tag) in entries.into_iter().zip(block.links).zip(block.tags.chunks(8)) {
         check_entry(&entry, &cid, parts)?;
-        let (k, want) = if parts { (key.clone(), [0; 8]) } else { let k = key.child(&entry.name, entry.epoch); let t = k.tag(); (k, t) };
+        let (k, want) = if parts {
+            (key.clone(), [0; 8])
+        } else {
+            let k = key.child(&entry.name, entry.epoch);
+            let t = k.tag();
+            (k, t)
+        };
         if tag != want {
             return Err(Error::Record(format!("entry {:?}: wrong tag", entry.name)));
         }
@@ -682,11 +688,7 @@ pub fn lookup(src: &mut Fetch, node: &Node, name: &str) -> Result<Option<Child>>
 
 /// The git tree ID and size of a directory, reading its parts if any.
 pub fn node_summary(src: &mut Fetch, node: &Node) -> Result<(Oid, u64)> {
-    if node.is_index() {
-        dir_summary(&list_dir(src, node)?)
-    } else {
-        dir_summary(&node.children)
-    }
+    if node.is_index() { dir_summary(&list_dir(src, node)?) } else { dir_summary(&node.children) }
 }
 
 /// Split a path into names. `""` and `"/"` are the root.
@@ -1094,7 +1096,16 @@ struct Edit {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn rebuild(src: &mut Fetch, old: Option<&Child>, path: &str, name: &str, key: &NodeKey, floors: &Floors, edit: &Edit, out: &mut Vec<Block>) -> Result<Option<Child>> {
+fn rebuild(
+    src: &mut Fetch,
+    old: Option<&Child>,
+    path: &str,
+    name: &str,
+    key: &NodeKey,
+    floors: &Floors,
+    edit: &Edit,
+    out: &mut Vec<Block>,
+) -> Result<Option<Child>> {
     if edit.leaf.is_empty() && edit.sub.is_empty() {
         return Ok(old.cloned());
     }

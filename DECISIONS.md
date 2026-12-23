@@ -2694,3 +2694,34 @@ The schema of version 6 is frozen as the base; a new index goes through every
 migration, so a new and an old one cannot differ. Versions before 6 are still
 refused by name (D225 and the sessions before).
 
+
+### D233: the committed WebAssembly is the same bytes on every machine
+
+It was reproducible only where it had been built: panic messages held the home
+directory of that machine, which was also published with every page.
+`scripts/build-web.sh` now builds through a wrapper around rustc that rewrites the
+cargo, Rust and repository directories. A wrapper and not `RUSTFLAGS`, in a target
+directory of its own, because cargo does not see the change. `wasm-opt`, used if
+it happened to be installed, is gone: it was not used for what was committed. Two
+builds in different directories with different cargo homes gave the same bytes.
+Another Rust version gives other bytes, so CI pins one.
+
+### D234: CI runs the gates of `scripts/verify.sh`, one job each
+
+A gate that fails in CI is then run by hand with the same words. `lint`, `deps`
+and `debug` start at once; the release tests and every older gate wait for `lint`.
+Every gate is a job of its own, so they build more than once but answer side by
+side. Only GitHub's own actions are used.
+
+### D235: an advisory is an error, also for an unmaintained crate; exceptions have a reason and a date
+
+The policy is docs/dependencies.md. The one exception is `chrono`, which
+`object_store` uses. `ammonia`, the HTML sanitizer, was upgraded for
+RUSTSEC-2026-0716 (a `set` tag that gets through). kunai was not open to it as far
+as its settings go, SVG is not allowed, and it was upgraded all the same.
+
+### D236: rustfmt with lines of 160, and two clippy lints off
+
+The code was written with long lines, and 160 changes least of it. `type_complexity`
+and `large_enum_variant` are off for the workspace: they ask for names and boxes
+that would help nobody here. Everything else is an error.

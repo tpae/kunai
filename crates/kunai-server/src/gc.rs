@@ -99,12 +99,11 @@ async fn release(s: &AppState, id: i64, pin: &str, cid: &str, op: &str) -> Resul
         return Ok(rows.len().max(1));
     }
     // dec: read the block's links before taking the count to zero.
-    let row: Option<(i64, bool, Option<u64>)> = s
-        .db
-        .conn()
-        .prepare_cached("SELECT count, data, size FROM held WHERE pin = ?1 AND cid = ?2")?
-        .query_row(params![pin, cid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-        .optional()?;
+    let row: Option<(i64, bool, Option<u64>)> =
+        s.db.conn()
+            .prepare_cached("SELECT count, data, size FROM held WHERE pin = ?1 AND cid = ?2")?
+            .query_row(params![pin, cid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()?;
     let last = matches!(row, Some((1, _, _)) | Some((i64::MIN..=0, _, _)));
     let children = match (&row, last) {
         (Some((_, true, _)), true) => match cids::parse(cid) {

@@ -62,13 +62,7 @@ fn gateway_cid(s: &str) -> ApiResult<Cid> {
     Ok(c)
 }
 
-pub async fn ipfs(
-    State(s): State<AppState>,
-    method: Method,
-    Path(rest): Path<String>,
-    RawQuery(q): RawQuery,
-    headers: HeaderMap,
-) -> ApiResult<Response> {
+pub async fn ipfs(State(s): State<AppState>, method: Method, Path(rest): Path<String>, RawQuery(q): RawQuery, headers: HeaderMap) -> ApiResult<Response> {
     let q = q.as_deref();
     let format = format(q, &headers)?;
     let (cid, bytes) = if rest == PROBE {
@@ -105,7 +99,7 @@ pub async fn ipfs(
         (Format::Raw, _) => {
             let size = bytes.len() as u64;
             match parse_range(&headers, size) {
-                Err(()) => return Ok(unsatisfiable(size)),
+                Err(_) => return Ok(unsatisfiable(size)),
                 Ok(None) => bytes.into_response(),
                 Ok(Some((a, b))) => partial(bytes.slice(a as usize..b as usize).into_response(), a, b, size),
             }

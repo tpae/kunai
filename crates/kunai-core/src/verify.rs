@@ -8,8 +8,8 @@
 use crate::cids::{Cid, check};
 use crate::crypto::{ad_meta, ad_own, open, open_padded};
 use crate::ipns::{IpnsInfo, IpnsRecord};
-use crate::pinid::PinId;
 use crate::keys::NodeKey;
+use crate::pinid::PinId;
 use crate::records::{HeadRecord, Meta, Note, Signed, VersionRecord, from_cbor_strict};
 use crate::{Error, MAX_BLOCK, Result};
 
@@ -76,27 +76,14 @@ pub fn verify_link(child: &VersionRecord, parent_cid: &Cid, parent: &VersionReco
 }
 
 /// Verify IPNS → head → latest version and return the pin's state.
-pub fn verify_state(
-    pin: &PinId,
-    ipns: &[u8],
-    head_bytes: &[u8],
-    version_bytes: &[u8],
-    now: u64,
-) -> Result<(PinState, HeadRecord, VersionRecord)> {
+pub fn verify_state(pin: &PinId, ipns: &[u8], head_bytes: &[u8], version_bytes: &[u8], now: u64) -> Result<(PinState, HeadRecord, VersionRecord)> {
     let info = verify_ipns(pin, ipns, now)?;
     let head = verify_head(pin, &info.head, head_bytes)?;
     if head.seq != info.sequence {
         return Err(Error::Record("ipns sequence does not match head seq".into()));
     }
     let version = verify_version(pin, &head.head, version_bytes)?;
-    let state = PinState {
-        pin: *pin,
-        seq: head.seq,
-        head_record: info.head,
-        version: head.head,
-        latest_n: version.n,
-        record: version.clone(),
-    };
+    let state = PinState { pin: *pin, seq: head.seq, head_record: info.head, version: head.head, latest_n: version.n, record: version.clone() };
     Ok((state, head, version))
 }
 

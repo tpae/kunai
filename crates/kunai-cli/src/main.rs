@@ -259,7 +259,16 @@ fn print<T: serde::Serialize>(json: bool, v: &T, text: impl FnOnce(&T)) -> Resul
 
 /// Publish one text as a pin of its own.
 #[allow(clippy::too_many_arguments)]
-fn publish_text(instance: &str, json: bool, file: &str, title: Option<String>, lang: Option<String>, account: bool, life: Option<Option<u64>>, allow_secrets: bool) -> Result<()> {
+fn publish_text(
+    instance: &str,
+    json: bool,
+    file: &str,
+    title: Option<String>,
+    lang: Option<String>,
+    account: bool,
+    life: Option<Option<u64>>,
+    allow_secrets: bool,
+) -> Result<()> {
     let text = read_input(file)?;
     let found = scan_text(&text);
     let lang = lang.unwrap_or_else(|| guess(&String::from_utf8_lossy(&text)).to_string());
@@ -440,7 +449,14 @@ fn get_repo(json: bool, inst: &Instance, rv: &dir::RepoVersion, path: &str, outp
         }
         let w = dir::write_tree(inst, Some(inst), rv, path, o)?;
         return print(json, &w, |w| {
-            eprintln!("wrote {}: {} files, {} directories, {} symlinks, {} (every block verified)", o.display(), w.files, w.dirs, w.symlinks, repo::human(w.bytes))
+            eprintln!(
+                "wrote {}: {} files, {} directories, {} symlinks, {} (every block verified)",
+                o.display(),
+                w.files,
+                w.dirs,
+                w.symlinks,
+                repo::human(w.bytes)
+            )
         });
     }
     match dir::resolve(inst, rv, path)? {
@@ -584,7 +600,12 @@ fn print_usage(base: &str, u: &serde_json::Value) {
         println!("  list     kept in your account pin, {p}; `kunai pins` shows it");
     }
     if u["kind"] == "account" {
-        println!("  stored   {} in {} linked pins (limit {})", repo::human(u["usage"]["bytes"].as_u64().unwrap_or(0)), u["usage"]["pins"], lim("live_bytes_per_account", true));
+        println!(
+            "  stored   {} in {} linked pins (limit {})",
+            repo::human(u["usage"]["bytes"].as_u64().unwrap_or(0)),
+            u["usage"]["pins"],
+            lim("live_bytes_per_account", true)
+        );
     } else {
         println!("  stored   {} (limit {} per pin)", repo::human(u["usage"]["bytes"].as_u64().unwrap_or(0)), lim("live_bytes_per_pin", true));
     }
@@ -657,7 +678,14 @@ fn main() -> Result<()> {
             let found = scan_repo(&files)?;
             let seed = load_seed(true)?;
             let inst = Instance::new(&cli.instance).with_fresh(fresh(false));
-            let p = repo::publish_tree_new(&inst, &seed, title, account, &|root| Ok(repo::TreeDraft { findings: found.clone(), ..repo::build_files(&files, root)? }), &repo::show_progress)?;
+            let p = repo::publish_tree_new(
+                &inst,
+                &seed,
+                title,
+                account,
+                &|root| Ok(repo::TreeDraft { findings: found.clone(), ..repo::build_files(&files, root)? }),
+                &repo::show_progress,
+            )?;
             account::pin_changed(&inst.base, &seed, &kunai_core::pinid::PinId::parse(&p.published.pin)?);
             report_upload(&p);
             let link = life.map(|l| share_new(&inst, &seed, &p.published, l, allow_secrets)).transpose()?;
@@ -710,9 +738,14 @@ fn main() -> Result<()> {
                     if let Some(name) = &lone
                         && !holds_only(&mut src, state.record.tree, root, name)?
                     {
-                        bail!("{file} is large or not text, so it can only replace a pin that holds this one file, {name}: update the pin with a folder, or publish the file as a new pin");
+                        bail!(
+                            "{file} is large or not text, so it can only replace a pin that holds this one file, {name}: update the pin with a folder, or publish the file as a new pin"
+                        );
                     }
-                    Ok(repo::TreeDraft { findings: found.clone(), ..dir::build_update(&mut src, state.record.tree, &rekey::floors(&seed, &pin, state)?, &files, root)? })
+                    Ok(repo::TreeDraft {
+                        findings: found.clone(),
+                        ..dir::build_update(&mut src, state.record.tree, &rekey::floors(&seed, &pin, state)?, &files, root)?
+                    })
                 },
                 &repo::show_progress,
             )?;
@@ -733,7 +766,9 @@ fn main() -> Result<()> {
             }
             let rv = dir::open_version(&inst, &r)?;
             if !rv.access.whole_pin() {
-                eprintln!("this link covers one path of a pin: it is checked to belong to the signed version; names above it are not shown and were not checked");
+                eprintln!(
+                    "this link covers one path of a pin: it is checked to belong to the signed version; names above it are not shown and were not checked"
+                );
             }
             if rv.record.is_tree() {
                 return get_repo(json, &inst, &rv, l.path.as_deref().unwrap_or(""), output.as_deref());
@@ -777,14 +812,7 @@ fn main() -> Result<()> {
             let h = history(&inst, &r)?;
             print(json, &h, |h| {
                 for e in h {
-                    println!(
-                        "v{}\t{}\t{}\t{}{}",
-                        e.n,
-                        e.version,
-                        e.created,
-                        e.title.as_deref().unwrap_or("-"),
-                        if e.available { "" } else { "\t(removed)" }
-                    );
+                    println!("v{}\t{}\t{}\t{}{}", e.n, e.version, e.created, e.title.as_deref().unwrap_or("-"), if e.available { "" } else { "\t(removed)" });
                 }
             })
         }
@@ -832,11 +860,7 @@ fn main() -> Result<()> {
             let pin = own_pin(&inst, &l)?;
             let r = rekey::rekey(&inst, &seed, &pin, &path.or(l.path).unwrap_or_default(), &repo::show_progress)?;
             account::pin_changed(&inst.base, &seed, &pin);
-            eprintln!(
-                "version {} seals {} under new keys: a key kept from before opens nothing in it or after it",
-                r.published.n,
-                covers(&r.path)
-            );
+            eprintln!("version {} seals {} under new keys: a key kept from before opens nothing in it or after it", r.published.n, covers(&r.path));
             let old = r.published.n - 1;
             eprintln!(
                 "{} readable with the old key; `kunai unpin --version <n>` takes one off this instance",

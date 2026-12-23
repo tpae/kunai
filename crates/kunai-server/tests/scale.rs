@@ -13,11 +13,11 @@
 
 use kunai_cli::Instance;
 use kunai_cli::dir;
+use kunai_cli::open::{self, Reader};
 use kunai_cli::repo::{self, FileNode};
 use kunai_core::cids::{Cid, DAG_CBOR};
-use kunai_core::keys::Seed;
-use kunai_cli::open::{self, Reader};
 use kunai_core::fetch::{Source, Which};
+use kunai_core::keys::Seed;
 use kunai_core::pinid::PinId;
 use kunai_core::tree::{ChunkList, TreeBlock, decode_block};
 use kunai_server::{AppState, Config};
@@ -206,7 +206,7 @@ fn change(root: &Path, v: u64, rng: &mut Rng) -> Vec<String> {
     }
     while changed.len() < 10 && n > 0 {
         let i = (rng.next() % SMALL as u64) as usize;
-        if i == 4321 || i % 250 == 0 {
+        if i == 4321 || i.is_multiple_of(250) {
             continue;
         }
         let p = small_path(i);
@@ -272,7 +272,7 @@ fn scale_repository() {
     // Twenty more versions of ten changed files each.
     let mut rng = Rng(42);
     let mut versions = vec![];
-    let mut roots = vec![(1u64, kunai_core::cids::parse(&inst.pin_info(&pin).unwrap()["versions"][0]["content_cid"].as_str().unwrap_or_default()).ok())];
+    let mut roots = vec![(1u64, kunai_core::cids::parse(inst.pin_info(&pin).unwrap()["versions"][0]["content_cid"].as_str().unwrap_or_default()).ok())];
     let mut per_version = vec![];
     for v in 2..=21u64 {
         let changed = change(&src, v, &mut rng);
@@ -327,7 +327,13 @@ fn scale_repository() {
             "secs": secs, "read_dir_secs": read_secs, "store_writes": w1 - w0, "store_reads": r1 - r0,
         }));
         let info = inst.pin_info(&pin).unwrap();
-        let root = info["versions"].as_array().unwrap().iter().find(|x| x["n"] == v).and_then(|x| x["content_cid"].as_str()).map(|c| kunai_core::cids::parse(c).unwrap());
+        let root = info["versions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["n"] == v)
+            .and_then(|x| x["content_cid"].as_str())
+            .map(|c| kunai_core::cids::parse(c).unwrap());
         roots.push((v, root));
         versions.push(changed);
         let _ = built;

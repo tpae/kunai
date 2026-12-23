@@ -185,7 +185,7 @@ mod tests {
         assert_eq!(o.by_slug("cli").unwrap().href(), format!("/s/{token}"));
         let refused = |t: String, why: &str| {
             write(&t);
-            let e = format!("{:#}", Officials::load(Some(p)).err().expect("refused"));
+            let e = format!("{:#}", Officials::load(Some(p)).expect_err("refused"));
             assert!(e.contains(why), "{e}");
         };
         refused(format!("[[pin]]\nname = \"x\"\npin = \"nope\"\n{link}"), "pin id");

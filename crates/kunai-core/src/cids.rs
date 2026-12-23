@@ -2,8 +2,8 @@
 //! `dag-cbor`.
 
 use crate::{Error, Result};
-pub use ipld_core::cid::{Cid, Version};
 use ipld_core::cid::multihash::Multihash;
+pub use ipld_core::cid::{Cid, Version};
 use sha2::{Digest, Sha256};
 
 pub const RAW: u64 = 0x55;

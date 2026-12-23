@@ -35,7 +35,10 @@ async fn main() -> Result<()> {
         if file.ends_with(".ipns-record") {
             let pin = name.split('_').next().unwrap_or(&name);
             s.store.put_ipns(pin, &bytes).await?;
-            s.db.conn().execute("INSERT OR REPLACE INTO pins (id, seq, head_cid, version_cid, latest_n, ipns, created, updated) VALUES (?1, 1, '', '', 1, ?2, 0, 0)", rusqlite::params![pin, bytes])?;
+            s.db.conn().execute(
+                "INSERT OR REPLACE INTO pins (id, seq, head_cid, version_cid, latest_n, ipns, created, updated) VALUES (?1, 1, '', '', 1, ?2, 0, 0)",
+                rusqlite::params![pin, bytes],
+            )?;
             println!("record {pin}");
             continue;
         }

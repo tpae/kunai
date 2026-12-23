@@ -62,9 +62,7 @@ fn delete(c: &Connection, which: &str, p: &[&dyn rusqlite::ToSql]) -> rusqlite::
     let t = now();
     c.execute("DELETE FROM grants_gone WHERE until < ?1", [t])?;
     c.execute(
-        &format!(
-            "INSERT OR REPLACE INTO grants_gone (lookup, until) SELECT lookup, created + {SKEW} FROM grants WHERE created + {SKEW} >= {t} AND {which}"
-        ),
+        &format!("INSERT OR REPLACE INTO grants_gone (lookup, until) SELECT lookup, created + {SKEW} FROM grants WHERE created + {SKEW} >= {t} AND {which}"),
         p,
     )?;
     c.execute(&format!("DELETE FROM grants WHERE {which}"), p)
@@ -151,9 +149,12 @@ pub fn find(s: &AppState, lookup: &[u8; 32]) -> ApiResult<Option<Grant>> {
     if first.is_none() || last != Some(minute) {
         let first = first.unwrap_or(t);
         let tx = rusqlite::Transaction::new_unchecked(&c, TransactionBehavior::Immediate)?;
-        let n = tx
-            .prepare_cached("UPDATE grants SET first_used = ?2, last_used = ?3, ends = ?4 WHERE lookup = ?1")?
-            .execute(params![&lookup[..], first, minute, g.ends(Some(first))])?;
+        let n = tx.prepare_cached("UPDATE grants SET first_used = ?2, last_used = ?3, ends = ?4 WHERE lookup = ?1")?.execute(params![
+            &lookup[..],
+            first,
+            minute,
+            g.ends(Some(first))
+        ])?;
         step("grant.use.written");
         tx.commit()?;
         step("grant.use.committed");

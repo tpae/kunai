@@ -79,7 +79,9 @@ pub fn open(keys: &KeychainKeys, credential: &[u8], data: &[u8]) -> Result<Keych
                 "this passkey's keychain was written by an older kunai (schema {schema}, this one reads {KEYCHAIN_SCHEMA}); use the key file, and make a new passkey"
             )));
         }
-        Ok(Probe { schema }) => return Err(Error::Record(format!("this passkey's keychain was written by a newer kunai (schema {schema}, this one reads {KEYCHAIN_SCHEMA})"))),
+        Ok(Probe { schema }) => {
+            return Err(Error::Record(format!("this passkey's keychain was written by a newer kunai (schema {schema}, this one reads {KEYCHAIN_SCHEMA})")));
+        }
         Err(e) => return Err(Error::Record(format!("keychain: {e}"))),
     }
     let kc: Keychain = from_cbor_strict(&pt)?;
@@ -108,15 +110,7 @@ pub struct KeychainPut {
 
 impl KeychainPut {
     pub fn new(keys: &KeychainKeys, credential: &[u8], data: Vec<u8>, version: u64, ts: u64) -> Self {
-        let mut p = KeychainPut {
-            schema: SCHEMA,
-            credential: credential.to_vec(),
-            auth_key: keys.auth_public().to_vec(),
-            data,
-            version,
-            ts,
-            sig: vec![],
-        };
+        let mut p = KeychainPut { schema: SCHEMA, credential: credential.to_vec(), auth_key: keys.auth_public().to_vec(), data, version, ts, sig: vec![] };
         p.sig = keys.auth.sign(&p.signing_bytes()).to_vec();
         p
     }

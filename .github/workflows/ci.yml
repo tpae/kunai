@@ -1,0 +1,106 @@
+# Every push and every pull request. `lint`, `deps` and `debug` answer in
+# minutes; the rest starts once `lint` has passed. Each job is one gate of
+# scripts/verify.sh, so whatever fails here can be run the same way by hand.
+name: CI
+on:
+  push:
+  pull_request:
+  schedule:
+    # An advisory can appear without a change here.
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUSTUP_TOOLCHAIN: "1.97.0"
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # A runner's disk is small, and is often fuller than an instance's may be.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  KUNAI_DISK_HIGH_WATER_PCT: "99"
+
+jobs:
+  lint:
+    name: "fast: fmt and clippy"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - &rust
+        name: Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --component clippy --target wasm32-unknown-unknown
+      - &cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-${{ github.job }}-${{ matrix.gate }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ github.job }}-${{ matrix.gate }}-
+      - run: scripts/verify.sh lint
+
+  deps:
+    name: "fast: advisories and licences"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - *rust
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-audit
+            ~/.cargo/bin/cargo-deny
+          key: ${{ runner.os }}-audit-deny-1
+      - run: scripts/verify.sh deps
+
+  debug:
+    name: "fast: every test, debug"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - *rust
+      - *cache
+      - run: scripts/verify.sh debug
+
+  release:
+    name: "slow: every test, release"
+    needs: lint
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - *rust
+      - *cache
+      - run: scripts/verify.sh release
+
+  # What needs Docker, a browser, the wasm tools or the Python reference.
+  gates:
+    name: "slow: gate ${{ matrix.gate }}"
+    needs: lint
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        gate: [web, "1", "2", "3", "4", "5", "6", "7", fixes, i2m0, i2b, i2c, s2, s3, s4, s5, s6, s7, s8, s9]
+    steps:
+      - uses: actions/checkout@v4
+      - *rust
+      - *cache
+      - name: The tools a gate needs
+        run: |
+          scripts/setup.sh
+          scripts/setup.sh --env | sed 's/^export //' >> "$GITHUB_ENV"
+          echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
+      - run: scripts/verify.sh "${{ matrix.gate }}"

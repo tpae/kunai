@@ -156,13 +156,7 @@ impl Kubo {
     /// network (kunai only serves what it pinned).
     pub async fn get_block(&self, cid: &str) -> Result<Vec<u8>> {
         let _t = Timed(self, "block/get", Instant::now());
-        let r = self
-            .http
-            .post(format!("{}/api/v0/block/get", self.url))
-            .query(&[("arg", cid), ("offline", "true")])
-            .timeout(self.timeout)
-            .send()
-            .await?;
+        let r = self.http.post(format!("{}/api/v0/block/get", self.url)).query(&[("arg", cid), ("offline", "true")]).timeout(self.timeout).send().await?;
         if !r.status().is_success() {
             bail!("kubo block/get {cid}: {}", r.status());
         }
@@ -198,10 +192,8 @@ mod tests {
                 let mut b = [0; 4096];
                 let _ = s.read(&mut b).await.unwrap();
                 let line = "{\"Key\":\"bafy\"}\n";
-                let r = format!(
-                    "HTTP/1.1 200 OK\r\nTrailer: X-Stream-Error\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{line}\r\n0\r\n{trailer}\r\n",
-                    line.len()
-                );
+                let r =
+                    format!("HTTP/1.1 200 OK\r\nTrailer: X-Stream-Error\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{line}\r\n0\r\n{trailer}\r\n", line.len());
                 s.write_all(r.as_bytes()).await.unwrap();
             });
             let r = super::Kubo::new(&url, true).put_blocks("raw", &[("bafy".into(), b"x")]).await;

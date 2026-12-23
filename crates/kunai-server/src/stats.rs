@@ -42,8 +42,7 @@ impl Timings {
     /// that ran at the same time add up to more than the time that passed.
     fn json(&self) -> (u64, f64, Value) {
         let m = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let by: serde_json::Map<String, Value> =
-            m.iter().map(|(k, (n, d))| (k.clone(), json!({ "calls": n, "secs": d.as_secs_f64() }))).collect();
+        let by: serde_json::Map<String, Value> = m.iter().map(|(k, (n, d))| (k.clone(), json!({ "calls": n, "secs": d.as_secs_f64() }))).collect();
         (m.values().map(|v| v.0).sum(), m.values().map(|v| v.1.as_secs_f64()).sum(), Value::Object(by))
     }
 }

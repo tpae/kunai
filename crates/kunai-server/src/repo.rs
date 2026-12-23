@@ -19,13 +19,13 @@ use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures::{StreamExt, TryStreamExt};
+use kunai_core::MAX_BLOCK;
+use kunai_core::SEAL_OVERHEAD;
 use kunai_core::cids::{self, Cid};
 use kunai_core::pinid::PinId;
 use kunai_core::records::{Claim, Command, Signed, from_cbor_strict};
-use kunai_core::SEAL_OVERHEAD;
 use kunai_core::tree::{self, ChunkList, FANOUT, decode_block};
-use kunai_core::wire::{COMMAND_HEADER, UPLOAD_HEADER, ClaimBody, CommandBody, HaveBody, MAX_CAR_BLOCKS, MAX_CAR_BYTES, StageBody, batch_target};
-use kunai_core::MAX_BLOCK;
+use kunai_core::wire::{COMMAND_HEADER, ClaimBody, CommandBody, HaveBody, MAX_CAR_BLOCKS, MAX_CAR_BYTES, StageBody, UPLOAD_HEADER, batch_target};
 use rusqlite::params;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -82,55 +82,38 @@ const READ_ONLY: &str = "The pin is read-only for new versions until it is under
 pub fn enforce(s: &AppState, pin: &str, a: &Adds) -> ApiResult<()> {
     let p = plan_of(s, pin)?;
     let (n, l) = (&p.name, &p.plan);
-    if let Some(max) = l.file_size {
-        if a.largest > max {
-            return Err(over(
-                "file_size",
-                n,
-                format!("a file of {} is over the {n} plan's file size limit of {}", human(a.largest), human(max)),
-                max,
-                a.largest,
-            ));
-        }
+    if let Some(max) = l.file_size
+        && a.largest > max
+    {
+        return Err(over("file_size", n, format!("a file of {} is over the {n} plan's file size limit of {}", human(a.largest), human(max)), max, a.largest));
     }
-    if let Some(max) = l.files_per_version {
-        if a.files > max {
-            return Err(over(
-                "files_per_version",
-                n,
-                format!("this version has {} files; the {n} plan allows {max} files per version", a.files),
-                max,
-                a.files,
-            ));
-        }
+    if let Some(max) = l.files_per_version
+        && a.files > max
+    {
+        return Err(over("files_per_version", n, format!("this version has {} files; the {n} plan allows {max} files per version", a.files), max, a.files));
     }
-    if let Some(max) = l.bytes_per_version {
-        if a.version_bytes > max {
-            return Err(over(
-                "bytes_per_version",
-                n,
-                format!("this version holds {}; the {n} plan allows {} per version", human(a.version_bytes), human(max)),
-                max,
-                a.version_bytes,
-            ));
-        }
+    if let Some(max) = l.bytes_per_version
+        && a.version_bytes > max
+    {
+        return Err(over(
+            "bytes_per_version",
+            n,
+            format!("this version holds {}; the {n} plan allows {} per version", human(a.version_bytes), human(max)),
+            max,
+            a.version_bytes,
+        ));
     }
     let (_, used) = s.db.usage(pin)?;
-    if let Some(max) = l.live_bytes_per_pin {
-        if used + a.live > max {
-            return Err(over(
-                "live_bytes_per_pin",
-                n,
-                format!(
-                    "this pin stores {} and this version adds {}; the {n} plan allows {} per pin. {READ_ONLY}",
-                    human(used),
-                    human(a.live),
-                    human(max)
-                ),
-                max,
-                used + a.live,
-            ));
-        }
+    if let Some(max) = l.live_bytes_per_pin
+        && used + a.live > max
+    {
+        return Err(over(
+            "live_bytes_per_pin",
+            n,
+            format!("this pin stores {} and this version adds {}; the {n} plan allows {} per pin. {READ_ONLY}", human(used), human(a.live), human(max)),
+            max,
+            used + a.live,
+        ));
     }
     if let (Some(max), Some(acct)) = (l.live_bytes_per_account, &p.account) {
         let (_, used) = s.db.account_usage(acct)?;
@@ -187,12 +170,7 @@ fn check_move(s: &AppState, pin: &str, n: &str, l: &Plan, account: Option<&str>,
         if used > 0 && others + used > max {
             return Err(refuse(
                 "live_bytes_per_account",
-                format!(
-                    "the account's other pins store {} and this pin adds {}; the plan allows {} per account",
-                    human(others),
-                    human(used),
-                    human(max)
-                ),
+                format!("the account's other pins store {} and this pin adds {}; the plan allows {} per account", human(others), human(used), human(max)),
                 max,
                 others + used,
             ));
@@ -221,9 +199,7 @@ pub fn signed_command(s: &AppState, bytes: &[u8], op: &str) -> ApiResult<(PinId,
 pub fn check_origin(s: &AppState, origin: &str, what: &str) -> ApiResult<()> {
     let here = kunai_core::util::origin(&s.cfg.public_url).map_err(ApiError::internal)?;
     if kunai_core::util::origin(origin).ok().as_deref() != Some(origin) || origin != here {
-        return Err(ApiError::bad(format!(
-            "this {what} was signed for {origin:?}, not for this instance ({here}). Sign it for this instance's URL"
-        )));
+        return Err(ApiError::bad(format!("this {what} was signed for {origin:?}, not for this instance ({here}). Sign it for this instance's URL")));
     }
     Ok(())
 }
@@ -257,12 +233,7 @@ fn check_writable(s: &AppState, pin: &str) -> ApiResult<()> {
 /// `POST /api/v1/stage`: store blocks for a pin's next publish. They are
 /// kept for `KUNAI_STAGED_TTL_SECS`, and count against the pin's upload
 /// budget (from its plan) and the client address's.
-pub async fn stage(
-    State(s): State<AppState>,
-    headers: HeaderMap,
-    addr: Option<Extension<ConnectInfo<SocketAddr>>>,
-    body: Bytes,
-) -> ApiResult<Response> {
+pub async fn stage(State(s): State<AppState>, headers: HeaderMap, addr: Option<Extension<ConnectInfo<SocketAddr>>>, body: Bytes) -> ApiResult<Response> {
     let ip = ip_of(&s, &headers, addr);
     limit_ip(&s, &ip)?;
     let b = StageBody::decode(&body)?;
@@ -337,9 +308,8 @@ async fn store_staged(s: &AppState, ip: &str, pin: &str, blocks: &[(Cid, Bytes)]
     let mut c = s.db.conn();
     let tx = c.transaction()?;
     {
-        let mut ins = tx.prepare_cached(
-            "INSERT INTO staged (pin, cid, mh, size, expires) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(pin, cid) DO UPDATE SET expires = ?5",
-        )?;
+        let mut ins =
+            tx.prepare_cached("INSERT INTO staged (pin, cid, mh, size, expires) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(pin, cid) DO UPDATE SET expires = ?5")?;
         for (cid, b) in &new {
             ins.execute(params![pin, cid.to_string(), db::mh_of(cid), b.len() as u64, expires])?;
         }
@@ -358,21 +328,21 @@ async fn store_staged(s: &AppState, ip: &str, pin: &str, blocks: &[(Cid, Bytes)]
 /// store. What no publish could keep is not taken in.
 fn has_room(s: &AppState, pin: &str, p: &PlanOf, blocks: u64, bytes: u64) -> ApiResult<()> {
     let (had, staged) = s.db.staged_usage(pin)?;
-    if let Some(max) = p.plan.bytes_per_version {
-        if staged + bytes > max {
-            return Err(over(
-                "bytes_per_version",
-                &p.name,
-                format!(
-                    "this pin has {} staged and not yet published; the {} plan allows {} per version. Publish, or wait for staged blocks to expire",
-                    human(staged),
-                    p.name,
-                    human(max)
-                ),
-                max,
-                staged + bytes,
-            ));
-        }
+    if let Some(max) = p.plan.bytes_per_version
+        && staged + bytes > max
+    {
+        return Err(over(
+            "bytes_per_version",
+            &p.name,
+            format!(
+                "this pin has {} staged and not yet published; the {} plan allows {} per version. Publish, or wait for staged blocks to expire",
+                human(staged),
+                p.name,
+                human(max)
+            ),
+            max,
+            staged + bytes,
+        ));
     }
     if let Some(max) = max_staged_blocks(&p.plan) {
         let n = had + blocks;
@@ -380,7 +350,10 @@ fn has_room(s: &AppState, pin: &str, p: &PlanOf, blocks: u64, bytes: u64) -> Api
             return Err(over(
                 "staged_blocks",
                 &p.name,
-                format!("this pin has {had} blocks staged and not yet published; the {} plan allows {max}. Publish, or wait for staged blocks to expire", p.name),
+                format!(
+                    "this pin has {had} blocks staged and not yet published; the {} plan allows {max}. Publish, or wait for staged blocks to expire",
+                    p.name
+                ),
                 max,
                 n,
             ));
@@ -391,7 +364,13 @@ fn has_room(s: &AppState, pin: &str, p: &PlanOf, blocks: u64, bytes: u64) -> Api
         if n <= max {
             return Ok(());
         }
-        let msg = format!("{what} {} and {} more would be waiting for a publish; the {} plan allows {} ({limit}). Unpin versions that are no longer needed, or ask the operator for a larger plan", human(used), human(staged + bytes), p.name, human(max));
+        let msg = format!(
+            "{what} {} and {} more would be waiting for a publish; the {} plan allows {} ({limit}). Unpin versions that are no longer needed, or ask the operator for a larger plan",
+            human(used),
+            human(staged + bytes),
+            p.name,
+            human(max)
+        );
         Err(over(limit, &p.name, msg, max, n))
     };
     if let Some(max) = p.plan.live_bytes_per_pin {
@@ -507,9 +486,16 @@ async fn receive_car(s: &AppState, headers: &HeaderMap, addr: Option<Extension<C
     // Every block is ciphertext, which does not shrink (D112).
     if let Some(e) = headers.get("content-encoding").filter(|v| *v != "identity") {
         let e = e.to_str().unwrap_or("?");
-        return Err(ApiError::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, "encoding", format!("content encoding {e:?} is not supported; send the stream as it is")));
+        return Err(ApiError::new(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "encoding",
+            format!("content encoding {e:?} is not supported; send the stream as it is"),
+        ));
     }
-    let cmd = headers.get(COMMAND_HEADER).and_then(|v| v.to_str().ok()).ok_or_else(|| ApiError::bad(format!("a staged stream carries its signed command in the {COMMAND_HEADER} header")))?;
+    let cmd = headers
+        .get(COMMAND_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| ApiError::bad(format!("a staged stream carries its signed command in the {COMMAND_HEADER} header")))?;
     let (pin, cmd) = signed_command(s, &kunai_core::util::from_b64url(cmd)?, "stage")?;
     limit_pin(s, &pin)?;
     let pin_s = pin.to_string();
@@ -532,18 +518,18 @@ async fn receive_car(s: &AppState, headers: &HeaderMap, addr: Option<Extension<C
         if total > MAX_CAR_BYTES + MAX_CAR_BLOCKS * 96 {
             return Err(too_long());
         }
-        if list.is_none() {
-            if let Some(roots) = d.roots()? {
-                if roots.len() > MAX_CAR_BLOCKS {
-                    return Err(ApiError::bad(format!("a staged stream holds at most {MAX_CAR_BLOCKS} blocks")));
-                }
-                if cmd.target != Some(batch_target(roots)) {
-                    return Err(ApiError::bad("the staging command does not sign the CIDs in the stream's header"));
-                }
-                let roots = roots.to_vec();
-                fresh = fresh_for(s, &pin_s, roots.iter())?;
-                list = Some(roots);
+        if list.is_none()
+            && let Some(roots) = d.roots()?
+        {
+            if roots.len() > MAX_CAR_BLOCKS {
+                return Err(ApiError::bad(format!("a staged stream holds at most {MAX_CAR_BLOCKS} blocks")));
             }
+            if cmd.target != Some(batch_target(roots)) {
+                return Err(ApiError::bad("the staging command does not sign the CIDs in the stream's header"));
+            }
+            let roots = roots.to_vec();
+            fresh = fresh_for(s, &pin_s, roots.iter())?;
+            list = Some(roots);
         }
         if let Some(list) = &list {
             while let Some((cid, b)) = d.next_block()? {
@@ -606,35 +592,30 @@ fn take_upload(s: &AppState, ip: &str, pin: &str, p: &PlanOf, bytes: u64) -> Api
         .ip_upload
         .take_n(ip, bytes as f64)
         .map_err(|w| ApiError::too_many("upload_budget", "too many bytes uploaded from this address recently; slow down", w))?;
-    if let (Some(burst), Some(rate)) = (p.plan.upload_burst, p.plan.upload_per_hour) {
-        if let Err((left, wait)) = s.limits.pin_upload.take(pin, bytes as f64, burst as f64, rate as f64) {
-            let mut e = ApiError::too_many(
-                "upload_budget",
-                format!(
-                    "this upload of {} is over the pin's upload budget on the {} plan ({} at once, {} more per hour; {} left now). Try again later",
-                    human(bytes),
-                    p.name,
-                    human(burst),
-                    human(rate),
-                    human(left as u64)
-                ),
-                wait,
-            );
-            e.extra = Some(json!({ "limit": "upload_burst", "plan": p.name, "allowed": burst, "value": bytes }));
-            return Err(e);
-        }
+    if let (Some(burst), Some(rate)) = (p.plan.upload_burst, p.plan.upload_per_hour)
+        && let Err((left, wait)) = s.limits.pin_upload.take(pin, bytes as f64, burst as f64, rate as f64)
+    {
+        let mut e = ApiError::too_many(
+            "upload_budget",
+            format!(
+                "this upload of {} is over the pin's upload budget on the {} plan ({} at once, {} more per hour; {} left now). Try again later",
+                human(bytes),
+                p.name,
+                human(burst),
+                human(rate),
+                human(left as u64)
+            ),
+            wait,
+        );
+        e.extra = Some(json!({ "limit": "upload_burst", "plan": p.name, "allowed": burst, "value": bytes }));
+        return Err(e);
     }
     Ok(())
 }
 
 /// `POST /api/v1/have`: which of these CIDs does the pin hold (as part of
 /// a version) or have staged? Says nothing about other pins.
-pub async fn have(
-    State(s): State<AppState>,
-    headers: HeaderMap,
-    addr: Option<Extension<ConnectInfo<SocketAddr>>>,
-    body: Bytes,
-) -> ApiResult<Response> {
+pub async fn have(State(s): State<AppState>, headers: HeaderMap, addr: Option<Extension<ConnectInfo<SocketAddr>>>, body: Bytes) -> ApiResult<Response> {
     let ip = ip_of(&s, &headers, addr);
     limit_ip(&s, &ip)?;
     let b = HaveBody::decode(&body)?;
@@ -793,11 +774,7 @@ impl Walker<'_> {
         }
         match self.s.store.get_block(&cid.to_string()).await? {
             Some(b) => Ok(b.to_vec()),
-            None => Err(ApiError::new(
-                StatusCode::BAD_REQUEST,
-                "missing_block",
-                format!("block {cid} is no longer stored; stage it and publish again"),
-            )),
+            None => Err(ApiError::new(StatusCode::BAD_REQUEST, "missing_block", format!("block {cid} is no longer stored; stage it and publish again"))),
         }
     }
 
@@ -856,8 +833,7 @@ impl Walker<'_> {
                 }
                 continue;
             }
-            let block = tree::tree_block(&cid, &bytes)
-                .map_err(|e| ApiError::bad(format!("block {cid} is neither a tree block nor a chunk list: {e}")))?;
+            let block = tree::tree_block(&cid, &bytes).map_err(|e| ApiError::bad(format!("block {cid} is neither a tree block nor a chunk list: {e}")))?;
             queue.extend(block.links.iter().copied());
             if is_new {
                 self.new.push(NewBlock { cid, size: bytes.len() as u64, links: block.links.clone() });
@@ -891,7 +867,11 @@ impl Walker<'_> {
             Some(s) => (leaves.div_ceil(s), cids::DAG_CBOR),
         };
         if leaves == 0 || list.chunks.len() != count || list.chunks.iter().any(|c| c.codec() != codec) {
-            return Err(bad(&format!("a file of {} bytes has {count} links in this list, all to {}", list.size, if span.is_none() { "file chunks" } else { "chunk lists" })));
+            return Err(bad(&format!(
+                "a file of {} bytes has {count} links in this list, all to {}",
+                list.size,
+                if span.is_none() { "file chunks" } else { "chunk lists" }
+            )));
         }
         if let Some(span) = span {
             let under = (span * tree::CHUNK) as u64;
@@ -1026,12 +1006,7 @@ pub fn hold_tree(tx: &rusqlite::Transaction, pin: &str, roots: &[Cid], walk: &Wa
 /// `POST /api/v1/claim`: link a pin to an account, or unlink it. Signed by
 /// both keys for this instance. Linking is opt-in: no pin is linked
 /// unless its author sends a claim (D85).
-pub async fn claim(
-    State(s): State<AppState>,
-    headers: HeaderMap,
-    addr: Option<Extension<ConnectInfo<SocketAddr>>>,
-    body: Bytes,
-) -> ApiResult<Response> {
+pub async fn claim(State(s): State<AppState>, headers: HeaderMap, addr: Option<Extension<ConnectInfo<SocketAddr>>>, body: Bytes) -> ApiResult<Response> {
     let ip = ip_of(&s, &headers, addr);
     limit_ip(&s, &ip)?;
     let b = ClaimBody::decode(&body)?;
@@ -1147,12 +1122,7 @@ pub fn usage_json(s: &AppState, id: &str) -> ApiResult<Value> {
 
 /// `POST /api/v1/usage`: plan, limits and usage, for a pin (signed by its
 /// key) or an account (signed by the account key).
-pub async fn usage(
-    State(s): State<AppState>,
-    headers: HeaderMap,
-    addr: Option<Extension<ConnectInfo<SocketAddr>>>,
-    body: Bytes,
-) -> ApiResult<Response> {
+pub async fn usage(State(s): State<AppState>, headers: HeaderMap, addr: Option<Extension<ConnectInfo<SocketAddr>>>, body: Bytes) -> ApiResult<Response> {
     let ip = ip_of(&s, &headers, addr);
     limit_ip(&s, &ip)?;
     let b = CommandBody::decode(&body)?;

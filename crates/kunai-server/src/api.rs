@@ -10,9 +10,9 @@ use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use kunai_core::SEAL_OVERHEAD;
 use kunai_core::cids::{self, Cid};
 use kunai_core::pinid::PinId;
-use kunai_core::SEAL_OVERHEAD;
 use kunai_core::records::{HeadRecord, Signed, VersionRecord, from_cbor_strict};
 use kunai_core::verify;
 use kunai_core::wire::{BatchBody, BatchVersion, CommandBody, PublishBody};
@@ -71,10 +71,7 @@ pub fn canonical_number(s: &str) -> ApiResult<u64> {
 /// one is configured, else from the connection.
 pub fn client_ip(s: &AppState, headers: &HeaderMap, addr: Option<SocketAddr>) -> String {
     let header = s.cfg.client_ip_header.as_deref().or(s.cfg.trust_cloudflare.then_some("cf-connecting-ip"));
-    let from_header = header
-        .and_then(|h| headers.get(h))
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<std::net::IpAddr>().ok());
+    let from_header = header.and_then(|h| headers.get(h)).and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<std::net::IpAddr>().ok());
     match from_header.or(addr.map(|a| a.ip())) {
         Some(ip) => bucket_key(ip),
         None => "unknown".into(),
@@ -177,11 +174,10 @@ pub fn links(s: &AppState, pin: &str, n: u64, version: &str) -> Value {
 /// reaches zero goes, and its block is queued for deletion, here and in
 /// Kubo.
 pub fn unhold_record(s: &AppState, tx: &rusqlite::Transaction, pin: &str, cid: &str) -> rusqlite::Result<()> {
-    let row: Option<(i64, Option<u64>)> = rusqlite::OptionalExtension::optional(tx.query_row(
-        "SELECT count, size FROM held WHERE pin = ?1 AND cid = ?2",
-        params![pin, cid],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    ))?;
+    let row: Option<(i64, Option<u64>)> =
+        rusqlite::OptionalExtension::optional(
+            tx.query_row("SELECT count, size FROM held WHERE pin = ?1 AND cid = ?2", params![pin, cid], |r| Ok((r.get(0)?, r.get(1)?))),
+        )?;
     match row {
         Some((n, size)) if n <= 1 => {
             tx.execute("DELETE FROM held WHERE pin = ?1 AND cid = ?2", params![pin, cid])?;
@@ -225,12 +221,7 @@ fn head_change_urls(s: &AppState, pin: &str, old_head: Option<&str>) -> Vec<Stri
     urls
 }
 
-pub async fn publish(
-    State(s): State<AppState>,
-    headers: HeaderMap,
-    addr: Option<Extension<ConnectInfo<SocketAddr>>>,
-    body: Bytes,
-) -> ApiResult<Response> {
+pub async fn publish(State(s): State<AppState>, headers: HeaderMap, addr: Option<Extension<ConnectInfo<SocketAddr>>>, body: Bytes) -> ApiResult<Response> {
     let ip = client_ip(&s, &headers, addr.map(|a| (a.0).0));
     limit_ip(&s, &ip)?;
     limit_ip_bytes(&s, &ip, body.len())?;
@@ -456,11 +447,7 @@ async fn commit(s: &AppState, head: Head, versions: Vec<BatchVersion>, size: usi
     drop(block_locks);
     drop(_pin_lock);
     s.kubo_wake.notify_one();
-    tracing::debug!(
-        "publish: checked in {checked:?}, records stored in {:?}, indexed in {:?}",
-        stored - checked,
-        started.elapsed() - stored
-    );
+    tracing::debug!("publish: checked in {checked:?}, records stored in {:?}, indexed in {:?}", stored - checked, started.elapsed() - stored);
     // The previous head record is no longer served (its row is gone). Its
     // bytes are deleted by the background loop, within a minute.
     s.purge_wake.notify_one();
@@ -475,12 +462,7 @@ fn published(s: &AppState, pin: &str, n: u64, version: &str, content: &str, head
     (status, Json(body)).into_response()
 }
 
-pub async fn unpin(
-    State(s): State<AppState>,
-    headers: HeaderMap,
-    addr: Option<Extension<ConnectInfo<SocketAddr>>>,
-    body: Bytes,
-) -> ApiResult<Response> {
+pub async fn unpin(State(s): State<AppState>, headers: HeaderMap, addr: Option<Extension<ConnectInfo<SocketAddr>>>, body: Bytes) -> ApiResult<Response> {
     let ip = client_ip(&s, &headers, addr.map(|a| (a.0).0));
     limit_ip(&s, &ip)?;
     let body = CommandBody::decode(&body)?;
@@ -507,8 +489,7 @@ pub async fn unpin(
                 let tx = c.transaction().map_err(ApiError::internal)?;
                 crate::db::enqueue(&tx, &pin_s, "*", "drop").map_err(ApiError::internal)?;
                 kubo_queue::drop_pin(&s, &tx, &pin_s).map_err(ApiError::internal)?;
-                tx.execute("INSERT OR IGNORE INTO gc_blocks (cid) SELECT cid FROM staged WHERE pin = ?1", [&pin_s])
-                    .map_err(ApiError::internal)?;
+                tx.execute("INSERT OR IGNORE INTO gc_blocks (cid) SELECT cid FROM staged WHERE pin = ?1", [&pin_s]).map_err(ApiError::internal)?;
                 tx.execute("DELETE FROM staged WHERE pin = ?1", [&pin_s]).map_err(ApiError::internal)?;
                 tx.execute("UPDATE versions SET removed = 1 WHERE pin = ?1", [&pin_s]).map_err(ApiError::internal)?;
                 tx.execute("UPDATE pins SET removed = 1, updated = ?2 WHERE id = ?1", params![pin_s, now()]).map_err(ApiError::internal)?;

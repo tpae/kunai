@@ -91,9 +91,7 @@ fn map_err(e: Error, why: Option<Why>) -> ApiError {
     match (why, &e) {
         (Some(Why::Denied), _) => ApiError::denied(),
         (Some(Why::Missing), _) => ApiError::gone("part of this version is no longer stored"),
-        (None, Error::Invalid(m)) if m.starts_with("no such path") || m.starts_with("bad path") => {
-            ApiError::new(StatusCode::NOT_FOUND, "not_found", m.clone())
-        }
+        (None, Error::Invalid(m)) if m.starts_with("no such path") || m.starts_with("bad path") => ApiError::new(StatusCode::NOT_FOUND, "not_found", m.clone()),
         // The key in the grant is not the key of this version.
         (None, Error::Decrypt(_)) => grants::dead(),
         _ => ApiError::internal("stored data failed verification while answering a share link"),
@@ -231,7 +229,11 @@ pub async fn serve(
     let mut r = match answer(&s, &ip, req, page, q.as_deref(), &headers).await {
         Ok(r) => r,
         Err(e) if page && e.status != StatusCode::TOO_MANY_REQUESTS => {
-            if e.code == "link" { pages::dead_link(&s) } else { pages::error_page(&s, e.status) }
+            if e.code == "link" {
+                pages::dead_link(&s)
+            } else {
+                pages::error_page(&s, e.status)
+            }
         }
         Err(e) => e.plain().into_response(),
     };
@@ -301,7 +303,7 @@ async fn answer(s: &AppState, ip: &str, req: Option<Req<'_>>, page: bool, query:
                     base: &base,
                     path: &path,
                     title: o.meta.as_ref().and_then(|m| m.title.as_deref()),
-                    lang: o.meta.as_ref().map(|m| kunai_core::lang::lang_of(m)),
+                    lang: o.meta.as_ref().map(kunai_core::lang::lang_of),
                     covers: name.as_deref(),
                     top: &o.top,
                     fixed: g.version.is_some(),
@@ -431,10 +433,13 @@ fn content_headers(h: &mut HeaderMap, c: &Child, text: bool) {
     h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
 }
 
+/// A Range header that asks for no byte the file has.
+pub struct Unsatisfiable;
+
 /// A single `bytes=` range of a file of `size` bytes: `Ok(None)` for no
 /// usable Range header (several ranges, another unit: the whole file is
 /// sent), `Err` for an unsatisfiable one.
-pub fn parse_range(h: &HeaderMap, size: u64) -> Result<Option<(u64, u64)>, ()> {
+pub fn parse_range(h: &HeaderMap, size: u64) -> Result<Option<(u64, u64)>, Unsatisfiable> {
     let Some(v) = h.get(header::RANGE).and_then(|v| v.to_str().ok()) else { return Ok(None) };
     let Some(spec) = v.trim().strip_prefix("bytes=") else { return Ok(None) };
     if spec.contains(',') {
@@ -443,18 +448,18 @@ pub fn parse_range(h: &HeaderMap, size: u64) -> Result<Option<(u64, u64)>, ()> {
     let Some((a, b)) = spec.split_once('-') else { return Ok(None) };
     let (a, b) = (a.trim(), b.trim());
     let (start, end) = if a.is_empty() {
-        let n: u64 = b.parse().map_err(|_| ())?;
+        let n: u64 = b.parse().map_err(|_| Unsatisfiable)?;
         if n == 0 {
-            return Err(());
+            return Err(Unsatisfiable);
         }
         (size.saturating_sub(n), size)
     } else {
-        let start: u64 = a.parse().map_err(|_| ())?;
-        let end = if b.is_empty() { size } else { b.parse::<u64>().map_err(|_| ())?.saturating_add(1).min(size) };
+        let start: u64 = a.parse().map_err(|_| Unsatisfiable)?;
+        let end = if b.is_empty() { size } else { b.parse::<u64>().map_err(|_| Unsatisfiable)?.saturating_add(1).min(size) };
         (start, end)
     };
     if start >= size || start >= end {
-        return Err(());
+        return Err(Unsatisfiable);
     }
     Ok(Some((start, end)))
 }
@@ -476,7 +481,7 @@ fn raw_small(c: &Child, bytes: Vec<u8>, headers: &HeaderMap) -> Response {
     let text = tree::is_text(c.entry.kind, &bytes);
     let range = parse_range(headers, size);
     let mut r = match range {
-        Err(()) => return unsatisfiable(size),
+        Err(Unsatisfiable) => return unsatisfiable(size),
         Ok(None) => Bytes::from(bytes).into_response(),
         Ok(Some((a, b))) => partial(Bytes::copy_from_slice(&bytes[a as usize..b as usize]).into_response(), a, b, size),
     };
@@ -511,7 +516,7 @@ fn too_large(s: &AppState, base: &str, path: &str, size: u64) -> Response {
 async fn raw_large(s: &AppState, c: Child, headers: &HeaderMap) -> ApiResult<Response> {
     let size = c.entry.size;
     let mut r = match parse_range(headers, size) {
-        Err(()) => return Ok(unsatisfiable(size)),
+        Err(Unsatisfiable) => return Ok(unsatisfiable(size)),
         Ok(Some((a, b))) => {
             let b = b.min(a + MAX_RANGE);
             let cc = c.clone();

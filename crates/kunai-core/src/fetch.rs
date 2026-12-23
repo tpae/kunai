@@ -44,12 +44,7 @@ pub fn latest<S: Source + ?Sized>(src: &S, pin: &PinId, now: u64) -> Result<(Pin
 
 /// Walk `prev` from `start`, verifying every record and every link.
 /// Returns newest first. Stops early once version `stop_at` is reached.
-pub fn walk<S: Source + ?Sized>(
-    src: &S,
-    pin: &PinId,
-    start: (Cid, VersionRecord),
-    stop_at: Option<u64>,
-) -> Result<Vec<(Cid, VersionRecord)>> {
+pub fn walk<S: Source + ?Sized>(src: &S, pin: &PinId, start: (Cid, VersionRecord), stop_at: Option<u64>) -> Result<Vec<(Cid, VersionRecord)>> {
     let mut out = vec![start];
     loop {
         let (_, cur) = out.last().unwrap();
@@ -140,14 +135,5 @@ pub fn read<S: Source + ?Sized>(src: &S, pin: &PinId, which: Which, access: &Acc
     if let Some(parent) = parent_commit(src, pin, &version, access)? {
         verify::check_single_file_git(&version, &opened.meta, &opened.text, parent.as_ref())?;
     }
-    Ok(Read {
-        pin: *pin,
-        n: version.n,
-        latest_n: a.state.latest_n,
-        version_cid: a.cid,
-        version,
-        head: a.head,
-        text: opened.text,
-        meta: opened.meta,
-    })
+    Ok(Read { pin: *pin, n: version.n, latest_n: a.state.latest_n, version_cid: a.cid, version, head: a.head, text: opened.text, meta: opened.meta })
 }

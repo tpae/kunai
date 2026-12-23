@@ -9,13 +9,13 @@ use crate::par;
 use crate::repo::human;
 use anyhow::{Context, Result, anyhow, bail};
 use bytes::Bytes;
+use kunai_core::SEAL_OVERHEAD;
 use kunai_core::car;
 use kunai_core::cids::Cid;
 use kunai_core::git::{BlobHasher, Oid};
 use kunai_core::keys::NodeKey;
 use kunai_core::scan::{self, Finding};
 use kunai_core::tree::{self, CHUNK, Child, Kind};
-use kunai_core::SEAL_OVERHEAD;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs::File;
@@ -93,9 +93,19 @@ pub fn unnamed(dir: &Path) -> Result<File> {
 // -------------------------------------------------------------------- pieces
 
 enum From {
-    File { content: Content, key: NodeKey, size: u64 },
+    File {
+        content: Content,
+        key: NodeKey,
+        size: u64,
+    },
     /// A block that is stored already, to be sealed under another key.
-    Again { get: Get, kind: Kind, old: NodeKey, new: NodeKey, cid: Cid },
+    Again {
+        get: Get,
+        kind: Kind,
+        old: NodeKey,
+        new: NodeKey,
+        cid: Cid,
+    },
 }
 
 /// One block of a file, sealed when it is asked for.
@@ -204,7 +214,8 @@ fn each_batch(content: &Content, size: u64, together: usize, mut f: impl FnMut(&
     let mut done = 0u64;
     loop {
         let n = (size - done).min(buf.len() as u64) as usize;
-        r.read_exact(&mut buf[..n]).map_err(|e| if e.kind() == std::io::ErrorKind::UnexpectedEof { anyhow!("it got shorter while it was being read") } else { e.into() })?;
+        r.read_exact(&mut buf[..n])
+            .map_err(|e| if e.kind() == std::io::ErrorKind::UnexpectedEof { anyhow!("it got shorter while it was being read") } else { e.into() })?;
         let parts: Vec<&[u8]> = if size == 0 { vec![&[]] } else { buf[..n].chunks(CHUNK).collect() };
         f(&parts);
         done += n as u64;

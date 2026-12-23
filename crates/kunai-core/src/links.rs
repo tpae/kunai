@@ -15,8 +15,8 @@
 //! so that it is not sent.
 
 use crate::cids::{self, Cid};
-use crate::pinid::PinId;
 use crate::grant::Token;
+use crate::pinid::PinId;
 use crate::{Error, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq)]

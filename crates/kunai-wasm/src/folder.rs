@@ -5,8 +5,8 @@
 //! (name, size, hashes) of files already sent are kept, so a folder is
 //! never in memory whole. Everything is built by kunai-core, as in the CLI.
 
-use kunai_core::build;
 use crate::outbox::Outbox;
+use kunai_core::build;
 #[cfg(test)]
 use kunai_core::cids::Cid;
 use kunai_core::keys::{NodeKey, Seed};
@@ -37,15 +37,7 @@ pub struct Builder {
 impl Builder {
     pub fn new(seed: Seed, index: u64) -> Self {
         let root_key = build::root_key(&seed, index, None);
-        Builder {
-            out: Outbox::new(&seed, index),
-            seed,
-            index,
-            root_key,
-            findings: vec![],
-            files: Default::default(),
-            root: None,
-        }
+        Builder { out: Outbox::new(&seed, index), seed, index, root_key, findings: vec![], files: Default::default(), root: None }
     }
 
     /// Build one file. The name is normalized like the CLI's. Browsers do

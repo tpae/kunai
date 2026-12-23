@@ -90,11 +90,10 @@ pub fn send(s: &AppState, urls: &[String]) -> Result<()> {
 
 /// For the operator's `/healthz`.
 pub fn status(s: &AppState) -> Result<Value> {
-    let (depth, tried, oldest): (u64, u64, Option<u64>) = s
-        .db
-        .conn()
-        .prepare_cached("SELECT count(*), coalesce(sum(attempts > 0), 0), min(created) FROM purge_queue")?
-        .query_row([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    let (depth, tried, oldest): (u64, u64, Option<u64>) =
+        s.db.conn()
+            .prepare_cached("SELECT count(*), coalesce(sum(attempts > 0), 0), min(created) FROM purge_queue")?
+            .query_row([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
     Ok(json!({ "depth": depth, "failed_before": tried, "oldest_secs": oldest.map(|a| now().saturating_sub(a)) }))
 }
 
@@ -116,11 +115,7 @@ async fn post(s: &AppState, t: Target, urls: &[&str]) -> Result<(), Failed> {
         Target::Hook => s.http.post(s.cfg.purge_hook.as_deref().unwrap_or_default()).json(&json!({ "urls": urls })),
         Target::Cloudflare => s
             .http
-            .post(format!(
-                "{}/client/v4/zones/{}/purge_cache",
-                s.cfg.cf_api.trim_end_matches('/'),
-                s.cfg.cf_zone.as_deref().unwrap_or_default()
-            ))
+            .post(format!("{}/client/v4/zones/{}/purge_cache", s.cfg.cf_api.trim_end_matches('/'), s.cfg.cf_zone.as_deref().unwrap_or_default()))
             .bearer_auth(s.cfg.cf_token.as_deref().unwrap_or_default())
             .json(&json!({ "files": urls })),
     };

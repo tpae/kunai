@@ -3,11 +3,11 @@
 //! gateway). Every request carries only CIDs, pin IDs and lookup IDs: no
 //! token, seed or key is ever sent anywhere.
 
-use anyhow::{Context, Result, anyhow, bail};
-use crate::car::{CarSource, Spool};
 use crate::blocks::{BlockAddress, Got as Found};
+use crate::car::{CarSource, Spool};
 use crate::pace::Patience;
 use crate::{Fresh, SeenSeqs};
+use anyhow::{Context, Result, anyhow, bail};
 use kunai_core::cids::{self, Cid};
 use kunai_core::fetch::Source;
 use kunai_core::grant::Token;
@@ -287,10 +287,10 @@ impl Source for Src<'_> {
             .ipns(pin)
             .map_err(|e| kunai_core::Error::Invalid(format!("{e:#}")))?
             .ok_or_else(|| kunai_core::Error::Invalid(format!("{} has no pin {pin}", self.blocks.describe())))?;
-        if let Some(f) = &self.fresh {
-            if let Ok(info) = kunai_core::verify::verify_ipns(pin, &rec, crate::now()) {
-                f.seen.check_or_accept(pin, info.sequence, f.accept).map_err(kunai_core::Error::Record)?;
-            }
+        if let Some(f) = &self.fresh
+            && let Ok(info) = kunai_core::verify::verify_ipns(pin, &rec, crate::now())
+        {
+            f.seen.check_or_accept(pin, info.sequence, f.accept).map_err(kunai_core::Error::Record)?;
         }
         Ok(rec)
     }
@@ -342,7 +342,12 @@ mod tests {
         assert!(parse_url("kunai://kunai.io/notapin").is_err());
         assert!(parse_url(&format!("ftp://kunai.io/{pin}")).is_err());
         // What names a token wrongly is refused without repeating it.
-        for bad in [format!("kunai://kunai.io/s/{t}/v/1"), format!("kunai://kunai.io/{pin}#k={t}"), format!("kunai://kunai.io/s/{t}x"), format!("kunai://kunai.io/{t}")] {
+        for bad in [
+            format!("kunai://kunai.io/s/{t}/v/1"),
+            format!("kunai://kunai.io/{pin}#k={t}"),
+            format!("kunai://kunai.io/s/{t}x"),
+            format!("kunai://kunai.io/{t}"),
+        ] {
             let e = format!("{:#}", parse_url(&bad).unwrap_err());
             assert!(!e.contains(&t), "{e}");
         }

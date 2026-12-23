@@ -8,13 +8,13 @@
 //! directory whose tree object git already has is skipped whole. The
 //! objects go into one pack, indexed by one `git index-pack`.
 
+use crate::Fresh;
+use crate::blocks::{self, Ahead, STREAM_MAX};
+use crate::car::{self, Spool, Transfer};
 use crate::remote_helper::gitdb::GitDb;
 use crate::remote_helper::pack::{self, Kind as ObjKind, PackWriter};
 use crate::remote_helper::remote::{Blocks, Name, Src, Streamed, Url};
 use anyhow::{Context, Result, anyhow, bail};
-use crate::Fresh;
-use crate::blocks::{self, Ahead, STREAM_MAX};
-use crate::car::{self, Spool, Transfer};
 use kunai_core::access::Access;
 use kunai_core::cids::Cid;
 use kunai_core::fetch::{self as kfetch, Which};
@@ -25,8 +25,8 @@ use kunai_core::records::{Meta, VersionRecord};
 use kunai_core::tree::{self, Child, Kind};
 use kunai_core::verify;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// Parallel block requests.
 pub const CONCURRENCY: usize = 16;
@@ -124,10 +124,7 @@ impl Session {
 
     fn access(&self) -> Result<&Access> {
         self.access.as_ref().ok_or_else(|| {
-            anyhow!(
-                "{} If you made it, set KUNAI_SEED or keep its key file here; with a share link, clone kunai://<host>/s/<token>",
-                crate::open::PRIVATE
-            )
+            anyhow!("{} If you made it, set KUNAI_SEED or keep its key file here; with a share link, clone kunai://<host>/s/<token>", crate::open::PRIVATE)
         })
     }
 
@@ -294,11 +291,8 @@ impl Session {
             let mut w = Writer { blocks, db: &mut db, pack: &mut pack, seen: HashSet::new(), files: vec![], stats: Stats::default() };
             // Trees of every repository version first, a level at a time
             // across versions; then their files.
-            let roots: Vec<(Cid, NodeKey)> = versions
-                .iter()
-                .filter(|(v, _)| v.rec.is_tree())
-                .map(|(v, _)| Ok((v.rec.body_cid(), access.root_key(&v.rec)?)))
-                .collect::<Result<_>>()?;
+            let roots: Vec<(Cid, NodeKey)> =
+                versions.iter().filter(|(v, _)| v.rec.is_tree()).map(|(v, _)| Ok((v.rec.body_cid(), access.root_key(&v.rec)?))).collect::<Result<_>>()?;
             // `versions` is newest first; commits are written oldest first.
             let mut root_oids = w.trees(&roots)?;
             for (v, parent) in versions.iter().rev() {
@@ -474,10 +468,10 @@ impl Writer<'_> {
                 let body = git::tree_body(&entries);
                 let oid = git::oid_of("tree", &body);
                 let size = children.iter().map(|c| c.entry.size).fold(0u64, u64::saturating_add);
-                if let Some((want_oid, want_size)) = job.expect {
-                    if want_oid != oid || want_size != size {
-                        bail!("tree block {}: does not match the git tree ID or size its parent names", job.cid);
-                    }
+                if let Some((want_oid, want_size)) = job.expect
+                    && (want_oid != oid || want_size != size)
+                {
+                    bail!("tree block {}: does not match the git tree ID or size its parent names", job.cid);
                 }
                 if let Some(i) = root {
                     root_oids[i] = oid;

@@ -47,10 +47,22 @@ fn assets() -> &'static (HashMap<&'static str, Asset>, String) {
             ("kunai_render_wasm_bg.wasm", Asset { bytes: include_bytes!("../static/kunai_render_wasm_bg.wasm"), ctype: "application/wasm" }),
             ("kunai_pick_wasm_bg.wasm", Asset { bytes: include_bytes!("../static/kunai_pick_wasm_bg.wasm"), ctype: "application/wasm" }),
             ("style.css", Asset { bytes: include_bytes!("../static/style.css"), ctype: "text/css; charset=utf-8" }),
-            ("space-grotesk-latin-wght-normal.woff2", Asset { bytes: include_bytes!("../static/fonts/space-grotesk-latin-wght-normal.woff2"), ctype: "font/woff2" }),
-            ("space-grotesk-latin-ext-wght-normal.woff2", Asset { bytes: include_bytes!("../static/fonts/space-grotesk-latin-ext-wght-normal.woff2"), ctype: "font/woff2" }),
-            ("jetbrains-mono-latin-wght-normal.woff2", Asset { bytes: include_bytes!("../static/fonts/jetbrains-mono-latin-wght-normal.woff2"), ctype: "font/woff2" }),
-            ("jetbrains-mono-latin-ext-wght-normal.woff2", Asset { bytes: include_bytes!("../static/fonts/jetbrains-mono-latin-ext-wght-normal.woff2"), ctype: "font/woff2" }),
+            (
+                "space-grotesk-latin-wght-normal.woff2",
+                Asset { bytes: include_bytes!("../static/fonts/space-grotesk-latin-wght-normal.woff2"), ctype: "font/woff2" },
+            ),
+            (
+                "space-grotesk-latin-ext-wght-normal.woff2",
+                Asset { bytes: include_bytes!("../static/fonts/space-grotesk-latin-ext-wght-normal.woff2"), ctype: "font/woff2" },
+            ),
+            (
+                "jetbrains-mono-latin-wght-normal.woff2",
+                Asset { bytes: include_bytes!("../static/fonts/jetbrains-mono-latin-wght-normal.woff2"), ctype: "font/woff2" },
+            ),
+            (
+                "jetbrains-mono-latin-ext-wght-normal.woff2",
+                Asset { bytes: include_bytes!("../static/fonts/jetbrains-mono-latin-ext-wght-normal.woff2"), ctype: "font/woff2" },
+            ),
             ("fonts.licenses.txt", Asset { bytes: include_bytes!("../static/fonts/licenses.txt"), ctype: "text/plain; charset=utf-8" }),
         ];
         let mut h = Sha256::new();
@@ -101,7 +113,8 @@ pub async fn asset_unversioned(Path(name): Path<String>) -> Response {
 const SPRITE: &str = include_str!("../static/icons.svg");
 
 /// What the app says about who can read a pin, word for word.
-pub const PROMISE: &str = "Your pins are encrypted with a key only you hold. We can read one only while a share link for it exists, and only when that link is used.";
+pub const PROMISE: &str =
+    "Your pins are encrypted with a key only you hold. We can read one only while a share link for it exists, and only when that link is used.";
 
 pub const SOURCE_URL: &str = "https://github.com/tpae/kunai";
 
@@ -473,7 +486,13 @@ pub fn error_page(s: &AppState, status: StatusCode) -> Response {
             "Something went wrong",
         ),
         _ => (
-            notice("x", 30, "This pin is not available", html! { "It may have been unpinned by its owner, or removed under our content policy." }, make_your_own()),
+            notice(
+                "x",
+                30,
+                "This pin is not available",
+                html! { "It may have been unpinned by its owner, or removed under our content policy." },
+                make_your_own(),
+            ),
             "This pin is not available",
         ),
     };
@@ -506,7 +525,6 @@ pub fn utc(ts: u64) -> String {
     let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
     format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", secs / 3600, secs / 60 % 60)
 }
-
 
 /// The day of a time, `2026-12-21`.
 pub fn day(ts: u64) -> String {
@@ -681,7 +699,7 @@ impl Frame<'_> {
     /// wide screen, a sheet from the bottom on a phone.
     fn rail(&self) -> Markup {
         let mut history: Vec<&VersionRow> = self.versions.iter().collect();
-        history.sort_by(|a, b| b.n.cmp(&a.n));
+        history.sort_by_key(|v| std::cmp::Reverse(v.n));
         html! {
             aside.rail.shut.js aria-label="Details" hidden[self.owner] {
                 button #rail-versions type="button" data-do="rail" aria-label="Versions" title="Versions" { (icon("hist", 18)) span #rail-n { "v" (self.n) } }
@@ -794,7 +812,7 @@ pub fn link_page(s: &AppState, c: LinkPage) -> Response {
                 @match (&whole, file) {
                     (Some(view), _) => div #rendered { (Markup::from_already_escaped(view.html.clone())) },
                     (None, Some((ch, Some(t)))) if ch.entry.kind == Kind::Symlink => p.none #symlink { "A symbolic link to " code { (t) } },
-                    (None, Some((ch, _))) => (no_preview(s, &c.base, "", name, ch.entry.size)),
+                    (None, Some((ch, _))) => (no_preview(s, c.base, "", name, ch.entry.size)),
                     _ => {},
                 }
             } @else {
@@ -827,7 +845,7 @@ pub fn link_page(s: &AppState, c: LinkPage) -> Response {
                                     (Kind::Symlink, Some(t)) => p.none #symlink { "A symbolic link to " code { (t) } },
                                     (Kind::Gitlink, _) => p.none { "A submodule. Its content is not part of this pin." },
                                     (_, Some(t)) => div #rendered { (Markup::from_already_escaped(shown(child, t).html)) },
-                                    (_, None) => (no_preview(s, &c.base, c.path, &child.entry.name, child.entry.size)),
+                                    (_, None) => (no_preview(s, c.base, c.path, &child.entry.name, child.entry.size)),
                                 }
                             },
                         }

@@ -2,11 +2,15 @@
 //! `git cat-file --batch-command` process (git 2.36 or later): whether objects exist, and their bytes.
 //! Never one git process per object.
 
+use crate::pieces::{self, Content};
 use anyhow::{Context, Result, bail};
 use kunai_core::git::{Oid, hex};
 use std::collections::HashMap;
+use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::os::unix::fs::FileExt;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::Arc;
 
 /// Write one commit object into the repository, and check git gives it
 /// the same ID.
@@ -23,6 +27,49 @@ pub fn write_commit(oid: &Oid, body: &[u8]) -> Result<()> {
         bail!("git hash-object did not store commit {}", hex(oid));
     }
     Ok(())
+}
+
+/// Large blobs of a push, one after the other in an unnamed file: they are
+/// read twice, and git hands them out only from the start.
+#[derive(Default)]
+pub struct Spool {
+    file: Option<Arc<File>>,
+    end: u64,
+}
+
+impl Spool {
+    /// Room for `size` more bytes, and where it starts.
+    fn place(&mut self, size: u64) -> Result<(Arc<File>, u64)> {
+        let file = match &self.file {
+            Some(f) => f.clone(),
+            None => self.file.insert(Arc::new(pieces::unnamed(&super::pack::git_dir().join("objects"))?)).clone(),
+        };
+        let at = self.end;
+        self.end += size;
+        Ok((file, at))
+    }
+}
+
+struct OffsetWriter<'a> {
+    f: &'a File,
+    at: u64,
+}
+
+impl Write for OffsetWriter<'_> {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        let n = self.f.write_at(b, self.at)?;
+        self.at += n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A blob's bytes, in memory or in a [`Spool`].
+pub enum Blob {
+    Here(Vec<u8>),
+    Kept(Content, u64),
 }
 
 pub struct GitDb {
@@ -48,6 +95,42 @@ impl GitDb {
 
     /// The type and bytes of an object, or `None` if the repository lacks it.
     pub fn read(&mut self, oid: &Oid) -> Result<Option<(String, Vec<u8>)>> {
+        let Some((kind, size)) = self.ask(oid)? else { return Ok(None) };
+        let body = self.body(size)?;
+        Ok(Some((kind, body)))
+    }
+
+    /// The bytes of a blob: kept if there are few, else written to `spool`.
+    pub fn read_blob(&mut self, oid: &Oid, name: &str, spool: &mut Spool) -> Result<Option<Blob>> {
+        let Some((kind, size)) = self.ask(oid)? else { return Ok(None) };
+        if kind != "blob" {
+            bail!("{name} is not a blob");
+        }
+        if size <= pieces::SMALL {
+            return Ok(Some(Blob::Here(self.body(size)?)));
+        }
+        let (file, at) = spool.place(size)?;
+        let mut w = BufWriter::with_capacity(1 << 20, OffsetWriter { f: &file, at });
+        let copied = std::io::copy(&mut self.output.by_ref().take(size), &mut w).and_then(|n| w.flush().map(|_| n)).with_context(|| {
+            format!("keeping {name} ({}) in the repository's folder until it is sent", crate::repo::human(size))
+        })?;
+        if copied != size {
+            bail!("git cat-file ended inside {name}");
+        }
+        drop(w);
+        self.output.read_exact(&mut [0])?;
+        Ok(Some(Blob::Kept(Content::Spool(file, at, name.to_string()), size)))
+    }
+
+    fn body(&mut self, size: u64) -> Result<Vec<u8>> {
+        let mut body = vec![0u8; size as usize + 1];
+        self.output.read_exact(&mut body)?;
+        body.pop();
+        Ok(body)
+    }
+
+    /// Ask for an object: its type and size. Its bytes come next.
+    fn ask(&mut self, oid: &Oid) -> Result<Option<(String, u64)>> {
         writeln!(self.input, "contents {}", hex(oid))?;
         self.input.flush()?;
         let mut line = String::new();
@@ -60,12 +143,8 @@ impl GitDb {
         if parts.len() != 3 {
             bail!("git cat-file: unexpected answer {line:?}");
         }
-        let size: usize = parts[2].parse()?;
-        let mut body = vec![0u8; size + 1];
-        self.output.read_exact(&mut body)?;
-        body.pop();
         self.known.insert(*oid, true);
-        Ok(Some((parts[1].to_string(), body)))
+        Ok(Some((parts[1].to_string(), parts[2].parse()?)))
     }
 
     /// Whether the answer of [`GitDb::has`] is known without asking git.

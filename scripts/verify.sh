@@ -324,6 +324,8 @@ s8() {
   t -p kunai-cli --lib --test direct
   step "S8 C: browser: blocks from another origin, six at a time; a wrong block; files too large for a page"
   scripts/browser-test.sh tests/browser/s8-blocks.cjs
+  step "S8 D: a file of 192 MiB is never held whole by publish, get, update, rekey, git push or clone; a killed upload goes on; 64 GiB"
+  t -p kunai-cli --test big -- --nocapture
 }
 # The same with the blocks in the S3 store that scripts/minio.sh started.
 s3store() { (eval "$(scripts/minio.sh env)"; t "$@"); }

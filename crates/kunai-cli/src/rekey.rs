@@ -1,16 +1,18 @@
 //! `kunai rekey`: lock out whoever kept a key of a pin, or of one path in
 //! it (SPEC.md, "Re-keying a path").
 
-use crate::repo::{Progress, Sent, Summary, TreeDraft, links_of, root_child, upload};
+use crate::blocks::{self, Ahead, Get};
+use crate::pieces::{Piece, Pieces};
+use crate::repo::{Progress, Sent, Summary, TreeDraft, root_child, upload};
 use crate::share::{self, LinkRow};
 use crate::{Instance, PublishError, Published, index_of, now, published};
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use kunai_core::cids::Cid;
 use kunai_core::fetch::{self, Source};
-use kunai_core::keys::Seed;
+use kunai_core::keys::{NodeKey, Seed};
 use kunai_core::pinid::PinId;
 use kunai_core::rekey as core;
-use kunai_core::tree::{self, Floors};
+use kunai_core::tree::{self, Child, Floors};
 use kunai_core::verify::PinState;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -76,41 +78,51 @@ pub fn rekey(inst: &Instance, seed: &Seed, pin: &PinId, path: &str, progress: Pr
     bail!("the pin kept changing; try again")
 }
 
+/// Re-sealed pieces of files that are kept in memory until they are sent.
+/// What goes beyond is fetched and sealed a second time.
+const KEEP: usize = 16 << 20;
+
+/// Reads the blocks of a path in parallel and keeps what it seals.
+struct Again {
+    get: Get,
+    ahead: Ahead,
+    blocks: HashMap<Cid, Vec<u8>>,
+    pieces: Pieces,
+    room: usize,
+}
+
+impl tree::Resealing for Again {
+    fn block(&mut self, cid: &Cid) -> kunai_core::Result<Vec<u8>> {
+        self.ahead.block(cid).map_err(blocks::core)
+    }
+    fn put(&mut self, (cid, b): (Cid, Vec<u8>)) -> kunai_core::Result<()> {
+        self.blocks.insert(cid, b);
+        Ok(())
+    }
+    fn leaf(&mut self, old: &Child, key: &NodeKey, cid: &Cid) -> kunai_core::Result<Cid> {
+        let bytes = self.block(cid)?;
+        let kind = old.entry.kind;
+        let (new, b) = tree::reseal_leaf(kind, &old.key, key, cid, &bytes)?;
+        if b.len() <= self.room {
+            self.room -= b.len();
+            self.blocks.insert(new, b);
+        } else {
+            self.pieces.insert(new, Piece::again(self.get.clone(), kind, old.key.clone(), key.clone(), *cid, b.len()));
+        }
+        Ok(new)
+    }
+}
+
 /// Everything under `path`, read in parallel and sealed again.
 fn reseal(inst: &Instance, seed: &Seed, index: u64, state: &PinState, root: &Cid, path: &str) -> Result<(core::Resealed, TreeDraft)> {
     let key = seed.root_key(index, state.record.enc.epoch);
-    let mut had: HashMap<Cid, Vec<u8>> = HashMap::new();
     let mut src = |c: &Cid| inst.block(c);
     let old = root_child(&mut src, root, &key)?;
-    // The links between blocks are in the clear: read them level by level.
-    let mut level = vec![tree::resolve(&mut src, root, &key, path)?.child.map_or(*root, |c| c.cid)];
-    while !level.is_empty() {
-        let got = crate::par::map(&level, |c| inst.block(c));
-        let mut next = vec![];
-        for (c, b) in level.into_iter().zip(got) {
-            let b = b.map_err(|e| anyhow!("reading {c}: {e}"))?;
-            next.extend(links_of(&c, &b));
-            had.insert(c, b);
-        }
-        next.sort();
-        next.dedup();
-        next.retain(|c| !had.contains_key(c));
-        level = next;
-    }
-    let mut blocks = HashMap::new();
-    let r = core::reseal(
-        seed,
-        index,
-        state,
-        &old,
-        path,
-        &mut |c| had.get(c).map_or_else(|| inst.block(c), |b| Ok(b.clone())),
-        &mut |(c, b)| {
-            blocks.insert(c, b);
-            Ok(())
-        },
-    )?;
+    let top = tree::resolve(&mut src, root, &key, path)?.child.map_or(*root, |c| c.cid);
+    let get = inst.getter();
+    let mut io = Again { ahead: Ahead::below(&[top], get.clone()), get, blocks: HashMap::new(), pieces: Pieces::new(), room: KEEP };
+    let r = core::reseal_with(seed, index, state, &old, path, &mut io)?;
     let summary = Summary { files: 0, bytes: r.root.entry.size, largest: 0 };
-    let draft = TreeDraft { root: r.root.clone(), blocks, summary, findings: vec![] };
+    let draft = TreeDraft { root: r.root.clone(), blocks: io.blocks, pieces: io.pieces, summary, findings: vec![] };
     Ok((r, draft))
 }

@@ -26,6 +26,7 @@ pub mod dir;
 pub mod open;
 pub mod pace;
 pub mod par;
+pub mod pieces;
 pub mod rekey;
 pub mod remote_helper;
 pub mod repo;

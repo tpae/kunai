@@ -269,15 +269,35 @@ pub fn chunk_lists(leaves: &[Cid], size: u64, chunk: usize, fanout: usize, out: 
 /// A file, with chunk size and fanout as parameters (for tests and test
 /// vectors; [`build_file`] uses the fixed values).
 pub fn build_file_with(name: &str, data: &[u8], exec: bool, key: &NodeKey, chunk: usize, fanout: usize) -> (Child, Vec<Block>) {
-    let git = git::blob_id(data);
-    if data.len() <= chunk {
-        let (cid, b) = leaf_block(key, data);
-        return (child(name, Kind::File, data.len() as u64, exec, git, key, cid), vec![(cid, b)]);
-    }
-    let mut blocks: Vec<Block> = data.chunks(chunk).map(|c| leaf_block(key, c)).collect();
+    let mut blocks: Vec<Block> = if data.is_empty() { vec![leaf_block(key, data)] } else { data.chunks(chunk).map(|c| leaf_block(key, c)).collect() };
     let leaves: Vec<Cid> = blocks.iter().map(|b| b.0).collect();
-    let top = chunk_lists(&leaves, data.len() as u64, chunk, fanout, &mut blocks);
-    (child(name, Kind::Chunked, data.len() as u64, exec, git, key, top), blocks)
+    let c = over_pieces(name, &leaves, data.len() as u64, exec, git::blob_id(data), key, chunk, fanout, &mut blocks);
+    (c, blocks)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn over_pieces(name: &str, leaves: &[Cid], size: u64, exec: bool, git: Oid, key: &NodeKey, chunk: usize, fanout: usize, out: &mut Vec<Block>) -> Child {
+    if size <= chunk as u64 {
+        return child(name, Kind::File, size, exec, git, key, leaves[0]);
+    }
+    let top = chunk_lists(leaves, size, chunk, fanout, out);
+    child(name, Kind::Chunked, size, exec, git, key, top)
+}
+
+/// One piece of a file, at most [`CHUNK`] bytes, sealed under the file's key.
+pub fn seal_piece(key: &NodeKey, bytes: &[u8]) -> Block {
+    leaf_block(key, bytes)
+}
+
+/// The entry of a file whose pieces were sealed with [`seal_piece`], one
+/// after the other: what [`build_file`] makes of a file held in memory. The
+/// chunk lists go to `out`.
+pub fn file_of_pieces(name: &str, leaves: &[Cid], size: u64, exec: bool, git: Oid, key: &NodeKey, out: &mut Vec<Block>) -> Result<Child> {
+    check_name(name)?;
+    if leaves.len() as u64 != size.div_ceil(CHUNK as u64).max(1) {
+        return Err(Error::Invalid(format!("{} pieces do not make a file of {size} bytes", leaves.len())));
+    }
+    Ok(over_pieces(name, leaves, size, exec, git, key, CHUNK, FANOUT, out))
 }
 
 /// A regular file, sealed under its own `key`: one block, or chunks of

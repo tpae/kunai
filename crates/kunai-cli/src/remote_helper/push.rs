@@ -13,7 +13,8 @@
 
 use crate::remote_helper::Options;
 use crate::remote_helper::fetch::{Listed, Session, Version};
-use crate::remote_helper::gitdb::GitDb;
+use crate::remote_helper::gitdb::{Blob, GitDb, Spool};
+use crate::pieces::{self, Both, Pieces};
 use crate::remote_helper::remote::{Blocks, InstanceBlocks, Once, Src};
 use anyhow::{Context, Result, anyhow, bail};
 use crate::pace::{self, Body, Patience};
@@ -221,6 +222,7 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
 
     // Build every version before sending anything.
     let mut blocks: HashMap<Cid, Vec<u8>> = HashMap::new();
+    let (mut large, mut spool) = (Pieces::new(), Spool::default());
     // The version to build from: the latest one, or the newest that
     // remains if git has its commit, or nothing.
     let from = match (&state, &main) {
@@ -255,7 +257,7 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
             None => kunai_core::fetch::Source::block(&isrc, cid),
         };
         let mut keys = PathKeys::new(&base).starting_at(floors.clone());
-        let mut found = Found { src: &mut src, keys: &mut keys, changes: &mut changes, blocks: &mut fresh, secrets: &mut secrets };
+        let mut found = Found { src: &mut src, keys: &mut keys, changes: &mut changes, blocks: &mut fresh, pieces: &mut large, spool: &mut spool, secrets: &mut secrets };
         diff(&mut db, base_tree, c.tree, "", &mut found).map_err(|e| anyhow!("commit {}: {e:#}", short(oid)))?;
         let (root, new) = tree::apply_with(&mut src, &base, &floors, changes).map_err(|e| anyhow!("commit {}: {e}", short(oid)))?;
         blocks.extend(fresh);
@@ -284,7 +286,11 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
 
     // What the pin lacks, and the plan check, before sending anything.
     let poster = Poster::new(&s.base);
-    let candidates: Vec<Cid> = blocks.keys().copied().collect();
+    let stock = Both(&blocks, &large);
+    // Pieces in the order they lie on the disk.
+    let mut later: Vec<(&Cid, u64)> = large.iter().filter(|(c, _)| !blocks.contains_key(c)).map(|(c, p)| (c, p.at())).collect();
+    later.sort_by_key(|(_, at)| *at);
+    let candidates: Vec<Cid> = blocks.keys().chain(later.into_iter().map(|(c, _)| c)).copied().collect();
     let mut need = vec![];
     for chunk in candidates.chunks(MAX_HAVE) {
         let v = poster.ask("/api/v1/have", &mut || Ok(build::prepare_have(&seed, index, &s.base, chunk, crate::now())?.encode()))?;
@@ -295,7 +301,7 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
             .collect();
         need.extend(chunk.iter().filter(|c| !set.contains(&c.to_string())).copied());
     }
-    let adding: u64 = need.iter().map(|c| blocks[c].len() as u64).sum();
+    let adding = crate::repo::total(&need, &stock);
     let usage = poster.ask("/api/v1/usage", &mut || Ok(build::prepare_usage(&seed.pin_key(index), &s.base, crate::now())?.encode()))?;
     for d in &drafts {
         crate::repo::precheck(&usage, &d.summary, adding)
@@ -308,7 +314,8 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
 
     // Upload.
     note(&format!("{} version(s): sending {} block(s), {}", drafts.len(), need.len(), crate::repo::human(adding)));
-    crate::repo::stage_all(&poster, &seed, index, &need, &blocks, &usage, &|_, _, _, _| {})?;
+    let show: crate::repo::Progress = if progress { &crate::repo::show_progress } else { &|_, _, _, _| {} };
+    crate::repo::stage_all(&poster, &seed, index, &need, &stock, &usage, show)?;
 
     // Publish one version per commit, in order.
     let prepare = |i: usize, prev: Option<&PinState>| {
@@ -603,6 +610,13 @@ impl Secrets {
         }
     }
 
+    /// A file that is not in memory.
+    fn large(&mut self, path: &str, data: &pieces::Content, size: u64) -> Result<()> {
+        self.scan();
+        self.found.extend(build::findings(path, &data.reader(size).and_then(pieces::scan)?));
+        Ok(())
+    }
+
     fn scan(&mut self) {
         let files = std::mem::take(&mut self.waiting);
         self.bytes = 0;
@@ -638,6 +652,9 @@ struct Found<'a, 'b> {
     keys: &'a mut PathKeys,
     changes: &'a mut Vec<Change>,
     blocks: &'a mut HashMap<Cid, Vec<u8>>,
+    /// Blocks of large files, which wait in `spool`.
+    pieces: &'a mut Pieces,
+    spool: &'a mut Spool,
     secrets: &'a mut Secrets,
 }
 
@@ -681,23 +698,34 @@ fn diff(db: &mut GitDb, old: Option<Oid>, new: Oid, prefix: &str, out: &mut Foun
                 diff(db, old_dir, e.oid, &format!("{path}/"), out)?;
             }
             "100644" | "100755" | "120000" => {
-                let (kind, data) = db.read(&e.oid)?.ok_or_else(|| anyhow!("blob {} of {path} is missing", short(&e.oid)))?;
-                if kind != "blob" {
-                    bail!("{path} is not a blob");
-                }
+                let blob = db.read_blob(&e.oid, &path, out.spool)?.ok_or_else(|| anyhow!("blob {} of {path} is missing", short(&e.oid)))?;
                 let key = out.keys.key(out.src, &path).map_err(|err| anyhow!("{path}: {err}"))?;
-                let (c, b) = if e.mode == "120000" {
-                    tree::build_symlink(&n, &data, &key)
-                } else {
-                    tree::build_file(&n, &data, e.mode == "100755", &key)
-                }
-                .map_err(|err| anyhow!("{path}: {err}"))?;
-                out.blocks.extend(b);
                 // Not a mode change of text that is published already.
                 let known = before.is_some_and(|(m, o)| m.starts_with("100") && *o == e.oid);
-                if e.mode.starts_with("100") && !known {
-                    out.secrets.file(&path, data);
-                }
+                let c = match blob {
+                    Blob::Here(data) => {
+                        let (c, b) = if e.mode == "120000" {
+                            tree::build_symlink(&n, &data, &key)
+                        } else {
+                            tree::build_file(&n, &data, e.mode == "100755", &key)
+                        }
+                        .map_err(|err| anyhow!("{path}: {err}"))?;
+                        out.blocks.extend(b);
+                        if e.mode.starts_with("100") && !known {
+                            out.secrets.file(&path, data);
+                        }
+                        c
+                    }
+                    Blob::Kept(..) if e.mode == "120000" => bail!("{path}: a symbolic link this long cannot be stored"),
+                    Blob::Kept(data, size) => {
+                        if !known {
+                            out.secrets.large(&path, &data, size)?;
+                        }
+                        let (c, p) = pieces::file(&n, data, size, e.mode == "100755", &key, out.blocks)?;
+                        out.pieces.extend(p);
+                        c
+                    }
+                };
                 out.changes.push(Change::Put(path, c));
             }
             "160000" => {

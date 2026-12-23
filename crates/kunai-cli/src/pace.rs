@@ -113,15 +113,25 @@ pub fn refusal(status: reqwest::StatusCode, v: &serde_json::Value) -> anyhow::Er
     .into()
 }
 
+/// The bytes of a request.
+pub enum Payload {
+    Here(bytes::Bytes),
+    /// Made while they are sent; how many there are is known before.
+    Stream(Box<dyn std::io::Read + Send>, u64),
+}
+
+/// The slowest upload that is waited for, in bytes a second.
+const SLOWEST: u64 = 100_000;
+
 /// A request body, with the headers that go with it.
 pub struct Body {
-    pub bytes: bytes::Bytes,
+    pub payload: Payload,
     pub headers: Vec<(&'static str, String)>,
 }
 
 impl From<Vec<u8>> for Body {
     fn from(b: Vec<u8>) -> Self {
-        Body { bytes: b.into(), headers: vec![("Content-Type", "application/cbor".into())] }
+        Body { payload: Payload::Here(b.into()), headers: vec![("Content-Type", "application/cbor".into())] }
     }
 }
 
@@ -131,6 +141,17 @@ impl Body {
         for (k, v) in self.headers {
             rq = rq.header(k, v);
         }
-        rq.body(self.bytes)
+        let len = match &self.payload {
+            Payload::Here(b) => b.len() as u64,
+            Payload::Stream(_, n) => *n,
+        };
+        // A client's own limit is meant for small requests.
+        if len > 4 << 20 {
+            rq = rq.timeout(Duration::from_secs(120 + len / SLOWEST));
+        }
+        match self.payload {
+            Payload::Here(b) => rq.body(b),
+            Payload::Stream(r, n) => rq.body(reqwest::blocking::Body::sized(r, n)),
+        }
     }
 }

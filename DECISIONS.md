@@ -2575,3 +2575,43 @@ pin at once one of them gave up (seen once in 20 runs with the S3 store, on the
 code of session 7 too). `fetch::latest` and the app now ask for the IPNS record
 again and go on only if it names another head; a head that is really missing is
 still an error.
+
+### D216: chunks are sealed twice, not kept
+
+Sealing is deterministic, so the bytes of a chunk need not be kept between
+computing its CID and sending it: the file is read again. The CID of the second
+sealing is compared with the first, and a difference means that the file changed;
+the upload stops and nothing is published. The alternatives were a copy of the
+sealed file on disk, or sending chunks before the root is known, which would
+send what the pin has already.
+
+### D217: git blobs are spooled
+
+`git cat-file` streams a blob, but only from its start and once, and four uploads
+read four places at a time. A push therefore copies blobs over 256 KiB to one
+unnamed file under `.git/objects`. It needs free disk space for the large files of
+the push, and leaves nothing behind when it is killed.
+
+### D218: re-keying reads a large file twice
+
+The alternative was a temporary copy on disk. A re-key of a large path already
+sends it whole; reading it twice costs time and needs no space.
+
+### D219: one large or binary file is a folder pin
+
+A text pin holds one block. A larger or binary file given to `kunai publish` was
+refused; now it is a folder with one file, which every reader can open already.
+`kunai update` with such a file replaces only a pin that holds just that file, so
+that nobody replaces a folder with one file by mistake.
+
+### D220: the server checks the exact shape of chunk lists
+
+The shape follows from the size alone (`tree::chunk_span`, frozen since session 2).
+The server accepts that one shape and no other, so a list that readers would refuse
+is never published, and a size cannot be made up to pass a plan's limit.
+
+### D221: crypto crates are optimised in test builds
+
+The large-file tests took 108 s in a debug build, nearly all of it in
+unoptimised cipher code. With `opt-level = 3` for those crates and `kunai-core` they
+take 13 s. Checks for overflow and `debug_assert` stay on.

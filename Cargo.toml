@@ -61,6 +61,24 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.flate2]
 opt-level = 3
+[profile.dev.package.zlib-rs]
+opt-level = 3
+[profile.dev.package."crypto-common@0.2.2"]
+opt-level = 3
+[profile.dev.package.hybrid-array]
+opt-level = 3
+[profile.dev.package.cipher]
+opt-level = 3
+[profile.dev.package.inout]
+opt-level = 3
+[profile.dev.package.aead]
+opt-level = 3
+[profile.dev.package.universal-hash]
+opt-level = 3
+[profile.dev.package.data-encoding]
+opt-level = 3
+[profile.dev.package.kunai-core]
+opt-level = 3
 
 # The browser module: smallest code over fastest code. scripts/build-web.sh.
 [profile.wasm]

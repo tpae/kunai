@@ -784,18 +784,65 @@ impl Walker<'_> {
         Ok(())
     }
 
-    /// Check a chunk list's shape: full sealed chunks but the last, which
-    /// add up to the size it names. No chunk is read for this.
+    /// Check the lists of a large file: the one shape its size allows
+    /// (`tree::chunk_span`), and full sealed chunks but the last, which add
+    /// up to the size it names. No chunk is read for this.
     async fn chunk_list(&mut self, cid: &Cid, list: &ChunkList, done: &mut HashSet<Cid>) -> ApiResult<()> {
-        let n = list.chunks.len();
-        if !(2..=FANOUT).contains(&n) || list.chunks.iter().any(|c| c.codec() != cids::RAW) {
-            return Err(ApiError::bad(format!(
-                "chunk list {cid}: this instance takes chunk lists of 2 to {FANOUT} file chunks (files up to 16 GiB)"
-            )));
+        // One chunk is a plain file and has no list.
+        if list.size <= tree::CHUNK as u64 {
+            return Err(ApiError::bad(format!("chunk list {cid}: a file of {} bytes has no chunk list", list.size)));
         }
-        let (chunk, seal) = (MAX_BLOCK as u64, SEAL_OVERHEAD as u64);
-        let mut total = 0u64;
+        self.chunks_under(cid, list, done).await?;
+        self.memo.insert(*cid, Stats { kind: "chunks".into(), files: 1, bytes: list.size, largest: list.size });
+        Ok(())
+    }
+
+    /// One list and the lists under it, down to the chunks.
+    async fn chunks_under(&mut self, cid: &Cid, list: &ChunkList, done: &mut HashSet<Cid>) -> ApiResult<()> {
+        let bad = |what: &str| ApiError::bad(format!("chunk list {cid}: {what}"));
+        let leaves = usize::try_from(list.size.div_ceil(tree::CHUNK as u64)).map_err(|_| bad("its size is too large"))?;
+        let span = tree::chunk_span(leaves, FANOUT);
+        let (count, codec) = match span {
+            None => (leaves, cids::RAW),
+            Some(s) => (leaves.div_ceil(s), cids::DAG_CBOR),
+        };
+        if leaves == 0 || list.chunks.len() != count || list.chunks.iter().any(|c| c.codec() != codec) {
+            return Err(bad(&format!("a file of {} bytes has {count} links in this list, all to {}", list.size, if span.is_none() { "file chunks" } else { "chunk lists" })));
+        }
+        if let Some(span) = span {
+            let under = (span * tree::CHUNK) as u64;
+            for (i, c) in list.chunks.iter().enumerate() {
+                let want = under.min(list.size - i as u64 * under);
+                let new = self.admit(c)?.new;
+                // Held and checked before: only its size matters.
+                if !new && let Some(st) = db::stats(&self.s.db.conn(), &c.to_string())?.filter(|st| st.kind == "chunks") {
+                    if st.bytes != want {
+                        return Err(bad(&format!("{c} holds {} bytes where {want} belong", st.bytes)));
+                    }
+                    continue;
+                }
+                // Read even if the pin has it: what it says is part of this
+                // file's size.
+                let bytes = self.read(c).await?;
+                let sub = decode_block::<ChunkList>(&bytes).map_err(|_| bad(&format!("{c} is not a chunk list")))?;
+                if sub.size != want {
+                    return Err(bad(&format!("{c} holds {} bytes where {want} belong", sub.size)));
+                }
+                if done.contains(c) {
+                    continue;
+                }
+                Box::pin(self.chunks_under(c, &sub, done)).await?;
+                self.memo.insert(*c, Stats { kind: "chunks".into(), files: 1, bytes: sub.size, largest: sub.size });
+                done.insert(*c);
+                if new {
+                    self.new.push(NewBlock { cid: *c, size: bytes.len() as u64, links: sub.chunks });
+                }
+            }
+            return Ok(());
+        }
+        let seal = SEAL_OVERHEAD as u64;
         for (i, leaf) in list.chunks.iter().enumerate() {
+            let want = (list.size - i as u64 * tree::CHUNK as u64).min(tree::CHUNK as u64) + seal;
             let (new, size) = {
                 let seen = self.admit(leaf)?;
                 (seen.new, seen.size)
@@ -804,18 +851,13 @@ impl Walker<'_> {
                 Some(z) => z,
                 None => self.read(leaf).await?.len() as u64,
             };
-            if (i + 1 < n && size != chunk) || size <= seal || size > chunk {
-                return Err(ApiError::bad(format!("chunk list {cid}: every chunk but the last is a sealed block of {chunk} bytes")));
+            if size != want {
+                return Err(bad(&format!("chunk {i} is a block of {size} bytes where one of {want} belongs")));
             }
-            total += size - seal;
             if new && done.insert(*leaf) {
                 self.new.push(NewBlock { cid: *leaf, size, links: vec![] });
             }
         }
-        if total != list.size {
-            return Err(ApiError::bad(format!("chunk list {cid}: its chunks do not add up to its size")));
-        }
-        self.memo.insert(*cid, Stats { kind: "chunks".into(), files: 1, bytes: total, largest: total });
         Ok(())
     }
 

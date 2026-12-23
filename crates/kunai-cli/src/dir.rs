@@ -7,6 +7,7 @@ use crate::blocks::{self, Ahead, Whole};
 use crate::car::Job;
 use crate::{Instance, now};
 use crate::open::Reader;
+use crate::pieces::{self, Content, Pieces};
 use crate::repo::{FileNode, Summary, TreeDraft};
 use anyhow::{Context, Result, anyhow, bail};
 use kunai_core::access::Access;
@@ -103,8 +104,8 @@ impl Walk {
             } else if ft.is_symlink() {
                 FileNode::Symlink(std::fs::read_link(&p)?.as_os_str().as_bytes().to_vec())
             } else if ft.is_file() {
-                let data = std::fs::read(&p).with_context(|| format!("reading {}", p.display()))?;
-                FileNode::File { data, exec: e.metadata()?.permissions().mode() & 0o111 != 0 }
+                let m = e.metadata()?;
+                node_of(&p, m.len(), m.permissions().mode() & 0o111 != 0)?
             } else {
                 self.notes.push(format!("skipped {path}: not a file, directory or symlink"));
                 continue;
@@ -115,17 +116,45 @@ impl Walk {
     }
 }
 
+/// A file of `size` bytes, read now if it is small.
+fn node_of(path: &Path, size: u64, exec: bool) -> Result<FileNode> {
+    if size > pieces::SMALL {
+        return Ok(FileNode::Disk { path: path.to_path_buf(), size, exec });
+    }
+    Ok(FileNode::File { data: std::fs::read(path).with_context(|| format!("reading {}", path.display()))?, exec })
+}
+
+/// A file on its own as a folder that holds it, under its name; `None` if it
+/// can be a pin of one text: UTF-8 with no NUL byte, and no more than one
+/// block holds.
+pub fn lone_file(path: &Path) -> Result<Option<BTreeMap<String, FileNode>>> {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(m) = std::fs::metadata(path) else { return Ok(None) };
+    if !m.is_file() || (m.len() <= kunai_core::MAX_TEXT as u64 && kunai_core::verify::check_text(&std::fs::read(path)?).is_ok()) {
+        return Ok(None);
+    }
+    let name = path.file_name().and_then(|n| n.to_str()).map(tree::nfc).ok_or_else(|| anyhow!("{}: file names must be UTF-8", path.display()))?;
+    tree::check_name(&name).with_context(|| path.display().to_string())?;
+    Ok(Some([(name, node_of(path, m.len(), m.permissions().mode() & 0o111 != 0)?)].into()))
+}
+
 /// Possible secrets in the text files: (path, line, kind). Every file of
 /// valid UTF-8 without NUL bytes is scanned, whatever its size.
-pub fn scan_files(files: &BTreeMap<String, FileNode>) -> Vec<(String, usize, String)> {
+pub fn scan_files(files: &BTreeMap<String, FileNode>) -> Result<Vec<(String, usize, String)>> {
     let files: Vec<_> = files.iter().collect();
     let found = crate::par::map(&files, |(p, f)| {
-        let FileNode::File { data, .. } = f else {
-            return vec![];
-        };
-        scan_file(data).into_iter().map(|h| (p.to_string(), h.line, h.kind.to_string())).collect()
+        Ok(scan_node(f)?.into_iter().map(|h| (p.to_string(), h.line, h.kind.to_string())).collect())
     });
-    found.into_iter().flatten().collect()
+    Ok(found.into_iter().collect::<Result<Vec<Vec<_>>>>()?.into_iter().flatten().collect())
+}
+
+/// [`scan_file`] of a file, wherever its bytes are.
+pub fn scan_node(f: &FileNode) -> Result<Vec<kunai_core::scan::Finding>> {
+    match f {
+        FileNode::File { data, .. } => Ok(scan_file(data)),
+        FileNode::Disk { path, .. } => std::fs::File::open(path).and_then(pieces::scan).with_context(|| format!("reading {}", path.display())),
+        FileNode::Symlink(_) => Ok(vec![]),
+    }
 }
 
 /// Possible secrets in one file of a repository: none if it is not text.
@@ -150,8 +179,9 @@ struct DirNode<'a> {
 fn tree_of(files: &BTreeMap<String, FileNode>) -> Result<DirNode<'_>> {
     let list: Vec<_> = files.iter().collect();
     let ids = crate::par::map(&list, |(_, f)| match f {
-        FileNode::File { data, .. } => git::blob_id(data),
-        FileNode::Symlink(t) => git::blob_id(t),
+        FileNode::File { data, .. } => Ok(git::blob_id(data)),
+        FileNode::Symlink(t) => Ok(git::blob_id(t)),
+        FileNode::Disk { path, size, .. } => pieces::blob_id(&Content::Disk(path.clone()), *size),
     });
     let mut root = DirNode::default();
     for ((path, node), id) in list.into_iter().zip(ids) {
@@ -161,15 +191,15 @@ fn tree_of(files: &BTreeMap<String, FileNode>) -> Result<DirNode<'_>> {
         for s in dirs {
             d = d.dirs.entry(s.to_string()).or_default();
         }
-        d.files.insert(last.to_string(), (node, id));
+        d.files.insert(last.to_string(), (node, id?));
     }
     Ok(root)
 }
 
-fn file_kind(n: &FileNode) -> (Kind, bool, &[u8]) {
+fn file_kind(n: &FileNode) -> (Kind, bool, u64) {
     match n {
-        FileNode::File { data, exec } => (if data.len() > tree::CHUNK { Kind::Chunked } else { Kind::File }, *exec, data),
-        FileNode::Symlink(t) => (Kind::Symlink, false, t),
+        FileNode::File { exec, .. } | FileNode::Disk { exec, .. } => (if n.size() > tree::CHUNK as u64 { Kind::Chunked } else { Kind::File }, *exec, n.size()),
+        FileNode::Symlink(_) => (Kind::Symlink, false, n.size()),
     }
 }
 
@@ -180,9 +210,9 @@ fn summarize(d: &mut DirNode) -> Result<(Oid, u64)> {
     let key = NodeKey::new([0; 32], 0, [0; 32]);
     let mut children = vec![];
     for (n, (f, id)) in &d.files {
-        let (kind, exec, bytes) = file_kind(f);
+        let (kind, exec, size) = file_kind(f);
         let git = id.to_vec();
-        children.push(Child { entry: tree::Entry { name: n.clone(), kind, size: bytes.len() as u64, exec, git, epoch: 0 }, cid: dummy, key: key.clone() });
+        children.push(Child { entry: tree::Entry { name: n.clone(), kind, size, exec, git, epoch: 0 }, cid: dummy, key: key.clone() });
     }
     for (n, sub) in d.dirs.iter_mut() {
         let (oid, size) = summarize(sub)?;
@@ -204,18 +234,11 @@ pub fn build_update(src: &mut tree::Fetch, old_root: Option<Cid>, floors: &tree:
     let mut local = tree_of(files)?;
     summarize(&mut local)?;
     let old = old_root.map(|cid| tree::load_node(src, &cid, root_key)).transpose()?;
-    let mut blocks = HashMap::new();
+    let mut out = (HashMap::new(), Pieces::new());
     let mut summary = Summary::default();
-    for f in files.values() {
-        let (_, _, b) = file_kind(f);
-        summary.files += 1;
-        summary.bytes += b.len() as u64;
-        if matches!(f, FileNode::File { .. }) {
-            summary.largest = summary.largest.max(b.len() as u64);
-        }
-    }
-    let root = build_against("", "", &local, old.as_ref(), floors, src, root_key, &mut blocks)?;
-    Ok(TreeDraft { root, blocks, summary, findings: vec![] })
+    files.values().for_each(|f| summary.add(f));
+    let root = build_against("", "", &local, old.as_ref(), floors, src, root_key, &mut out)?;
+    Ok(TreeDraft { root, blocks: out.0, pieces: out.1, summary, findings: vec![] })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -227,7 +250,7 @@ fn build_against(
     floors: &tree::Floors,
     src: &mut tree::Fetch,
     key: &NodeKey,
-    out: &mut HashMap<Cid, Vec<u8>>,
+    out: &mut (HashMap<Cid, Vec<u8>>, Pieces),
 ) -> Result<Child> {
     let old_children: HashMap<String, Child> = match old {
         Some(n) => tree::list_dir(src, n)?.into_iter().map(|c| (c.entry.name.clone(), c)).collect(),
@@ -237,21 +260,19 @@ fn build_against(
     let key_of = |n: &str| key.child(n, old_children.get(n).map_or_else(|| floors.at(&tree::join(path, n)), |o| o.entry.epoch));
     let mut children = vec![];
     for (n, (f, id)) in &d.files {
-        let (kind, exec, bytes) = file_kind(f);
+        let (kind, exec, size) = file_kind(f);
         if let Some(o) = old_children.get(n)
             && o.entry.kind == kind
             && o.entry.exec == exec
-            && o.entry.size == bytes.len() as u64
+            && o.entry.size == size
             && o.entry.git == id
         {
             children.push(o.clone());
             continue;
         }
-        let (c, b) = match f {
-            FileNode::File { data, exec } => tree::build_file(n, data, *exec, &key_of(n))?,
-            FileNode::Symlink(t) => tree::build_symlink(n, t, &key_of(n))?,
-        };
-        out.extend(b);
+        let (c, b, p) = f.build(n, &key_of(n))?;
+        out.0.extend(b);
+        out.1.extend(p);
         children.push(c);
     }
     for (n, sub) in &d.dirs {
@@ -271,7 +292,7 @@ fn build_against(
         children.push(build_against(&tree::join(path, n), n, sub, sub_old.as_ref(), floors, src, &key_of(n), out)?);
     }
     let (c, b) = tree::build_dir(name, children, key)?;
-    out.extend(b);
+    out.0.extend(b);
     Ok(c)
 }
 

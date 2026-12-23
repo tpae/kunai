@@ -197,8 +197,13 @@ mod tests {
         let mut sent = BTreeMap::new();
         let mut biggest = 0;
         for (p, n) in files.iter().rev() {
-            let FileNode::File { data, .. } = n else { panic!() };
-            b.add(p, data).unwrap();
+            // The CLI leaves the large one on the disk.
+            let data = match n {
+                FileNode::File { data, .. } => data.clone(),
+                FileNode::Disk { path, .. } => std::fs::read(path).unwrap(),
+                FileNode::Symlink(_) => panic!(),
+            };
+            b.add(p, &data).unwrap();
             while b.out.waiting().1 > 1 << 20 {
                 take(&mut b, &mut sent, &mut biggest);
             }
@@ -208,7 +213,11 @@ mod tests {
             take(&mut b, &mut sent, &mut biggest);
         }
         assert_eq!(b.root().unwrap(), &cli.root);
-        assert_eq!(sent, cli.blocks.into_iter().collect::<BTreeMap<_, _>>());
+        assert!(cli.pieces.len() > 2, "the large file's chunks are made when they are sent");
+        use kunai_cli::pieces::Stock;
+        let stock = cli.stock();
+        let all: BTreeMap<Cid, Vec<u8>> = cli.blocks.keys().chain(cli.pieces.keys()).map(|c| (*c, stock.block(c).unwrap().into_owned())).collect();
+        assert!(sent == all, "other blocks than the CLI's");
         assert!(biggest <= 2 << 20, "{biggest}");
         assert_eq!(b.publish(Some("t".into()), 1).unwrap().content_cid, b.root().unwrap().cid);
         // Two files with the same bytes are two blocks: each has its own key.

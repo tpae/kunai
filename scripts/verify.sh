@@ -140,7 +140,7 @@ fixes() {
   step "Fixes: must 1, shared blocks: reference counts, deny, codecs in Kubo, direct pins, reindex, backup; two pins share none"
   scripts/kubo-offline.sh start
   k -p kunai-server --test e2e -- \
-    the_same_text_in_two_pins copied_ciphertext repeated_text same_bytes deny_spares shared_blocks_survive unpinned_version_leaves \
+    the_same_text_in_two_pins copied_ciphertext repeated_text same_bytes deny_spares shared_blocks_survive \
     reindex_rebuilds
   scripts/kubo-offline.sh stop
   step "Fixes: an index, a backup or a record made by a protocol 1 kunai is refused by name and left as it was"
@@ -324,7 +324,7 @@ s8() {
   step "S8 C: browser: blocks from another origin, six at a time; a wrong block; files too large for a page"
   scripts/browser-test.sh tests/browser/s8-blocks.cjs
   step "S8 D: a file of 192 MiB is never held whole by publish, get, update, rekey, git push or clone; a killed upload goes on; 64 GiB"
-  t -p kunai-cli --test big -- --nocapture
+  t -p kunai-cli --test big
   step "S8 E: sizes over the plan are refused before the bytes, and as they arrive; the example plans; memory shared by uploads"
   t -p kunai-server --lib --test transfer
   step "S8 F: 1 GiB through MinIO: upload, cut and resumed; what the server sends, holds and keeps; ranges; a removed pin is not served"

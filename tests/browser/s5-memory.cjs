@@ -3,8 +3,19 @@
 // folder. Usage: node s5-memory.cjs <base-url>
 const { base, go, folder, run, assert, fs, os, path } = require('./lib.cjs');
 const { chromium } = require('playwright');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 const crypto = require('crypto');
+
+/// Every process, from ps: Linux and macOS both have it.
+const processes = () => execFileSync('ps', ['-Awwo', 'pid=,ppid=,rss=,args='], { encoding: 'utf8', maxBuffer: 64 << 20 }).split('\n').map((l) => /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/.exec(l)).filter(Boolean)
+  .map((m) => ({ pid: +m[1], parent: +m[2], mb: m[3] / 1024, args: m[4] }));
+
+/// A process and all below it.
+function mine(root) {
+  const all = processes(), ids = new Set([root]);
+  for (let n = 0; n !== ids.size;) { n = ids.size; for (const p of all) if (ids.has(p.parent)) ids.add(p.pid); }
+  return all.filter((p) => ids.has(p.pid));
+}
 
 /// How many MB a page grows while it uploads a folder. A debugger attached
 /// to a page keeps up to 100 MB of what the page sends, so this runs in a
@@ -25,13 +36,7 @@ async function memory(dir) {
     await page.evaluate(() => setTimeout(() => document.querySelector('#publish').click(), 1500));
     await one.close(); // lets go; the browser and its page go on
     // The largest page process of this browser, as the system sees it.
-    const rss = () => Math.max(0, ...fs.readdirSync('/proc').filter((x) => /^\d+$/.test(x)).map((x) => {
-      try {
-        const line = fs.readFileSync(`/proc/${x}/cmdline`, 'latin1');
-        if (!line.includes('--type=renderer') || !line.includes(profile)) return 0;
-        return Number(/VmRSS:\s+(\d+)/.exec(fs.readFileSync(`/proc/${x}/status`, 'latin1'))[1]) / 1024;
-      } catch { return 0; }
-    }));
+    const rss = () => Math.max(0, ...mine(chrome.pid).filter((p) => p.args.includes('--type=renderer')).map((p) => p.mb));
     await nap(1000);
     const idle = rss();
     assert(idle > 20, `the page's process was not found (${idle})`);
@@ -46,7 +51,7 @@ async function memory(dir) {
     chrome.kill();
     await new Promise((r) => { if (chrome.exitCode !== null || chrome.signalCode) r(); else chrome.once('exit', r); });
     // Its helper processes go a little later, and still write until then.
-    const left = () => fs.readdirSync('/proc').some((x) => { try { return /^\d+$/.test(x) && fs.readFileSync(`/proc/${x}/cmdline`, 'latin1').includes(profile); } catch { return false; } });
+    const left = () => processes().some((p) => p.args.includes(profile));
     for (let i = 0; i < 100 && left(); i++) await nap(100);
     fs.rmSync(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }

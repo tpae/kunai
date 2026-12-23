@@ -158,6 +158,27 @@ pub(crate) fn err(e: PublishError) -> anyhow::Error {
     }
 }
 
+/// Says with every staging request what the version adds up to, so that an
+/// instance can refuse it before it takes the bytes.
+pub(crate) struct Declaring<'a> {
+    pub to: &'a dyn Signed,
+    pub version: Summary,
+}
+
+impl Signed for Declaring<'_> {
+    fn base(&self) -> &str {
+        self.to.base()
+    }
+    fn post(&self, path: &str, build: &mut dyn FnMut() -> Result<Body>) -> Result<Value> {
+        let Summary { files, bytes, largest } = self.version;
+        self.to.post(path, &mut || {
+            let mut b = build()?;
+            b.headers.push((kunai_core::wire::UPLOAD_HEADER, format!("files={files}; bytes={bytes}; largest={largest}")));
+            Ok(b)
+        })
+    }
+}
+
 /// The blocks pin `index` lacks, found top-down: a held block's subtree
 /// is complete on the instance, so the walk stops there; a staged block's
 /// children are still asked about.
@@ -401,12 +422,15 @@ pub fn precheck(usage: &Value, s: &Summary, adding: u64) -> Result<()> {
 pub fn human(n: u64) -> String {
     const MIB: f64 = (1u64 << 20) as f64;
     const GIB: f64 = (1u64 << 30) as f64;
+    const TIB: f64 = (1u64 << 40) as f64;
     let x = n as f64;
     let t = |v: f64| {
         let s = format!("{v:.1}");
         s.strip_suffix(".0").map(str::to_string).unwrap_or(s)
     };
-    if x >= GIB {
+    if x >= TIB {
+        format!("{} TiB", t(x / TIB))
+    } else if x >= GIB {
         format!("{} GiB", t(x / GIB))
     } else if x >= MIB {
         format!("{} MiB", t(x / MIB))
@@ -428,12 +452,14 @@ pub struct TreePublished {
 
 /// Stage what pin `index` lacks of a version, after checking its plan.
 pub(crate) fn upload(inst: &Instance, seed: &Seed, index: u64, draft: &TreeDraft, progress: Progress) -> Result<Sent> {
+    // A version that cannot fit is refused before anything is asked or sent.
+    let usage = inst.usage(seed, Some(index))?;
+    precheck(&usage, &draft.summary, 0)?;
     let stock = draft.stock();
     let (need, mut sent) = missing(inst, seed, index, &draft.root.cid, &stock)?;
     let adding = total(&need, &stock);
-    let usage = inst.usage(seed, Some(index))?;
     precheck(&usage, &draft.summary, adding)?;
-    let (n, bytes) = stage_all(inst, seed, index, &need, &stock, &usage, progress)?;
+    let (n, bytes) = stage_all(&Declaring { to: inst, version: draft.summary }, seed, index, &need, &stock, &usage, progress)?;
     sent.blocks = n;
     sent.bytes = bytes;
     Ok(sent)

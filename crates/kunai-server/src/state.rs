@@ -47,6 +47,8 @@ pub struct Inner {
     pub requests: crate::stats::Timings,
     /// CAR streams being served or received.
     pub streams: crate::car::Streams,
+    /// What uploaded streams may still hold, in KiB.
+    pub upload_room: std::sync::Arc<tokio::sync::Semaphore>,
 }
 
 #[derive(Clone)]
@@ -87,6 +89,7 @@ impl AppState {
             pin_bytes: Bucket::new(cfg.rate_pin_bytes_burst, cfg.rate_pin_bytes_per_min),
         };
         let streams = crate::car::Streams::new(cfg.max_streams);
+        let upload_room = std::sync::Arc::new(tokio::sync::Semaphore::new(cfg.upload_buffer_mib.max(1) as usize * 1024));
         let s = AppState(Arc::new(Inner {
             cfg,
             db,
@@ -101,6 +104,7 @@ impl AppState {
             http: reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?,
             requests: Default::default(),
             streams,
+            upload_room,
         }));
         Ok(s)
     }

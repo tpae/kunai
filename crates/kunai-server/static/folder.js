@@ -331,6 +331,10 @@ export async function chooser(list, ui) {
     j.flying.add(p);
   }
 
+  /// What the folder adds up to, for the server to hold against the plan
+  /// before it takes a stream.
+  const declared = (j) => `files=${j.files.length}; bytes=${j.files.reduce((n, f) => n + f.file.size, 0)}; largest=${j.files.reduce((n, f) => Math.max(n, f.file.size), 0)}`;
+
   async function post(j, s) {
     const quits = Date.now() + PATIENCE;
     for (let failures = 0; ;) {
@@ -339,7 +343,7 @@ export async function chooser(list, ui) {
       let problem;
       try {
         const { command, body } = await j.seal.ask('stream', s.id, location.origin, kunai.now());
-        r = await fetch('/api/v1/stage/car', { method: 'POST', body, signal: j.stop.signal, headers: { 'Content-Type': 'application/vnd.ipld.car', 'Kunai-Command': command } });
+        r = await fetch('/api/v1/stage/car', { method: 'POST', body, signal: j.stop.signal, headers: { 'Content-Type': 'application/vnd.ipld.car', 'Kunai-Command': command, 'Kunai-Upload': declared(j) } });
         if (r.ok) { await r.arrayBuffer(); return; } // read out, so the browser lets go of what was sent
         problem = new Error((await r.json().catch(() => ({}))).message || `the server answered ${r.status}`);
       } catch (e) {

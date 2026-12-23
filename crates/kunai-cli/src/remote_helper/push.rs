@@ -315,7 +315,12 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
     // Upload.
     note(&format!("{} version(s): sending {} block(s), {}", drafts.len(), need.len(), crate::repo::human(adding)));
     let show: crate::repo::Progress = if progress { &crate::repo::show_progress } else { &|_, _, _, _| {} };
-    crate::repo::stage_all(&poster, &seed, index, &need, &stock, &usage, show)?;
+    let version = drafts.iter().fold(Summary::default(), |a, d| Summary {
+        files: a.files.max(d.summary.files),
+        bytes: a.bytes.max(d.summary.bytes),
+        largest: a.largest.max(d.summary.largest),
+    });
+    crate::repo::stage_all(&crate::repo::Declaring { to: &poster, version }, &seed, index, &need, &stock, &usage, show)?;
 
     // Publish one version per commit, in order.
     let prepare = |i: usize, prev: Option<&PinState>| {

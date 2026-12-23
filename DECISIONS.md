@@ -2615,3 +2615,24 @@ is never published, and a size cannot be made up to pass a plan's limit.
 The large-file tests took 108 s in a debug build, nearly all of it in
 unoptimised cipher code. With `opt-level = 3` for those crates and `kunai-core` they
 take 13 s. Checks for overflow and `debug_assert` stay on.
+
+### D222: the declared size is a header, and not signed
+
+`Kunai-Upload` saves everybody the bytes of an upload that cannot be published. It
+gives no right: what it says can only get an upload refused. So it needs no
+signature and no new record. What is really there is checked as it arrives and at
+the publish. The chunks of a file are ciphertext, so only the publish, which reads
+the chunk lists, can tell how large one file is; until then an untrue header costs
+the instance at most one version's worth of storage for a day.
+
+### D223: staged bytes count against what the pin may store
+
+Staging was held to `bytes_per_version` only, so a full pin could keep another
+version's bytes on the instance for a day, again and again. They now count
+together with what the pin and its account store.
+
+### D224: uploads share a fixed amount of memory
+
+64 streams with 16 MiB each made 1 GiB. They now take their share from one pool of
+192 MiB. A stream that finds it empty stores what it has gathered, gives its share
+back and only then waits, so no stream waits while holding memory another needs.

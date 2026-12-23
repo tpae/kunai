@@ -23,10 +23,16 @@ impl Bucket {
 
     /// Whether `key` has a token, without taking it.
     pub fn peek(&self, key: &str) -> Result<(), Duration> {
+        self.peek_n(key, 1.0)
+    }
+
+    /// Whether `key` has `n` tokens, or as many as the bucket holds.
+    pub fn peek_n(&self, key: &str, n: f64) -> Result<(), Duration> {
+        let n = n.min(self.burst);
         let m = self.map.lock().unwrap_or_else(|e| e.into_inner());
         let Some((t, at)) = m.get(key) else { return Ok(()) };
         let left = (t + at.elapsed().as_secs_f64() * self.per_sec).min(self.burst);
-        if left >= 1.0 { Ok(()) } else { Err(refill_time(left, 1.0, self.burst, self.per_sec)) }
+        if left >= n { Ok(()) } else { Err(refill_time(left, n, self.burst, self.per_sec)) }
     }
 
     /// Take `n` tokens for `key`, or none if fewer are left: then the

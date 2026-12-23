@@ -791,3 +791,140 @@ fn versions_are_published_as_a_batch() {
     assert_eq!(post_batch(&srv, &body).0, 400);
     assert!(!inst.pin_exists(&first.pin).unwrap());
 }
+
+// ------------------------------------------------------------ limits on declared sizes
+
+/// A plan of 1 MiB a file, 8 MiB a version and 12 MiB a pin.
+fn tight(c: &mut Config) {
+    let p = std::path::Path::new(&c.data).join("plans.toml");
+    std::fs::write(&p, "default = \"tight\"\n[plans.tight]\nfile_size = \"1 MiB\"\nbytes_per_version = \"8 MiB\"\nlive_bytes_per_pin = \"12 MiB\"\n").unwrap();
+    c.plans = Some(p.to_str().unwrap().into());
+}
+
+fn mib(n: usize, tag: u32) -> BTreeMap<String, FileNode> {
+    (0..n * 2)
+        .map(|f| (format!("{tag}-{f}.bin"), file((0..500_000u32).map(|i| (i.wrapping_add(f as u32 * 7919 + tag * 104_729).wrapping_mul(2654435761) >> 11) as u8).collect::<Vec<u8>>())))
+        .collect()
+}
+
+/// Send the head of a stream upload and no body; what the server says.
+fn head_only(srv: &Srv, seed: &Seed, extra: &str) -> (u16, String) {
+    let cmd = build::sign_command(&seed.pin_key(0), &srv.base, "stage", Some(wire::batch_target(&[])), kunai_cli::now()).unwrap();
+    let mut s = std::net::TcpStream::connect(srv.base.trim_start_matches("http://")).unwrap();
+    s.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+    let cmd = kunai_core::util::b64url(&kunai_core::records::to_cbor(&cmd));
+    write!(s, "POST /api/v1/stage/car HTTP/1.1\r\nHost: x\r\nContent-Type: {}\r\n{}: {cmd}\r\n{extra}\r\n", car::MEDIA_TYPE, wire::COMMAND_HEADER).unwrap();
+    let mut got = vec![0; 4096];
+    let n = s.read(&mut got).expect("an answer before any of the body");
+    let t = String::from_utf8_lossy(&got[..n]).to_string();
+    (t.split(' ').nth(1).unwrap().parse().unwrap(), t)
+}
+
+fn staged_bytes(srv: &Srv, seed: &Seed, index: u64) -> u64 {
+    Instance::new(&srv.base).usage(seed, Some(index)).unwrap()["usage"]["staged_bytes"].as_u64().unwrap()
+}
+
+/// What an upload says about itself is held against the plan before any of
+/// its bytes are taken.
+#[test]
+fn a_declared_size_over_the_plan_is_refused_before_the_bytes() {
+    let srv = start(tight);
+    let seed = Seed::generate();
+    let long = |n: usize| format!("Content-Length: {n}\r\n");
+    let (st, t) = head_only(&srv, &seed, &long(40 << 20));
+    assert!(st == 403 && t.contains("bytes_per_version") && t.contains("8 MiB"), "{t}");
+    let (st, t) = head_only(&srv, &seed, &format!("{}Kunai-Upload: files=1; bytes=2000000; largest=2000000\r\n", long(1 << 20)));
+    assert!(st == 403 && t.contains("file_size") && t.contains("1 MiB"), "{t}");
+    let (st, t) = head_only(&srv, &seed, &format!("{}Kunai-Upload: files=99; bytes=90000000; largest=9\r\n", long(1 << 20)));
+    assert!(st == 403 && t.contains("bytes_per_version"), "{t}");
+    let (st, t) = head_only(&srv, &seed, &format!("{}Kunai-Upload: files=many\r\n", long(1 << 20)));
+    assert_eq!(st, 400, "{t}");
+    let (st, t) = head_only(&srv, &seed, "Transfer-Encoding: chunked\r\n");
+    assert_eq!(st, 411, "{t}");
+    let (st, t) = head_only(&srv, &seed, &long(1 << 30));
+    assert_eq!(st, 413, "{t}");
+    assert_eq!(staged_bytes(&srv, &seed, 0), 0);
+}
+
+/// Bytes that no publish could keep are not taken in the first place.
+#[test]
+fn what_a_pin_has_no_room_for_is_not_staged() {
+    let srv = start(tight);
+    let (inst, seed) = (Instance::new(&srv.base), Seed::generate());
+    let first = mib(7, 1);
+    let pin = publish(&inst, &seed, &first);
+    let index = kunai_cli::index_of(&seed, &pin).unwrap();
+    // 7 MB are stored and 7 more are to come: over 12 MiB. The client is
+    // told nothing of its plan and sends them.
+    let d = draft(&mib(7, 2), &key(&seed, &pin));
+    let (need, _) = repo::missing(&inst, &seed, index, &d.root.cid, &d.blocks).unwrap();
+    for how in [serde_json::json!({}), serde_json::json!({ "transfer": { "stage_car_blocks": 10_000 } })] {
+        let e = repo::stage_all(&inst, &seed, index, &need, &d.blocks, &how, &no_progress).unwrap_err();
+        assert!(format!("{e:#}").contains("live_bytes_per_pin"), "{e:#}");
+    }
+    let left = staged_bytes(&srv, &seed, index);
+    assert!(left <= 12 * (1 << 20) - 7_000_000, "{left} bytes staged");
+    // A claim to be small gets a large file no further than the publish.
+    let one: BTreeMap<_, _> = [("large.bin".to_string(), file(vec![3u8; 1_200_000]))].into();
+    let e = repo::update_tree(
+        &inst,
+        &seed,
+        &pin,
+        None,
+        &|k, _| {
+            let mut d = draft(&one, k);
+            d.summary = Default::default();
+            Ok(d)
+        },
+        &no_progress,
+    )
+    .unwrap_err();
+    assert!(format!("{e:#}").contains("a file of 1.1 MiB is over the tight plan's file size limit"), "{e:#}");
+}
+
+/// Uploads share one amount of memory. With next to none they take turns.
+#[test]
+fn uploads_finish_with_little_memory() {
+    let srv = start(|c| c.upload_buffer_mib = 1);
+    let base = srv.base.clone();
+    let least = std::sync::atomic::AtomicUsize::new(1024);
+    let running = std::sync::atomic::AtomicUsize::new(4);
+    use std::sync::atomic::Ordering::SeqCst;
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            while running.load(SeqCst) > 0 {
+                least.fetch_min(srv.state.upload_room.available_permits(), SeqCst);
+                std::thread::sleep(std::time::Duration::from_micros(200));
+            }
+        });
+        for i in 0..4 {
+            let (base, running) = (&base, &running);
+            s.spawn(move || {
+                let (inst, seed) = (Instance::new(base), Seed::generate());
+                let d = draft(&mib(20, 10 + i), &seed.root_key(0, 0));
+                let (need, _) = repo::missing(&inst, &seed, 0, &d.root.cid, &d.blocks).unwrap();
+                repo::stage_all(&inst, &seed, 0, &need, &d.blocks, &inst.usage(&seed, Some(0)).unwrap(), &no_progress).unwrap();
+                assert!(repo::missing(&inst, &seed, 0, &d.root.cid, &d.blocks).unwrap().0.is_empty());
+                running.fetch_sub(1, SeqCst);
+            });
+        }
+    });
+    assert!(least.load(SeqCst) < 100, "they shared it: {} KiB were free at least", least.load(SeqCst));
+    assert_eq!(srv.state.upload_room.available_permits(), 1024, "all of it was given back");
+}
+
+/// The plans file that is shipped as an example: `free` and `pro` as they
+/// are built in, and a tier for large files.
+#[test]
+fn the_example_plans_file() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../deploy/plans.example.toml");
+    let (file, built_in) = (kunai_server::plans::Plans::load(Some(path)).unwrap(), kunai_server::plans::Plans::default());
+    assert_eq!(file.default, built_in.default);
+    for name in ["free", "pro"] {
+        assert_eq!(file.get(name), built_in.get(name), "{name}");
+    }
+    let l = file.get("large").unwrap();
+    let gib = 1u64 << 30;
+    assert_eq!((l.file_size, l.live_bytes_per_pin, l.live_bytes_per_account), (Some(64 * gib), Some(256 * gib), Some(1024 * gib)));
+    assert!(l.bytes_per_version >= l.file_size && l.upload_burst >= l.file_size);
+}

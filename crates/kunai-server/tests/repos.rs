@@ -360,16 +360,18 @@ fn plans_limits_and_downgrade() {
     let files = sample(2, 2, 20, "plan"); // 83 files
     let e = publish_new(&inst, &seed, &files, false).unwrap_err().to_string();
     assert!(e.contains("small plan's files_per_version limit") && e.contains("83 files") && e.contains("allows 60"), "{e}");
-    // The server refuses it too, if a client skips the check.
+    // The server refuses it too, if a client skips the check. (Without the
+    // large file, which would not even be staged: see below.)
     let idx = 900;
-    let d = draft(&files, &seed.root_key(idx, 0));
+    let many: BTreeMap<_, _> = files.iter().filter(|(p, _)| *p != "assets/big.bin").map(|(p, f)| (p.clone(), f.clone())).collect();
+    let d = draft(&many, &seed.root_key(idx, 0));
     let blocks: Vec<(Cid, Vec<u8>)> = d.blocks.iter().map(|(c, b)| (*c, b.clone())).collect();
     for chunk in blocks.chunks(32) {
         inst.stage(&seed, idx, chunk).unwrap();
     }
     let p = kunai_core::build::prepare_publish_tree(&seed, idx, None, &d.root, None, &[], kunai_cli::now()).unwrap();
     let e = format!("{:?}", inst.publish(&p).unwrap_err());
-    assert!(e.contains("403") && e.contains("83 files") && e.contains("small plan allows 60 files per version"), "{e}");
+    assert!(e.contains("403") && e.contains("82 files") && e.contains("small plan allows 60 files per version"), "{e}");
 
     // Linked to an account on the big plan, the same repository goes in.
     rt().block_on(kunai_server::admin::plan_set(srv.cfg.clone(), &account, "big")).unwrap();
@@ -394,7 +396,14 @@ fn plans_limits_and_downgrade() {
     let (st, _, _) = fetch::latest(&inst, &pin, kunai_cli::now()).unwrap();
     let i = kunai_cli::index_of(&seed, &pin).unwrap();
     let (need, _) = repo::missing(&inst, &seed, i, &d2.root.cid, &d2.blocks).unwrap();
-    repo::stage_all(&inst, &seed, i, &need, &d2.blocks, &inst.usage(&seed, Some(i)).unwrap(), &no_progress).unwrap();
+    let stage = || repo::stage_all(&inst, &seed, i, &need, &d2.blocks, &inst.usage(&seed, Some(i)).unwrap(), &no_progress);
+    let e = format!("{:#}", stage().unwrap_err());
+    assert!(e.contains("403") && e.contains("live_bytes_per_pin"), "not even staged: {e}");
+    // Blocks that were staged before the downgrade are refused at publish.
+    let plan = |p: &str| rt().block_on(kunai_server::admin::plan_set(srv.cfg.clone(), &account, p)).unwrap();
+    plan("big");
+    stage().unwrap();
+    plan("small");
     let p = kunai_core::build::prepare_publish_tree(&seed, i, Some(&st), &d2.root, None, &[], kunai_cli::now()).unwrap();
     let e = format!("{:?}", inst.publish(&p).unwrap_err());
     assert!(e.contains("read-only") && e.contains("reading, unpinning and unsharing still work"), "{e}");

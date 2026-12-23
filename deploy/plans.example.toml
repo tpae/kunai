@@ -1,0 +1,39 @@
+# An example for KUNAI_PLANS: the built-in plans, written out, and a tier for
+# large files such as model weights. See docs/plans.md.
+#
+# The numbers of `large` are placeholders. Set them to what your storage and
+# your users' money allow.
+
+default = "free"
+
+[plans.free]
+file_size = "25 MiB"
+files_per_version = 10000
+bytes_per_version = "100 MiB"
+live_bytes_per_pin = "250 MiB"
+live_bytes_per_account = "1 GiB"
+upload_burst = "250 MiB"
+upload_per_hour = "100 MiB"
+grants_per_pin = 25
+
+[plans.pro]
+file_size = "100 MiB"
+files_per_version = 50000
+bytes_per_version = "1 GiB"
+live_bytes_per_pin = "5 GiB"
+live_bytes_per_account = "50 GiB"
+upload_burst = "5 GiB"
+upload_per_hour = "2 GiB"
+grants_per_pin = 500
+
+# Also raise the upload budget per address (KUNAI_RATE_IP_UPLOAD_BURST and
+# KUNAI_RATE_IP_UPLOAD_PER_HOUR): it applies to every plan.
+[plans.large]
+file_size = "64 GiB"
+files_per_version = 50000
+bytes_per_version = "256 GiB"
+live_bytes_per_pin = "256 GiB"
+live_bytes_per_account = "1 TiB"
+upload_burst = "256 GiB"
+upload_per_hour = "64 GiB"
+grants_per_pin = 500

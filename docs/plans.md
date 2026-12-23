@@ -41,7 +41,32 @@ limits and what your linked pins store. `kunai-server plan usage <id>`
 shows the same for any pin or account; `kunai-server plan list` lists the
 plans and the accounts with an assigned plan.
 
+## A tier for large files
+
+[`deploy/plans.example.toml`](../deploy/plans.example.toml) writes out the two
+plans above and adds a third, `large`, for files such as model weights: 64 GiB a
+file, 256 GiB a version and a pin, 1 TiB an account. **These numbers are
+placeholders** for the operator to set. To offer it:
+
+1. Copy the file, change the numbers, and point `KUNAI_PLANS` at it.
+2. Raise the upload budget per address, which applies to every plan:
+   `KUNAI_RATE_IP_UPLOAD_BURST` (default 2 GiB) and
+   `KUNAI_RATE_IP_UPLOAD_PER_HOUR` (default 1 GiB). Left as they are, one address
+   needs days for a 64 GiB file.
+3. Raise `KUNAI_STAGED_TTL_SECS` (default a day) if an upload may take longer
+   than that. A 64 GiB file takes 15 hours at 10 Mbit/s.
+4. Assign the plan: `kunai-server plan set <account> large`.
+
 ## What happens at a limit
+
+- An upload is refused **before its bytes are taken** if what it says about itself
+  is over a limit: the length of the request, and the `Kunai-Upload` header, in
+  which the CLI, git and the app name the files, bytes and largest file of the
+  version. `403 plan_limit`, as below.
+- The limits are checked **again as the bytes arrive**, for every group of blocks:
+  a pin never has more waiting for a publish than fits one version, and never more
+  than fits beside what the pin and its account store. The header may be missing or
+  untrue; then the publish finds the real sizes and refuses the version.
 
 - A publish that would go over a limit is refused with `403 plan_limit`.
   The message names the limit, the plan, what is allowed and what the

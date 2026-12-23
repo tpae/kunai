@@ -24,7 +24,7 @@ use kunai_core::pinid::PinId;
 use kunai_core::records::{Claim, Command, Signed, from_cbor_strict};
 use kunai_core::SEAL_OVERHEAD;
 use kunai_core::tree::{self, ChunkList, FANOUT, decode_block};
-use kunai_core::wire::{COMMAND_HEADER, ClaimBody, CommandBody, HaveBody, MAX_CAR_BLOCKS, MAX_CAR_BYTES, StageBody, batch_target};
+use kunai_core::wire::{COMMAND_HEADER, UPLOAD_HEADER, ClaimBody, CommandBody, HaveBody, MAX_CAR_BLOCKS, MAX_CAR_BYTES, StageBody, batch_target};
 use kunai_core::MAX_BLOCK;
 use rusqlite::params;
 use serde_json::{Value, json};
@@ -324,35 +324,7 @@ async fn store_staged(s: &AppState, ip: &str, pin: &str, blocks: &[(Cid, Bytes)]
     let new: Vec<&(Cid, Bytes)> = blocks.iter().filter(|(c, _)| fresh.contains(c) && once.insert(*c)).collect();
     let bytes: u64 = new.iter().map(|b| b.1.len() as u64).sum();
     let p = plan_of(s, pin)?;
-    let (had, staged) = s.db.staged_usage(pin)?;
-    if let Some(max) = p.plan.bytes_per_version {
-        if staged + bytes > max {
-            return Err(over(
-                "bytes_per_version",
-                &p.name,
-                format!(
-                    "this pin has {} staged and not yet published; the {} plan allows {} per version. Publish, or wait for staged blocks to expire",
-                    human(staged),
-                    p.name,
-                    human(max)
-                ),
-                max,
-                staged + bytes,
-            ));
-        }
-    }
-    if let Some(max) = max_staged_blocks(&p.plan) {
-        let n = had + new.len() as u64;
-        if n > max {
-            return Err(over(
-                "staged_blocks",
-                &p.name,
-                format!("this pin has {had} blocks staged and not yet published; the {} plan allows {max}. Publish, or wait for staged blocks to expire", p.name),
-                max,
-                n,
-            ));
-        }
-    }
+    has_room(s, pin, &p, new.len() as u64, bytes)?;
     if bytes > 0 {
         take_upload(s, ip, pin, &p, bytes)?;
     }
@@ -379,6 +351,94 @@ async fn store_staged(s: &AppState, ip: &str, pin: &str, blocks: &[(Cid, Bytes)]
     tx.commit()?;
     crate::grants::step("stage.committed");
     Ok(Stored { blocks: new.len(), bytes, expires })
+}
+
+/// Whether the pin's plan has room for this much more waiting for a
+/// publish: within one version, and next to all that the pin and its account
+/// store. What no publish could keep is not taken in.
+fn has_room(s: &AppState, pin: &str, p: &PlanOf, blocks: u64, bytes: u64) -> ApiResult<()> {
+    let (had, staged) = s.db.staged_usage(pin)?;
+    if let Some(max) = p.plan.bytes_per_version {
+        if staged + bytes > max {
+            return Err(over(
+                "bytes_per_version",
+                &p.name,
+                format!(
+                    "this pin has {} staged and not yet published; the {} plan allows {} per version. Publish, or wait for staged blocks to expire",
+                    human(staged),
+                    p.name,
+                    human(max)
+                ),
+                max,
+                staged + bytes,
+            ));
+        }
+    }
+    if let Some(max) = max_staged_blocks(&p.plan) {
+        let n = had + blocks;
+        if n > max {
+            return Err(over(
+                "staged_blocks",
+                &p.name,
+                format!("this pin has {had} blocks staged and not yet published; the {} plan allows {max}. Publish, or wait for staged blocks to expire", p.name),
+                max,
+                n,
+            ));
+        }
+    }
+    let after = |used: u64, what: &str, limit: &str, max: u64| {
+        let n = used + staged + bytes;
+        if n <= max {
+            return Ok(());
+        }
+        let msg = format!("{what} {} and {} more would be waiting for a publish; the {} plan allows {} ({limit}). Unpin versions that are no longer needed, or ask the operator for a larger plan", human(used), human(staged + bytes), p.name, human(max));
+        Err(over(limit, &p.name, msg, max, n))
+    };
+    if let Some(max) = p.plan.live_bytes_per_pin {
+        after(s.db.usage(pin)?.1, "this pin stores", "live_bytes_per_pin", max)?;
+    }
+    if let (Some(max), Some(acct)) = (p.plan.live_bytes_per_account, &p.account) {
+        after(s.db.account_usage(acct)?.1, "the pins of this account store", "live_bytes_per_account", max)?;
+    }
+    Ok(())
+}
+
+/// What the head of an upload says about it, checked before any of its body
+/// is read: the length of the body, and in [`UPLOAD_HEADER`] what the version
+/// it is for adds up to. A client may leave the second out or lie in it; then
+/// the publish refuses the version, and what was staged for it, which is no
+/// more than the plan has room for, expires.
+fn declared(s: &AppState, ip: &str, pin: &str, headers: &HeaderMap) -> ApiResult<()> {
+    let p = plan_of(s, pin)?;
+    if let Some(v) = headers.get(UPLOAD_HEADER) {
+        let bad = || ApiError::bad(format!("the {UPLOAD_HEADER} header is written `files=<n>; bytes=<n>; largest=<n>`"));
+        let mut a = Adds::default();
+        for part in v.to_str().map_err(|_| bad())?.split(';') {
+            let (k, n) = part.trim().split_once('=').ok_or_else(bad)?;
+            let n: u64 = n.parse().map_err(|_| bad())?;
+            match k {
+                "files" => a.files = n,
+                "bytes" => a.version_bytes = n,
+                "largest" => a.largest = n,
+                _ => return Err(bad()),
+            }
+        }
+        enforce(s, pin, &a)?;
+    }
+    let length = headers.get("content-length").and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+    let length = length.ok_or_else(|| ApiError::new(StatusCode::LENGTH_REQUIRED, "length_required", "an upload says how long it is (Content-Length)"))?;
+    if length > (MAX_CAR_BYTES + MAX_CAR_BLOCKS * 96) as u64 {
+        return Err(too_long());
+    }
+    // Not all of it is blocks: the list in front, and a CID before each.
+    let bytes = length.saturating_sub((MAX_CAR_BLOCKS * 96) as u64);
+    has_room(s, pin, &p, 0, bytes)?;
+    let busy = |w| ApiError::too_many("upload_budget", "too many bytes uploaded from this address recently; slow down", w);
+    s.limits.ip_upload.peek_n(ip, bytes as f64).map_err(busy)
+}
+
+fn too_long() -> ApiError {
+    ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "too_large", format!("a staged stream holds at most {}", human(MAX_CAR_BYTES as u64)))
 }
 
 /// Blocks of a stream are stored in groups of at most this many, or this
@@ -409,9 +469,10 @@ pub async fn stage_car(
     };
     let r = receive_car(&s, &headers, addr, &mut body).await;
     if r.is_err() {
-        // A client only reads the answer once it has sent the body, so
-        // take the rest of it, up to the size a stream may have.
-        while body.wire <= MAX_CAR_BYTES as u64 && matches!(body.next().await, Ok(Some(_))) {}
+        // Many clients only read the answer once they have sent the body, so
+        // the rest of it is taken, up to the size a stream may have, and
+        // dropped. The answer does not wait for that.
+        tokio::spawn(async move { while body.wire <= MAX_CAR_BYTES as u64 && matches!(body.next().await, Ok(Some(_))) {} });
     }
     r
 }
@@ -453,6 +514,7 @@ async fn receive_car(s: &AppState, headers: &HeaderMap, addr: Option<Extension<C
     limit_pin(s, &pin)?;
     let pin_s = pin.to_string();
     check_writable(s, &pin_s)?;
+    declared(s, &ip, &pin_s, headers)?;
     let _slot = s.streams.open(&ip)?;
 
     let mut d = kunai_core::car::Decoder::new(MAX_CAR_BLOCKS * 48 + 1024);
@@ -461,12 +523,14 @@ async fn receive_car(s: &AppState, headers: &HeaderMap, addr: Option<Extension<C
     let mut at = 0usize;
     let mut total = 0usize;
     let (mut group, mut group_bytes) = (Vec::with_capacity(GROUP_BLOCKS), 0usize);
+    // The group's share of the memory all uploads have together.
+    let mut held = vec![];
     let mut sum = Stored::default();
     while let Some(piece) = body.next().await? {
         d.feed(&piece);
         total += piece.len();
         if total > MAX_CAR_BYTES + MAX_CAR_BLOCKS * 96 {
-            return Err(ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "too_large", format!("a staged stream holds at most {}", human(MAX_CAR_BYTES as u64))));
+            return Err(too_long());
         }
         if list.is_none() {
             if let Some(roots) = d.roots()? {
@@ -487,33 +551,53 @@ async fn receive_car(s: &AppState, headers: &HeaderMap, addr: Option<Extension<C
                     return Err(ApiError::bad(format!("block {cid} is not the next one in the stream's header")));
                 }
                 at += 1;
+                let kib = b.len().div_ceil(1024).max(1) as u32;
+                let mut share = s.upload_room.clone().try_acquire_many_owned(kib).ok();
+                let full = group.len() + 1 == GROUP_BLOCKS || group_bytes + b.len() >= GROUP_BYTES;
+                if let (true, Some(_)) = (full, &share) {
+                    group.push((cid, Bytes::from(b)));
+                    held.extend(share);
+                    store_group(s, &ip, &pin_s, &mut group, &mut fresh, &mut sum).await?;
+                    held.clear();
+                    group_bytes = 0;
+                    continue;
+                }
+                if share.is_none() {
+                    // No memory left: store what there is and give its share
+                    // back, so that nobody waits who holds some.
+                    store_group(s, &ip, &pin_s, &mut group, &mut fresh, &mut sum).await?;
+                    held.clear();
+                    group_bytes = 0;
+                    share = s.upload_room.clone().acquire_many_owned(kib).await.ok();
+                }
+                held.extend(share);
                 group_bytes += b.len();
                 group.push((cid, Bytes::from(b)));
-                if group.len() == GROUP_BLOCKS || group_bytes >= GROUP_BYTES {
-                    add(&mut sum, store_staged(s, &ip, &pin_s, &group, &fresh).await?);
-                    // A CID listed twice is stored once.
-                    for (c, _) in group.drain(..) {
-                        fresh.remove(&c);
-                    }
-                    group_bytes = 0;
-                }
             }
         }
     }
     let whole = d.finish().is_ok() && list.as_ref().is_some_and(|l| l.len() == at);
-    if !group.is_empty() {
-        add(&mut sum, store_staged(s, &ip, &pin_s, &group, &fresh).await?);
-    }
+    store_group(s, &ip, &pin_s, &mut group, &mut fresh, &mut sum).await?;
     if !whole {
         return Err(ApiError::bad("the stream ended before its last block; run the upload again to resume"));
     }
     Ok(staged_json(&pin_s, sum))
 }
 
-fn add(sum: &mut Stored, r: Stored) {
+/// Store what a stream has gathered and empty `group`.
+async fn store_group(s: &AppState, ip: &str, pin: &str, group: &mut Vec<(Cid, Bytes)>, fresh: &mut HashSet<Cid>, sum: &mut Stored) -> ApiResult<()> {
+    if group.is_empty() {
+        return Ok(());
+    }
+    let r = store_staged(s, ip, pin, group, fresh).await?;
     sum.blocks += r.blocks;
     sum.bytes += r.bytes;
     sum.expires = r.expires;
+    // A CID listed twice is stored once.
+    for (c, _) in group.drain(..) {
+        fresh.remove(&c);
+    }
+    Ok(())
 }
 
 /// Take staged bytes from the client address's budget and the pin's.

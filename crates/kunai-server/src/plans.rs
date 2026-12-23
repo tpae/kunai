@@ -81,7 +81,9 @@ pub fn parse_size(s: &str) -> Result<u64> {
 
 /// Bytes in the plain units docs and errors use.
 pub fn human(n: u64) -> String {
-    if n >= GIB && (n as u128 * 10) % GIB as u128 == 0 {
+    if n >= 1024 * GIB && n % (1024 * GIB) == 0 {
+        format!("{} TiB", n / (1024 * GIB))
+    } else if n >= GIB && (n as u128 * 10) % GIB as u128 == 0 {
         format!("{} GiB", trim(n as f64 / GIB as f64))
     } else if n >= MIB {
         format!("{} MiB", trim(n as f64 / MIB as f64))
@@ -177,5 +179,6 @@ mod tests {
         assert!(toml::from_str::<Plans>("default = \"x\"\n[plans.x]\nbogus = 1\n").is_err());
         assert_eq!(human(250 * MIB), "250 MiB");
         assert_eq!(human(5 * GIB), "5 GiB");
+        assert_eq!((human(1024 * GIB), human(1536 * GIB)), ("1 TiB".into(), "1536 GiB".into()));
     }
 }

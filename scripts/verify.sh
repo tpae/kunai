@@ -326,6 +326,8 @@ s8() {
   scripts/browser-test.sh tests/browser/s8-blocks.cjs
   step "S8 D: a file of 192 MiB is never held whole by publish, get, update, rekey, git push or clone; a killed upload goes on; 64 GiB"
   t -p kunai-cli --test big -- --nocapture
+  step "S8 E: sizes over the plan are refused before the bytes, and as they arrive; the example plans; memory shared by uploads"
+  t -p kunai-server --lib --test transfer
 }
 # The same with the blocks in the S3 store that scripts/minio.sh started.
 s3store() { (eval "$(scripts/minio.sh env)"; t "$@"); }

@@ -93,6 +93,10 @@ pub struct Config {
     /// Seconds an uploaded CAR stream may take in all.
     #[arg(long, env = "KUNAI_STREAM_TIMEOUT_SECS", default_value_t = 1800)]
     pub stream_timeout_secs: u64,
+    /// MiB of blocks that all uploaded streams together may hold while they
+    /// gather enough of them to store.
+    #[arg(long, env = "KUNAI_UPLOAD_BUFFER_MIB", default_value_t = 192)]
+    pub upload_buffer_mib: u32,
     /// Versions one batch publish may commit.
     #[arg(long, env = "KUNAI_MAX_BATCH_VERSIONS", default_value_t = 100)]
     pub max_batch_versions: usize,
@@ -224,6 +228,7 @@ impl Config {
             max_streams: 64,
             stream_idle_secs: 30,
             stream_timeout_secs: 1800,
+            upload_buffer_mib: 192,
             max_batch_versions: 100,
             cf_zone: None,
             cf_token: None,

@@ -1,0 +1,12 @@
+/Users/tpae/dev/kunai/crates/kunai-server/target/debug/deps/zeroize-4c38d5ed28b02b6c.d: /Users/tpae/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zeroize-1.9.2/src/lib.rs /Users/tpae/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zeroize-1.9.2/src/aarch64.rs /Users/tpae/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zeroize-1.9.2/src/barrier.rs /Users/tpae/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zeroize-1.9.2/src/bulk.rs /Users/tpae/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zeroize-1.9.2/src/stack.rs /Users/tpae/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zeroize-1.9.2/src/../README.md
+
+/Users/tpae/dev/kunai/crates/kunai-server/target/debug/deps/libzeroize-4c38d5ed28b02b6c.rlib: /Users/tpae/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zeroize-1.9.2/src/lib.rs /Users/tpae/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zeroize-1.9.2/src/aarch64.rs /Users/tpae/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zeroize-1.9.2/src/barrier.rs /Users/tpae/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zeroize-1.9.2/src/bulk.rs /Users/tpae/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zeroize-1.9.2/src/stack.rs /Users/tpae/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zeroize-1.9.2/src/../README.md
+
+/Users/tpae/dev/kunai/crates/kunai-server/target/debug/deps/libzeroize-4c38d5ed28b02b6c.rmeta: /Users/tpae/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zeroize-1.9.2/src/lib.rs /Users/tpae/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zeroize-1.9.2/src/aarch64.rs /Users/tpae/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zeroize-1.9.2/src/barrier.rs /Users/tpae/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zeroize-1.9.2/src/bulk.rs /Users/tpae/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zeroize-1.9.2/src/stack.rs /Users/tpae/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zeroize-1.9.2/src/../README.md
+
+/Users/tpae/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zeroize-1.9.2/src/lib.rs:
+/Users/tpae/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zeroize-1.9.2/src/aarch64.rs:
+/Users/tpae/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zeroize-1.9.2/src/barrier.rs:
+/Users/tpae/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zeroize-1.9.2/src/bulk.rs:
+/Users/tpae/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zeroize-1.9.2/src/stack.rs:
+/Users/tpae/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zeroize-1.9.2/src/../README.md:

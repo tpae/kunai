@@ -124,7 +124,7 @@ fn read(inst: &Instance, seed: &Seed, pin: &PinId, n: Option<u64>, path: &str) -
 }
 
 fn stored(srv: &Srv, cid: &str) -> bool {
-    std::path::Path::new(&srv.cfg.data).join("store/blocks").join(cid).exists()
+    rt().block_on(kunai_server::store::Store::open(&srv.cfg).unwrap().get_block(cid)).unwrap().is_some()
 }
 
 fn db(srv: &Srv) -> kunai_server::db::Db {
@@ -150,7 +150,7 @@ fn all_cids(d: &TreeDraft) -> HashSet<String> {
 }
 
 fn counters(srv: &Srv) -> (u64, u64, u64) {
-    srv.state.store.1.get()
+    srv.state.store.counters.get()
 }
 
 /// A new version uploads, writes and reads only the changed blocks and
@@ -562,10 +562,10 @@ fn reindex_backup_and_deny_handle_trees() {
     rt().block_on(kunai_server::admin::backup(srv.cfg.clone(), bk.path().to_str().unwrap())).unwrap();
     let d2 = tempfile::tempdir().unwrap();
     let mut cfg2 = srv.cfg.clone();
-    cfg2.data = d2.path().to_str().unwrap().to_string();
+    cfg2 = cfg2.at(d2.path().to_str().unwrap());
     rt().block_on(kunai_server::admin::restore(cfg2.clone(), bk.path().to_str().unwrap(), false, false)).unwrap();
     let c2 = cfg2.clone();
-    let srv2 = start(move |c| c.data = c2.data.clone());
+    let srv2 = start(move |c| *c = c.clone().at(&c2.data));
     let inst2 = Instance::new(&srv2.base);
     assert_eq!(read(&inst2, &seed, &pin, None, "d2/s2/f2.txt").unwrap(), b"three\n");
     assert_eq!(read(&inst2, &seed, &pin, Some(1), "assets/big.bin").unwrap().len(), 2 * (1 << 20) + 12345);
@@ -578,7 +578,7 @@ fn reindex_backup_and_deny_handle_trees() {
     assert!(inst.block(&d3.root.cid).is_err(), "the denied version's root is not served");
     let (three, _) = tree::build_file("f2.txt", b"three\n", false, &below(&k, "d2/s2/f2.txt")).unwrap();
     assert!(d3.blocks.contains_key(&three.cid));
-    let r = reqwest::blocking::Client::new().get(format!("{}/api/v1/blocks/{}", srv.base, three.cid)).send().unwrap();
+    let r = reqwest::blocking::Client::new().get(format!("{}/ipfs/{}", srv.base, three.cid)).send().unwrap();
     assert_eq!(r.status(), 451, "a file only the denied version uses is not served");
     // The pin's address stops with its latest version; version 1's record
     // and blocks are still served to who asks for them.
@@ -1194,7 +1194,7 @@ fn pending_deletes_survive_a_restart() {
         let mut st = c.prepare(q).unwrap();
         st.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
     };
-    let on_disk = |cid: &str| data.join("store/blocks").join(cid).exists();
+    let on_disk = |cid: &str| data.join("store/ipfs").join(cid).exists();
 
     let server = serve();
     let inst = Instance::new(&base);

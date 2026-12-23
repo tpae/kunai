@@ -61,7 +61,7 @@ pub async fn get(State(s): State<AppState>) -> ApiResult<Json<Value>> {
     }
     let (requests, handler_secs, routes) = s.requests.json();
     let (kubo_calls, kubo_secs, kubo) = s.kubo.as_ref().map(|k| k.timings.json()).unwrap_or((0, 0.0, json!({})));
-    let (reads, writes, deletes) = s.store.1.get();
+    let (reads, writes, deletes) = s.store.counters.get();
     Ok(Json(json!({
         "requests": requests, "handler_secs": handler_secs, "routes": routes,
         "kubo_calls": kubo_calls, "kubo_secs": kubo_secs, "kubo": kubo,

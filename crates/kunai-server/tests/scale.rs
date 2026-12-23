@@ -143,16 +143,16 @@ fn mib(n: u64) -> f64 {
     (n as f64 / (1u64 << 20) as f64 * 10.0).round() / 10.0
 }
 
-/// Every block of a version, from the block store on disk. Only tree
+/// Every block of a version, from the block store. Only tree
 /// blocks and chunk lists are read; file blocks are named by their links.
-fn all_blocks(data: &str, root: &Cid) -> HashSet<Cid> {
+fn all_blocks(srv: &Srv, root: &Cid) -> HashSet<Cid> {
     let mut out = HashSet::new();
     let mut stack = vec![*root];
     while let Some(c) = stack.pop() {
         if !out.insert(c) || c.codec() != DAG_CBOR {
             continue;
         }
-        let b = std::fs::read(Path::new(data).join("store/blocks").join(c.to_string())).unwrap();
+        let b = block_of(srv, &c).unwrap();
         if let Ok(t) = decode_block::<TreeBlock>(&b) {
             stack.extend(t.links);
         } else if let Ok(l) = decode_block::<ChunkList>(&b) {
@@ -162,8 +162,12 @@ fn all_blocks(data: &str, root: &Cid) -> HashSet<Cid> {
     out
 }
 
+fn block_of(srv: &Srv, cid: &Cid) -> Option<bytes::Bytes> {
+    tokio::runtime::Runtime::new().unwrap().block_on(kunai_server::store::Store::open(&srv.cfg).unwrap().get_block(&cid.to_string())).unwrap()
+}
+
 fn stored(srv: &Srv, cid: &Cid) -> bool {
-    Path::new(&srv.cfg.data).join("store/blocks").join(cid.to_string()).exists()
+    block_of(srv, cid).is_some()
 }
 
 fn held_rows(data: &str) -> Vec<(String, String, i64, bool, Option<i64>)> {
@@ -276,7 +280,7 @@ fn scale_repository() {
         let (files, _) = dir::read_dir(&src, dir::Keep::Source).unwrap();
         let read_secs = t0.elapsed().as_secs_f64();
         kubo_done(&srv.state);
-        let (r0, w0, _) = srv.state.store.1.get();
+        let (r0, w0, _) = srv.state.store.counters.get();
         let rows0 = held_rows(&data).len();
         let t = Instant::now();
         let mut built = 0usize;
@@ -296,7 +300,7 @@ fn scale_repository() {
         let secs = t.elapsed().as_secs_f64();
         // Counted with what the version costs after the answer: its import.
         kubo_done(&srv.state);
-        let (r1, w1, _) = srv.state.store.1.get();
+        let (r1, w1, _) = srv.state.store.counters.get();
         let rows1 = held_rows(&data).len();
         built += up.sent.blocks;
         // Only the changed files and the directories above them: at most
@@ -345,21 +349,21 @@ fn scale_repository() {
     let root_of = |n: u64| roots.iter().find(|r| r.0 == n).unwrap().1.unwrap();
     let mut others = HashSet::new();
     for n in (1..=21).filter(|&n| n != 11) {
-        others.extend(all_blocks(&data, &root_of(n)));
+        others.extend(all_blocks(&srv, &root_of(n)));
     }
-    let v11 = all_blocks(&data, &root_of(11));
+    let v11 = all_blocks(&srv, &root_of(11));
     let only11: Vec<&Cid> = v11.iter().filter(|c| !others.contains(c)).collect();
     assert!(!only11.is_empty() && only11.len() < 60, "{} blocks only in version 11", only11.len());
     let gc = || rt().block_on(async { while kunai_server::gc::run(&srv.state, 100_000).await.unwrap() {} });
     // First what the 20 updates left to delete: the heads they replaced. The
     // background loop may have deleted some already.
     gc();
-    let (_, _, d0) = srv.state.store.1.get();
+    let (_, _, d0) = srv.state.store.counters.get();
     let t = Instant::now();
     kunai_cli::unpin(&inst, &seed, &pin, Some(11)).unwrap();
     gc();
     let unpin_secs = t.elapsed().as_secs_f64();
-    let (_, _, d1) = srv.state.store.1.get();
+    let (_, _, d1) = srv.state.store.counters.get();
     assert_eq!(d1 - d0, only11.len() as u64, "deletes: exactly the blocks only version 11 used");
     assert!(only11.iter().all(|c| !stored(&srv, c)));
     assert!(others.iter().all(|c| stored(&srv, c)), "every block another version uses stays");
@@ -398,12 +402,12 @@ fn scale_repository() {
     let backup_secs = t.elapsed().as_secs_f64();
     let d2 = tempfile::tempdir().unwrap();
     let mut cfg2 = srv.cfg.clone();
-    cfg2.data = d2.path().to_str().unwrap().to_string();
+    cfg2 = cfg2.at(d2.path().to_str().unwrap());
     let t = Instant::now();
     rt().block_on(kunai_server::admin::restore(cfg2.clone(), bk.path().to_str().unwrap(), false, false)).unwrap();
     let restore_secs = t.elapsed().as_secs_f64();
     let c2 = cfg2.clone();
-    let srv2 = start(move |c| c.data = c2.data.clone());
+    let srv2 = start(move |c| *c = c.clone().at(&c2.data));
     let inst2 = Instance::new(&srv2.base);
     let out2 = work.path().join("restored-copy");
     let rv = dir::open_version(&inst2, &Reader::owner(&seed, &pin, Which::Latest).unwrap()).unwrap();

@@ -746,7 +746,7 @@ The index, grants, keychains and denylist are never in the store. A store with o
 | --- | --- |
 | `GET`, `HEAD /ipfs/<cid>?format=raw`, or `Accept: application/vnd.ipld.raw` | The block. `Content-Type: application/vnd.ipld.raw`, `Content-Disposition`, `Etag: "<cid>.raw"`, `Cache-Control: public, max-age=31536000, immutable`, `X-Content-Type-Options: nosniff`, `X-Ipfs-Roots`, byte ranges |
 | `GET`, `HEAD /ipfs/<cid>?format=car` with `dag-scope=block` or `entity` | A CAR of that one block (server only). `dag-scope=all` is refused: a version record links to the whole history. `GET /api/v1/car/<version CID>` streams one version |
-| `GET`, `HEAD /ipns/<pin id>?format=ipns-record` | The signed IPNS record, `public, max-age=60` |
+| `GET`, `HEAD /ipns/<pin id>?format=ipns-record` | The signed IPNS record, cacheable for the TTL it gives itself (5 minutes) |
 
 The server adds what a plain store cannot: 410 for a removed block and 451 for a denied one, instead of 404. Without `format` and `Accept` it answers with the raw block, as a store does. Paths below a CID and other formats are 400.
 

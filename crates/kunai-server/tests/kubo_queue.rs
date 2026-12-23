@@ -460,14 +460,14 @@ fn writes_do_not_wait_for_kubo() {
         let single = PinId::parse(&p.pin).unwrap();
         let old_head = inst.pin_info(&single).unwrap()["head"].as_str().unwrap().to_string();
         within(ms, "update of a file", || kunai_cli::update(&inst, &c, &single, unique().as_bytes(), None, &[]).unwrap());
-        assert_eq!(srv.status(&format!("/api/v1/blocks/{old_head}")), 404, "the old head is still served");
+        assert_eq!(srv.status(&format!("/ipfs/{old_head}")), 404, "the old head is still served");
         let v1 = root_of(&inst, &old_repo, 1);
         within(ms, "unpin of a version", || kunai_cli::unpin(&inst, &a, &old_repo, Some(1)).unwrap());
-        assert_eq!(srv.status(&format!("/api/v1/blocks/{v1}")), 404);
+        assert_eq!(srv.status(&format!("/ipfs/{v1}")), 404);
         within(ms, "unpin of a pin", || kunai_cli::unpin(&inst, &b, &old_pin, None).unwrap());
         assert_eq!(srv.status(&format!("/api/v1/ipns/{}", old.pin)), 404);
         within(ms, "deny", || srv.cli(&["deny", &old_deny.version]));
-        assert_eq!(srv.status(&format!("/api/v1/blocks/{}", old_deny.version)), 451);
+        assert_eq!(srv.status(&format!("/ipfs/{}", old_deny.version)), 451);
         std::thread::sleep(Duration::from_millis(1100));
         let h = within(5000, "healthz", || srv.health());
         assert!(h["kubo_queue"]["depth"].as_u64().unwrap() > 0, "{h}");
@@ -655,7 +655,7 @@ fn removed_blocks_leave_kubo_within_the_ceiling() {
         std::thread::sleep(Duration::from_secs(1));
         kunai_cli::unpin(&inst, &seed, &pin, Some(1)).unwrap();
         let t = Instant::now();
-        assert_eq!(srv.status(&format!("/api/v1/blocks/{}", p1.content)), 404);
+        assert_eq!(srv.status(&format!("/ipfs/{}", p1.content)), 404);
         while has(&p1.content) && t.elapsed() < Duration::from_secs(20) {
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -738,7 +738,7 @@ fn a_denied_block_inside_a_repository_leaves_kubo() {
     let cid = kunai_core::tree::build_file("bad.txt", bad.as_bytes(), false, &key).unwrap().0.cid.to_string();
     assert!(has(&cid));
     srv.cli(&["deny", &cid]);
-    assert_eq!(srv.status(&format!("/api/v1/blocks/{cid}")), 451);
+    assert_eq!(srv.status(&format!("/ipfs/{cid}")), 451);
     srv.cli(&["collect"]);
     assert!(!has(&cid), "a denied file is still in Kubo");
     assert!(has(&root_of(&inst, &other, 1)));

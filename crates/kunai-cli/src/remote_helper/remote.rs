@@ -166,7 +166,7 @@ impl InstanceBlocks {
 
 impl Blocks for InstanceBlocks {
     fn block(&self, cid: &Cid) -> Result<Option<Vec<u8>>> {
-        match get(&self.http, &format!("{}/api/v1/blocks/{cid}", self.base), None)? {
+        match get(&self.http, &format!("{}/ipfs/{cid}", self.base), None)? {
             Got::Missing | Got::Gone => Ok(None),
             Got::Bytes(b) => {
                 cids::check(cid, &b)?;

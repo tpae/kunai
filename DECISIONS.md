@@ -2482,3 +2482,31 @@ Numbers start at D200: D193 and D194 are taken by the branch
   `KUNAI_DISK_HIGH_WATER_PCT`, as the server does. The default did not change.
 - Portability fixes for scripts and one test on macOS come unchanged from
   `claude/local-ui-and-setup`.
+
+### D203: `/ipns/` may be cached for the record's own TTL
+
+The gateway specification derives `Cache-Control` from the TTL inside the
+record, and the conformance suite checks it. kunai's records say 5 minutes, so
+`/ipns/<pin>` and the store's object do too. Clients of kunai do not use it to
+find the newest version: they ask `/api/v1/ipns/<pin>` (5 seconds), and a
+publish purges both.
+
+### D204: a takedown always deletes, and says so if it could not
+
+`KUNAI_DENY_PURGE` is gone. A store with a public address knows no denylist, so
+a denied block that stays in it stays readable. `deny` deletes the blocks no
+other pin uses and exits 1 if the store failed to. `allow` cannot bring them
+back. `reindex` used to give up on the first missing record; it now keeps what
+is newer than the missing record, and every other pin.
+
+### D205: a freed block stays queued until the store has deleted it
+
+Before, a failed delete was logged and forgotten: harmless while the server
+refused the block. Now the row stays and the deletion is tried again.
+
+### D206: conformance tests run on a real server with foreign blocks put in by hand
+
+The suite's fixtures are UnixFS blocks and other people's records. The server
+does not accept such a publish, and it should not learn to for a test. An
+example program puts them into the store and the index and then runs the
+ordinary router.

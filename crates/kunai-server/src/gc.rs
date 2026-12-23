@@ -129,30 +129,56 @@ async fn release(s: &AppState, id: i64, pin: &str, cid: &str, op: &str) -> Resul
     Ok(1)
 }
 
+/// Blocks deleted from the store in one request.
+const DELETES: usize = 1000;
+
 /// Delete up to `budget` freed blocks from the store that nothing holds or
-/// stages any more. Returns whether more are waiting.
+/// stages any more. Returns whether more are waiting. One the store failed to
+/// delete stays queued: the store's public address would go on serving it.
 pub async fn delete_freed(s: &AppState, budget: usize) -> Result<bool> {
     let batch: Vec<String> = {
         let c = s.db.conn();
         let mut st = c.prepare_cached("SELECT cid FROM gc_blocks LIMIT ?1")?;
         st.query_map([budget as i64], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
     };
-    let mut gone = vec![];
-    for cid in &batch {
-        // Under the block's lock: a stage or publish adding the block back
-        // takes the same lock (D65).
-        let _g = s.locks.lock(format!("cid:{cid}")).await;
-        if s.db.unused(cid)? {
-            if let Err(e) = s.store.delete_block(cid).await {
-                tracing::warn!("delete {cid}: {e}");
+    let mut failures = 0;
+    for part in batch.chunks(DELETES) {
+        // Under the blocks' locks: a stage or publish adding one back takes
+        // the same lock (D65).
+        let _g = s.locks.lock_all(part.iter().map(|c| format!("cid:{c}"))).await;
+        let mut unused = vec![];
+        for cid in part {
+            if s.db.unused(cid)? {
+                unused.push(cid.clone());
             }
-            gone.push(s.url(&format!("/api/v1/blocks/{cid}")));
         }
-        s.db.conn().prepare_cached("DELETE FROM gc_blocks WHERE cid = ?1")?.execute([cid])?;
+        let failed: std::collections::HashSet<String> = s
+            .store
+            .delete_blocks(&unused)
+            .await
+            .into_iter()
+            .map(|(cid, e)| {
+                tracing::warn!("delete {cid}: {e}");
+                cid
+            })
+            .collect();
+        failures += failed.len();
+        {
+            let mut c = s.db.conn();
+            let tx = c.transaction()?;
+            for cid in part.iter().filter(|c| !failed.contains(*c)) {
+                tx.prepare_cached("DELETE FROM gc_blocks WHERE cid = ?1")?.execute([cid])?;
+            }
+            tx.commit()?;
+        }
+        // Cached copies of deleted blocks go too.
+        let urls: Vec<String> = unused.iter().filter(|c| !failed.contains(*c)).flat_map(|c| s.block_urls(c)).collect();
+        if !urls.is_empty() {
+            s.purge(urls);
+        }
     }
-    // Cached copies of deleted blocks go too.
-    if !gone.is_empty() {
-        s.purge(gone);
+    if failures > 0 {
+        anyhow::bail!("{failures} block(s) could not be deleted from the store; they stay queued");
     }
     Ok(batch.len() >= budget)
 }

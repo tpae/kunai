@@ -24,7 +24,7 @@ pub fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
 }
 
-pub const IMMUTABLE: &str = "public, max-age=31536000, immutable";
+pub use crate::store::IMMUTABLE;
 
 /// A pin ID on a cacheable route: only its canonical spelling (`k51…`,
 /// lower-case base36) is accepted, so a cached response has exactly one URL
@@ -198,20 +198,27 @@ pub fn unhold_record(s: &AppState, tx: &rusqlite::Transaction, pin: &str, cid: &
 
 /// The cached URLs that change when a pin gets a new head.
 pub fn latest_urls(s: &AppState, pin: &str) -> Vec<String> {
-    vec![s.url(&format!("/api/v1/pins/{pin}")), s.url(&format!("/api/v1/ipns/{pin}"))]
+    let record = format!("/ipns/{pin}");
+    let mut urls = vec![s.url(&format!("/api/v1/pins/{pin}")), s.url(&format!("/api/v1/ipns/{pin}"))];
+    let mut bases = vec![s.block_base(), s.cfg.public_url.trim_end_matches('/')];
+    bases.dedup();
+    for b in bases {
+        urls.extend([format!("{b}{record}"), format!("{b}{record}?format=ipns-record")]);
+    }
+    urls
 }
 
 /// Every cached URL that serves one version's blocks. Nothing decrypted is
 /// ever cached.
 pub fn version_urls(s: &AppState, v: &crate::db::VersionRow) -> Vec<String> {
-    vec![s.url(&format!("/api/v1/blocks/{}", v.cid)), s.url(&format!("/api/v1/blocks/{}", v.content_cid))]
+    [s.block_urls(&v.cid), s.block_urls(&v.content_cid)].concat()
 }
 
 /// After a new head: purge the latest URLs and the superseded head block.
 fn purge_head_change(s: &AppState, pin: &str, old_head: Option<&str>) {
     let mut urls = latest_urls(s, pin);
     if let Some(h) = old_head {
-        urls.push(s.url(&format!("/api/v1/blocks/{h}")));
+        urls.extend(s.block_urls(h));
     }
     s.purge(urls);
 }
@@ -491,7 +498,7 @@ pub async fn unpin(
             for v in s.db.versions(&pin_s)? {
                 purge.extend(version_urls(&s, &v));
             }
-            purge.push(s.url(&format!("/api/v1/blocks/{}", r.head_cid)));
+            purge.extend(s.block_urls(&r.head_cid));
             s.store.delete_ipns(&pin_s).await?;
             {
                 let mut c = s.db.conn();
@@ -533,7 +540,6 @@ pub async fn unpin(
     }
     drop(pin_lock);
     s.kubo_wake.notify_one();
-    s.purge(purge);
     // Release what can be released now; the rest continues in the background.
     match crate::gc::run(&s, crate::gc::INLINE_STEPS).await {
         Ok(true) => s.gc_wake.notify_one(),
@@ -543,6 +549,9 @@ pub async fn unpin(
             s.gc_wake.notify_one();
         }
     }
+    // After the blocks have gone: a CDN in front of the store would fetch
+    // them again. Those deleted in the background are purged there.
+    s.purge(purge);
     Ok(Json(json!({ "pin": pin_s, "removed": cmd.target.map(|c| c.to_string()).unwrap_or_else(|| "pin".into()) })).into_response())
 }
 
@@ -594,23 +603,6 @@ pub async fn pin_info(State(s): State<AppState>, Path(pin): Path<String>, axum::
     Ok(res)
 }
 
-pub async fn block(State(s): State<AppState>, Path(cid): Path<String>) -> ApiResult<Response> {
-    let c = canonical_cid(&cid)?.to_string();
-    // Only what kunai pinned is served. Unknown CIDs are never fetched.
-    // A block is denied if its CID is, or if every reference to it is.
-    match s.db.block_servable(&c)? {
-        None => return Err(ApiError::not_found("block")),
-        Some(false) => return Err(ApiError::denied()),
-        Some(true) => {}
-    }
-    let bytes = s.store.get_block(&c).await?.ok_or_else(|| ApiError::not_found("block"))?;
-    let mut res = bytes.into_response();
-    let h = res.headers_mut();
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/vnd.ipld.raw"));
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static(IMMUTABLE));
-    Ok(res)
-}
-
 /// `GET /api/v1/car/<version CID>`: one version as a stream of ciphertext.
 pub async fn car(
     State(s): State<AppState>,
@@ -632,16 +624,23 @@ pub async fn car(
     crate::car::serve(&s, &pin, &v, q.as_deref(), &ip).await
 }
 
+/// `GET /api/v1/ipns/<pin id>`: the signed record, as fresh as a client can get it.
 pub async fn ipns(State(s): State<AppState>, Path(pin): Path<String>) -> ApiResult<Response> {
-    let pin = canonical_pin(&pin)?.to_string();
+    ipns_record(&s, &pin, Some("public, max-age=5"))
+}
+
+/// With no `cache`, a copy may be kept as long as the record says (its TTL).
+pub fn ipns_record(s: &AppState, pin: &str, cache: Option<&'static str>) -> ApiResult<Response> {
+    let pin = canonical_pin(pin)?.to_string();
     let r = s.db.pin(&pin)?.filter(|r| !r.removed).ok_or_else(|| ApiError::not_found("pin"))?;
     if s.db.denied(&[&pin, &r.head_cid, &r.version_cid])? {
         return Err(ApiError::denied());
     }
+    let cache = cache.map(String::from).unwrap_or_else(|| crate::store::record_cache(&r.ipns));
     let mut res = r.ipns.into_response();
     let h = res.headers_mut();
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/vnd.ipfs.ipns-record"));
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=5"));
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(crate::store::IPNS_RECORD));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_str(&cache).expect("plain"));
     Ok(res)
 }
 

@@ -13,7 +13,7 @@ run('m0-rollback', async (browser, ok) => {
   ok('publishing a new pin records head sequence 1');
   const old = Buffer.from(await (await fetch(`${base}/api/v1/ipns/${pin}`)).arrayBuffer());
   const info1 = await (await fetch(`${base}/api/v1/pins/${pin}`)).json();
-  const oldHead = Buffer.from(await (await fetch(`${base}/api/v1/blocks/${info1.head}`)).arrayBuffer());
+  const oldHead = Buffer.from(await (await fetch(`${base}/ipfs/${info1.head}`)).arrayBuffer());
   await newVersion(page, pin, 'version two\n');
   assert.strictEqual(await seen(page, pin), '2');
   ok('publishing a new version records head sequence 2');
@@ -36,7 +36,7 @@ run('m0-rollback', async (browser, ok) => {
   ok('declining the confirmation refuses the rolled-back head');
 
   // What a restored instance serves: the old head record, and version 1 as the latest.
-  await page.route(`**/api/v1/blocks/${info1.head}`, (r) => r.fulfill({ status: 200, contentType: 'application/vnd.ipld.raw', body: oldHead }));
+  await page.route(`**/ipfs/${info1.head}`, (r) => r.fulfill({ status: 200, contentType: 'application/vnd.ipld.raw', body: oldHead }));
   page.once('dialog', (d) => d.accept());
   await go(page, `/p/${pin}/v/1`);
   v = await verdict(page);

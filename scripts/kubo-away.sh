@@ -69,8 +69,8 @@ for how in stop pause; do
   quick deny $BIN/kunai-server deny "$PB" --reason test
   pass "docker $how: every write succeeded:${TOOK%,}"
   [ "$(curl -s "$LA")" = "four $how" ] && [ "$(curl -s "$LN")" = "four $how" ] && [ "$($BIN/kunai get "$PA")" = "four $how" ] || fail "the new version is not served"
-  [ "$(code "$LA/v/1/raw")" = 404 ] && [ "$(code "$KUNAI_INSTANCE/api/v1/blocks/$CA")" = 404 ] || fail "the removed version: $(code "$LA/v/1/raw") $(code "$KUNAI_INSTANCE/api/v1/blocks/$CA")"
-  [ "$(code "$LB")" = 404 ] && [ "$(code "$KUNAI_INSTANCE/api/v1/blocks/$CB")" = 451 ] || fail "the denied pin: $(code "$LB") $(code "$KUNAI_INSTANCE/api/v1/blocks/$CB")"
+  [ "$(code "$LA/v/1/raw")" = 404 ] && [ "$(code "$KUNAI_INSTANCE/ipfs/$CA")" = 404 ] || fail "the removed version: $(code "$LA/v/1/raw") $(code "$KUNAI_INSTANCE/ipfs/$CA")"
+  [ "$(code "$LB")" = 404 ] && [ "$(code "$KUNAI_INSTANCE/ipfs/$CB")" = 451 ] || fail "the denied pin: $(code "$LB") $(code "$KUNAI_INSTANCE/ipfs/$CB")"
   [ "$(code "$R")" = 404 ] || fail "the link that was turned off"
   pass "new content and links are served; removed and denied content and the link turned off are not"
   sleep 2

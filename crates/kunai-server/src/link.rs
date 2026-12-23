@@ -411,7 +411,7 @@ fn listing_json(s: &AppState, v: &VersionRow, base: &str, path: &str, o: &Opened
 // ---------------------------------------------------------------- raw files
 
 /// `attachment` with an ASCII fallback name and the exact UTF-8 name.
-fn disposition(name: &str) -> HeaderValue {
+pub fn disposition(name: &str) -> HeaderValue {
     let ascii: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || "-._".contains(c) { c } else { '_' }).collect();
     let v = format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{}", kunai_core::links::encode_name(name));
     HeaderValue::from_str(&v).unwrap_or(HeaderValue::from_static("attachment"))
@@ -455,13 +455,13 @@ pub fn parse_range(h: &HeaderMap, size: u64) -> Result<Option<(u64, u64)>, ()> {
     Ok(Some((start, end)))
 }
 
-fn unsatisfiable(size: u64) -> Response {
+pub fn unsatisfiable(size: u64) -> Response {
     let mut r = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
     r.headers_mut().insert(header::CONTENT_RANGE, HeaderValue::from_str(&format!("bytes */{size}")).unwrap());
     r
 }
 
-fn partial(mut r: Response, start: u64, end: u64, size: u64) -> Response {
+pub fn partial(mut r: Response, start: u64, end: u64, size: u64) -> Response {
     *r.status_mut() = StatusCode::PARTIAL_CONTENT;
     r.headers_mut().insert(header::CONTENT_RANGE, HeaderValue::from_str(&format!("bytes {start}-{}/{size}", end - 1)).unwrap());
     r

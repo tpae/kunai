@@ -7,7 +7,7 @@
 | `exit-test.sh` | **A server with a public IP** | The real exit test against public IPFS gateways |
 | `ipns-measure.sh` | **A server with a public IP**, for a week | Milestone 2: how fast and how reliably IPNS resolves from outside |
 | `m2-check.sh` | Anywhere with Docker | Milestone 2 offline: checks the measurement tool against a fake gateway with known faults, and runs `ipns-measure.sh` end to end |
-| `verify.sh 1\|2\|3\|4\|5\|6\|7\|fixes\|i2m0\|i2b\|i2c\|s2\|s3\|s4\|s5\|s6\|all` | Anywhere with Docker, Node and Playwright | The milestone gates: every automated check for a milestone. A milestone is done only when its gate passes. A test filter that matches no test fails its gate |
+| `verify.sh 1\|2\|3\|4\|5\|6\|7\|fixes\|i2m0\|i2b\|i2c\|s2\|s3\|s4\|s5\|s6\|s7\|all` | Anywhere with Docker, Node and Playwright | The milestone gates: every automated check for a milestone. A milestone is done only when its gate passes. A test filter that matches no test fails its gate |
 | `browser-test.sh` | Anywhere with Node and Playwright | Headless Chromium tests against a fresh kunai-server |
 | `scale-test.sh` | Anywhere | Iteration 2's repository scale test (10,000 files, ~200 MiB), release build; writes `target/scale-report.json` |
 | `git-scale-test.sh` | Anywhere with git 2.36+ | The same repository through plain git: clone, push and fetch times, written to `target/git-scale-report.json` |
@@ -19,6 +19,7 @@
 | `m7-compose.sh` | Anywhere with Docker | Milestone 7: runs the Compose stack (Kubo offline) and checks exposure, the non-root user, restart, backup and restore after losing the data volume (without share links, or with `--keep-grants`), and that no token is in the logs |
 | `make-index-fixture.sh <rev> <dir>` | Anywhere with git and Rust | Builds an older revision in a git worktree and writes an index it made, for migration tests. Only for revisions before protocol 2, whose CLI it drives; its fixtures now test that such an index is refused |
 | `bench.sh <label> [small\|medium\|large]` | Anywhere with Docker | Measures kunai beside git on real repositories, for a pin's owner and through a share link; writes `docs/bench/<label>/`. `bench/tables.py` makes the tables, `bench/unpin_cost.py` times unpins and collections |
+| `many-pins.sh [10000]` | Anywhere with Node and Playwright | Publishes that many pins with one seed and measures the panel, the search and the list's traffic in the browser and the CLI; fails when a target is missed |
 | `scan-corpus.sh [max%]` | Anywhere (after a build fills the cargo registry) | Secret-scanner false positives: scans every crate source in the cargo registry; fails if more than 0.5% of files are flagged |
 
 ## The real exit test (milestone 1)

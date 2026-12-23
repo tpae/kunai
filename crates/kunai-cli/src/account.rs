@@ -385,12 +385,17 @@ pub fn sync<'a>(inst: &'a Instance, seed: &'a Seed, look: Look) -> Result<(Book<
     bail!("other devices keep changing it")
 }
 
+/// Remember that pin `index` changed, for the next `sync`.
+pub fn note(base: &str, seed: &Seed, index: u64) -> Result<()> {
+    Kept::of(&Instance::new(base), seed).change(|s| _ = s.dirty.insert(index)).map(drop)
+}
+
 /// Pin `index` of this seed changed. It is out already: this never fails,
 /// and says what it could not do.
 pub fn changed(base: &str, seed: &Seed, index: u64) {
     let inst = Instance::new(base).with_fresh(crate::Fresh::new(crate::SeenSeqs::default_store(), false)).impatient();
     let late = |e: &anyhow::Error| eprintln!("the list of pins in your account is not up to date yet ({e:#}); the next command tries again");
-    if let Err(e) = Kept::of(&inst, seed).change(|s| _ = s.dirty.insert(index)) {
+    if let Err(e) = note(base, seed, index) {
         return late(&e);
     }
     match sync(&inst, seed, Look::Lost) {

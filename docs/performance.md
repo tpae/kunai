@@ -636,3 +636,37 @@ The large repository needs about 30 GB free: the server refuses new pins when
 the disk is nearly full. Against a server somewhere else, pass
 `KUNAI_BENCH_ARGS="--instance https://…"`; server CPU, memory and Kubo figures
 are then missing, and the instance's own limits apply.
+
+## Many pins
+
+Session 7: one seed with 10,000 real pins, `scripts/many-pins.sh`, samples in
+[docs/bench/many-pins.jsonl](bench/many-pins.jsonl). Release builds, headless
+Chromium, client and server on one 4-CPU machine, no network between them.
+Medians of five where a range is given. The write limits were raised so that
+the pins could be made; they do not touch what is measured.
+
+"In order" is right after the pins were made. "Spread" is after 200 pins from
+all over the list changed, so that the newest rows are in most of the 157 files.
+
+| | In order | Spread | Target | |
+| --- | ---: | ---: | ---: | --- |
+| Browser: sign-in to a usable panel, **with** fetching the account pin | 284 ms (258–356) | 536 ms (456–594) | 1,000 ms after fetching | met |
+| Browser: uploaded when one pin is added, the pin included | 28.5 kB | 27.8 kB | 100 kB | met |
+| CLI: the same, HTTP headers included | 30.7 kB | 31.4 kB | 100 kB | met |
+| Browser: downloaded to open the panel | 60 kB, 35 requests | 205 kB, 70 requests | | |
+| Browser: opening `/pins` again | 105 ms (83–125) | 218 ms (199–251) | | |
+| Browser: reading the rest of the list, once, when search is opened | 477 ms, 1.26 MB | 371 ms, 1.11 MB | | |
+| Browser: one search, drawn | 3.2 ms, slowest 8.3 | 3.8 ms, slowest 10.3 | | |
+| Browser: memory of the page's process, first rows | 150 MB | 152 MB | | |
+| Browser: the same, all pins read and searched | 167 MB | 166 MB | | |
+| CLI: `kunai pins`, all | 178 ms, 1.30 MB | 175 ms, 1.30 MB | | |
+| CLI: `kunai pins --search` | 81 ms | 74 ms | | |
+
+- The same page without a key or pins takes 121 MB, so 10,000 pins cost about 45 MB.
+- Every `kunai pins` fetches the whole list: the CLI keeps no blocks between runs.
+- Finding all pins from the seed (`kunai pins --rebuild`) took 9.3 s, 35.7 MB down
+  and 5.9 MB up. Making the 10,000 pins took 12.6 s.
+- 35 to 70 small requests are nothing on loopback. Over a real network the browser
+  runs them a few at a time, so the first panel will take several round trips more; that
+  was not measured.
+

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Milestone gates. Each gate must pass before work on the next milestone
-# starts. Usage: scripts/verify.sh 1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|all
+# starts. Usage: scripts/verify.sh 1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|all
 # Requires Docker (offline Kubo), the wasm32 target, wasm-bindgen-cli, Node
 # with Playwright, and the Python venv for the reference vectors
 # (KUNAI_VECTOR_PYTHON, see crates/kunai-core/vectors/gen_vectors.py).
@@ -289,12 +289,29 @@ s6() {
   scripts/m6-e2e.sh
 }
 
+# Session 7: re-keying and the account pin.
+s7() {
+  step "S7 0: re-keying: an old key opens nothing new, links end, siblings keep their blocks, a kill at each step"
+  t -p kunai-core -- rekey
+  t -p kunai-cli -- rekey
+  t -p kunai-server --test links -- rekey
+  t -p kunai-wasm
+  step "S7 A-C: the account pin: found from the seed, two devices, a removed pin stays removed, only the profile can be shared,"
+  step "    a broken or missing list, the CLI keeps it in step"
+  t -p kunai-core --test account
+  t -p kunai-cli --test account
+  step "S7: browser: lock out past readers; profile, devices, rebuild; favorites, saved links, a long list, search (headless Chromium)"
+  scripts/browser-test.sh tests/browser/s7-rekey.cjs tests/browser/s7-account.cjs tests/browser/s7-panel.cjs
+  step "S7 E: 10,000 pins: every target"
+  scripts/many-pins.sh
+}
+
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"; scripts/kubo-offline.sh stop >/dev/null 2>&1 || true' EXIT
 case "${1:-all}" in
-  i2m0) i2m0 ;; i2b) i2b ;; i2c) i2c ;; s2) s2 ;; s3) s3 ;; s4) s4 ;; s5) s5 ;; s6) s6 ;;
+  i2m0) i2m0 ;; i2b) i2b ;; i2c) i2c ;; s2) s2 ;; s3) s3 ;; s4) s4 ;; s5) s5 ;; s6) s6 ;; s7) s7 ;;
   1) m1 ;; 2) m2 ;; 3) m3 ;; 4) m4 ;; 5) m5 ;; 6) m6 ;; 7) m7 ;; fixes) fixes ;;
-  all) m1; m2; m3; m4; m5; m6; m7; fixes; i2m0; i2b; i2c; s2; s3; s4; s5; s6 ;;
-  *) echo "usage: $0 1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|all" >&2; exit 2 ;;
+  all) m1; m2; m3; m4; m5; m6; m7; fixes; i2m0; i2b; i2c; s2; s3; s4; s5; s6; s7 ;;
+  *) echo "usage: $0 1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|all" >&2; exit 2 ;;
 esac
 echo; echo "verify ${1:-all}: passed"

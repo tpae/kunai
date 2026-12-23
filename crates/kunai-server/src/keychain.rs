@@ -71,6 +71,8 @@ pub async fn put(State(s): State<AppState>, headers: HeaderMap, addr: Option<Ext
             if p.version != 0 {
                 return Err(ApiError::not_found("keychain"));
             }
+            // Each is kept for good, and a passkey can be made up.
+            s.limits.new_keychains.take(&ip).map_err(|w| ApiError::too_many("rate_limited", "too many new passkeys from this address today", w))?;
             s.db.conn()
                 .execute(
                     "INSERT INTO keychains (credential, auth_key, data, version, updated) VALUES (?1, ?2, ?3, 1, ?4)",

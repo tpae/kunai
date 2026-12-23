@@ -754,6 +754,7 @@ fn client_address_from_a_trusted_header_and_ipv6_by_64() {
     let srv = start(|c| {
         c.rate_ip_burst = 2.0;
         c.rate_ip_per_min = 0.0001;
+        c.trusted_proxies = Some("127.0.0.1".into());
         c.client_ip_header = Some("x-real-ip".into());
     });
     let c = http();

@@ -7,6 +7,22 @@
 //! in a request to that link's address, opens what the link covers in memory
 //! for that request, and is never logged or stored.
 
+// A stranger's request must never end in a panic: what could is an error
+// here, and each exception says why it cannot happen (D243).
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented,
+        clippy::indexing_slicing,
+        clippy::string_slice
+    )
+)]
+
 pub mod admin;
 pub mod api;
 pub mod car;
@@ -16,6 +32,7 @@ pub mod error;
 pub mod gateway;
 pub mod gc;
 pub mod grants;
+pub mod guard;
 pub mod headers;
 pub mod keychain;
 pub mod kubo;
@@ -47,11 +64,14 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
 }
 
 /// Serve HTTP on `listener`. Unlike `axum::serve` this sets limits for
-/// clients that never finish: a header-read timeout (slowloris), a total
-/// request timeout (slow bodies), and a cap on open connections.
+/// clients that never finish: a header-read timeout (slowloris, and idle
+/// connections), a total request timeout (slow bodies), an end to answers that
+/// nobody reads, and a cap on open connections, in all and per address. It
+/// speaks HTTP/1.1 alone: proxies speak it to what is behind them, and one
+/// connection is then one request at a time (D240).
 pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> anyhow::Result<()> {
-    use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
-    use hyper_util::server::conn::auto::Builder;
+    use hyper::server::conn::http1::Builder;
+    use hyper_util::rt::{TokioIo, TokioTimer};
     use hyper_util::service::TowerToHyperService;
     use std::time::Duration;
     use tower::ServiceExt;
@@ -68,7 +88,7 @@ pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> anyhow
         tokio::spawn(async move { axum::serve(l, app).await });
     }
     let total = Duration::from_secs(cfg.request_timeout_secs);
-    let app = router(state).layer(axum::middleware::from_fn(move |req: axum::extract::Request, next: axum::middleware::Next| async move {
+    let app = router(state.clone()).layer(axum::middleware::from_fn(move |req: axum::extract::Request, next: axum::middleware::Next| async move {
         // An uploaded stream may take longer; it has limits of its own.
         if req.uri().path() == repo::STAGE_CAR {
             return next.run(req).await;
@@ -79,7 +99,10 @@ pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> anyhow
         }
     }));
     let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(cfg.max_connections));
+    let of_one = cfg.max_connections_per_ip.unwrap_or(cfg.max_connections.div_ceil(4));
+    let by_address = guard::Counts::default();
     let header_timeout = Duration::from_secs(cfg.header_timeout_secs);
+    let idle = Duration::from_secs(cfg.stream_idle_secs.max(1));
     loop {
         let (sock, addr) = match listener.accept().await {
             Ok(c) => c,
@@ -97,16 +120,19 @@ pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> anyhow
             drop(sock);
             continue;
         };
+        let mine = match guard::connection_key(&state, addr.ip()).map(|k| by_address.take(k, of_one)) {
+            Some(None) => continue,
+            m => m,
+        };
         let svc = app.clone().map_request(move |mut req: axum::http::Request<hyper::body::Incoming>| {
             req.extensions_mut().insert(axum::extract::ConnectInfo(addr));
             req
         });
         tokio::spawn(async move {
-            let mut b = Builder::new(TokioExecutor::new());
-            b.http1().timer(TokioTimer::new()).header_read_timeout(header_timeout);
-            b.http2().timer(TokioTimer::new());
-            let _ = b.serve_connection_with_upgrades(TokioIo::new(sock), TowerToHyperService::new(svc)).await;
-            drop(slot);
+            let mut b = Builder::new();
+            b.timer(TokioTimer::new()).header_read_timeout(header_timeout);
+            let _ = b.serve_connection(TokioIo::new(guard::Stall::new(sock, idle)), TowerToHyperService::new(svc)).await;
+            drop((slot, mine));
         });
     }
 }

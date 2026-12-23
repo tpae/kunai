@@ -7,6 +7,7 @@
 
 use crate::api::{IMMUTABLE, query_param};
 use crate::error::{ApiError, ApiResult};
+use crate::headers::plain;
 use crate::link::{disposition, parse_range, partial, unsatisfiable};
 use crate::state::AppState;
 use crate::store::{PROBE, RAW};
@@ -48,13 +49,16 @@ fn format(q: Option<&str>, headers: &HeaderMap) -> ApiResult<Format> {
 fn file_name(q: Option<&str>, default: String) -> HeaderValue {
     match query_param(q, "filename").and_then(|n| kunai_core::links::decode_name(n).ok()) {
         Some(n) if !n.is_empty() && n.len() <= 255 => disposition(&n),
-        _ => HeaderValue::from_str(&format!("attachment; filename=\"{default}\"")).expect("CIDs and pin IDs are plain"),
+        _ => plain(&format!("attachment; filename=\"{default}\"")),
     }
 }
 
 /// A CID in its one spelling, of any codec: IPFS nodes ask for whatever
 /// they were told is here, and get 404 for what is not.
 fn gateway_cid(s: &str) -> ApiResult<Cid> {
+    if s.len() > kunai_core::cids::MAX_TEXT {
+        return Err(ApiError::bad("too long for a CID"));
+    }
     let c: Cid = s.parse().map_err(|e| ApiError::bad(format!("cid: {e}")))?;
     if c.to_string() != s || c.version() != kunai_core::cids::Version::V1 {
         return Err(ApiError::bad("CIDs are written as CIDv1 in lower-case base32"));
@@ -123,12 +127,11 @@ fn described(mut r: Response, cid: &str, f: Format, q: Option<&str>) -> Response
         Format::Raw => (RAW, "bin"),
         Format::Car => ("application/vnd.ipld.car; version=1; order=dfs; dups=n", "car"),
     };
-    let text = |v: String| HeaderValue::from_str(&v).expect("a header of plain characters");
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
     h.insert(header::CONTENT_DISPOSITION, file_name(q, format!("{cid}.{ext}")));
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static(IMMUTABLE));
-    h.insert(header::ETAG, text(etag(cid, f)));
-    h.insert(HeaderName::from_static("x-ipfs-roots"), text(cid.to_string()));
+    h.insert(header::ETAG, plain(&etag(cid, f)));
+    h.insert(HeaderName::from_static("x-ipfs-roots"), plain(cid));
     if f == Format::Raw {
         h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     }

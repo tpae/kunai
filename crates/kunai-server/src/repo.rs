@@ -284,7 +284,7 @@ fn fresh_for<'a>(s: &AppState, pin: &str, cids: impl Iterator<Item = &'a Cid>) -
 /// Most blocks a pin may have staged under a plan: room for a version of
 /// the plan's size with a directory block for every file, and its chunks.
 fn max_staged_blocks(p: &Plan) -> Option<u64> {
-    Some(p.files_per_version?.saturating_mul(4) + p.bytes_per_version.unwrap_or(1 << 40) / MAX_BLOCK as u64 + 1024)
+    Some(p.files_per_version?.saturating_mul(4).saturating_add(p.bytes_per_version.unwrap_or(1 << 40) / MAX_BLOCK as u64 + 1024))
 }
 
 /// Store blocks (checked against their CIDs by the caller) for the pin's
@@ -672,6 +672,10 @@ struct Walker<'a> {
     trees: HashMap<Cid, Vec<Cid>>,
     /// Stats worked out here.
     memo: HashMap<Cid, Stats>,
+    /// The most links one version may have, and those read of this one.
+    most: Option<u64>,
+    plan: String,
+    links: u64,
     /// Blocks visited.
     done: HashSet<Cid>,
     new: Vec<NewBlock>,
@@ -697,7 +701,7 @@ fn not_uploaded(cid: &Cid) -> ApiError {
 impl Walker<'_> {
     /// The pin may use the block: it holds it or staged it.
     fn admit(&mut self, cid: &Cid) -> ApiResult<&Seen> {
-        if !self.seen.contains_key(cid) {
+        if let std::collections::hash_map::Entry::Vacant(at) = self.seen.entry(*cid) {
             let k = cid.to_string();
             let c = self.s.db.conn();
             let seen = match db::held_size(&c, &self.pin, &k)? {
@@ -707,9 +711,9 @@ impl Walker<'_> {
                     None => return Err(not_uploaded(cid)),
                 },
             };
-            self.seen.insert(*cid, seen);
+            at.insert(seen);
         }
-        Ok(&self.seen[cid])
+        self.seen.get(cid).ok_or_else(|| not_uploaded(cid))
     }
 
     fn known(&self, cid: &Cid) -> ApiResult<bool> {
@@ -743,7 +747,7 @@ impl Walker<'_> {
                     self.seen.insert(*cid, seen);
                 }
                 covered += 1;
-                let seen = &self.seen[cid];
+                let Some(seen) = self.seen.get(cid) else { break };
                 if done.contains(cid) {
                     continue;
                 }
@@ -790,6 +794,7 @@ impl Walker<'_> {
         let mut queue: VecDeque<Cid> = VecDeque::from([*root]);
         let mut done = std::mem::take(&mut self.done);
         let mut until_ahead = 0usize;
+        self.links = 0;
         while !queue.is_empty() {
             if until_ahead == 0 {
                 until_ahead = self.read_ahead(&queue, &done).await?.max(1);
@@ -807,7 +812,7 @@ impl Walker<'_> {
             // A file block is counted by its size alone. A tree block held
             // and checked is not opened again.
             if cid.codec() == cids::RAW {
-                let size = match self.seen[&cid].size {
+                let size = match self.seen.get(&cid).and_then(|s| s.size) {
                     Some(z) => z,
                     None => self.read(&cid).await?.len() as u64,
                 };
@@ -834,6 +839,7 @@ impl Walker<'_> {
                 continue;
             }
             let block = tree::tree_block(&cid, &bytes).map_err(|e| ApiError::bad(format!("block {cid} is neither a tree block nor a chunk list: {e}")))?;
+            self.count(block.links.len())?;
             queue.extend(block.links.iter().copied());
             if is_new {
                 self.new.push(NewBlock { cid, size: bytes.len() as u64, links: block.links.clone() });
@@ -844,6 +850,23 @@ impl Walker<'_> {
         Ok(())
     }
 
+    /// Links read, against the most a version of the plan can need: a few
+    /// blocks can name others millions of times, and each is a step here and
+    /// in the index.
+    fn count(&mut self, links: usize) -> ApiResult<()> {
+        self.links += links as u64;
+        match self.most {
+            Some(max) if self.links > max => Err(over(
+                "links_per_version",
+                &self.plan,
+                format!("this version has over {max} links between its blocks, more than the {} plan has room for", self.plan),
+                max,
+                self.links,
+            )),
+            _ => Ok(()),
+        }
+    }
+
     /// Check the lists of a large file: the one shape its size allows
     /// (`tree::chunk_span`), and full sealed chunks but the last, which add
     /// up to the size it names. No chunk is read for this.
@@ -852,6 +875,7 @@ impl Walker<'_> {
         if list.size <= tree::CHUNK as u64 {
             return Err(ApiError::bad(format!("chunk list {cid}: a file of {} bytes has no chunk list", list.size)));
         }
+        self.count(list.chunks.len())?;
         self.chunks_under(cid, list, done).await?;
         self.memo.insert(*cid, Stats { kind: "chunks".into(), files: 1, bytes: list.size, largest: list.size });
         Ok(())
@@ -874,7 +898,7 @@ impl Walker<'_> {
             )));
         }
         if let Some(span) = span {
-            let under = (span * tree::CHUNK) as u64;
+            let under = span as u64 * tree::CHUNK as u64;
             for (i, c) in list.chunks.iter().enumerate() {
                 let want = under.min(list.size - i as u64 * under);
                 let new = self.admit(c)?.new;
@@ -933,16 +957,36 @@ impl Walker<'_> {
         if let Some(st) = db::stats(&self.s.db.conn(), &cid.to_string())? {
             return Ok(st);
         }
-        let links = self.trees.get(cid).cloned().ok_or_else(|| ApiError::internal(format!("tree walk: no stats for {cid}")))?;
-        let mut st = Stats { kind: "tree".into(), files: 0, bytes: 0, largest: 0 };
-        for l in &links {
-            let cs = self.stat(l)?;
-            st.files += cs.files;
-            st.bytes += cs.bytes;
-            st.largest = st.largest.max(cs.largest);
+        // From the blocks at the bottom up, without recursion: how deep it
+        // goes is up to who made it. Each entry is a block and how many of its
+        // links are added up.
+        let mut stack = vec![(*cid, 0usize, Stats { kind: "tree".into(), files: 0, bytes: 0, largest: 0 })];
+        while let Some((at, i, st)) = stack.last_mut() {
+            let links = self.trees.get(at).ok_or_else(|| ApiError::internal(format!("tree walk: no stats for {at}")))?;
+            let Some(l) = links.get(*i) else {
+                self.memo.insert(*at, st.clone());
+                stack.pop();
+                continue;
+            };
+            let below = match self.memo.get(l) {
+                Some(b) => Some(b.clone()),
+                None if self.trees.contains_key(l) => None,
+                None => Some(db::stats(&self.s.db.conn(), &l.to_string())?.ok_or_else(|| ApiError::internal(format!("tree walk: no stats for {l}")))?),
+            };
+            match below {
+                None => stack.push((*l, 0, Stats { kind: "tree".into(), files: 0, bytes: 0, largest: 0 })),
+                Some(b) => {
+                    // A block named twice counts twice, so this can pass any
+                    // number; the most the index holds is over every limit.
+                    let add = |a: u64, b: u64| a.saturating_add(b).min(i64::MAX as u64);
+                    st.files = add(st.files, b.files);
+                    st.bytes = add(st.bytes, b.bytes);
+                    st.largest = st.largest.max(b.largest);
+                    *i += 1;
+                }
+            }
         }
-        self.memo.insert(*cid, st.clone());
-        Ok(st)
+        self.memo.get(cid).cloned().ok_or_else(|| not_uploaded(cid))
     }
 }
 
@@ -952,12 +996,16 @@ impl Walker<'_> {
 /// check. A block several versions share is checked once. Returns each
 /// root's stats.
 pub async fn check_trees(s: &AppState, pin: &str, roots: &[Cid]) -> ApiResult<(Vec<Stats>, Walk)> {
+    let plan = plan_of(s, pin)?;
     let mut w = Walker {
         s,
         pin: pin.to_string(),
         seen: HashMap::new(),
         trees: HashMap::new(),
         memo: HashMap::new(),
+        most: max_staged_blocks(&plan.plan),
+        plan: plan.name,
+        links: 0,
         done: HashSet::new(),
         new: vec![],
         ahead: HashMap::new(),
@@ -1025,6 +1073,13 @@ pub async fn claim(State(s): State<AppState>, headers: HeaderMap, addr: Option<E
     // into one account from both fitting against the same total.
     let _g = s.locks.lock_all([format!("pin:{pin_s}"), format!("account:{acct}")]).await;
     let current = s.db.claim_of(&pin_s)?;
+    // One that was accepted before is only answered again as long as nothing
+    // came after it: sent again later, it would undo that (D242).
+    let changes = (c.op == "claim") != (current.as_deref() == Some(acct.as_str()));
+    let id = cids::cbor_cid(&b.claim).to_string();
+    if changes && s.db.conn().prepare_cached("SELECT 1 FROM claims_seen WHERE id = ?1")?.exists([&id])? {
+        return Err(ApiError::conflict("this claim was used before, and the pin was changed since; sign a new one", json!(null)));
+    }
     let linked = if c.op == "claim" {
         if s.db.pin(&pin_s)?.is_some_and(|r| r.removed) {
             return Err(ApiError::gone("this pin was removed by its author"));
@@ -1064,6 +1119,12 @@ pub async fn claim(State(s): State<AppState>, headers: HeaderMap, addr: Option<E
         s.db.conn().execute("DELETE FROM claims WHERE pin = ?1 AND account = ?2", params![pin_s, acct]).map_err(ApiError::internal)?;
         false
     };
+    {
+        let c = s.db.conn();
+        c.execute("INSERT OR IGNORE INTO claims_seen (id, at) VALUES (?1, ?2)", params![id, now()])?;
+        // After that, its own time refuses it.
+        c.execute("DELETE FROM claims_seen WHERE at < ?1", [now().saturating_sub(3600)])?;
+    }
     let (plan, _) = plan_of_account(&s, linked.then_some(acct.as_str()))?;
     Ok(Json(json!({ "pin": pin_s, "account": acct, "linked": linked, "plan": plan })).into_response())
 }

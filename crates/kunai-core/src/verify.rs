@@ -69,7 +69,7 @@ pub fn verify_link(child: &VersionRecord, parent_cid: &Cid, parent: &VersionReco
     if child.prev.as_ref() != Some(parent_cid) {
         return Err(Error::Record("prev does not name this record".into()));
     }
-    if parent.pin != child.pin || parent.n + 1 != child.n {
+    if parent.pin != child.pin || parent.n.checked_add(1) != Some(child.n) {
         return Err(Error::Record("broken version chain".into()));
     }
     Ok(())

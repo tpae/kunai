@@ -153,7 +153,7 @@ fn get(http: &Client, url: &str, accept: Option<&str>, tell: Option<&BlockAddres
         at.heard(&r);
     }
     match r.status().as_u16() {
-        200 => Ok(Got::Bytes(r.bytes().with_context(|| format!("GET {url}"))?.to_vec())),
+        200 => Ok(Got::Bytes(crate::pace::read(r).with_context(|| format!("GET {url}"))?)),
         404 => Ok(Got::Missing),
         410 => Ok(Got::Gone),
         451 => bail!("GET {url}: unavailable for legal reasons: the operator of this instance denied it"),

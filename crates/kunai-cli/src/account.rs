@@ -132,7 +132,7 @@ fn newest(inst: &Instance, seed: &Seed, generation: u64) -> Result<Newest> {
         200 => {}
         s => bail!("reading the list of your pins: the instance answered {s}"),
     }
-    if r.json::<serde_json::Value>()?["removed"] == true {
+    if crate::pace::json(r)?["removed"] == true {
         return Ok(Newest::Removed);
     }
     Ok(Newest::At(Box::new(fetch::latest(inst, &pin, now())?.0)))
@@ -148,7 +148,7 @@ fn describe(inst: &Instance, seed: &Seed, i: u64) -> Result<Option<Op>> {
         404 => return Ok(None),
         410 => return Ok(Some(Op::Gone { i })),
         451 => return Ok(Some(Op::Put { row: Row::new(seed, i, "", "text", 0, 1, 0, 0) })),
-        200 => r.json()?,
+        200 => crate::pace::json(r)?,
         s => bail!("looking for your pins: the instance answered {s}"),
     };
     if info["removed"] == true {

@@ -90,3 +90,9 @@ pub async fn security(State(at): State<Arc<Addresses>>, req: Request, next: Next
     tracing::info!("{method} {name}{} {} {}ms", if had_query { "?…" } else { "" }, res.status().as_u16(), started.elapsed().as_millis());
     res
 }
+
+/// A header value from text the server made: digits, CIDs, pin IDs. Empty
+/// if it held a character no header may.
+pub fn plain(v: &str) -> axum::http::HeaderValue {
+    axum::http::HeaderValue::from_str(v).unwrap_or(axum::http::HeaderValue::from_static(""))
+}

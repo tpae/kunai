@@ -257,7 +257,7 @@ Everything is sealed with XChaCha20-Poly1305; a sealed value is a 24-byte nonce,
 | `enc.own` | the owner's key | `kunai/v2/own` ‖ pin ‖ `n` (u64 BE) | random |
 | A grant's `body` and `own` | see [Share links](#share-links) | | random |
 
-The deterministic nonce is the first 24 bytes of HMAC-SHA256(nonce key, AD ‖ plaintext), where the nonce key is HMAC-SHA256(sealing key, `kunai/v2/nonce-key`). Equal plaintexts at one path under one epoch therefore have equal blocks; nothing else repeats a nonce. The associated data holds no version number, so an unchanged file keeps its block; hash links from the signed record fix where each block sits.
+The deterministic nonce is the first 24 bytes of HMAC-SHA256(nonce key, AD ‖ plaintext), where the nonce key is HMAC-SHA256(sealing key, `kunai/v2/nonce-key`). Equal plaintexts at one path under one epoch therefore have equal blocks; nothing else repeats a nonce. A reader computes the nonce again from what it opened and refuses a block that has another: the cipher does not commit to its key, and without this check an owner could make one block that opens to different texts under two keys. The associated data holds no version number, so an unchanged file keeps its block; hash links from the signed record fix where each block sits.
 
 **What ciphertext shows.** Anyone who can fetch a pin's blocks sees the shape of its tree: how many entries each directory has, the sealed sizes, and, from links and tags, which entries stayed the same from one version to the next. It shows no name, git ID, mode, title or byte of content.
 

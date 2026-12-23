@@ -40,13 +40,33 @@ pub fn random_bytes<const N: usize>() -> [u8; N] {
     b
 }
 
+/// 32 secret bytes. Overwritten when dropped, compared in constant time.
+///
+/// Copies that Rust makes when it moves a value are not overwritten, nor what
+/// a caller copied out: this shortens the time a key lies in memory, and does
+/// not end it (docs/threat-model.md).
+#[derive(Clone)]
+pub(crate) struct Secret(pub(crate) [u8; 32]);
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.0);
+    }
+}
+impl PartialEq for Secret {
+    fn eq(&self, o: &Self) -> bool {
+        subtle::ConstantTimeEq::ct_eq(&self.0[..], &o.0[..]).into()
+    }
+}
+impl Eq for Secret {}
+
 /// Prefix of a seed written as text (key files, exports).
 pub const SEED_TEXT_PREFIX: &str = "kunai-seed-v1:";
 
 /// The 32-byte root secret. Never leaves the device except as an export
 /// file or wrapped under a passkey.
 #[derive(Clone)]
-pub struct Seed([u8; 32]);
+pub struct Seed(Secret);
 
 impl std::fmt::Debug for Seed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -56,44 +76,44 @@ impl std::fmt::Debug for Seed {
 
 impl Seed {
     pub fn generate() -> Self {
-        Seed(random_bytes())
+        Seed(Secret(random_bytes()))
     }
     pub fn from_bytes(b: [u8; 32]) -> Self {
-        Seed(b)
+        Seed(Secret(b))
     }
     pub fn from_slice(b: &[u8]) -> Result<Self> {
-        Ok(Seed(b.try_into().map_err(|_| Error::Encoding("seed must be 32 bytes".into()))?))
+        Ok(Seed(Secret(b.try_into().map_err(|_| Error::Encoding("seed must be 32 bytes".into()))?)))
     }
     pub fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
+        &self.0.0
     }
     /// Text form used by the key file and `KUNAI_SEED`.
     /// `kunai-seed-v1:<base64url>`. The prefix makes a pasted key file
     /// recognizable to secret scanners, kunai's own included.
     pub fn to_text(&self) -> String {
-        format!("{SEED_TEXT_PREFIX}{}", b64url(&self.0))
+        format!("{SEED_TEXT_PREFIX}{}", b64url(&self.0.0))
     }
     /// Accepts the prefixed form and, for key files written before it, the
     /// bare base64url form.
     pub fn from_text(s: &str) -> Result<Self> {
         let s = s.trim();
-        Ok(Seed(key_from_b64url(s.strip_prefix(SEED_TEXT_PREFIX).unwrap_or(s))?))
+        Ok(Seed(Secret(key_from_b64url(s.strip_prefix(SEED_TEXT_PREFIX).unwrap_or(s))?)))
     }
     pub fn pin_key(&self, index: u64) -> PinKey {
-        PinKey::from_secret(hkdf32(&self.0, &info_pin(index)))
+        PinKey::from_secret(hkdf32(&self.0.0, &info_pin(index)))
     }
     /// The root node key of pin `index` in `epoch`: it opens everything of
     /// the pin that was sealed in that epoch.
     pub fn root_key(&self, index: u64, epoch: u64) -> NodeKey {
-        NodeKey::new(self.pin_key(index).public(), epoch, hkdf32(&self.0, &info_enc(index, epoch)))
+        NodeKey::new(self.pin_key(index).public(), epoch, hkdf32(&self.0.0, &info_enc(index, epoch)))
     }
     /// The key of notes only the pin's owner reads.
     pub fn owner_key(&self, index: u64) -> [u8; 32] {
-        hkdf32(&self.0, &info_own(index))
+        hkdf32(&self.0.0, &info_own(index))
     }
     /// The account key. Also reserved for author signatures.
     pub fn profile_key(&self) -> PinKey {
-        PinKey::from_secret(hkdf32(&self.0, INFO_PROFILE))
+        PinKey::from_secret(hkdf32(&self.0.0, INFO_PROFILE))
     }
 }
 
@@ -103,14 +123,23 @@ pub type Tag = [u8; 8];
 
 /// The key of one directory or file of a pin. It gives the keys of
 /// everything below it and says nothing about what is above or beside it.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct NodeKey {
     /// The pin's public key, bound into everything sealed under this key.
     pub pin: [u8; 32],
     /// This node's own epoch: `enc.epoch` for the root, `entry.epoch` below.
     pub epoch: u64,
-    key: [u8; 32],
+    key: Secret,
+    /// How many times [`NodeKey::child`] led here. Not part of the key.
+    depth: u16,
 }
+
+impl PartialEq for NodeKey {
+    fn eq(&self, o: &Self) -> bool {
+        self.pin == o.pin && self.epoch == o.epoch && self.key == o.key
+    }
+}
+impl Eq for NodeKey {}
 
 impl std::fmt::Debug for NodeKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -120,27 +149,30 @@ impl std::fmt::Debug for NodeKey {
 
 impl NodeKey {
     pub fn new(pin: [u8; 32], epoch: u64, key: [u8; 32]) -> Self {
-        NodeKey { pin, epoch, key }
+        NodeKey { pin, epoch, key: Secret(key), depth: 0 }
+    }
+    pub fn depth(&self) -> usize {
+        self.depth.into()
     }
     /// The key itself, for wrapping it in a grant.
     pub fn secret(&self) -> &[u8; 32] {
-        &self.key
+        &self.key.0
     }
     /// The key of the child `name`, whose entry has `epoch`.
     pub fn child(&self, name: &str, epoch: u64) -> NodeKey {
-        NodeKey { pin: self.pin, epoch, key: hkdf32(&self.key, &info_node(epoch, name)) }
+        NodeKey { pin: self.pin, epoch, key: Secret(hkdf32(&self.key.0, &info_node(epoch, name))), depth: self.depth.saturating_add(1) }
     }
     /// What this node's blocks are sealed under.
     pub fn seal_key(&self) -> [u8; 32] {
-        hkdf32(&self.key, INFO_SEAL)
+        hkdf32(&self.key.0, INFO_SEAL)
     }
     /// This node's tag in its directory's block.
     pub fn tag(&self) -> Tag {
-        hkdf32(&self.key, INFO_TAG)[..8].try_into().unwrap()
+        hkdf32(&self.key.0, INFO_TAG)[..8].try_into().unwrap()
     }
     /// What a version's metadata is sealed under. Only of use on a root key.
     pub fn meta_key(&self) -> [u8; 32] {
-        hkdf32(&self.key, INFO_META)
+        hkdf32(&self.key.0, INFO_META)
     }
 }
 

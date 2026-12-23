@@ -358,7 +358,7 @@ impl Instance {
         let r = self.patience.send(&mut || Ok(build()?.on(self.http.post(&url)))).map_err(PublishError::Other)?;
         self.blocks.heard(&r);
         let status = r.status();
-        let v: Value = r.json().unwrap_or(Value::Null);
+        let v: Value = pace::json(r).unwrap_or(Value::Null);
         if status.as_u16() == 409 {
             return Err(PublishError::Conflict(v));
         }
@@ -398,7 +398,7 @@ impl Instance {
         if !r.status().is_success() {
             bail!("{}", r.status());
         }
-        Ok(r.json()?)
+        pace::json(r)
     }
 
     /// The signed grant behind a share link, asked for by the lookup ID
@@ -412,10 +412,10 @@ impl Instance {
             404 => bail!("{}", open::DEAD_LINK),
             _ => {
                 let status = r.status();
-                return Err(pace::refusal(status, &r.json().unwrap_or(Value::Null)));
+                return Err(pace::refusal(status, &pace::json(r).unwrap_or(Value::Null)));
             }
         }
-        let g = Grant::decode(&r.bytes()?)?;
+        let g = Grant::decode(&pace::read(r)?)?;
         if g.lookup != lookup {
             bail!("{} answered with another link's grant", self.base);
         }
@@ -445,7 +445,7 @@ impl Instance {
         if !status.is_success() {
             return Err(kunai_core::Error::Invalid(format!("GET {path}: {status}")));
         }
-        r.bytes().map(|b| b.to_vec()).map_err(|e| kunai_core::Error::Invalid(e.to_string()))
+        pace::read(r).map_err(|e| kunai_core::Error::Invalid(e.to_string()))
     }
 }
 
@@ -471,6 +471,12 @@ impl Source for Instance {
     }
 }
 
+/// Print what went wrong, as `main` would, but nothing that a terminal obeys:
+/// an error may repeat a name or an instance's words.
+pub fn say_error(start: &str, e: &anyhow::Error) {
+    eprintln!("{start}{}", kunai_core::util::shown_lines(&format!("{e:?}")));
+}
+
 /// Any IPFS trustless gateway: no kunai server involved.
 pub struct Gateway {
     pub base: String,
@@ -487,7 +493,7 @@ impl Gateway {
         if !r.status().is_success() {
             return Err(kunai_core::Error::Invalid(format!("GET {path}: {}", r.status())));
         }
-        r.bytes().map(|b| b.to_vec()).map_err(|e| kunai_core::Error::Invalid(e.to_string()))
+        pace::read(r).map_err(|e| kunai_core::Error::Invalid(e.to_string()))
     }
 }
 

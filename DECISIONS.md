@@ -2725,3 +2725,75 @@ as its settings go, SVG is not allowed, and it was upgraded all the same.
 The code was written with long lines, and 160 changes least of it. `type_complexity`
 and `large_enum_variant` are off for the workspace: they ask for names and boxes
 that would help nobody here. Everything else is an error.
+
+### D237: a tree may be 512 folders deep, and a folder's parts nest 16 levels
+
+Reading recursed as deep as the data said, so a stranger's tree overflowed the stack
+of whoever opened it, the server included. 512 is more than any path of 4,096 bytes
+with useful names. A node key counts how often `child` led to it, which costs nothing
+in the format; the server, which sees no names, walks iteratively and caps the number of
+links one version may have.
+
+### D238: a forwarding header is believed from a trusted proxy only, and none is trusted by default
+
+`KUNAI_TRUSTED_PROXIES` lists them. `X-Forwarded-For` is read from its end, since a client
+writes its beginning. Naming a header without a proxy stops the start: until now that
+setting alone let every client choose its own address, and ignoring it would silently put
+all clients of a proxy under one limit. `KUNAI_TRUST_CLOUDFLARE` stays, and now checks that
+the peer is Cloudflare. The list of Cloudflare's networks is in the source and can grow old;
+an operator can list networks instead.
+
+### D239: what a request may cost is decided before its body is read
+
+The address's rate limit is looked at first, and bodies share a budget of memory of which
+one address gets a quarter. Refused with 429, not 503: the CLI waits for a 429. The rest of a
+refused body is read and dropped in the background, within limits, because a client that is
+still writing when the connection closes sees a broken pipe and never the reason.
+
+### D240: HTTP/1.1 only, a quarter of the connections for one address, and streams that stand still end
+
+HTTP/2 to the server was on by accident of a feature flag, with its own set of attacks and
+no user: a proxy speaks 1.1 to it. A connection that moves less than 16 KiB in
+`KUNAI_STREAM_IDLE_SECS` ends, in both directions. Answers to share links count as streams,
+of which one address gets a quarter.
+
+### D241: the operator's address answers no request whose host is a name with a dot
+
+It has no password (D231). A web page in the operator's browser could reach it by a name
+that resolves to 127.0.0.1; now it cannot. A panic anywhere is answered with 500 and logged as
+a place in the source, without its message, which can hold what the request sent.
+
+### D242: a claim works once
+
+A claim sent again within five minutes undid an unclaim. Claims seen are kept in the index
+until they are too old to be accepted. Other commands need no such list: repeating them
+changes nothing.
+
+### D243: the server does not compile with a panic in it
+
+`unwrap`, `expect`, `panic!`, indexing and slicing are errors in `kunai-server`; the few
+exceptions carry their reason. Arithmetic is not covered by the lint, 90 places of which
+nearly all add up what the server itself counted: numbers from a stranger are held to
+63 bits when they come in, and the fuzz targets run with overflow checks. `kunai-core` keeps
+its indexing, under the fuzz targets, since its loops over blocks would not read better.
+
+### D244: readers check a sealed block's nonce
+
+XChaCha20-Poly1305 does not commit to its key. An owner who knows two keys can make one block
+that opens to two texts, so two share links could have shown different contents under one
+signed version, although kunai says a version cannot change. The nonce is already an HMAC of
+key and text by the format; a reader now computes it again and refuses any other. No block
+that kunai ever wrote is affected, and no format changes. It costs one HMAC-SHA256 over what is
+read.
+
+### D245: names from a pin are written out for a terminal, not sent to it
+
+A file name, title, label or an instance's message can hold escape sequences and marks that
+reverse text. The CLI and the git helper print them escaped. `--json` and files are exact.
+
+### D246: fuzzing with libFuzzer, behind the signatures, with the corpus in the repository
+
+A target signs and seals its own input where the format is signed or sealed, otherwise the
+fuzzer would only test that a bad signature is refused. `fuzz/` is a workspace of its own,
+because it needs a nightly compiler; its targets are functions of a library, so a test on the
+stable compiler replays the whole corpus.

@@ -11,6 +11,7 @@ BIN=$PWD/target/debug
 WORK=$(mktemp -d)
 PORT=${KUNAI_E2E_PORT:-8090}
 GW=http://127.0.0.1:${KUNAI_KUBO_GW_PORT:-8088}
+export KUNAI_OPERATOR_BIND=127.0.0.1:${KUNAI_E2E_OPERATOR_PORT:-8190}
 export KUNAI_DATA=$WORK/data KUNAI_BIND=127.0.0.1:$PORT KUNAI_PUBLIC_URL=http://127.0.0.1:$PORT
 export KUNAI_KUBO_API=http://127.0.0.1:${KUNAI_KUBO_RPC_PORT:-5001} KUNAI_KUBO_OFFLINE=true RUST_LOG=warn
 export KUNAI_CONFIG_DIR=$WORK/cli KUNAI_INSTANCE=http://127.0.0.1:$PORT
@@ -27,7 +28,7 @@ fail() { echo "FAIL $*"; exit 1; }
 status() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
 # Somebody else's machine: no seed.
 reader() { KUNAI_CONFIG_DIR=$WORK/reader $BIN/kunai "$@"; }
-kubo_done() { for _ in $(seq 300); do curl -s "$KUNAI_INSTANCE/healthz" | grep -q '"depth":0' && return; sleep 0.2; done; echo "FAIL Kubo's queue did not empty"; exit 1; }
+kubo_done() { for _ in $(seq 300); do curl -s "http://$KUNAI_OPERATOR_BIND/healthz" | grep -q '"kubo_queue":{"depth":0' && return; sleep 0.2; done; echo "FAIL Kubo's queue did not empty"; exit 1; }
 
 # Publish from stdin. The pin's address opens for its owner only.
 TEXT=$(printf '# Agent context\n\nUse the staging database.\n')

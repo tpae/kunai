@@ -19,7 +19,7 @@
 //!   split such directories; see [`build_dir`]).
 
 use crate::cids::{Cid, DAG_CBOR, RAW, cbor_cid, check, raw_cid, sha256};
-use crate::crypto::{ad_file, ad_symlink, ad_tree, open, seal_det};
+use crate::crypto::{ad_file, ad_symlink, ad_tree, open_det, seal_det};
 use crate::git::{self, BlobHasher, GitEntry, Oid};
 use crate::keys::{NodeKey, Tag};
 use crate::records::to_cbor;
@@ -118,6 +118,13 @@ pub const CHUNK: usize = MAX_BLOCK - SEAL_OVERHEAD;
 pub const FANOUT: usize = 16384;
 /// Longest name, in bytes.
 pub const MAX_NAME: usize = 255;
+/// Most directories inside each other, counted from the pin's root or from
+/// what a link covers. Every reader walks them by recursion, on a stack that
+/// a stranger's tree must not use up (D237).
+pub const MAX_DEPTH: usize = 512;
+/// Most indexes of parts inside each other. Every level a builder adds has at
+/// most half the entries of the one below, so this is never reached.
+const MAX_PART_DEPTH: usize = 16;
 
 /// Decode a block's DAG-CBOR strictly: canonical, no unknown fields.
 pub fn decode_block<T: Serialize + DeserializeOwned>(bytes: &[u8]) -> Result<T> {
@@ -207,7 +214,7 @@ pub fn seal_text(root: &NodeKey, text: &[u8]) -> Block {
 /// Open a file or chunk block, or a symlink's (hash already checked).
 fn open_leaf(kind: Kind, key: &NodeKey, bytes: &[u8]) -> Result<Vec<u8>> {
     let ad = if kind == Kind::Symlink { ad_symlink(&key.pin) } else { ad_file(&key.pin) };
-    open(&key.seal_key(), &ad, bytes, "file block")
+    open_det(&key.seal_key(), &ad, bytes, "file block")
 }
 
 /// Open the content block of a single-file pin.
@@ -256,7 +263,7 @@ pub fn chunk_lists(leaves: &[Cid], size: u64, chunk: usize, fanout: usize, out: 
     let chunks = match chunk_span(leaves.len(), fanout) {
         None => leaves.to_vec(),
         Some(span) => {
-            let under = (span * chunk) as u64;
+            let under = span as u64 * chunk as u64;
             leaves.chunks(span).enumerate().map(|(i, c)| chunk_lists(c, under.min(size - i as u64 * under), chunk, fanout, out)).collect()
         }
     };
@@ -356,6 +363,9 @@ fn is_boundary(name: &str) -> bool {
 }
 
 fn split(children: Vec<Child>, key: &NodeKey, out: &mut Vec<Block>) -> Vec<Child> {
+    // Names can be chosen so that each ends a part, and then a split leaves as
+    // many entries as there were. Such a level is cut by size alone.
+    let by_name = children.iter().filter(|c| is_boundary(&c.entry.name)).count() <= children.len() / 4;
     let mut parts = Vec::new();
     let mut cur: Vec<Child> = Vec::new();
     let mut cur_size = 0usize;
@@ -373,7 +383,7 @@ fn split(children: Vec<Child>, key: &NodeKey, out: &mut Vec<Block>) -> Vec<Child
             close(&mut cur, &mut parts);
             cur_size = 0;
         }
-        let boundary = is_boundary(&c.entry.name);
+        let boundary = by_name && is_boundary(&c.entry.name);
         cur.push(c);
         cur_size += cost;
         if boundary {
@@ -394,6 +404,7 @@ pub fn build_dir(name: &str, mut children: Vec<Child>, key: &NodeKey) -> Result<
     if !name.is_empty() {
         check_name(name)?;
     }
+    check_depth(key)?;
     for c in &children {
         check_name(&c.entry.name)?;
         if c.entry.kind == Kind::Part {
@@ -559,11 +570,26 @@ impl Node {
     }
 }
 
+fn check_depth(key: &NodeKey) -> Result<()> {
+    if key.depth() > MAX_DEPTH {
+        return Err(Error::Invalid(format!("more than {MAX_DEPTH} directories inside each other")));
+    }
+    Ok(())
+}
+
+fn check_part_depth(depth: usize) -> Result<()> {
+    if depth > MAX_PART_DEPTH {
+        return Err(Error::Record("too many parts inside each other".into()));
+    }
+    Ok(())
+}
+
 /// Check one tree block: hash, canonical encoding, sealing, tags and the
 /// entry rules. `key` is the key of the directory it belongs to.
 pub fn open_node(cid: &Cid, bytes: &[u8], key: &NodeKey) -> Result<Node> {
+    check_depth(key)?;
     let block = tree_block(cid, bytes)?;
-    let entries: Vec<Entry> = decode_block(&open(&key.seal_key(), &ad_tree(&key.pin), &block.sealed, "tree block")?)?;
+    let entries: Vec<Entry> = decode_block(&open_det(&key.seal_key(), &ad_tree(&key.pin), &block.sealed, "tree block")?)?;
     if entries.len() != block.links.len() {
         return Err(Error::Record("a tree block has one entry per link".into()));
     }
@@ -641,12 +667,13 @@ pub fn load_node(src: &mut Fetch, cid: &Cid, key: &NodeKey) -> Result<Node> {
 /// unique (ignoring case) across the whole directory.
 pub fn list_dir(src: &mut Fetch, node: &Node) -> Result<Vec<Child>> {
     let mut out = Vec::new();
-    flatten(src, node, &mut out)?;
+    flatten(src, node, 0, &mut out)?;
     check_order(out.iter().map(|c| c.entry.name.as_str()))?;
     Ok(out)
 }
 
-fn flatten(src: &mut Fetch, node: &Node, out: &mut Vec<Child>) -> Result<()> {
+fn flatten(src: &mut Fetch, node: &Node, depth: usize, out: &mut Vec<Child>) -> Result<()> {
+    check_part_depth(depth)?;
     if !node.is_index() {
         out.extend(node.children.iter().cloned());
         return Ok(());
@@ -655,7 +682,7 @@ fn flatten(src: &mut Fetch, node: &Node, out: &mut Vec<Child>) -> Result<()> {
         let sub = load_node(src, &p.cid, &p.key)?;
         check_part(p, &sub)?;
         let start = out.len();
-        flatten(src, &sub, out)?;
+        flatten(src, &sub, depth + 1, out)?;
         let sum = out[start..].iter().map(|c| c.entry.size).fold(0u64, u64::saturating_add);
         if sum != p.entry.size {
             return Err(Error::Record(format!("part {:?} size does not add up", p.entry.name)));
@@ -673,6 +700,11 @@ fn check_part(p: &Child, sub: &Node) -> Result<()> {
 
 /// Find one name in a directory, opening only the parts on the way.
 pub fn lookup(src: &mut Fetch, node: &Node, name: &str) -> Result<Option<Child>> {
+    lookup_at(src, node, name, 0)
+}
+
+fn lookup_at(src: &mut Fetch, node: &Node, name: &str, depth: usize) -> Result<Option<Child>> {
+    check_part_depth(depth)?;
     if node.is_index() {
         let i = node.children.partition_point(|c| c.entry.name.as_bytes() <= name.as_bytes());
         if i == 0 {
@@ -681,7 +713,7 @@ pub fn lookup(src: &mut Fetch, node: &Node, name: &str) -> Result<Option<Child>>
         let p = &node.children[i - 1];
         let sub = load_node(src, &p.cid, &p.key)?;
         check_part(p, &sub)?;
-        return lookup(src, &sub, name);
+        return lookup_at(src, &sub, name, depth + 1);
     }
     Ok(node.children.binary_search_by(|c| c.entry.name.as_bytes().cmp(name.as_bytes())).ok().map(|i| node.children[i].clone()))
 }
@@ -764,7 +796,7 @@ pub fn follow(src: &mut Fetch, root: &Cid, route: &[Tag], key: &NodeKey, name: &
     }
     let mut at = *root;
     for tag in route {
-        match find_tag(src, &at, tag)? {
+        match find_tag(src, &at, tag, 0, &mut Default::default())? {
             Some(c) => at = c,
             None => return Ok(None),
         }
@@ -787,7 +819,7 @@ pub fn follow(src: &mut Fetch, root: &Cid, route: &[Tag], key: &NodeKey, name: &
         if n < 2 {
             return Err(Error::Record("a chunked file has at least two chunks".into()));
         }
-        let first = chunk_leaves(src, &at, list.size, 0, 1, CHUNK, FANOUT)?[0];
+        let first = *chunk_leaves(src, &at, list.size, 0, 1, CHUNK, FANOUT)?.first().ok_or_else(|| Error::Record("an empty chunk list".into()))?;
         let b = src(&first)?;
         check(&first, &b)?;
         if open_leaf(Kind::File, key, &b).is_err() {
@@ -806,8 +838,14 @@ pub fn follow(src: &mut Fetch, root: &Cid, route: &[Tag], key: &NodeKey, name: &
     Ok(Some(opened))
 }
 
-/// The one link with `tag` in a directory, searching its parts.
-fn find_tag(src: &mut Fetch, dir: &Cid, tag: &Tag) -> Result<Option<Cid>> {
+/// The one link with `tag` in a directory, searching its parts. A directory
+/// names each of its parts once; a block that is met again was put together to
+/// be searched without end.
+fn find_tag(src: &mut Fetch, dir: &Cid, tag: &Tag, depth: usize, seen: &mut std::collections::HashSet<Cid>) -> Result<Option<Cid>> {
+    check_part_depth(depth)?;
+    if !seen.insert(*dir) {
+        return Err(Error::Record("a part named twice".into()));
+    }
     if dir.codec() != DAG_CBOR {
         return Ok(None);
     }
@@ -820,7 +858,7 @@ fn find_tag(src: &mut Fetch, dir: &Cid, tag: &Tag) -> Result<Option<Cid>> {
         let hit = if t == tag {
             Some(*l)
         } else if t == [0; 8] {
-            find_tag(src, l, tag)?
+            find_tag(src, l, tag, depth + 1, seen)?
         } else {
             None
         };
@@ -850,7 +888,7 @@ pub fn chunk_leaves(src: &mut Fetch, list: &Cid, size: u64, from: usize, to: usi
             if cl.chunks.len() != n || cl.chunks.iter().any(|c| c.codec() != RAW) {
                 return Err(bad());
             }
-            Ok(cl.chunks[from..to].to_vec())
+            cl.chunks.get(from..to).map(<[Cid]>::to_vec).ok_or_else(bad)
         }
         Some(span) => {
             if cl.chunks.len() != n.div_ceil(span) || cl.chunks.iter().any(|c| c.codec() != DAG_CBOR) {
@@ -862,7 +900,7 @@ pub fn chunk_leaves(src: &mut Fetch, list: &Cid, size: u64, from: usize, to: usi
                 if hi <= from || lo >= to {
                     continue;
                 }
-                let under = (span * chunk) as u64;
+                let under = span as u64 * chunk as u64;
                 let sub = under.min(size - i as u64 * under);
                 out.extend(chunk_leaves(src, c, sub, from.max(lo) - lo, to.min(hi) - lo, chunk, fanout)?);
             }
@@ -924,7 +962,8 @@ pub fn read_file(src: &mut Fetch, c: &Child) -> Result<Vec<u8>> {
 /// Read bytes `start..end` of a file, checking the hash of each block read.
 /// The git blob ID covers the whole file, so it is not checked here.
 pub fn read_range(src: &mut Fetch, c: &Child, start: u64, end: u64) -> Result<Vec<u8>> {
-    let mut out = Vec::with_capacity(end.min(c.entry.size).saturating_sub(start) as usize);
+    // The size is what the entry says, which may be no file's.
+    let mut out = Vec::with_capacity(end.min(c.entry.size).saturating_sub(start).min(64 << 20) as usize);
     read_range_with(src, c, start, end, &mut |b| {
         out.extend_from_slice(b);
         Ok(())

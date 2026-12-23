@@ -1381,9 +1381,11 @@ dependencies = [
  "sha1",
  "sha2",
  "similar",
+ "subtle",
  "thiserror",
  "unicode-normalization",
  "wasm-bindgen-test",
+ "zeroize",
 ]
 
 [[package]]

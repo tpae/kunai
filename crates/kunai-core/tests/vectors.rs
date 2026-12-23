@@ -800,3 +800,19 @@ fn rule_staging_and_claims() {
     let u = prepare_usage(&f.seed.profile_key(), origin, f.created).unwrap();
     assert_eq!(h(&u.encode()), s(&st["usage_body"]));
 }
+
+/// A file of more than one list of chunks (over 16 GiB) has sizes that do
+/// not fit in 32 bits, which is what a browser counts with: the arithmetic is
+/// in 64 bits.
+#[test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn lists_of_a_very_large_file() {
+    let n = tree::FANOUT + 1;
+    let leaves = vec![cids::raw_cid(b"x"); n];
+    let size = (n as u64) * tree::CHUNK as u64 - 5;
+    let mut blocks = vec![];
+    let top = tree::chunk_lists(&leaves, size, tree::CHUNK, tree::FANOUT, &mut blocks);
+    let map: BTreeMap<String, Vec<u8>> = blocks.into_iter().map(|(c, b)| (c.to_string(), b)).collect();
+    let got = tree::chunk_leaves(&mut |c| Ok(map[&c.to_string()].clone()), &top, size, n - 1, n, tree::CHUNK, tree::FANOUT).unwrap();
+    assert_eq!(got.len(), 1);
+}

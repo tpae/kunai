@@ -85,8 +85,8 @@ impl IntoResponse for ApiError {
             (self.status, format!("{}\n", self.message)).into_response()
         } else {
             let mut body = json!({ "error": self.code, "message": self.message });
-            if let Some(x) = self.extra {
-                body["current"] = x;
+            if let (Some(x), Some(o)) = (self.extra, body.as_object_mut()) {
+                o.insert("current".into(), x);
             }
             (self.status, axum::Json(body)).into_response()
         };

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Milestone gates. Each gate must pass before work on the next milestone
-# starts. Usage: scripts/verify.sh lint|deps|debug|release|web|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|all
+# starts. Usage: scripts/verify.sh lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|all
 # Requires Docker (offline Kubo), the wasm32 target, wasm-bindgen-cli, Node
 # with Playwright, and the Python venv for the reference vectors
 # (KUNAI_VECTOR_PYTHON, see crates/kunai-core/vectors/gen_vectors.py).
@@ -42,6 +42,7 @@ k() {
 lint() {
   step "Formatting, and clippy with warnings as errors"
   cargo fmt --all -- --check
+  cargo fmt --manifest-path fuzz/Cargo.toml -- --check
   cargo clippy --quiet --workspace --all-targets --all-features -- -D warnings
   for f in scripts/*.sh; do bash -n "$f"; done
   echo "ok   formatted, no warnings"
@@ -367,7 +368,16 @@ s9() {
   t -p kunai-cli --test big -- the_measurement
   t -p kunai-cli --test waiting
   t -p kunai-server --test operator
+  step "S9 B: hostile clients, records, blocks and links; the fuzz corpus on the stable compiler"
+  t -p kunai-core --test hostile
+  t -p kunai-server --test hostile
+  t -p kunai-cli --test hostile
+  corpus
 }
+# Every input the fuzzers kept (docs/fuzzing.md).
+corpus() { (cd fuzz && t --no-default-features --test corpus); }
+# A short run of each target. Needs a nightly compiler and cargo-fuzz.
+fuzz() { step "Fuzzing: 30 seconds for each target"; scripts/fuzz.sh "${KUNAI_FUZZ_SECS:-30}"; }
 # The same with the blocks in the S3 store that scripts/minio.sh started.
 s3store() { (eval "$(scripts/minio.sh env)"; t "$@"); }
 
@@ -375,9 +385,9 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"; scripts/minio.sh stop; scripts/kubo-offline.sh stop >/dev/null 2>&1 || true' EXIT
 case "${1:-all}" in
   i2m0) i2m0 ;; i2b) i2b ;; i2c) i2c ;; s2) s2 ;; s3) s3 ;; s4) s4 ;; s5) s5 ;; s6) s6 ;; s7) s7 ;; s8) s8 ;; s9) s9 ;;
-  lint) lint ;; deps) deps ;; debug) debug ;; release) release ;; web) web ;;
+  fuzz) fuzz ;; lint) lint ;; deps) deps ;; debug) debug ;; release) release ;; web) web ;;
   1) m1 ;; 2) m2 ;; 3) m3 ;; 4) m4 ;; 5) m5 ;; 6) m6 ;; 7) m7 ;; fixes) fixes ;;
-  all) lint; deps; debug; release; web; m1; m2; m3; m4; m5; m6; m7; fixes; i2m0; i2b; i2c; s2; s3; s4; s5; s6; s7; s8; s9 ;;
-  *) echo "usage: $0 lint|deps|debug|release|web|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|all" >&2; exit 2 ;;
+  all) lint; deps; debug; release; web; fuzz; m1; m2; m3; m4; m5; m6; m7; fixes; i2m0; i2b; i2c; s2; s3; s4; s5; s6; s7; s8; s9 ;;
+  *) echo "usage: $0 lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|all" >&2; exit 2 ;;
 esac
 echo; echo "verify ${1:-all}: passed"

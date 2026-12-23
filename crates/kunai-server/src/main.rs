@@ -82,6 +82,7 @@ fn log() {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     log();
+    kunai_server::guard::quiet_panics();
     let cli = Cli::parse();
     match cli.cmd.unwrap_or(Cmd::Serve) {
         Cmd::Serve => kunai_server::run(cli.cfg).await,

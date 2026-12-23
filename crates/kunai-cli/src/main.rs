@@ -5,6 +5,7 @@ use kunai_core::build::{findings, reached};
 use kunai_core::fetch::{Source, Which};
 use kunai_core::lang::{guess, meta_for};
 use kunai_core::records::Finding;
+use kunai_core::util::shown;
 use std::io::Read;
 
 #[derive(Parser)]
@@ -483,7 +484,7 @@ fn get_repo(json: bool, inst: &Instance, rv: &dir::RepoVersion, path: &str, outp
             print(json, &v, |_| {
                 for c in &children {
                     let slash = if c.entry.kind == kunai_core::tree::Kind::Dir { "/" } else { "" };
-                    println!("{}\t{}\t{}{slash}", dir::kind_name(c), c.entry.size, c.entry.name);
+                    println!("{}\t{}\t{}{slash}", dir::kind_name(c), c.entry.size, shown(&c.entry.name));
                 }
             })
         }
@@ -553,7 +554,7 @@ fn diff_cmd(json: bool, inst: &Instance, r: &Reader, from: Option<u64>, to: Opti
     }
     print(json, &out, |out| {
         for v in out {
-            let (c, p) = (v["change"].as_str().unwrap_or("?"), v["path"].as_str().unwrap_or("?"));
+            let (c, p) = (v["change"].as_str().unwrap_or("?"), shown(v["path"].as_str().unwrap_or("?")));
             if name_only {
                 println!("{c}\t{p}");
                 continue;
@@ -666,7 +667,17 @@ fn verify_report(src: &dyn Source, r: &Reader, source: String) -> Result<Report>
     })
 }
 
-fn main() -> Result<()> {
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            kunai_cli::say_error("Error: ", &e);
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<()> {
     let cli = Cli::parse();
     let json = cli.json;
     match cli.cmd {
@@ -708,7 +719,7 @@ fn main() -> Result<()> {
             let rows = account::list(&mut book, &inst.base, &search, favorites)?;
             print(json, &rows, |rows| {
                 for r in rows {
-                    let name = if r.name.is_empty() { "-" } else { &r.name };
+                    let name = if r.name.is_empty() { "-".into() } else { shown(&r.name) };
                     let star = if r.favorite { "\t*" } else { "" };
                     println!("{}\t{}\tv{}\t{}\t{}\t{name}{star}", r.pin, r.kind, r.n, repo::human(r.size), &kunai_core::util::rfc3339(r.updated)[..10]);
                 }
@@ -812,7 +823,14 @@ fn main() -> Result<()> {
             let h = history(&inst, &r)?;
             print(json, &h, |h| {
                 for e in h {
-                    println!("v{}\t{}\t{}\t{}{}", e.n, e.version, e.created, e.title.as_deref().unwrap_or("-"), if e.available { "" } else { "\t(removed)" });
+                    println!(
+                        "v{}\t{}\t{}\t{}{}",
+                        e.n,
+                        e.version,
+                        e.created,
+                        shown(e.title.as_deref().unwrap_or("-")),
+                        if e.available { "" } else { "\t(removed)" }
+                    );
                 }
             })
         }
@@ -837,11 +855,11 @@ fn main() -> Result<()> {
                 }
                 let t = now();
                 for r in &rows {
-                    let what = if r.path.is_empty() { "whole pin" } else { &r.path };
+                    let what = if r.path.is_empty() { "whole pin".into() } else { shown(&r.path) };
                     let version = if r.version.is_some() { " (one version)" } else { "" };
                     let ends = r.ends.map_or("no end".into(), |e| format!("ends in {}", human_span(e.saturating_sub(t))));
                     let used = r.last_used.map_or("never used".into(), |u| format!("used {} ago", human_span(t.saturating_sub(u))));
-                    println!("{}\t{what}{version}\t{ends}\t{used}\t{}", r.short, r.label.as_deref().unwrap_or("-"));
+                    println!("{}\t{what}{version}\t{ends}\t{used}\t{}", r.short, shown(r.label.as_deref().unwrap_or("-")));
                 }
             })
         }

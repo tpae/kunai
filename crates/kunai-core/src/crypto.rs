@@ -133,3 +133,16 @@ pub fn open(key: &[u8; 32], ad: &[u8], sealed: &[u8], what: &'static str) -> Res
     let nonce: [u8; NONCE_LEN] = sealed[..NONCE_LEN].try_into().unwrap();
     c.decrypt(&XNonce::from(nonce), Payload { msg: &sealed[NONCE_LEN..], aad: ad }).map_err(|_| Error::Decrypt(what))
 }
+
+/// Open what [`seal_det`] made, and nothing else: the nonce must be the one
+/// that follows from the key and the text. The cipher alone does not commit
+/// to its key, and an owner who knows two keys could make one block that
+/// shows two readers two different texts. With this check that takes a
+/// collision of the nonce's hash.
+pub fn open_det(key: &[u8; 32], ad: &[u8], sealed: &[u8], what: &'static str) -> Result<Vec<u8>> {
+    let pt = open(key, ad, sealed, what)?;
+    if !sealed.starts_with(&det_nonce(key, ad, &pt)) {
+        return Err(Error::Decrypt(what));
+    }
+    Ok(pt)
+}

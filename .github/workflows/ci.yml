@@ -83,6 +83,32 @@ jobs:
       - *cache
       - run: scripts/verify.sh release
 
+  # Half a minute for each target, from the corpus in fuzz/. Long runs are by
+  # hand: scripts/fuzz.sh, docs/fuzzing.md.
+  fuzz:
+    name: "slow: a short fuzz run"
+    needs: lint
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/cargo-fuzz
+            fuzz/target
+          key: ${{ runner.os }}-fuzz-${{ hashFiles('fuzz/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-fuzz-
+      - run: rustup toolchain install nightly --profile minimal
+      - run: command -v cargo-fuzz || cargo +nightly install cargo-fuzz --locked
+      - run: scripts/verify.sh fuzz
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: { name: fuzz-artifacts, path: fuzz/artifacts }
+
   # What needs Docker, a browser, the wasm tools or the Python reference.
   gates:
     name: "slow: gate ${{ matrix.gate }}"
@@ -96,6 +122,8 @@ jobs:
         gate: [web, "1", "2", "3", "4", "5", "6", "7", fixes, i2m0, i2b, i2c, s2, s3, s4, s5, s6, s7, s8, s9]
     steps:
       - uses: actions/checkout@v4
+        # Gate s5 clones the repository, which a shallow checkout refuses.
+        with: { fetch-depth: 0 }
       - *rust
       - *cache
       - name: The tools a gate needs

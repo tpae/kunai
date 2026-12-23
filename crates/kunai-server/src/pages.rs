@@ -72,7 +72,7 @@ fn assets() -> &'static (HashMap<&'static str, Asset>, String) {
             h.update((a.bytes.len() as u64).to_be_bytes());
             h.update(a.bytes);
         }
-        let build = h.finalize()[..8].iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let build = h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect::<String>();
         (list.into_iter().collect(), build)
     })
 }
@@ -139,7 +139,10 @@ fn kind_icon(kind: &str) -> &'static str {
 
 /// `k51q…9fq2`.
 pub fn short_key(k: &str) -> String {
-    if k.len() <= 9 { k.into() } else { format!("{}…{}", &k[..4], &k[k.len() - 4..]) }
+    match (k.get(..4), k.get(k.len().saturating_sub(4)..)) {
+        (Some(a), Some(b)) if k.len() > 9 => format!("{a}…{b}"),
+        _ => k.into(),
+    }
 }
 
 /// One page of the app: the side panel, the phone's top bar and `main`.
@@ -528,7 +531,7 @@ pub fn utc(ts: u64) -> String {
 
 /// The day of a time, `2026-12-21`.
 pub fn day(ts: u64) -> String {
-    utc(ts)[..10].to_string()
+    utc(ts).chars().take_while(|c| *c != ' ').collect()
 }
 
 /// Sizes as the app shows them: `612 B`, `4.2 kB`, `84 MB`.
@@ -827,7 +830,7 @@ pub fn link_page(s: &AppState, c: LinkPage) -> Response {
                         a #root-crumb href=(file_url("")) aria-current=[segs.is_empty().then_some("page")] { (name) }
                         @for (i, s) in segs.iter().enumerate() {
                             (icon("chev", 14))
-                            @if i + 1 == segs.len() { span aria-current="page" { (s) } } @else { a href=(file_url(&segs[..=i].join("/"))) { (s) } }
+                            @if i + 1 == segs.len() { span aria-current="page" { (s) } } @else { a href=(file_url(&segs.iter().take(i + 1).copied().collect::<Vec<_>>().join("/"))) { (s) } }
                         }
                         span.filemeta #file-meta { @if let Some((child, text)) = file {
                             @if let (Some(t), true) = (text, child.entry.kind != Kind::Symlink) { (kunai_render::line_count(t)) " lines · " } (size(child.entry.size))

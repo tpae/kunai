@@ -70,8 +70,8 @@ impl Patience {
                     let asked = retry_after(&r);
                     let wait = asked.unwrap_or(pause).max(pause);
                     let url = r.url().path().to_string();
-                    let v: serde_json::Value = r.json().unwrap_or_default();
-                    let why = v["message"].as_str().unwrap_or("too many requests").to_string();
+                    let v = json(r).unwrap_or_default();
+                    let why = kunai_core::util::shown(v["message"].as_str().unwrap_or("too many requests"));
                     if start.elapsed() + wait > self.max_wait {
                         bail!(
                             "429 Too Many Requests: {url}: {why}; gave up after waiting {} s: it asks for {} s more, and {} allows {} s; {}",
@@ -100,6 +100,26 @@ impl Patience {
             pause = (pause * 2).min(Duration::from_secs(30));
         }
     }
+}
+
+/// The most of one answer that is read into memory. The largest an instance
+/// gives is a page of a pin's versions, well under a megabyte.
+const MAX_ANSWER: u64 = 16 << 20;
+
+/// The body of an answer, which may not go on for ever.
+pub fn read(r: Response) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let mut b = vec![];
+    r.take(MAX_ANSWER + 1).read_to_end(&mut b)?;
+    if b.len() as u64 > MAX_ANSWER {
+        bail!("the answer is over {} MiB, more than any should be", MAX_ANSWER >> 20);
+    }
+    Ok(b)
+}
+
+/// [`read`], as JSON.
+pub fn json(r: Response) -> Result<serde_json::Value> {
+    Ok(serde_json::from_slice(&read(r)?)?)
 }
 
 /// The `Retry-After` header in seconds. (The other form it may take, a

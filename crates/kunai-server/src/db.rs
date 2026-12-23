@@ -6,7 +6,7 @@
 //! keys and no tokens. Titles, file names and git IDs are sealed inside the
 //! records and blocks, and the index has no column for any of them.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -229,6 +229,9 @@ const MIGRATIONS: &[&str] = &[
         next     INTEGER NOT NULL DEFAULT 0,
         UNIQUE (target, url)
     );",
+    // 8: claims accepted in the last hour, by the hash of what was signed (D242).
+    "CREATE TABLE claims_seen (id TEXT PRIMARY KEY, at INTEGER NOT NULL);
+     CREATE INDEX claims_seen_at ON claims_seen(at);",
 ];
 
 pub const SCHEMA_VERSION: i64 = OLDEST + MIGRATIONS.len() as i64;
@@ -242,8 +245,8 @@ pub fn mh(cid: &str) -> String {
 }
 
 pub fn mh_of(c: &kunai_core::cids::Cid) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    c.hash().digest().iter().flat_map(|b| [HEX[(b >> 4) as usize] as char, HEX[(b & 15) as usize] as char]).collect()
+    let hex = |n: u8| char::from(if n < 10 { b'0' + n } else { b'a' + n - 10 });
+    c.hash().digest().iter().flat_map(|b| [hex(b >> 4), hex(b & 15)]).collect()
 }
 
 /// Whether the index at `path` is one this server reads, without opening it
@@ -291,7 +294,8 @@ fn migrate(c: &mut Connection) -> Result<()> {
             tx.execute_batch(SCHEMA)?;
             OLDEST
         } else {
-            tx.execute_batch(MIGRATIONS[(v - OLDEST) as usize])?;
+            let step = usize::try_from(v - OLDEST).ok().and_then(|i| MIGRATIONS.get(i));
+            tx.execute_batch(step.with_context(|| format!("no migration from schema version {v}"))?)?;
             v + 1
         };
         tx.pragma_update(None, "user_version", to)?;

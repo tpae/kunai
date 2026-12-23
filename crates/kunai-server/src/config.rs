@@ -67,13 +67,19 @@ pub struct Config {
     /// 48-hour DHT record expiry by default, leaving room for one retry.
     #[arg(long, env = "KUNAI_REPUBLISH_WARN_SECS", default_value_t = 86_400)]
     pub republish_warn_secs: u64,
-    /// Take the client IP from CF-Connecting-IP. Only safe when the origin
-    /// accepts connections from Cloudflare alone.
+    /// The proxies in front of kunai, whose word about a client's address is
+    /// believed: addresses and ranges, with commas between them, or the word
+    /// `cloudflare` for Cloudflare's own. Unset: nobody is believed, and a
+    /// request counts against the address that opened the connection.
+    #[arg(long, env = "KUNAI_TRUSTED_PROXIES")]
+    pub trusted_proxies: Option<String>,
+    /// The same as `cloudflare` in KUNAI_TRUSTED_PROXIES.
     #[arg(long, env = "KUNAI_TRUST_CLOUDFLARE", default_value_t = false)]
     pub trust_cloudflare: bool,
-    /// Take the client IP from this request header, set by a reverse proxy
-    /// in front of kunai (for example X-Real-IP). Only safe when the proxy
-    /// overwrites the header and kunai is reachable through the proxy alone.
+    /// The header in which a trusted proxy names the client: one that the
+    /// proxy overwrites, such as X-Real-IP, or X-Forwarded-For, to which each
+    /// proxy adds. Unset: CF-Connecting-IP from Cloudflare, if that is the only
+    /// proxy, and X-Forwarded-For from others.
     #[arg(long, env = "KUNAI_CLIENT_IP_HEADER")]
     pub client_ip_header: Option<String>,
     /// Seconds a client may take to send a request's headers.
@@ -85,13 +91,23 @@ pub struct Config {
     /// Open connections accepted at once; more are closed on accept.
     #[arg(long, env = "KUNAI_MAX_CONNECTIONS", default_value_t = 1024)]
     pub max_connections: usize,
+    /// Of these, how many one client address may hold: a quarter if unset.
+    /// Trusted proxies may hold any number.
+    #[arg(long, env = "KUNAI_MAX_CONNECTIONS_PER_IP")]
+    pub max_connections_per_ip: Option<usize>,
+    /// MiB that the bodies of all requests together may take in memory (but
+    /// uploaded streams, see KUNAI_UPLOAD_BUFFER_MIB); one client address gets
+    /// a quarter. More is answered with 429.
+    #[arg(long, env = "KUNAI_BODY_BUFFER_MIB", default_value_t = 256)]
+    pub body_buffer_mib: u32,
     /// CAR streams served or received at once; one client address gets a
     /// quarter of them. Clients that find none free fetch and send blocks
-    /// in smaller requests.
+    /// in smaller requests. As many large files and folders are read out
+    /// through share links at once, with the same share for one address.
     #[arg(long, env = "KUNAI_MAX_STREAMS", default_value_t = 64)]
     pub max_streams: usize,
-    /// Seconds a CAR stream may stand still, in either direction, before it
-    /// is ended. (KUNAI_REQUEST_TIMEOUT_SECS does not apply to streams.)
+    /// Seconds any answer, or an uploaded stream, may stand still before the
+    /// connection is ended. (KUNAI_REQUEST_TIMEOUT_SECS does not apply to streams.)
     #[arg(long, env = "KUNAI_STREAM_IDLE_SECS", default_value_t = 30)]
     pub stream_idle_secs: u64,
     /// Seconds an uploaded CAR stream may take in all.
@@ -117,6 +133,9 @@ pub struct Config {
     pub rate_ip_burst: f64,
     #[arg(long, env = "KUNAI_RATE_IP_PER_MIN", default_value_t = 60.0)]
     pub rate_ip_per_min: f64,
+    /// Passkey keychains one address may create in a day.
+    #[arg(long, env = "KUNAI_RATE_IP_NEW_KEYCHAINS_PER_DAY", default_value_t = 50.0)]
+    pub rate_ip_new_keychains_per_day: f64,
     /// Requests to share links per address: burst, and refill per minute.
     #[arg(long, env = "KUNAI_RATE_LINK_BURST", default_value_t = 300.0)]
     pub rate_link_burst: f64,
@@ -208,8 +227,7 @@ impl Config {
 
     /// Tests: with an operator's address on a port that is free now.
     pub fn with_operator(mut self) -> Self {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
-        self.operator_bind = l.local_addr().ok().map(|a| a.to_string());
+        self.operator_bind = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).ok().map(|a| a.to_string());
         self
     }
 
@@ -232,11 +250,14 @@ impl Config {
             republish_concurrency: 32,
             republish_put_timeout_secs: 120,
             republish_warn_secs: 86_400,
+            trusted_proxies: None,
             trust_cloudflare: false,
             client_ip_header: None,
             header_timeout_secs: 15,
             request_timeout_secs: 60,
             max_connections: 1024,
+            max_connections_per_ip: None,
+            body_buffer_mib: 256,
             max_streams: 64,
             stream_idle_secs: 30,
             stream_timeout_secs: 1800,
@@ -247,6 +268,7 @@ impl Config {
             cf_api: "https://api.cloudflare.com".into(),
             rate_ip_burst: 1000.0,
             rate_ip_per_min: 1000.0,
+            rate_ip_new_keychains_per_day: 1e9,
             rate_link_burst: 1e9,
             rate_link_per_min: 1e9,
             rate_link_miss_burst: 1e9,

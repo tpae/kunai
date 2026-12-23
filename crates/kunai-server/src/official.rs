@@ -40,7 +40,8 @@ impl Official {
 
     /// `/s/<token>` on this instance.
     pub fn href(&self) -> String {
-        format!("/s/{}", self.token().expect("checked when the file was read").text())
+        // `load` refuses a file where a link has no token.
+        self.token().map_or_else(|| "/".into(), |t| format!("/s/{}", t.text()))
     }
 
     /// Whether the link still opens the pin.
@@ -85,7 +86,7 @@ impl Officials {
                 if !GUIDES.iter().any(|(g, ..)| g == s) {
                     bail!("{p}: {:?}: slug is welcome, cli or about, not {s:?}", x.name);
                 }
-                if o.pins[..i].iter().any(|y| y.slug.as_ref() == Some(s)) {
+                if o.pins.iter().take(i).any(|y| y.slug.as_ref() == Some(s)) {
                     bail!("{p}: two pins have the slug {s:?}");
                 }
             }

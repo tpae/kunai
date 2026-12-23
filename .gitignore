@@ -1,3 +1,4 @@
 target/
 /data
+fuzz/target/
 node_modules/

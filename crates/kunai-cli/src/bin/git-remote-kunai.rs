@@ -16,7 +16,7 @@ fn main() {
     let stdout = std::io::stdout();
     let mut output = stdout.lock();
     if let Err(e) = kunai_cli::remote_helper::run(&url, &mut input, &mut output) {
-        eprintln!("fatal: kunai: {e:#}");
+        eprintln!("fatal: kunai: {}", kunai_core::util::shown_lines(&format!("{e:#}")));
         std::process::exit(128);
     }
 }

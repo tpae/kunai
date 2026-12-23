@@ -12,7 +12,7 @@
 //! and nobody without the passkey can read or replace the keychain.
 
 use crate::crypto::{open as aead_open, seal as aead_seal};
-use crate::keys::{PinKey, hkdf32, verify_sig};
+use crate::keys::{PinKey, Secret, hkdf32, verify_sig};
 use crate::records::{from_cbor_strict, to_cbor};
 use crate::{Error, Result, SCHEMA};
 use serde::{Deserialize, Serialize};
@@ -28,7 +28,7 @@ pub const MAX_CREDENTIAL: usize = 1023;
 pub const MAX_DATA: usize = 1024;
 
 pub struct KeychainKeys {
-    wrap: [u8; 32],
+    wrap: Secret,
     auth: PinKey,
 }
 
@@ -37,7 +37,7 @@ impl KeychainKeys {
         if prf.len() != 32 {
             return Err(Error::Invalid("PRF output must be 32 bytes".into()));
         }
-        Ok(KeychainKeys { wrap: hkdf32(prf, INFO_WRAP), auth: PinKey::from_secret(hkdf32(prf, INFO_AUTH)) })
+        Ok(KeychainKeys { wrap: Secret(hkdf32(prf, INFO_WRAP)), auth: PinKey::from_secret(hkdf32(prf, INFO_AUTH)) })
     }
     pub fn auth_public(&self) -> [u8; 32] {
         self.auth.public()
@@ -63,11 +63,11 @@ fn ad(credential: &[u8]) -> Vec<u8> {
 
 pub fn seal(keys: &KeychainKeys, credential: &[u8], seed: &[u8; 32]) -> Vec<u8> {
     let kc = Keychain { schema: KEYCHAIN_SCHEMA, seed: seed.to_vec() };
-    aead_seal(&keys.wrap, &ad(credential), &to_cbor(&kc))
+    aead_seal(&keys.wrap.0, &ad(credential), &to_cbor(&kc))
 }
 
 pub fn open(keys: &KeychainKeys, credential: &[u8], data: &[u8]) -> Result<Keychain> {
-    let pt = aead_open(&keys.wrap, &ad(credential), data, "keychain")?;
+    let pt = aead_open(&keys.wrap.0, &ad(credential), data, "keychain")?;
     #[derive(Deserialize)]
     struct Probe {
         schema: u64,
@@ -178,7 +178,7 @@ mod tests {
             seed: serde_bytes::ByteBuf,
             next: u64,
         }
-        let old = aead_seal(&k.wrap, &ad(cred), &to_cbor(&Old { schema: 2, seed: vec![1; 32].into(), next: 5 }));
+        let old = aead_seal(&k.wrap.0, &ad(cred), &to_cbor(&Old { schema: 2, seed: vec![1; 32].into(), next: 5 }));
         let e = open(&k, cred, &old).unwrap_err().to_string();
         assert!(e.contains("schema 2") && e.contains("older kunai"), "{e}");
         assert!(open(&k, b"other", &data).is_err(), "bound to the credential");

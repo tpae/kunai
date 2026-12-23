@@ -29,6 +29,7 @@ impl Drop for Timed<'_> {
 }
 
 impl Kubo {
+    #[expect(clippy::expect_used, reason = "made once, before the server listens")]
     pub fn new(url: &str, offline: bool) -> Self {
         Kubo {
             url: url.trim_end_matches('/').to_string(),
@@ -121,7 +122,7 @@ impl Kubo {
         // `force`: a block that is not there is no error. One that something
         // else pins is, inside an answer of 200.
         let v = self.call("block/rm", &[("arg", cid), ("force", "true")], None).await?;
-        match v["Error"].as_str().filter(|e| !e.is_empty()) {
+        match v.get("Error").and_then(|e| e.as_str()).filter(|e| !e.is_empty()) {
             Some(e) => bail!("kubo block/rm {cid}: {e}"),
             None => Ok(()),
         }
@@ -130,7 +131,7 @@ impl Kubo {
     /// `direct`, `recursive`, `indirect`, or None when not pinned.
     pub async fn pin_type(&self, cid: &str) -> Result<Option<String>> {
         match self.call("pin/ls", &[("arg", cid)], None).await {
-            Ok(v) => Ok(v["Keys"][cid]["Type"].as_str().map(|t| t.split_whitespace().next().unwrap_or(t).to_string())),
+            Ok(v) => Ok(v.pointer(&format!("/Keys/{cid}/Type")).and_then(|t| t.as_str()).map(|t| t.split_whitespace().next().unwrap_or(t).to_string())),
             Err(e) if e.to_string().contains("not pinned") => Ok(None),
             Err(e) => Err(e),
         }

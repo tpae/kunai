@@ -556,10 +556,10 @@ fn title_of(message: &[u8]) -> Option<String> {
 }
 
 /// One entry of a git tree object.
-struct TreeEntry {
-    mode: String,
-    name: Vec<u8>,
-    oid: Oid,
+pub struct TreeEntry {
+    pub mode: String,
+    pub name: Vec<u8>,
+    pub oid: Oid,
 }
 
 fn read_tree(db: &mut GitDb, oid: &Oid) -> Result<Vec<TreeEntry>> {
@@ -567,9 +567,15 @@ fn read_tree(db: &mut GitDb, oid: &Oid) -> Result<Vec<TreeEntry>> {
     if kind != "tree" {
         bail!("{} is a {kind}, not a tree", short(oid));
     }
-    let bad = || anyhow!("tree {} is malformed", short(oid));
+    parse_tree(&body).with_context(|| format!("tree {}", short(oid)))
+}
+
+/// The entries of a git tree object. The repository it is from may be a
+/// stranger's.
+pub fn parse_tree(body: &[u8]) -> Result<Vec<TreeEntry>> {
+    let bad = || anyhow!("it is malformed");
     let mut out = vec![];
-    let mut rest = &body[..];
+    let mut rest = body;
     while !rest.is_empty() {
         let sp = rest.iter().position(|&b| b == b' ').ok_or_else(bad)?;
         let nul = rest.iter().position(|&b| b == 0).ok_or_else(bad)?;
@@ -636,7 +642,7 @@ impl Secrets {
 fn warn(found: &[Finding], name: &str, commit: &Oid) {
     for f in found {
         let path = if f.path.is_empty() { name } else { &f.path };
-        eprintln!("kunai: warning: {path}:{} looks like a {} (commit {})", f.line, f.kind, short(commit));
+        eprintln!("kunai: warning: {}:{} looks like a {} (commit {})", kunai_core::util::shown(path), f.line, f.kind, short(commit));
     }
     if !found.is_empty() {
         eprintln!("kunai: only you can open this pin, so it is published; `kunai share` will ask before making a link that reaches this");
@@ -838,7 +844,7 @@ impl Poster {
         let url = format!("{}{path}", self.base);
         let r = self.patience.send(&mut || Ok(build()?.on(self.http.post(&url)))).with_context(|| format!("POST {path}"))?;
         let status = r.status().as_u16();
-        let v: Value = r.json().unwrap_or(Value::Null);
+        let v: Value = pace::json(r).unwrap_or(Value::Null);
         let text = match status {
             200..=299 => return Ok(Ok(v)),
             409 => return Ok(Err(v)),

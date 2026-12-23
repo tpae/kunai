@@ -186,7 +186,7 @@ impl Store {
             }
         }
         // A request that failed as a whole ends the stream early.
-        failed.extend(cids[answered..].iter().map(|c| (c.clone(), anyhow::anyhow!("the store did not answer for it"))));
+        failed.extend(cids.iter().skip(answered).map(|c| (c.clone(), anyhow::anyhow!("the store did not answer for it"))));
         failed
     }
 

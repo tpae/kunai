@@ -199,6 +199,35 @@ pub fn origin(url: &str) -> Result<String> {
     }
 }
 
+/// `s` for a terminal, on one line: what a terminal obeys or reorders
+/// (control characters and the marks that turn text around) is written out.
+/// Names, titles and labels come from strangers.
+pub fn shown(s: &str) -> String {
+    shown_with(s, false)
+}
+
+/// [`shown`] for a message of several lines.
+pub fn shown_lines(s: &str) -> String {
+    shown_with(s, true)
+}
+
+fn shown_with(s: &str, lines: bool) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\n' | '\t' if lines => out.push(c),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push_str(&format!("\\x{:02x}", c as u32)),
+            '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}' => {
+                out.push_str(&format!("\\u{{{:x}}}", c as u32))
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

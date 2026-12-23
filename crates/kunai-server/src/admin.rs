@@ -248,12 +248,14 @@ pub async fn reindex(cfg: Config) -> Result<()> {
             }
             rows.push((c.to_string(), v.clone(), present, *vsize));
         }
+        // The chain runs from the newest version to the first.
+        let created = chain.last().map_or(0, |(_, v, _)| v.created);
         let mut c = s.db.conn();
         let tx = c.transaction()?;
         tx.execute(
             "INSERT OR REPLACE INTO pins (id, seq, head_cid, version_cid, latest_n, ipns, created, updated, removed)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0)",
-            params![ps, head.seq, hs, latest_cid.to_string(), latest.n, rec.to_vec(), chain.last().unwrap().1.created, t],
+            params![ps, head.seq, hs, latest_cid.to_string(), latest.n, rec.to_vec(), created, t],
         )?;
         tx.execute("DELETE FROM held WHERE pin = ?1", [&ps])?;
         tx.execute("DELETE FROM usage WHERE pin = ?1", [&ps])?;
@@ -516,6 +518,7 @@ pub async fn plan_usage(cfg: Config, id: &str) -> Result<()> {
     Ok(())
 }
 
+#[expect(clippy::indexing_slicing, reason = "an index into JSON finds null, or makes the key")]
 fn usage_line(u: &serde_json::Value) -> String {
     let h = |v: &serde_json::Value| v.as_u64().map(crate::plans::human).unwrap_or_else(|| "no limit".into());
     let mut line = if u["kind"] == "account" {
@@ -622,7 +625,7 @@ pub async fn check_block_url(cfg: &Config, base: &str) -> Result<Vec<Check>> {
     let mut listed = vec![];
     for path in ["/", "/?list-type=2&max-keys=1", "/ipfs/", "/ipfs", "/ipns/"] {
         let (st, _, _, body) = get(path).await?;
-        if st.is_success() && String::from_utf8_lossy(&body[..body.len().min(4096)]).contains("ListBucketResult") {
+        if st.is_success() && String::from_utf8_lossy(body.get(..4096).unwrap_or(&body)).contains("ListBucketResult") {
             listed.push(path);
         }
     }

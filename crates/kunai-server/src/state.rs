@@ -54,6 +54,14 @@ pub struct Inner {
     pub streams: crate::car::Streams,
     /// What uploaded streams may still hold, in KiB.
     pub upload_room: std::sync::Arc<tokio::sync::Semaphore>,
+    /// Files and folders being read out through share links.
+    pub link_streams: crate::car::Streams,
+    /// Whose word about a client's address is believed.
+    pub proxies: crate::guard::Proxies,
+    /// What the bodies of requests may still take, in `guard::STEP`s, and what
+    /// each address has of it.
+    pub body_room: std::sync::Arc<tokio::sync::Semaphore>,
+    pub body_counts: crate::guard::Counts,
 }
 
 #[derive(Clone)]
@@ -87,13 +95,16 @@ impl AppState {
             pin_upload: Default::default(),
             ip_upload: Bucket::new(cfg.rate_ip_upload_burst, cfg.rate_ip_upload_per_hour / 60.0),
             ip: Bucket::new(cfg.rate_ip_burst, cfg.rate_ip_per_min),
+            new_keychains: Bucket::new(cfg.rate_ip_new_keychains_per_day, cfg.rate_ip_new_keychains_per_day / 1440.0),
             pin: Bucket::new(cfg.rate_pin_burst, cfg.rate_pin_per_min),
             link: Bucket::new(cfg.rate_link_burst, cfg.rate_link_per_min),
             link_miss: Bucket::new(cfg.rate_link_miss_burst, cfg.rate_link_miss_per_min),
             ip_bytes: Bucket::new(cfg.rate_ip_bytes_burst, cfg.rate_ip_bytes_per_min),
             pin_bytes: Bucket::new(cfg.rate_pin_bytes_burst, cfg.rate_pin_bytes_per_min),
         };
-        let streams = crate::car::Streams::new(cfg.max_streams);
+        let proxies = crate::guard::Proxies::new(&cfg)?;
+        let body_room = std::sync::Arc::new(tokio::sync::Semaphore::new(cfg.body_buffer_mib.max(1) as usize * (1 << 20) / crate::guard::STEP));
+        let (streams, link_streams) = (crate::car::Streams::new(cfg.max_streams), crate::car::Streams::new(cfg.max_streams));
         let upload_room = std::sync::Arc::new(tokio::sync::Semaphore::new(cfg.upload_buffer_mib.max(1) as usize * 1024));
         let s = AppState(Arc::new(Inner {
             cfg,
@@ -113,6 +124,10 @@ impl AppState {
             traffic: Default::default(),
             streams,
             upload_room,
+            link_streams,
+            proxies,
+            body_room,
+            body_counts: Default::default(),
         }));
         Ok(s)
     }
@@ -257,6 +272,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/publish/batch", post(api::publish_batch).layer(DefaultBodyLimit::max(kunai_core::wire::MAX_BATCH_BODY)))
         // Reads its body itself, with its own limits.
         .route(crate::repo::STAGE_CAR, post(crate::repo::stage_car))
+        .layer(axum::middleware::from_fn(crate::guard::catch))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), crate::guard::bodies))
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::stats::count))
         .layer(axum::middleware::from_fn_with_state(std::sync::Arc::new(headers::Addresses::new(&state)), headers::security))
         .with_state(state)

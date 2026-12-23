@@ -22,7 +22,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 pub fn now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 pub use crate::store::IMMUTABLE;
@@ -57,23 +57,26 @@ pub fn query_param<'a>(q: Option<&'a str>, name: &str) -> Option<&'a str> {
 pub const PAGE: u64 = 100;
 pub const MAX_PAGE: u64 = 1000;
 
+/// Whether the index can hold this number: it has 63 bits for one.
+pub fn fits(n: u64) -> bool {
+    i64::try_from(n).is_ok()
+}
+
 /// A version number on a cacheable route: decimal, no sign, no leading zero.
 pub fn canonical_number(s: &str) -> ApiResult<u64> {
     match s.parse::<u64>() {
-        Ok(n) if n.to_string() == s => Ok(n),
+        Ok(n) if n.to_string() == s && fits(n) => Ok(n),
         _ => Err(ApiError::bad("version numbers are written in decimal with no leading zero")),
     }
 }
 
 /// The client's rate-limit key: its address, or the /64 network for IPv6
 /// (one host usually holds a whole /64, so per-address buckets would be
-/// free to multiply). The address comes from a trusted proxy header when
-/// one is configured, else from the connection.
+/// free to multiply). A header names it only if a trusted proxy sent it (see
+/// `guard::Proxies`).
 pub fn client_ip(s: &AppState, headers: &HeaderMap, addr: Option<SocketAddr>) -> String {
-    let header = s.cfg.client_ip_header.as_deref().or(s.cfg.trust_cloudflare.then_some("cf-connecting-ip"));
-    let from_header = header.and_then(|h| headers.get(h)).and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<std::net::IpAddr>().ok());
-    match from_header.or(addr.map(|a| a.ip())) {
-        Some(ip) => bucket_key(ip),
+    match addr {
+        Some(a) => bucket_key(s.proxies.client(headers, a.ip())),
         None => "unknown".into(),
     }
 }
@@ -146,6 +149,9 @@ fn verify_head_and_ipns(head: &[u8], ipns: &[u8]) -> ApiResult<Head> {
     }
     let record: HeadRecord = from_cbor_strict(head)?;
     let pin = record.verify_sig()?;
+    if !fits(record.seq) {
+        return Err(ApiError::bad("the head record's seq is out of range"));
+    }
     let cid = cids::cbor_cid(head);
     let info = verify::verify_ipns(&pin, ipns, now())?;
     if info.head != cid {
@@ -252,7 +258,9 @@ pub async fn publish_batch(
         return Err(ApiError::bad(format!("a batch publishes 1 to {max} versions; this one has {}", body.versions.len())));
     }
     let head = verify_head_and_ipns(&body.head, &body.ipns)?;
-    if from_cbor_strict::<VersionRecord>(&body.versions[0].version)?.n < 2 {
+    if let Some(v) = body.versions.first()
+        && from_cbor_strict::<VersionRecord>(&v.version)?.n < 2
+    {
         return Err(ApiError::bad("a batch adds versions to an existing pin: publish its first version on its own (history is not imported)"));
     }
     commit(&s, head, body.versions, size).await
@@ -274,6 +282,9 @@ struct Incoming {
 fn incoming(s: &AppState, head: &Head, v: BatchVersion) -> ApiResult<Incoming> {
     let cid = cids::cbor_cid(&v.version);
     let record: VersionRecord = verify::verify_version(&head.pin, &cid, &v.version)?;
+    if !fits(record.created) {
+        return Err(ApiError::bad("the version's time is out of range"));
+    }
     if record.uses_reserved() {
         return Err(ApiError::bad("origin and parents are reserved and must be null"));
     }
@@ -302,15 +313,15 @@ async fn commit(s: &AppState, head: Head, versions: Vec<BatchVersion>, size: usi
     // 1-2. Recompute every CID and verify every signature against the pin key.
     let pin = head.pin;
     let vs: Vec<Incoming> = versions.into_iter().map(|v| incoming(s, &head, v)).collect::<ApiResult<_>>()?;
-    let (first, last) = (&vs[0], &vs[vs.len() - 1]);
+    let (Some(first), Some(last)) = (vs.first(), vs.last()) else { return Err(ApiError::bad("no version to publish")) };
     if head.record.head != last.cid {
         return Err(ApiError::bad("the head record does not point at this version"));
     }
-    for w in vs.windows(2) {
-        if w[1].record.n != w[0].record.n + 1 || w[1].record.prev != Some(w[0].cid) {
+    for (a, b) in vs.iter().zip(vs.iter().skip(1)) {
+        if b.record.n != a.record.n + 1 || b.record.prev != Some(a.cid) {
             return Err(ApiError::bad("the versions of a batch must each name the one before as prev"));
         }
-        if w[1].record.is_tree() != w[0].record.is_tree() {
+        if b.record.is_tree() != a.record.is_tree() {
             return Err(ApiError::bad("the versions of a batch must be of one kind: all repositories or all single files"));
         }
     }
@@ -321,7 +332,7 @@ async fn commit(s: &AppState, head: Head, versions: Vec<BatchVersion>, size: usi
     let pin_s = pin.to_string();
     let hs = head.cid.to_string();
     let ids: Vec<(String, String)> = vs.iter().map(|v| (v.cid.to_string(), v.body.to_string())).collect();
-    let (last_vs, last_cs) = ids[ids.len() - 1].clone();
+    let (last_vs, last_cs) = (last.cid.to_string(), last.body.to_string());
     let mut targets = vec![pin_s.as_str(), hs.as_str()];
     targets.extend(ids.iter().flat_map(|(v, c)| [v.as_str(), c.as_str()]));
     if s.db.denied(&targets)? {
@@ -374,8 +385,7 @@ async fn commit(s: &AppState, head: Head, versions: Vec<BatchVersion>, size: usi
         let mut live = records;
         let mut seen = std::collections::HashSet::new();
         for (v, (_, cs)) in vs.iter().zip(&ids) {
-            let c = v.content.as_ref().expect("checked: a single file carries its content");
-            let n = c.len() as u64;
+            let n = v.content.as_ref().map_or(0, Vec::len) as u64;
             if seen.insert(cs) && !s.db.holds(&pin_s, cs)? {
                 live += n;
             }
@@ -628,6 +638,6 @@ pub fn ipns_record(s: &AppState, pin: &str, cache: Option<&'static str>) -> ApiR
     let mut res = r.ipns.into_response();
     let h = res.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(crate::store::IPNS_RECORD));
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_str(&cache).expect("plain"));
+    h.insert(header::CACHE_CONTROL, crate::headers::plain(&cache));
     Ok(res)
 }

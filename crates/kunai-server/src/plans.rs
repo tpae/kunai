@@ -143,6 +143,7 @@ impl Plans {
 
     /// A plan by name, falling back to the default for a name that is no
     /// longer defined (an operator removed it from the file).
+    #[expect(clippy::indexing_slicing, reason = "`load` refuses a file without its default plan; no plan would mean no limits")]
     pub fn resolve(&self, name: Option<&str>) -> (String, Plan) {
         match name.and_then(|n| self.plans.get(n).map(|p| (n.to_string(), p.clone()))) {
             Some(x) => x,

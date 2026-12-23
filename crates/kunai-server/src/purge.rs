@@ -155,11 +155,11 @@ async fn step(s: &AppState, t: Target, after: i64) -> Result<bool> {
         match &r {
             Ok(()) => each("DELETE FROM purge_queue WHERE id = ?1")?,
             Err(Failed::Receiver(_)) => each("UPDATE purge_queue SET attempts = attempts + 1 WHERE id = ?1")?,
-            Err(Failed::Request(why)) if part.len() == 1 => {
+            Err(Failed::Request(why)) if let [(id, _)] = part => {
                 tracing::warn!("purge: {} refused one URL ({why}), will retry within the hour", t.name());
                 tx.execute(
                     "UPDATE purge_queue SET attempts = attempts + 1, next = ?2 + min(3600000, 1000 << min(attempts, 20)) WHERE id = ?1",
-                    params![part[0].0, now_ms()],
+                    params![id, now_ms()],
                 )?;
             }
             Err(Failed::Request(_)) => {

@@ -190,6 +190,9 @@ pub async fn create(State(s): State<AppState>, headers: HeaderMap, addr: Addr, b
         return Err(ApiError::bad("the grant's time must be within five minutes of the server's clock"));
     }
     let ends = g.ends(None);
+    if ends.is_some_and(|e| !crate::api::fits(e)) {
+        return Err(ApiError::bad("the link's end is out of range"));
+    }
     if ends.is_some_and(|e| e <= t) {
         return Err(ApiError::bad("this link would have ended already"));
     }

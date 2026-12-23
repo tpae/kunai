@@ -23,6 +23,8 @@ export KUNAI_CONFIG_DIR=$WORK/cli KUNAI_INSTANCE=http://127.0.0.1:$PORT
 unset KUNAI_SEED
 sed "s|^KUNAI_PUBLIC_URL=.*|KUNAI_PUBLIC_URL=http://127.0.0.1:$PORT|" deploy/env.example > "$WORK/.env"
 echo "KUNAI_KUBO_OFFLINE=true" >> "$WORK/.env"
+# A CI machine may be nearly full before the test starts.
+echo "KUNAI_DISK_HIGH_WATER_PCT=${KUNAI_DISK_HIGH_WATER_PCT:-90}" >> "$WORK/.env"
 # Test override: no IPFS network here, so Kubo runs offline, and the ports
 # move out of the way of anything else on this machine.
 cat > "$WORK/override.yaml" <<YAML
@@ -50,7 +52,7 @@ pass "stack up; both services healthy (Kubo: ipfs id; kunai: kunai-server health
 curl -sf "http://$OPERATOR/healthz" | grep -q '"kubo":"ok"' && pass "kunai reaches Kubo at 127.0.0.1:5001 in the shared namespace" || fail healthz
 
 # Publish and share through the stack.
-JSON=$(printf 'compose one\n' | $BIN/kunai --json publish --share never - 2>/dev/null)
+JSON=$(printf 'compose one\n' | $BIN/kunai --json publish --share never - 2>"$WORK/err") || fail "publish: $(cat "$WORK/err")"
 field() { sed -n "s/.*\"$1\": \"\([^\"]*\)\".*/\1/p" <<<"$JSON" | head -1; }
 ADDR=$(field address); LINK=$(field link); CONTENT=$(field content); VERSION=$(field version)
 OTHER=$(printf 'compose two\n' | $BIN/kunai publish -)

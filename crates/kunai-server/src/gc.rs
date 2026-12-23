@@ -57,11 +57,8 @@ pub async fn run(s: &AppState, budget: usize) -> Result<bool> {
             let mut st = c.prepare_cached("SELECT id, pin, cid, op FROM gc_queue ORDER BY id LIMIT 256")?;
             st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?
         };
-        if batch.is_empty() {
-            break;
-        }
         // One pin at a time, under its write lock, in queue order.
-        let pin = batch[0].1.clone();
+        let Some(pin) = batch.first().map(|b| b.1.clone()) else { break };
         let _p = s.locks.lock(format!("pin:{pin}")).await;
         for (id, p, cid, op) in batch.into_iter().filter(|b| b.1 == pin) {
             steps += release(s, id, &p, &cid, &op).await?;

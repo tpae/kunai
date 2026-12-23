@@ -135,19 +135,38 @@ proxy in front has its own log, so keep paths under `/s/` out of it:
 
 ## TLS and client addresses
 
-Write limits work per client address. Behind a proxy, every request seems to
-come from the proxy, so tell kunai which header holds the real address.
+Limits work per client address. Behind a proxy every request comes from the
+proxy, so kunai has to be told which addresses are proxies. **By default it
+trusts none**, and a header that names a client is ignored.
 
-- **A reverse proxy on the box:** have it overwrite `X-Real-IP` with the
-  client address, and set `KUNAI_CLIENT_IP_HEADER=X-Real-IP`. Caddy does this
-  with `header_up X-Real-IP {remote_host}`. Only do this while kunai's port is
-  reachable through the proxy alone, which is the default `127.0.0.1` binding.
-  Otherwise clients could set the header themselves.
-- **Cloudflare:** set `KUNAI_TRUST_CLOUDFLARE=true`, and only accept
-  connections from Cloudflare (a tunnel, or a firewall that allows only
-  Cloudflare's address ranges). Set `KUNAI_CF_ZONE` and `KUNAI_CF_TOKEN` (a
-  token with cache-purge permission) so publishes, removals and the denylist
-  purge cached URLs.
+| Setting | Meaning |
+| --- | --- |
+| `KUNAI_TRUSTED_PROXIES` | Addresses and networks, separated by commas, whose word is taken: `127.0.0.1`, `10.0.0.0/8`, `2001:db8::/32`. The word `cloudflare` stands for Cloudflare's published networks, as they were when this version was made |
+| `KUNAI_CLIENT_IP_HEADER` | The header they name the client in. Default: `X-Forwarded-For`, read from its end up to the first address that is no trusted proxy; or `CF-Connecting-IP` when only `cloudflare` is trusted |
+
+A request from any other address is that address's own, whatever its headers say.
+A header set without a trusted proxy stops the start, with a message.
+
+- **A reverse proxy on the box:** `KUNAI_TRUSTED_PROXIES=127.0.0.1,::1`. In the
+  shipped Compose file kunai sees the address of Docker's bridge instead, so name
+  that network (`docker network inspect` shows it, often `172.16.0.0/12`). Caddy
+  and nginx (`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for`) add the
+  client's address at the end, which is the part that is read.
+- **Cloudflare's proxy, straight to the box:** `KUNAI_TRUSTED_PROXIES=cloudflare`.
+  Also let the firewall admit only Cloudflare's networks: without that, anyone who
+  finds the box's address goes around the CDN, though under their own address.
+- **A Cloudflare tunnel** (`cloudflared` on the box): requests come from the
+  tunnel, so trust its address and name the header:
+  `KUNAI_TRUSTED_PROXIES=127.0.0.1` and `KUNAI_CLIENT_IP_HEADER=CF-Connecting-IP`.
+- **Cloudflare, then a proxy of yours:** `KUNAI_TRUSTED_PROXIES=127.0.0.1,cloudflare`.
+
+`KUNAI_TRUST_CLOUDFLARE=true`, of older versions, still means "take
+`CF-Connecting-IP`", but now only from Cloudflare's networks or
+`KUNAI_TRUSTED_PROXIES`. For purges, set `KUNAI_CF_ZONE` and `KUNAI_CF_TOKEN` (a
+token with cache-purge permission).
+
+A proxy keeps many connections open from one address. A trusted proxy's address is
+not held to `KUNAI_MAX_CONNECTIONS_PER_IP`.
 
 IPv6 clients are limited per /64 network, since one host usually holds a whole /64.
 

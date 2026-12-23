@@ -101,6 +101,8 @@ pub struct Limits {
     /// Staged bytes per client address.
     pub ip_upload: Bucket,
     pub ip: Bucket,
+    /// Keychains created, per client address.
+    pub new_keychains: Bucket,
     pub pin: Bucket,
     /// Requests to share links and for grants, per client address.
     pub link: Bucket,

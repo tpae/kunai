@@ -20,6 +20,7 @@
 
 use crate::db::VersionRow;
 use crate::error::{ApiError, ApiResult};
+use crate::headers::plain;
 use crate::state::AppState;
 use crate::{api, grants, pages};
 use axum::Extension;
@@ -270,8 +271,9 @@ async fn answer(s: &AppState, ip: &str, req: Option<Req<'_>>, page: bool, query:
             if o.top.entry.size > s.cfg.link_max_bytes {
                 return Ok(too_large(s, &base, "", o.top.entry.size));
             }
-            let name = name.unwrap_or_else(|| pin[pin.len() - 8..].to_string());
-            bundle(s, format!("{name}-v{}", at.v.n), at.v.created, node)
+            let name = name.unwrap_or_else(|| pin.get(pin.len().saturating_sub(8)..).unwrap_or("pin").to_string());
+            let slot = s.link_streams.open(ip)?;
+            bundle(s, slot, format!("{name}-v{}", at.v.n), at.v.created, node)
         }
         Mode::Negotiated if page => {
             let readme = if let Found::Dir(_, l) = &o.found { readme(s, l).await } else { None };
@@ -316,7 +318,7 @@ async fn answer(s: &AppState, ip: &str, req: Option<Req<'_>>, page: bool, query:
             Found::Dir(_, children) => index_text(&children).into_response(),
             Found::Small(c, b) => raw_small(&c, b, headers),
             Found::Large(c) if c.entry.size > s.cfg.link_max_bytes => too_large(s, &base, &path, c.entry.size),
-            Found::Large(c) => raw_large(s, c, headers).await?,
+            Found::Large(c) => raw_large(s, ip, c, headers).await?,
             Found::Gitlink(_) => {
                 return Err(ApiError::new(StatusCode::NOT_FOUND, "not_found", "this is a submodule; its content is not part of this pin"));
             }
@@ -397,6 +399,7 @@ fn entry_json(c: &Child) -> serde_json::Value {
     })
 }
 
+#[expect(clippy::indexing_slicing, reason = "an index into JSON finds null, or makes the key")]
 fn listing_json(s: &AppState, v: &VersionRow, base: &str, path: &str, o: &Opened) -> Response {
     // The root's CID and git ID are those of what the link covers.
     let mut j = serde_json::json!({ "pin": v.pin, "version": v.cid, "n": v.n, "root": o.top.cid.to_string(), "path": path });
@@ -466,13 +469,13 @@ pub fn parse_range(h: &HeaderMap, size: u64) -> Result<Option<(u64, u64)>, Unsat
 
 pub fn unsatisfiable(size: u64) -> Response {
     let mut r = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
-    r.headers_mut().insert(header::CONTENT_RANGE, HeaderValue::from_str(&format!("bytes */{size}")).unwrap());
+    r.headers_mut().insert(header::CONTENT_RANGE, plain(&format!("bytes */{size}")));
     r
 }
 
 pub fn partial(mut r: Response, start: u64, end: u64, size: u64) -> Response {
     *r.status_mut() = StatusCode::PARTIAL_CONTENT;
-    r.headers_mut().insert(header::CONTENT_RANGE, HeaderValue::from_str(&format!("bytes {start}-{}/{size}", end - 1)).unwrap());
+    r.headers_mut().insert(header::CONTENT_RANGE, plain(&format!("bytes {start}-{}/{size}", end - 1)));
     r
 }
 
@@ -483,7 +486,7 @@ fn raw_small(c: &Child, bytes: Vec<u8>, headers: &HeaderMap) -> Response {
     let mut r = match range {
         Err(Unsatisfiable) => return unsatisfiable(size),
         Ok(None) => Bytes::from(bytes).into_response(),
-        Ok(Some((a, b))) => partial(Bytes::copy_from_slice(&bytes[a as usize..b as usize]).into_response(), a, b, size),
+        Ok(Some((a, b))) => partial(Bytes::copy_from_slice(bytes.get(a as usize..b as usize).unwrap_or_default()).into_response(), a, b, size),
     };
     content_headers(r.headers_mut(), c, text);
     r
@@ -513,20 +516,37 @@ fn too_large(s: &AppState, base: &str, path: &str, size: u64) -> Response {
     (StatusCode::PAYLOAD_TOO_LARGE, [(header::CONTENT_TYPE, "text/plain; charset=utf-8")], t).into_response()
 }
 
-async fn raw_large(s: &AppState, c: Child, headers: &HeaderMap) -> ApiResult<Response> {
+async fn raw_large(s: &AppState, ip: &str, c: Child, headers: &HeaderMap) -> ApiResult<Response> {
     let size = c.entry.size;
     let mut r = match parse_range(headers, size) {
         Err(Unsatisfiable) => return Ok(unsatisfiable(size)),
         Ok(Some((a, b))) => {
-            let b = b.min(a + MAX_RANGE);
-            let cc = c.clone();
-            let bytes = blocking(s, move |src| tree::read_range(src, &cc, a, b)).await?;
-            partial(Bytes::from(bytes).into_response(), a, b, size)
+            let slot = s.link_streams.open(ip)?;
+            let b = b.min(a.saturating_add(MAX_RANGE));
+            // The first piece before the answer begins, to say what is wrong.
+            let piece = |at: u64| at.saturating_add(tree::CHUNK as u64).min(b);
+            let (cc, z) = (c.clone(), piece(a));
+            let first = blocking(s, move |src| tree::read_range(src, &cc, a, z)).await?;
+            let next = futures::stream::unfold((s.clone(), c.clone(), z, slot), move |(s, c, at, slot)| async move {
+                if at >= b {
+                    return None;
+                }
+                let (cc, z) = (c.clone(), at.saturating_add(tree::CHUNK as u64).min(b));
+                match blocking(&s, move |src| tree::read_range(src, &cc, at, z)).await {
+                    Ok(v) => Some((Ok(Bytes::from(v)), (s, c, z, slot))),
+                    Err(_) => Some((Err(cut_short()), (s, c, b, slot))),
+                }
+            });
+            let body = futures::StreamExt::chain(futures::stream::iter([Ok(Bytes::from(first))]), next);
+            let mut r = partial(Body::from_stream(body).into_response(), a, b, size);
+            r.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from(b - a));
+            r
         }
         Ok(None) => {
             // Streamed one block at a time; every block is hash-checked and
             // the whole file against its git blob ID. A mismatch ends the
             // stream with an error, so a client never gets a clean end.
+            let slot = s.link_streams.open(ip)?;
             let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
             let (s2, cc, rt) = (s.clone(), c.clone(), Handle::current());
             tokio::task::spawn_blocking(move || {
@@ -538,6 +558,7 @@ async fn raw_large(s: &AppState, c: Child, headers: &HeaderMap) -> ApiResult<Res
                 if res.is_err() {
                     let _ = tx.blocking_send(Err(cut_short()));
                 }
+                drop(slot);
             });
             let mut r = Body::from_stream(receiver_stream(rx)).into_response();
             r.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from(size));
@@ -556,7 +577,7 @@ fn receiver_stream<T: Send + 'static>(rx: tokio::sync::mpsc::Receiver<T>) -> imp
 
 /// A tar of what the link covers, streamed. Every block is checked as it is
 /// read. Entries sit under one directory, `prefix`.
-fn bundle(s: &AppState, prefix: String, mtime: u64, node: tree::Node) -> Response {
+fn bundle(s: &AppState, slot: crate::car::Slot, prefix: String, mtime: u64, node: tree::Node) -> Response {
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
     let (s2, rt, top) = (s.clone(), Handle::current(), prefix.clone());
     tokio::task::spawn_blocking(move || {
@@ -571,6 +592,7 @@ fn bundle(s: &AppState, prefix: String, mtime: u64, node: tree::Node) -> Respons
         if res.is_err() {
             let _ = tx.blocking_send(Err(cut_short()));
         }
+        drop(slot);
     });
     let mut r = Body::from_stream(receiver_stream(rx)).into_response();
     let h = r.headers_mut();
@@ -609,6 +631,19 @@ fn walk_tar(w: &mut TarWriter, src: &mut dyn FnMut(&Cid) -> CoreResult<Vec<u8>>,
     Ok(())
 }
 
+/// A number in 12 bytes: eleven octal digits, or as GNU tar writes one that
+/// needs more (8 GiB and up), in binary after a byte that says so.
+fn tar_number(n: u64) -> [u8; 12] {
+    let mut out = [0; 12];
+    if n < 1 << 33 {
+        out[..11].copy_from_slice(format!("{n:011o}").as_bytes());
+    } else {
+        out[0] = 0x80;
+        out[4..].copy_from_slice(&n.to_be_bytes());
+    }
+    out
+}
+
 /// A minimal GNU tar writer: ustar headers, with `././@LongLink` entries
 /// for names and link targets longer than 100 bytes.
 struct TarWriter<'a> {
@@ -624,6 +659,7 @@ impl TarWriter<'_> {
         let rem = (512 - (n % 512) as usize) % 512;
         self.send(&vec![0; rem])
     }
+    #[expect(clippy::indexing_slicing, reason = "the places in a header are fixed, and a value is cut to its own")]
     fn raw_header(&mut self, name: &[u8], kind: u8, mode: u32, size: u64, link: &[u8]) -> CoreResult<()> {
         let mut h = [0u8; 512];
         let put = |h: &mut [u8; 512], at: usize, len: usize, v: &[u8]| h[at..at + v.len().min(len)].copy_from_slice(&v[..v.len().min(len)]);
@@ -631,8 +667,8 @@ impl TarWriter<'_> {
         put(&mut h, 100, 8, format!("{mode:07o}\0").as_bytes());
         put(&mut h, 108, 8, b"0000000\0");
         put(&mut h, 116, 8, b"0000000\0");
-        put(&mut h, 124, 12, format!("{size:011o}\0").as_bytes());
-        put(&mut h, 136, 12, format!("{:011o}\0", self.mtime).as_bytes());
+        put(&mut h, 124, 12, &tar_number(size));
+        put(&mut h, 136, 12, &tar_number(self.mtime));
         h[156] = kind;
         put(&mut h, 157, 100, link);
         put(&mut h, 257, 8, b"ustar  \0");
@@ -662,5 +698,19 @@ impl TarWriter<'_> {
     }
     fn finish(&mut self) -> CoreResult<()> {
         self.send(&[0; 1024])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tar_number;
+
+    #[test]
+    fn numbers_in_a_tar() {
+        assert_eq!(&tar_number(420), b"00000000644\0");
+        assert_eq!(&tar_number((8 << 30) - 1), b"77777777777\0");
+        // As GNU tar writes the size of a file of 8 GiB.
+        assert_eq!(tar_number(8 << 30), [0x80, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0]);
+        assert_eq!(tar_number(u64::MAX)[4..], [255; 8]);
     }
 }

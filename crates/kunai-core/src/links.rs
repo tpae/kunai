@@ -56,7 +56,7 @@ pub fn encode_path(path: &str) -> String {
     path.split('/').filter(|x| !x.is_empty()).map(encode_name).collect::<Vec<_>>().join("/")
 }
 
-fn decode_name(s: &str) -> Result<String> {
+pub fn decode_name(s: &str) -> Result<String> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;

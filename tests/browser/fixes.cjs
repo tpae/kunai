@@ -31,7 +31,7 @@ run('fixes', async (browser, ok) => {
   const h1 = make('v1\n');
   for (let i = 2; i <= 15; i++) update(h1.pin, `v${i}\n`);
   const blocks = [];
-  page.on('request', (r) => { if (r.url().includes('/api/v1/blocks/')) blocks.push(r.url()); });
+  page.on('request', (r) => { if (r.url().includes('/ipfs/')) blocks.push(r.url()); });
   await go(page, `${h1.link}/v/2`);
   v = await verdict(page);
   assert.strictEqual(v.state, 'verified', v.problem);

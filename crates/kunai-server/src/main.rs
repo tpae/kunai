@@ -54,6 +54,10 @@ enum Cmd {
     /// Write the welcome, CLI and About guides, filled in for this instance,
     /// into a directory (scripts/official-pins.sh publishes them).
     Guides { dir: String },
+    /// Test a public block address (KUNAI_BLOCK_URL, or the one given) from
+    /// outside: what IPFS nodes and kunai's clients need from it, and that
+    /// nothing but blocks and signed records can be read there.
+    CheckBlockUrl { url: Option<String> },
     /// Exit 0 if the server on KUNAI_BIND's port answers /healthz with 200
     /// (for container health checks).
     Healthcheck,
@@ -99,6 +103,7 @@ async fn main() -> anyhow::Result<()> {
         Cmd::Plan { cmd: PlanCmd::List } => admin::plan_list(cli.cfg).await,
         Cmd::Plan { cmd: PlanCmd::Usage { id } } => admin::plan_usage(cli.cfg, &id).await,
         Cmd::Guides { dir } => kunai_server::official::write_guides(&cli.cfg, &dir),
+        Cmd::CheckBlockUrl { url } => admin::check_block_url_command(&cli.cfg, url).await,
         Cmd::Healthcheck => admin::healthcheck(cli.cfg).await,
     }
 }

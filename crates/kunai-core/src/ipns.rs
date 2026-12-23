@@ -133,6 +133,17 @@ impl IpnsRecord {
         o
     }
 
+    /// The TTL in the signed data, in seconds: the copy that counts, and the
+    /// only one a record with no V1 signature has.
+    pub fn signed_ttl(&self) -> Option<u64> {
+        #[derive(serde::Deserialize)]
+        struct Data {
+            #[serde(rename = "TTL")]
+            ttl: u64,
+        }
+        serde_ipld_dagcbor::from_slice::<Data>(&self.data).ok().map(|d| d.ttl / 1_000_000_000)
+    }
+
     pub fn decode(buf: &[u8]) -> Result<Self> {
         if buf.len() > MAX_IPNS_RECORD {
             return Err(Error::TooLarge("ipns record".into()));

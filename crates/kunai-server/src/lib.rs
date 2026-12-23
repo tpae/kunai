@@ -13,6 +13,7 @@ pub mod car;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod gateway;
 pub mod gc;
 pub mod grants;
 pub mod headers;

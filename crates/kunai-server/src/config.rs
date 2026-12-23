@@ -25,6 +25,15 @@ pub struct Config {
     pub s3_bucket: Option<String>,
     #[arg(long, env = "KUNAI_S3_ENDPOINT")]
     pub s3_endpoint: Option<String>,
+    /// The public address blocks are read from, as an IPFS gateway would
+    /// serve them: `<address>/ipfs/<cid>`. A public address of the block
+    /// store, with a CDN in front. Unset: this server (KUNAI_PUBLIC_URL).
+    #[arg(long, env = "KUNAI_BLOCK_URL")]
+    pub block_url: Option<String>,
+    /// Called after blocks were deleted, to purge a CDN: `POST` with
+    /// `{"urls": [...]}`, up to 1000 at a time.
+    #[arg(long, env = "KUNAI_PURGE_HOOK", hide_env_values = true)]
+    pub purge_hook: Option<String>,
     /// Kubo RPC URL. Without it, kunai stores blocks but does not pin them
     /// on IPFS or publish IPNS records.
     #[arg(long, env = "KUNAI_KUBO_API")]
@@ -45,10 +54,6 @@ pub struct Config {
     /// twice the least gap.
     #[arg(long, env = "KUNAI_KUBO_GC_CEILING_SECS", default_value_t = 3600)]
     pub kubo_gc_ceiling_secs: u64,
-    /// `deny` also deletes denied blocks from the block store (not only
-    /// unpins them from Kubo). Blocks another pin still uses are kept.
-    #[arg(long, env = "KUNAI_DENY_PURGE", default_value_t = false)]
-    pub deny_purge: bool,
     /// Seconds between IPNS re-puts. DHT nodes drop records after 48 hours.
     #[arg(long, env = "KUNAI_REPUBLISH_SECS", default_value_t = 43_200)]
     pub republish_secs: u64,
@@ -180,6 +185,24 @@ pub struct Config {
 }
 
 impl Config {
+    /// Tests: this configuration with another data directory and, when the
+    /// tests keep blocks in an S3 store (KUNAI_TEST_S3, see
+    /// scripts/minio.sh), a bucket that belongs to it.
+    pub fn at(mut self, data: &str) -> Self {
+        self.data = data.into();
+        if let Ok(endpoint) = std::env::var("KUNAI_TEST_S3") {
+            use sha2::Digest;
+            let name: String = sha2::Sha256::digest(data).iter().take(16).map(|b| format!("{b:02x}")).collect();
+            let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/s3-bucket.py");
+            let made = std::process::Command::new("python3").args(["-I", script, &endpoint, &name]).status();
+            assert!(made.is_ok_and(|s| s.success()), "could not make a bucket at {endpoint}");
+            self.blockstore = "s3".into();
+            self.s3_bucket = Some(name);
+            self.s3_endpoint = Some(endpoint);
+        }
+        self
+    }
+
     pub fn for_tests(data: &str, kubo: Option<String>) -> Self {
         Config {
             bind: "127.0.0.1:0".into(),
@@ -188,8 +211,9 @@ impl Config {
             blockstore: "local".into(),
             s3_bucket: None,
             s3_endpoint: None,
+            block_url: None,
+            purge_hook: None,
             kubo_offline: true,
-            deny_purge: false,
             kubo_write_timeout_secs: 15,
             kubo_gc_min_gap_secs: 600,
             kubo_gc_ceiling_secs: 3600,
@@ -235,5 +259,6 @@ impl Config {
             install_command: INSTALL_COMMAND.into(),
             official: None,
         }
+        .at(data)
     }
 }

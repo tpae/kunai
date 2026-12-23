@@ -1266,7 +1266,7 @@ fn clone_and_fetch_by_stream() {
         // The owner at the pin's address, and a reader with a share link.
         let (who, from) = if shared { (Who::reader(), remote(&share_all(&srv, &seed, &pin))) } else { (Who::owner(&seed), url(&srv, &pin)) };
         let (by_stream, by_block) = (who.clone().with("KUNAI_TRANSFER", "stream"), who.with("KUNAI_TRANSFER", "per-block"));
-        let count = || (requests(&srv, "GET /api/v1/car/"), requests(&srv, "GET /api/v1/blocks/"));
+        let count = || (requests(&srv, "GET /api/v1/car/"), requests(&srv, "GET /ipfs/"));
         let c0 = count();
         let (_a, a) = clone_url(&from, &by_stream);
         let c1 = count();
@@ -1353,7 +1353,7 @@ fn no_block_is_fetched_twice() {
     let me = Who::owner(&seed);
     let (_a, d) = clone(&srv, &pin, &me);
     let again = |from: usize| {
-        let mut asked: Vec<String> = sent(&srv)[from..].iter().filter(|l| l.contains("GET /api/v1/blocks/")).cloned().collect();
+        let mut asked: Vec<String> = sent(&srv)[from..].iter().filter(|l| l.contains("GET /ipfs/")).cloned().collect();
         assert!(asked.len() > 2, "{asked:?}");
         asked.sort();
         asked.windows(2).filter(|w| w[0] == w[1]).map(|w| w[0].clone()).collect::<Vec<_>>()
@@ -1514,10 +1514,12 @@ fn a_corrupted_block_fails_the_clone_and_writes_nothing() {
     let at = kunai_core::fetch::at(&inst, &pin, Which::Latest, kunai_cli::now()).unwrap();
     let access = Reader::owner(&seed, &pin, Which::Latest).unwrap().access;
     let readme = access.find(&mut |c| kunai_core::fetch::Source::block(&inst, c), &at.version, "README.md").unwrap().unwrap();
-    let p = Path::new(&srv.cfg.data).join("store/blocks").join(readme.child.cid.to_string());
-    let mut stored = std::fs::read(&p).unwrap();
+    let store = kunai_server::store::Store::open(&srv.cfg).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let cid = readme.child.cid.to_string();
+    let mut stored = rt.block_on(store.get_block(&cid)).unwrap().unwrap().to_vec();
     *stored.last_mut().unwrap() ^= 1;
-    std::fs::write(&p, stored).unwrap();
+    rt.block_on(store.put_block(&cid, &stored)).unwrap();
     let t = tempfile::tempdir().unwrap();
     let o = git_in(t.path(), &Who::reader(), &["init", "-q", "r"]);
     assert!(o.ok);

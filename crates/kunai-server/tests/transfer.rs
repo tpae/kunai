@@ -212,13 +212,13 @@ fn a_version_is_one_stream() {
     assert_eq!(set(&decode(&r.bytes().unwrap()).1), want);
 
     // Only what version 1 lacks, and the reads follow the difference.
-    let before = srv.state.store.1.get().0;
+    let before = srv.state.store.counters.get().0;
     let r = get(&format!("{}/api/v1/car/{v2}?have={v1}", srv.base), "");
     assert_eq!(r.headers()["cache-control"], "no-store");
     let (_, diff) = decode(&r.bytes().unwrap());
     let new: HashSet<Cid> = d2.blocks.keys().filter(|c| !d1.blocks.contains_key(c)).copied().chain([v2]).collect();
     assert_eq!(set(&diff), new);
-    let reads = srv.state.store.1.get().0 - before;
+    let reads = srv.state.store.counters.get().0 - before;
     assert!(reads <= 2 * new.len() as u64 + 4, "{reads} reads for {} blocks", new.len());
     // Backwards works as well, and a version against itself is its record.
     let back: HashSet<Cid> = d1.blocks.keys().filter(|c| !d2.blocks.contains_key(c)).copied().chain([v1]).collect();
@@ -260,7 +260,7 @@ fn streams_follow_the_rules_of_other_routes() {
 
     // Other spellings are answered as on the block route.
     for id in [v2.to_string().to_uppercase(), format!("{v2}%20"), "nonsense".into()] {
-        assert_eq!(status(format!("api/v1/car/{id}")), status(format!("api/v1/blocks/{id}")), "{id}");
+        assert_eq!(status(format!("api/v1/car/{id}")), status(format!("ipfs/{id}")), "{id}");
         assert_ne!(status(format!("api/v1/car/{id}")), 200);
         assert!((400..500).contains(&status(format!("api/v1/car/{v2}?have={id}"))), "{id}");
     }
@@ -275,7 +275,7 @@ fn streams_follow_the_rules_of_other_routes() {
     assert!(want.remove(&bad.cid));
     assert_eq!(set(&blocks), want);
     // And the client is told why when it asks for it alone.
-    assert_eq!(status(format!("api/v1/blocks/{}", bad.cid)), 451);
+    assert_eq!(status(format!("ipfs/{}", bad.cid)), 451);
 
     // A removed version has no stream, and as `have` it leaves nothing out.
     kunai_cli::unpin(&inst, &seed, &pin, Some(1)).unwrap();

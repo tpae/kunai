@@ -303,8 +303,8 @@ fn end_to_end() {
     assert_eq!(r["removed"], p.version);
     assert_dead(&format!("{l}/v/1/raw"));
     assert_eq!(code(&format!("{}/api/v1/car/{}", srv.base, p.version)), 410);
-    assert_eq!(code(&format!("{}/api/v1/blocks/{}", srv.base, p.content)), 404);
-    assert_eq!(code(&format!("{}/api/v1/blocks/{}", srv.base, p.version)), 200, "the version record stays");
+    assert_eq!(code(&format!("{}/ipfs/{}", srv.base, p.content)), 404);
+    assert_eq!(code(&format!("{}/ipfs/{}", srv.base, p.version)), 200, "the version record stays");
     let hist = kunai_cli::history(&inst, &own(&seed, &p.pin)).unwrap();
     assert_eq!(hist.iter().map(|e| (e.n, e.available)).collect::<Vec<_>>(), vec![(3, true), (2, true), (1, false)]);
     if let Some(k) = kubo() {
@@ -323,7 +323,7 @@ fn end_to_end() {
     assert_dead(&l);
     assert_eq!(code(&format!("{}/api/v1/car/{}", srv.base, p2.version)), 410);
     assert_eq!(code(&format!("{}/api/v1/ipns/{}", srv.base, p.pin)), 404);
-    assert_eq!(code(&format!("{}/api/v1/blocks/{}", srv.base, p2.version)), 404);
+    assert_eq!(code(&format!("{}/ipfs/{}", srv.base, p2.version)), 404);
     assert_eq!(inst.pin_info(&pin).unwrap()["removed"], true);
     assert_eq!(text(&p.address), (403, PRIVATE.into()), "the same as before it was removed");
     assert!(share::create(&inst, &seed, &pin, &Ask::default()).is_err());
@@ -340,7 +340,7 @@ fn end_to_end() {
     let el = link(&inst, &seed, &e.pin);
     rt().block_on(kunai_server::admin::deny(srv.cfg.clone(), &e.content, "test")).unwrap();
     assert_eq!(code(&el), 451);
-    assert_eq!(code(&format!("{}/api/v1/blocks/{}", srv.base, e.content)), 451);
+    assert_eq!(code(&format!("{}/ipfs/{}", srv.base, e.content)), 451);
 
     // --- Secrets never stored or logged ---------------------------------------------------
     let qidx = kunai_cli::index_of(&seed, &qpin).unwrap();
@@ -760,7 +760,7 @@ fn keys_on_any_route_are_never_cached() {
     let page = c.get(&srv.base).send().unwrap().text().unwrap();
     let app = page.split('"').find(|s| s.starts_with("/static/") && s.ends_with("/app.js")).unwrap().to_string();
     for (path, cached) in [
-        (format!("/api/v1/blocks/{}", p.content), "public, max-age=31536000, immutable"),
+        (format!("/ipfs/{}", p.content), "public, max-age=31536000, immutable"),
         (format!("/api/v1/pins/{}", p.pin), "public, max-age=5"),
         (format!("/api/v1/ipns/{}", p.pin), "public, max-age=5"),
         (app.clone(), "public, max-age=31536000, immutable"),
@@ -885,8 +885,8 @@ fn cloudflare_purges_cover_every_cached_url() {
     let head1 = inst.pin_info(&pin).unwrap()["head"].as_str().unwrap().to_string();
     let p2 = kunai_cli::update(&inst, &seed, &pin, b"two\n", None, &[]).unwrap();
     let head2 = inst.pin_info(&pin).unwrap()["head"].as_str().unwrap().to_string();
-    let latest = |pin: &str| vec![format!("{b}/api/v1/pins/{pin}"), format!("{b}/api/v1/ipns/{pin}")];
-    let block = |cid: &str| format!("{b}/api/v1/blocks/{cid}");
+    let latest = |pin: &str| ["api/v1/pins/", "api/v1/ipns/", "ipns/"].iter().map(|p| format!("{b}/{p}{pin}")).chain([format!("{b}/ipns/{pin}?format=ipns-record")]).collect::<Vec<_>>();
+    let block = |cid: &str| format!("{b}/ipfs/{cid}?format=raw");
     // What is purged is what can be cached: nothing else is served as public.
     for u in latest(&p1.pin).into_iter().chain([&p1.version, &p1.content, &p2.version, &p2.content, &head2].map(|c| block(c))) {
         assert!(h(&http().get(&u).send().unwrap(), "cache-control").starts_with("public"), "{u}");
@@ -914,7 +914,7 @@ fn cloudflare_purges_cover_every_cached_url() {
     kunai_cli::unpin(&inst, &seed, &pin, None).unwrap();
     want.push(block(&head2));
     let got = wait_for(&seen, &want);
-    assert!(got.iter().all(|u| u.starts_with(&format!("{b}/api/v1/"))), "no pin or link address is cached, so none is purged: {got:?}");
+    assert!(got.iter().all(|u| ["api/v1", "ipfs", "ipns"].iter().any(|p| u.starts_with(&format!("{b}/{p}/")))), "no pin or link address is cached, so none is purged: {got:?}");
 }
 
 #[test]
@@ -932,7 +932,7 @@ fn denylist_covers_every_path() {
 
     // Deny version 1 by its version CID: its content goes with it.
     rt().block_on(kunai_server::admin::deny(srv.cfg.clone(), &p1.version, "takedown")).unwrap();
-    for u in [format!("{l}/v/1"), format!("{l}/v/1/raw"), format!("{b}/api/v1/blocks/{}", p1.version), format!("{b}/api/v1/blocks/{}", p1.content), format!("{b}/api/v1/car/{}", p1.version)] {
+    for u in [format!("{l}/v/1"), format!("{l}/v/1/raw"), format!("{b}/ipfs/{}", p1.version), format!("{b}/ipfs/{}", p1.content), format!("{b}/api/v1/car/{}", p1.version)] {
         assert_eq!(code(&u), 451, "{u}");
     }
     assert_dead(&fixed);
@@ -945,7 +945,7 @@ fn denylist_covers_every_path() {
     // A grant signed before the deny and sent after it is refused too.
     let (_, early) = share::prepare(&inst, &seed, &pin, &Ask::default()).unwrap();
     rt().block_on(kunai_server::admin::deny(srv.cfg.clone(), &p1.pin, "takedown")).unwrap();
-    for u in [format!("{b}/api/v1/pins/{}", p1.pin), format!("{b}/api/v1/ipns/{}", p1.pin), format!("{b}/api/v1/blocks/{}", p2.version), format!("{b}/api/v1/blocks/{}", p2.content), format!("{b}/api/v1/car/{}", p2.version)] {
+    for u in [format!("{b}/api/v1/pins/{}", p1.pin), format!("{b}/api/v1/ipns/{}", p1.pin), format!("{b}/ipfs/{}", p2.version), format!("{b}/ipfs/{}", p2.content), format!("{b}/api/v1/car/{}", p2.version)] {
         assert_eq!(code(&u), 451, "{u}");
     }
     for u in [l.clone(), format!("{l}/raw"), format!("{l}/v/1"), format!("{l}/v/2")] {
@@ -989,7 +989,7 @@ fn backup_and_restore() {
     // Restore into an empty instance.
     let srv2_dir = tempfile::tempdir().unwrap();
     let mut cfg2 = srv.cfg.clone();
-    cfg2.data = srv2_dir.path().to_str().unwrap().to_string();
+    cfg2 = cfg2.at(srv2_dir.path().to_str().unwrap());
     rt().block_on(kunai_server::admin::restore(cfg2.clone(), &dir, false, false)).unwrap();
     let grants = || {
         let db = kunai_server::db::Db::open(&format!("{}/kunai.db", cfg2.data)).unwrap();
@@ -998,7 +998,7 @@ fn backup_and_restore() {
     assert_eq!(grants(), 0, "share links are dropped unless asked for: some may have been revoked since");
     assert!(rt().block_on(kunai_server::admin::restore(cfg2.clone(), &dir, false, true)).is_err(), "restore over an existing index needs --force");
     // A corrupted block in the backup is caught.
-    let victim = std::fs::read_dir(bk.path().join("store/blocks")).unwrap().next().unwrap().unwrap().path();
+    let victim = std::fs::read_dir(bk.path().join("store/ipfs")).unwrap().next().unwrap().unwrap().path();
     let good = std::fs::read(&victim).unwrap();
     std::fs::write(&victim, b"tampered").unwrap();
     assert!(rt().block_on(kunai_server::admin::restore(cfg2.clone(), &dir, true, true)).is_err());
@@ -1006,7 +1006,7 @@ fn backup_and_restore() {
     rt().block_on(kunai_server::admin::restore(cfg2.clone(), &dir, true, true)).unwrap();
     assert_eq!(grants(), 1);
 
-    let srv2 = start(move |c| c.data = cfg2.data.clone());
+    let srv2 = start(move |c| *c = c.clone().at(&cfg2.data));
     let b2 = srv2.base.clone();
     let inst2 = Instance::new(&b2);
     let info_after = inst2.pin_info(&pin).unwrap();
@@ -1068,9 +1068,9 @@ fn the_same_text_in_two_pins_shares_no_block() {
     let (la, lb) = (link(&inst, &a, &pa.pin), link(&inst, &b, &pb.pin));
     kunai_cli::unpin(&inst, &b, &PinId::parse(&pb.pin).unwrap(), None).unwrap();
     assert_eq!(text(&la), (200, "same words\n".into()), "the first pin lost its content");
-    assert_eq!(code(&format!("{}/api/v1/blocks/{}", srv.base, pa.content)), 200);
+    assert_eq!(code(&format!("{}/ipfs/{}", srv.base, pa.content)), 200);
     assert_dead(&lb);
-    assert_eq!(code(&format!("{}/api/v1/blocks/{}", srv.base, pb.content)), 404);
+    assert_eq!(code(&format!("{}/ipfs/{}", srv.base, pb.content)), 404);
     if let Some(k) = kubo() {
         kubo_done(&srv.base);
         assert!(rt().block_on(k.is_pinned(&pa.content)).unwrap(), "unpinned from Kubo while still in use");
@@ -1130,7 +1130,7 @@ fn same_bytes_under_another_codec_stay_in_kubo() {
     let pv = kunai_cli::publish_new(&inst, &victim, b"victim\n", meta_for("text", None), &[]).unwrap();
     let info = inst.pin_info(&PinId::parse(&pv.pin).unwrap()).unwrap();
     let head = info["head"].as_str().unwrap().to_string();
-    let head_bytes = http().get(format!("{}/api/v1/blocks/{head}", srv.base)).send().unwrap().bytes().unwrap().to_vec();
+    let head_bytes = http().get(format!("{}/ipfs/{head}", srv.base)).send().unwrap().bytes().unwrap().to_vec();
     let attacker = Seed::generate();
     let forged = forge_copy(&attacker, &head_bytes);
     assert_eq!(forged.content_cid.hash(), kunai_core::cids::parse(&head).unwrap().hash());
@@ -1147,13 +1147,13 @@ fn same_bytes_under_another_codec_stay_in_kubo() {
 /// Denying (and purging) a copier's pin or version leaves the original.
 #[test]
 fn deny_spares_blocks_other_pins_use() {
-    let srv = start(|c| c.deny_purge = true);
+    let srv = start(|_| {});
     let b = srv.base.clone();
     let inst = Instance::new(&b);
     let victim = Seed::generate();
     let pv = kunai_cli::publish_new(&inst, &victim, b"victim's private text\n", meta_for("text", None), &[]).unwrap();
     let l = link(&inst, &victim, &pv.pin);
-    let block = format!("{b}/api/v1/blocks/{}", pv.content);
+    let block = format!("{b}/ipfs/{}", pv.content);
     let ciphertext = http().get(&block).send().unwrap().bytes().unwrap().to_vec();
     let attacker = Seed::generate();
     let forged = forge_copy(&attacker, &ciphertext);
@@ -1221,12 +1221,12 @@ fn shared_blocks_survive_backup_restore_and_resync() {
     let bk = tempfile::tempdir().unwrap();
     let dir = bk.path().to_str().unwrap().to_string();
     rt().block_on(kunai_server::admin::backup(srv.cfg.clone(), &dir)).unwrap();
-    assert!(bk.path().join("store/blocks").join(&a.content).exists(), "shared content backed up");
+    assert!(bk.path().join("store/ipfs").join(&a.content).exists(), "shared content backed up");
     assert!(bk.path().join("store/removed").join(&a.pin).join("1").exists(), "tombstone backed up");
 
     let d2 = tempfile::tempdir().unwrap();
     let mut cfg2 = srv.cfg.clone();
-    cfg2.data = d2.path().to_str().unwrap().to_string();
+    cfg2 = cfg2.at(d2.path().to_str().unwrap());
     rt().block_on(kunai_server::admin::restore(cfg2.clone(), &dir, false, true)).unwrap();
     // Reindex the restored copy from its block store alone: version 1 stays removed.
     {
@@ -1235,7 +1235,7 @@ fn shared_blocks_survive_backup_restore_and_resync() {
     }
     rt().block_on(kunai_server::admin::reindex(cfg2.clone())).unwrap();
     let c2 = cfg2.clone();
-    let srv2 = start(move |c| c.data = c2.data.clone());
+    let srv2 = start(move |c| *c = c.clone().at(&c2.data));
     let b2 = srv2.base.clone();
     let l2 = l.replace(&b, &b2);
     assert_dead(&format!("{l2}/v/1/raw"));
@@ -1421,7 +1421,7 @@ fn protocol_1_records_are_refused() {
         assert!(m.contains("unsupported schema 1") && m.contains("older kunai"), "{what}: {m}");
     }
     assert_eq!(code(&format!("{}/api/v1/pins/{pin}", srv.base)), 404, "nothing was kept");
-    assert_eq!(code(&format!("{}/api/v1/blocks/{content}", srv.base)), 404);
+    assert_eq!(code(&format!("{}/ipfs/{content}", srv.base)), 404);
 }
 
 // --- Cacheable URL variants ------------------------------------------------------------------
@@ -1458,8 +1458,8 @@ fn only_canonical_urls_are_publicly_cacheable() {
         routes.push((canon, alts));
     };
     let (pc, vc, cc) = (p.pin.clone(), p.version.clone(), p.content.clone());
-    add(format!("{b}/api/v1/blocks/{cc}"), cid_alt(&cc).iter().map(|x| format!("{b}/api/v1/blocks/{x}")).chain([format!("{b}/api/v1/blocks/%62{}", &cc[1..])]).collect());
-    add(format!("{b}/api/v1/blocks/{vc}"), cid_alt(&vc).iter().map(|x| format!("{b}/api/v1/blocks/{x}")).collect());
+    add(format!("{b}/ipfs/{cc}"), cid_alt(&cc).iter().map(|x| format!("{b}/ipfs/{x}")).chain([format!("{b}/ipfs/%62{}", &cc[1..])]).collect());
+    add(format!("{b}/ipfs/{vc}"), cid_alt(&vc).iter().map(|x| format!("{b}/ipfs/{x}")).collect());
     add(format!("{b}/api/v1/pins/{pc}"), pin_alt(&pc).iter().map(|x| format!("{b}/api/v1/pins/{x}")).collect());
     add(format!("{b}/api/v1/ipns/{pc}"), pin_alt(&pc).iter().map(|x| format!("{b}/api/v1/ipns/{x}")).collect());
     add(format!("{b}/static/{build}/style.css"), vec![format!("{b}/static/{build}/STYLE.CSS"), format!("{b}/static/{build}/style%2Ecss"), format!("{b}/static/{}/style.css", build.to_uppercase())]);
@@ -1738,13 +1738,13 @@ fn byte_budgets_and_disk_high_water() {
     let data = tempfile::tempdir().unwrap();
     let d = data.path().to_str().unwrap().to_string();
     let d1 = d.clone();
-    let srv = start(move |c| c.data = d1.clone());
+    let srv = start(move |c| *c = c.clone().at(&d1));
     let owner = Seed::generate();
     let p = prep(&owner, None, b"before");
     assert_eq!(publish_raw(&srv.base, &p).0, 201);
     drop(srv);
     let srv = start(move |c| {
-        c.data = d.clone();
+        *c = c.clone().at(&d);
         c.disk_high_water_pct = 0.0;
     });
     let (code, body) = publish_raw(&srv.base, &prep(&Seed::generate(), None, b"new pin"));
@@ -2009,7 +2009,7 @@ fn a_removed_latest_version_shows_the_newest_remaining() {
     // The version that was removed is gone, on every route.
     assert_dead(&format!("{l}/v/3"));
     assert_eq!(code(&format!("{b}/api/v1/car/{}", p3.version)), 410);
-    assert_eq!(code(&format!("{b}/api/v1/blocks/{}", p3.content)), 404);
+    assert_eq!(code(&format!("{b}/ipfs/{}", p3.content)), 404);
 
     // Once there is a newer version, the list says what became of 3.
     kunai_cli::update(&inst, &seed, &pin, b"four\n", None, &[]).unwrap();

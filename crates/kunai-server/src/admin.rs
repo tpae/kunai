@@ -28,10 +28,11 @@ fn normalize(target: &str) -> Result<String> {
 /// Denylist a pin or CID. It stops being served or accepted for publishing
 /// at once. Its pins in Kubo are queued for removal in the same
 /// transaction, and Kubo deletes the blocks at its next collection
-/// (`collect` runs one now); with `KUNAI_DENY_PURGE=1` they are also deleted
-/// from the block store. A block is denied if its CID is, or if every pin
-/// and version that references it is (see `Db::block_servable`): a block
-/// that another pin still uses keeps being served for that pin.
+/// (`collect` runs one now). They are deleted from the block store, which is
+/// what the block address serves, before the command ends. A block is denied
+/// if its CID is, or if every pin and version that references it is (see
+/// `Db::block_servable`): a block that another pin still uses keeps being
+/// served for that pin.
 /// Denying a version denies its record. A single file's content block is
 /// not denied by CID with it, because anyone can publish a copy of someone
 /// else's ciphertext under their own key (DECISIONS D59).
@@ -100,29 +101,32 @@ pub async fn deny(cfg: Config, target: &str, reason: &str) -> Result<()> {
         tx.commit()?;
         crate::grants::erase(&c);
     }
-    let mut evicted = 0;
+    let mut evicted: Vec<String> = vec![];
     for c in &candidates {
-        urls.push(s.url(&format!("/api/v1/blocks/{c}")));
-        if s.db.block_servable(c)? == Some(true) {
-            continue; // still used by a pin that is not denied
+        urls.extend(s.block_urls(c));
+        // A block still used by a pin that is not denied stays.
+        if s.db.block_servable(c)? != Some(true) {
+            evicted.push(c.clone());
         }
-        // Its rows stay, so `allow` can bring it back.
-        if s.cfg.deny_purge
-            && let Err(e) = s.store.delete_block(c).await
-        {
-            tracing::warn!("delete {c}: {e}");
-        }
-        evicted += 1;
+    }
+    // Always deleted, at once: the block address may be the store itself,
+    // which knows no denylist. The index rows stay, so the denied block is known.
+    let kept = s.store.delete_blocks(&evicted).await;
+    for (c, e) in &kept {
+        tracing::error!("delete {c}: {e}");
+    }
+    if PinId::parse(&t).is_ok() {
+        s.store.delete_ipns(&t).await?;
     }
     urls.sort();
     urls.dedup();
     let failed = s.purge_now(urls).await;
     println!(
-        "denied {} ({evicted} block(s) no longer served{}, {} still used elsewhere){}{}",
+        "denied {} ({} block(s) deleted from the block store, {} still used elsewhere){}{}",
         t,
-        if s.cfg.deny_purge { " and deleted from the block store" } else { "" },
-        candidates.len() - evicted,
-        if failed > 0 { format!("; {failed} Cloudflare purge request(s) failed, see the log") } else { String::new() },
+        evicted.len() - kept.len(),
+        candidates.len() - evicted.len(),
+        if failed > 0 { format!("; {failed} CDN purge request(s) failed, see the log") } else { String::new() },
         if s.kubo.is_some() {
             format!(
                 "\nKubo drops them within {} s of now while it is up; `kunai-server collect` does it at once",
@@ -132,6 +136,9 @@ pub async fn deny(cfg: Config, target: &str, reason: &str) -> Result<()> {
             String::new()
         }
     );
+    if !kept.is_empty() {
+        bail!("{} block(s) could not be deleted from the block store and may still be served at the block address: run this again", kept.len());
+    }
     Ok(())
 }
 
@@ -173,12 +180,15 @@ async fn only_in_version(s: &AppState, v: &crate::db::VersionRow) -> Result<Vec<
     Ok(out)
 }
 
+/// Take a pin or CID off the denylist. Its blocks were deleted with the
+/// takedown: only a backup, or its owner publishing it as a new pin, brings
+/// the content back.
 pub async fn allow(cfg: Config, target: &str) -> Result<()> {
     let s = AppState::open(cfg).await?;
     let t = normalize(target)?;
     let n = s.db.conn().execute("DELETE FROM denylist WHERE target = ?1", [&t])?;
     s.db.conn().execute("DELETE FROM kubo_withheld WHERE target = ?1", [&t])?;
-    println!("{}", if n == 1 { format!("allowed {t}; run resync-kubo to pin it again") } else { format!("{t} was not denied") });
+    println!("{}", if n == 1 { format!("allowed {t}. Its blocks were deleted when it was denied: restore them from a backup, then run resync-kubo") } else { format!("{t} was not denied") });
     Ok(())
 }
 
@@ -216,17 +226,25 @@ pub async fn reindex(cfg: Config) -> Result<()> {
             }
         };
         let hs = info.head.to_string();
-        let hbytes = s.store.get_block(&hs).await?.context("head record missing from store")?;
+        let Some(hbytes) = s.store.get_block(&hs).await? else {
+            eprintln!("skip {pin}: its head record {hs} is not in the store");
+            continue;
+        };
         let head = verify::verify_head(&pin, &info.head, &hbytes)?;
         let mut cur = Some(head.head);
         let mut chain = vec![];
         while let Some(c) = cur {
-            let vb = s.store.get_block(&c.to_string()).await?.with_context(|| format!("version {c} missing"))?;
+            // A takedown deletes a version's record, and with it the way
+            // to the versions before it.
+            let Some(vb) = s.store.get_block(&c.to_string()).await? else {
+                eprintln!("{pin}: version record {c} is not in the store; it and the versions before it are left out");
+                break;
+            };
             let v = verify::verify_version(&pin, &c, &vb)?;
             cur = v.prev;
             chain.push((c, v, vb.len() as u64));
         }
-        let (latest_cid, latest, _) = &chain[0];
+        let Some((latest_cid, latest, _)) = chain.first() else { continue };
         let ps = pin.to_string();
         let mut rows = vec![];
         // Held data blocks: (count, size), found by walking each live body.
@@ -371,7 +389,7 @@ pub async fn restore_store(cfg: Config) -> Result<()> {
 pub async fn backup(cfg: Config, dir: &str) -> Result<()> {
     let s = AppState::open(cfg).await?;
     let root = std::path::Path::new(dir);
-    std::fs::create_dir_all(root.join("store/blocks"))?;
+    std::fs::create_dir_all(root.join("store/ipfs"))?;
     std::fs::create_dir_all(root.join("store/ipns"))?;
     // 1. The database first, so every block it names exists below (blocks
     //    published after the snapshot are copied too, and are harmless).
@@ -382,7 +400,7 @@ pub async fn backup(cfg: Config, dir: &str) -> Result<()> {
     // 2. Blocks, checked against their CIDs on the way.
     let (mut copied, mut kept, mut missing) = (0, 0, 0);
     for cid in s.db.live_cids()? {
-        let path = root.join("store/blocks").join(&cid);
+        let path = root.join("store/ipfs").join(&cid);
         if path.exists() {
             kept += 1;
             continue;
@@ -455,7 +473,7 @@ pub async fn restore(cfg: Config, dir: &str, force: bool, keep_grants: bool) -> 
         crate::grants::erase(&c);
     }
     let (mut blocks, mut ipns) = (0, 0);
-    for e in std::fs::read_dir(root.join("store/blocks"))? {
+    for e in std::fs::read_dir(root.join("store/ipfs"))? {
         let e = e?;
         let name = e.file_name().into_string().map_err(|_| anyhow::anyhow!("bad file name in backup"))?;
         let Ok(cid) = cids::parse(&name) else {
@@ -590,4 +608,86 @@ pub async fn healthcheck(cfg: Config) -> Result<()> {
         bail!("healthz answered {}", r.status());
     }
     Ok(())
+}
+
+/// One thing a block address must do.
+#[derive(Debug)]
+pub struct Check {
+    pub ok: bool,
+    pub what: String,
+}
+
+pub async fn check_block_url_command(cfg: &Config, url: Option<String>) -> Result<()> {
+    let base = url.or_else(|| cfg.block_url.clone()).unwrap_or_else(|| cfg.public_url.clone());
+    let found = check_block_url(cfg, &base).await?;
+    for c in &found {
+        println!("{}  {}", if c.ok { "ok  " } else { "FAIL" }, c.what);
+    }
+    if found.iter().any(|c| !c.ok) {
+        bail!("{base} is not ready to serve blocks (see \"The CDN rule\" in docs/self-hosting.md)");
+    }
+    Ok(())
+}
+
+/// Read `base` as a stranger would. Uses the index only to pick a block and
+/// a pin that should be there.
+pub async fn check_block_url(cfg: &Config, base: &str) -> Result<Vec<Check>> {
+    let base = base.trim_end_matches('/');
+    let db = crate::db::Db::open(&format!("{}/kunai.db", cfg.data))?;
+    let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(std::time::Duration::from_secs(30)).build()?;
+    let get = async |path: &str| -> Result<(reqwest::StatusCode, reqwest::Version, reqwest::header::HeaderMap, bytes::Bytes)> {
+        let r = http.get(format!("{base}{path}")).header("Origin", "https://example.com").send().await.map_err(|e| e.without_url()).with_context(|| format!("{base} does not answer"))?;
+        Ok((r.status(), r.version(), r.headers().clone(), r.bytes().await?))
+    };
+    let mut out: Vec<Check> = vec![];
+    let mut say = |ok: bool, what: String| out.push(Check { ok, what });
+    let header = |h: &reqwest::header::HeaderMap, k: &str| h.get(k).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+
+    let (st, version, h, body) = get(&format!("/ipfs/{}?format=raw", crate::store::PROBE)).await?;
+    say(st.is_success() && body.is_empty(), format!("/ipfs/{} answers with no bytes ({st}): IPFS nodes ask it first", crate::store::PROBE));
+    say(base.starts_with("https://") && version == reqwest::Version::HTTP_2, format!("HTTPS with HTTP/2 ({version:?}): IPFS nodes use no other"));
+    say(["*", "https://example.com"].contains(&header(&h, "access-control-allow-origin").as_str()), "pages elsewhere may read it (Access-Control-Allow-Origin: *)".into());
+
+    // One known block: a live version's record.
+    let known = db.live_pins()?.into_iter().find(|p| !db.denied(&[&p.id, &p.version_cid]).unwrap_or(true));
+    match &known {
+        None => say(true, "nothing is published yet, so no block was tested: run this again after the first pin".into()),
+        Some(p) => {
+            let (st, _, h, body) = get(&format!("/ipfs/{}?format=raw", p.version_cid)).await?;
+            say(st.is_success() && cids::check(&cids::parse(&p.version_cid)?, &body).is_ok(), format!("a block matches its hash ({st})"));
+            let kind = header(&h, "content-type");
+            say(kind == crate::store::RAW, format!("a block is sent as {} (got {kind:?})", crate::store::RAW));
+            let cache = header(&h, "cache-control");
+            say(cache.contains("immutable"), format!("a block may be cached for good (Cache-Control: {cache:?})"));
+            say(header(&h, "x-content-type-options") == "nosniff", "nosniff is set (X-Content-Type-Options)".into());
+            let (st, _, _, body) = get(&format!("/ipns/{}?format=ipns-record", p.id)).await?;
+            let good = PinId::parse(&p.id).is_ok_and(|id| verify::verify_ipns(&id, &body, now()).is_ok());
+            say(st.is_success() && good, format!("a pin's signed record is served ({st})"));
+        }
+    }
+    let none = cids::raw_cid(format!("kunai check {}", now()).as_bytes());
+    let (st, ..) = get(&format!("/ipfs/{none}?format=raw")).await?;
+    say(matches!(st.as_u16(), 404 | 410), format!("an unknown block is 404 ({st}): IPFS nodes give up on an address that answers otherwise"));
+
+    // What must not be reachable.
+    let mut listed = vec![];
+    for path in ["/", "/?list-type=2&max-keys=1", "/ipfs/", "/ipfs", "/ipns/"] {
+        let (st, _, _, body) = get(path).await?;
+        if st.is_success() && String::from_utf8_lossy(&body[..body.len().min(4096)]).contains("ListBucketResult") {
+            listed.push(path);
+        }
+    }
+    say(listed.is_empty(), format!("no listing of the store{}", if listed.is_empty() { String::new() } else { format!(": {} lists it", listed.join(", ")) }));
+    // A name under removed/ that exists if one does.
+    let gone: Option<(String, u64)> = {
+        use rusqlite::OptionalExtension;
+        db.conn().query_row("SELECT pin, n FROM versions WHERE removed != 0 LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?))).optional()?
+    };
+    let (pin, n) = gone.clone().unwrap_or_else(|| ("k51none".into(), 0));
+    let (st, ..) = get(&format!("/removed/{pin}/{n}")).await?;
+    // With nothing removed yet a refusal is the only proof; a 404 from a
+    // store says that the name could be read if it were there.
+    let open = st.is_success() || (gone.is_none() && base != cfg.public_url.trim_end_matches('/') && st == reqwest::StatusCode::NOT_FOUND);
+    say(!open, format!("names outside ipfs/ and ipns/ (removed/…) are refused ({st})"));
+    Ok(out)
 }

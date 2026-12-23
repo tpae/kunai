@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Milestone gates. Each gate must pass before work on the next milestone
-# starts. Usage: scripts/verify.sh 1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|all
+# starts. Usage: scripts/verify.sh 1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|all
 # Requires Docker (offline Kubo), the wasm32 target, wasm-bindgen-cli, Node
 # with Playwright, and the Python venv for the reference vectors
 # (KUNAI_VECTOR_PYTHON, see crates/kunai-core/vectors/gen_vectors.py).
@@ -21,10 +21,11 @@ t() {
   while [ $# -gt 0 ] && [ "$1" != -- ]; do args+=("$1"); shift; done
   [ $# -eq 0 ] || shift
   filters=("$@")
-  if ! cargo test "${args[@]}" -- "${filters[@]}" > "$log" 2>&1; then cat "$log"; return 1; fi
+  # ${x[@]+...}: an empty array is an unset variable to the bash of macOS.
+  if ! cargo test "${args[@]}" -- ${filters[@]+"${filters[@]}"} > "$log" 2>&1; then cat "$log"; return 1; fi
   # "test name ... ok"; a test that prints to stdout itself may split the line.
   sed -nE 's/^test (.*[^ ]) +\.\.\. ok$/\1/p' "$log" > "$log.ran"
-  for f in "${filters[@]}"; do
+  for f in ${filters[@]+"${filters[@]}"}; do
     grep -qF -- "$f" "$log.ran" || { echo "FAIL no test that ran matches \"$f\": cargo test ${args[*]} -- ${filters[*]}" >&2; return 1; }
   done
   n=$(wc -l < "$log.ran")
@@ -306,12 +307,27 @@ s7() {
   scripts/many-pins.sh
 }
 
+# Session 8: one block store.
+s8() {
+  step "S8 A: blocks by hash as an IPFS gateway serves them, removed from the store before the purge, a check of the public address"
+  t -p kunai-server --test gateway
+  step "S8 A: the server and CLI suites with their blocks in an S3 store (MinIO)"
+  scripts/minio.sh start
+  s3store -p kunai-server
+  s3store -p kunai-cli
+  step "S8 A: IPFS's gateway conformance tests, against the server and against the store's own address"
+  (eval "$(scripts/minio.sh env)"; scripts/gateway-conformance.sh)
+  scripts/minio.sh stop
+}
+# The same with the blocks in the S3 store that scripts/minio.sh started.
+s3store() { (eval "$(scripts/minio.sh env)"; t "$@"); }
+
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"; scripts/kubo-offline.sh stop >/dev/null 2>&1 || true' EXIT
+trap 'rm -rf "$TMP"; scripts/minio.sh stop; scripts/kubo-offline.sh stop >/dev/null 2>&1 || true' EXIT
 case "${1:-all}" in
-  i2m0) i2m0 ;; i2b) i2b ;; i2c) i2c ;; s2) s2 ;; s3) s3 ;; s4) s4 ;; s5) s5 ;; s6) s6 ;; s7) s7 ;;
+  i2m0) i2m0 ;; i2b) i2b ;; i2c) i2c ;; s2) s2 ;; s3) s3 ;; s4) s4 ;; s5) s5 ;; s6) s6 ;; s7) s7 ;; s8) s8 ;;
   1) m1 ;; 2) m2 ;; 3) m3 ;; 4) m4 ;; 5) m5 ;; 6) m6 ;; 7) m7 ;; fixes) fixes ;;
-  all) m1; m2; m3; m4; m5; m6; m7; fixes; i2m0; i2b; i2c; s2; s3; s4; s5; s6; s7 ;;
-  *) echo "usage: $0 1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|all" >&2; exit 2 ;;
+  all) m1; m2; m3; m4; m5; m6; m7; fixes; i2m0; i2b; i2c; s2; s3; s4; s5; s6; s7; s8 ;;
+  *) echo "usage: $0 1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|all" >&2; exit 2 ;;
 esac
 echo; echo "verify ${1:-all}: passed"

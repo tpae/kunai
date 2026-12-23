@@ -112,7 +112,108 @@ come from the proxy, so tell kunai which header holds the real address.
 
 IPv6 clients are limited per /64 network, since one host usually holds a whole /64.
 
-## Cloudflare cache
+## Block store
+
+The block store is the only copy of what people publish. Back it up (see
+[Backups](#backups)). Kubo is not a copy of it.
+
+The default is local disk, inside the `kunai` volume, and kunai-server hands
+out the blocks itself. That suits a small instance. For large files, or many
+readers, use R2 or another S3-compatible store: set `KUNAI_BLOCKSTORE=s3` and
+the `KUNAI_S3_*` and `AWS_*` variables in `deploy/.env`. Use one bucket for one
+instance and nothing else.
+
+An object is named as an IPFS gateway names it, and carries the headers of
+the answer (content type, `Cache-Control`, `Content-Disposition`):
+
+| Object | What | Public |
+| --- | --- | --- |
+| `ipfs/<cid>` | One block: ciphertext, or a signed record | yes |
+| `ipfs/bafkqaaa` | Nothing, 0 bytes: IPFS nodes ask for it to see whether a gateway answers | yes |
+| `ipns/<pin id>` | A pin's signed IPNS record | yes |
+| `removed/<pin id>/<n>` | A note that a version was removed, for `reindex` | **no** |
+
+### The store's public address
+
+With `KUNAI_BLOCK_URL` set, clients (`kunai get`, git, the app) and IPFS nodes
+read blocks from that address and not through kunai-server. Unset, the address
+is the server's own (`KUNAI_PUBLIC_URL`), which needs nothing else.
+
+```bash
+KUNAI_BLOCK_URL=https://blocks.pin.example
+```
+
+It must be an origin of its own, with no path. A subdomain that serves nothing
+else is best.
+
+### The CDN rule
+
+The rule in one line: **`GET` and `HEAD` for `/ipfs/*` and `/ipns/*` go to the
+bucket under the same name, and everything else is refused.** In full, whatever
+CDN is in front:
+
+1. **Refuse every path that does not start with `/ipfs/` or `/ipns/`**, and
+   every method but GET, HEAD and OPTIONS. This is what keeps `removed/` and a
+   listing private.
+2. **Ignore the query string when reading the bucket.** IPFS nodes ask for
+   `/ipfs/<cid>?format=raw` and `/ipns/<pin>?format=ipns-record`; the object is
+   the same.
+3. **Cache what the object's `Cache-Control` allows:** a block for good, a
+   record for its time to live. Do not raise either, and do not cache a 404 for
+   more than a few seconds: a block may be asked for just before it is stored.
+4. **An object that is not there is 404.** Some stores answer 403 to a reader
+   who may not list the bucket (AWS S3 does). Turn that into 404 at the CDN.
+   IPFS nodes stop using an address that keeps answering 403.
+5. **Add `X-Content-Type-Options: nosniff`**, and
+   `Access-Control-Allow-Origin: *` or the bucket's own CORS rule for GET and
+   HEAD from any origin with the `Range` header. The app runs on another origin
+   and needs it. Everything there is ciphertext or public by design.
+6. **HTTPS with HTTP/2.** IPFS nodes use nothing else.
+7. **Let kunai purge it** (below).
+
+Then test it from outside, after the first pin is published:
+
+```bash
+docker compose -f deploy/compose.yaml exec kunai kunai-server check-block-url
+```
+
+It reads a block, checks its hash and headers, and tries what must not work: a
+listing, a name outside `ipfs/` and `ipns/`. It exits 1 and says what is wrong
+if anything is. Run it again after you change the CDN.
+
+**R2 with a custom domain (unverified:** written from Cloudflare's
+documentation, not tried on the real service**).** Connect the domain to the
+bucket, leave the `r2.dev` address off, and in the zone:
+
+- a WAF custom rule on that host: block unless the path starts with `/ipfs/` or
+  `/ipns/`. R2 has no bucket policy, so without this rule `removed/` can be
+  read by name;
+- a cache rule on that host: eligible for cache, edge TTL from the origin's
+  header. Without it Cloudflare caches by file extension, and blocks have none.
+  Leave the cache key alone: kunai purges both spellings;
+- a response header rule that sets `X-Content-Type-Options: nosniff`;
+- the bucket's CORS policy: `GET` and `HEAD` from `*`, header `Range`.
+
+**MinIO and stores with bucket policies.** `scripts/s3-bucket.py <endpoint>
+<bucket>` makes a bucket and lets the public read `ipfs/*` and `ipns/*` by name,
+and nothing else. The tests use it.
+
+### Purging
+
+Removing content deletes its blocks from the store first and then tells the
+CDN to drop its copies. Two ways, and both may be set:
+
+- **Cloudflare:** `KUNAI_CF_ZONE` and `KUNAI_CF_TOKEN` (a token with cache-purge
+  permission).
+- **Any other CDN:** `KUNAI_PURGE_HOOK=https://…`. kunai sends it `POST` with
+  `{"urls": ["https://blocks.pin.example/ipfs/bafy…", …]}`, at most 1000 URLs at
+  a time, and expects a 2xx answer. Give the hook an address only kunai can
+  reach, or one with a secret in it: the address is not logged.
+
+A purge that fails is logged and not tried again. The block is gone from the
+store by then, but a copy at the edge can live until it is dropped.
+
+## Cloudflare in front of kunai-server
 
 **Unverified:** this section has not been tried against the real Cloudflare
 service. kunai's side of it is tested (which responses are cacheable, and
@@ -121,19 +222,20 @@ Cloudflare documentation describes, and the names in its dashboard change.
 
 What kunai sends:
 
-- **Ciphertext and signed records may be cached.** `/api/v1/blocks/<cid>` never
-  changes and is `public, immutable`. `/api/v1/pins/<pin>` and
-  `/api/v1/ipns/<pin>` are `public, max-age=5`. `/static/<build>/<file>`, the
-  app's scripts and styles, is immutable.
+- **Ciphertext and signed records may be cached.** `/ipfs/<cid>` never changes
+  and is `public, immutable`. `/ipns/<pin>` may be kept as long as the record
+  says (5 minutes). `/api/v1/pins/<pin>` and `/api/v1/ipns/<pin>` are
+  `public, max-age=5`. `/static/<build>/<file>`, the app's scripts and styles, is
+  immutable.
 - **Nothing decrypted is ever cached.** Every answer below `/s/`, whatever its
   status, is `no-store`, and so are the grant routes and a pin's own address.
-- Only the canonical spelling of a URL, with no query string, is ever
-  `Cache-Control: public`. Pin IDs are lower-case base36 (`k51…`), CIDs
-  lower-case base32 (`bafy…`, `bafk…`). Other spellings of an ID are refused
-  with 400; a query string or a percent-encoded path gets `no-store`
-  (DECISIONS D62).
-- Purges name those canonical URLs, so a purge reaches every cached copy
-  only if the cache key is the canonical URL.
+- Only one spelling of a URL is ever `Cache-Control: public`: no query string,
+  but for `?format=raw` under `/ipfs/` and `?format=ipns-record` under `/ipns/`,
+  which are purged too. Pin IDs are lower-case base36 (`k51…`), CIDs lower-case
+  base32 (`bafy…`, `bafk…`). Other spellings of an ID are refused with 400; any
+  other query string or a percent-encoded path gets `no-store` (DECISIONS D62).
+- Purges name those URLs, so a purge reaches every cached copy only if the
+  cache key is the URL as it is.
 
 Rules to set in the zone (Caching → Cache Rules):
 
@@ -142,8 +244,8 @@ Rules to set in the zone (Caching → Cache Rules):
    rule keeps any other rule in the zone from overriding it, so that a link that
    was turned off cannot live on at the edge.
 2. **Cache extension-less URLs.** By default Cloudflare caches by file
-   extension only, so `/api/v1/...` is never cached. Match: URI path starts with
-   `/api/v1/blocks/`, `/api/v1/pins/`, `/api/v1/ipns/` or `/static/`. Action:
+   extension only, so `/ipfs/...` is never cached. Match: URI path starts with
+   `/ipfs/`, `/ipns/`, `/api/v1/pins/`, `/api/v1/ipns/` or `/static/`. Action:
    eligible for cache; edge TTL "use cache-control header if present, bypass if
    not"; browser TTL "respect origin".
 
@@ -157,8 +259,8 @@ replaces and purges:
 
 ```bash
 HEAD=$(curl -s https://your.host/api/v1/pins/$PIN | sed -n 's/.*"head":"\([^"]*\)".*/\1/p')
-curl -sD - -o /dev/null https://your.host/api/v1/blocks/$HEAD | grep -i -E '^(cf-cache-status|cache-control|age)'
-curl -sD - -o /dev/null https://your.host/api/v1/blocks/$HEAD | grep -i '^cf-cache-status'
+curl -sD - -o /dev/null https://your.host/ipfs/$HEAD | grep -i -E '^(cf-cache-status|cache-control|age)'
+curl -sD - -o /dev/null https://your.host/ipfs/$HEAD | grep -i '^cf-cache-status'
 curl -sD - -o /dev/null "$LINK" | grep -i -E '^(cf-cache-status|cache-control)'
 ```
 
@@ -167,14 +269,8 @@ The second request should say `HIT`. The link should say `no-store`, and never
 same block again: it should be 404. If it still says `HIT`, the purge did not
 reach the cache entry: check `KUNAI_CF_ZONE`, the token's "Cache Purge"
 permission, kunai's log (`cloudflare purge failed` warnings), and that the cache
-key is the URL as written above.
-
-## Block store
-
-The default is local disk, inside the `kunai` volume. To use R2 or another
-S3-compatible store, set `KUNAI_BLOCKSTORE=s3` and the `KUNAI_S3_*` and
-`AWS_*` variables in `deploy/.env`. Either way, Kubo's datastore is a second
-copy of every block.
+key is the URL as written above. For a separate block address, do the same with
+`https://blocks.your.host/ipfs/$HEAD`.
 
 ## Operator commands
 
@@ -182,8 +278,9 @@ Run these with `docker compose -f deploy/compose.yaml exec kunai kunai-server <c
 
 | Command | What it does |
 | --- | --- |
-| `deny <pin or CID> --reason "..."` | Stops serving it, refuses re-publishing, queues its removal from Kubo, and purges Cloudflare. Run `collect` afterwards for a takedown that cannot wait. Denying a pin deletes its share links, denying a version deletes the links to that version. You can only judge what someone shows you through a link: `/s/<token>` answers with the pin and version in the `kunai-pin` and `kunai-version` headers. Set `KUNAI_DENY_PURGE=1` to delete denied blocks from the store too |
-| `allow <pin or CID>` | Undoes a deny. Run `resync-kubo` afterwards to pin it again |
+| `deny <pin or CID> --reason "..."` | Stops serving it, refuses re-publishing, queues its removal from Kubo, and purges the CDN. Run `collect` afterwards for a takedown that cannot wait. Denying a pin deletes its share links, denying a version deletes the links to that version. You can only judge what someone shows you through a link: `/s/<token>` answers with the pin and version in the `kunai-pin` and `kunai-version` headers. Its blocks are deleted from the block store before the command ends, but for those another pin still uses |
+| `allow <pin or CID>` | Takes a pin or CID off the denylist. The deny deleted the blocks, so restore them from a backup and run `resync-kubo` afterwards |
+| `check-block-url [<url>]` | Tests the public block address from outside (see [The CDN rule](#the-cdn-rule)) |
 | `collect` | Deletes everything removed so far from Kubo now, without waiting for the minimum gap, and says how many blocks went |
 | `denylist` | Lists denied targets and reasons |
 | `backup <dir>` | See below |
@@ -263,8 +360,13 @@ When someone unpins a version or a pin, or you `deny` one:
   the request or the command has answered. Removing or denying a pin deletes its
   share links; removing or denying one version deletes the links to that
   version.
-- **Cloudflare**, if it is in front, is asked to purge its cached copies. That
-  needs `KUNAI_CF_ZONE` and `KUNAI_CF_TOKEN`; without them its copies live on until they expire.
+- **The block address stops serving it at once**, also when that is the store's
+  own public address: the blocks are deleted from the store before the answer
+  is sent. A very large pin (more than 2000 blocks) is finished in the
+  background, within seconds to minutes; the server refuses it meanwhile.
+- **The CDN** is then asked to purge its copies (see [Purging](#purging)).
+  Without `KUNAI_CF_ZONE` or `KUNAI_PURGE_HOOK` they live on until they expire,
+  which for a block is a year.
 - **It is gone from the instance's IPFS node within the ceiling**
   (`KUNAI_KUBO_GC_CEILING_SECS`, one hour by default), as long as Kubo is
   up and answering. Until then an IPFS peer that knows a block's CID can still

@@ -770,7 +770,7 @@ fn nothing_secret_is_stored_or_logged() {
             get(&format!("{l}{p}"));
             page(&format!("{l}{p}"));
         }
-        for wrong in [format!("/{t}"), format!("/S/{t}"), format!("/p/{t}"), format!("/v/{t}/raw"), format!("/s/{t}x"), format!("/s/a/{t}"), format!("//s/{t}"), format!("/api/v1/grants/{t}"), format!("/api/v1/blocks/{t}"), format!("/api/v1/pins/{t}"), format!("/api/v1/car/{t}"), format!("/api/v1/ipns/{t}"), format!("/static/{t}"), format!("/static/x/{t}"), format!("/?s={t}")] {
+        for wrong in [format!("/{t}"), format!("/S/{t}"), format!("/p/{t}"), format!("/v/{t}/raw"), format!("/s/{t}x"), format!("/s/a/{t}"), format!("//s/{t}"), format!("/api/v1/grants/{t}"), format!("/ipfs/{t}"), format!("/api/v1/pins/{t}"), format!("/api/v1/car/{t}"), format!("/api/v1/ipns/{t}"), format!("/static/{t}"), format!("/static/x/{t}"), format!("/?s={t}")] {
             get(&format!("{}{wrong}", s.base));
         }
         for m in ["POST", "PUT", "DELETE", "HEAD", "OPTIONS"] {

@@ -89,7 +89,7 @@ run('m5-web', async (browser, ok) => {
   ok('the page renders Markdown and code, and can show exactly the text that was checked');
 
   const info = await (await fetch(`${base}/api/v1/pins/${pin1}`)).json();
-  const block = `**/api/v1/blocks/${info.versions[0].content_cid}`;
+  const block = `**/ipfs/${info.versions[0].content_cid}`;
   await page.route(block, async (r) => {
     const res = await r.fetch();
     const body = Buffer.from(await res.body());

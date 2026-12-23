@@ -66,6 +66,9 @@ impl AppState {
     pub async fn open(cfg: Config) -> anyhow::Result<Self> {
         // Unpin commands are signed for this origin (D70).
         kunai_core::util::origin(&cfg.public_url).map_err(|e| anyhow::anyhow!("KUNAI_PUBLIC_URL: {e}"))?;
+        if let Some(u) = &cfg.block_url {
+            check_block_url(u)?;
+        }
         if cfg.kubo_gc_min_gap_secs * 2 > cfg.kubo_gc_ceiling_secs {
             anyhow::bail!(
                 "KUNAI_KUBO_GC_CEILING_SECS ({}) must be at least twice KUNAI_KUBO_GC_MIN_GAP_SECS ({})",
@@ -76,6 +79,7 @@ impl AppState {
         std::fs::create_dir_all(&cfg.data)?;
         let db = Db::open(&format!("{}/kunai.db", cfg.data))?;
         let store = Store::open(&cfg)?;
+        store.prepare().await?;
         let kubo = cfg.kubo_api.as_deref().map(|u| Kubo::new(u, cfg.kubo_offline));
         if kubo.is_none() {
             tracing::warn!("KUNAI_KUBO_API is not set: blocks are stored but not pinned on IPFS");
@@ -114,6 +118,19 @@ impl AppState {
 
     pub fn url(&self, path: &str) -> String {
         format!("{}{}", self.cfg.public_url.trim_end_matches('/'), path)
+    }
+
+    /// The address clients read blocks from, without a trailing slash.
+    pub fn block_base(&self) -> &str {
+        self.cfg.block_url.as_deref().unwrap_or(&self.cfg.public_url).trim_end_matches('/')
+    }
+
+    /// Every URL a block may be cached under: at the block address, and at
+    /// this server if that is another.
+    pub fn block_urls(&self, cid: &str) -> Vec<String> {
+        let mut bases = vec![self.block_base(), self.cfg.public_url.trim_end_matches('/')];
+        bases.dedup();
+        bases.iter().flat_map(|b| [format!("{b}/ipfs/{cid}"), format!("{b}/ipfs/{cid}?format=raw")]).collect()
     }
 
     /// Re-put every live pin's signed IPNS record. DHT nodes drop records
@@ -189,23 +206,34 @@ impl AppState {
         });
     }
 
-    /// Purge URLs from Cloudflare's cache, when configured, in the
-    /// background. Best effort.
+    /// Purge URLs from the CDN, when configured, in the background. Best
+    /// effort. Call it once the blocks are gone from the store: a CDN in front of
+    /// the store would fetch them again.
     pub fn purge(&self, urls: Vec<String>) {
         let s = self.clone();
         tokio::spawn(async move { s.purge_now(urls).await });
     }
 
-    /// Purge and wait for Cloudflare's answers (for one-shot commands,
-    /// which would otherwise exit before the purge is sent). Returns the
-    /// number of failed requests; 0 when no zone is configured.
+    /// Purge and wait for the answers (for one-shot commands, which would
+    /// otherwise exit before the purge is sent): Cloudflare's zone, and the
+    /// operator's hook. Returns the number of failed requests; 0 when
+    /// neither is configured.
     pub async fn purge_now(&self, mut urls: Vec<String>) -> usize {
-        let (Some(zone), Some(token)) = (self.cfg.cf_zone.clone(), self.cfg.cf_token.clone()) else {
-            return 0;
-        };
         urls.sort();
         urls.dedup();
         let mut failed = 0;
+        if let Some(hook) = &self.cfg.purge_hook {
+            for chunk in urls.chunks(1000) {
+                let r = self.http.post(hook).json(&serde_json::json!({ "urls": chunk })).send().await;
+                if let Err(e) = r.and_then(|r| r.error_for_status()) {
+                    failed += 1;
+                    tracing::warn!("the purge hook failed for {} URLs: {}", chunk.len(), e.without_url());
+                }
+            }
+        }
+        let (Some(zone), Some(token)) = (self.cfg.cf_zone.clone(), self.cfg.cf_token.clone()) else {
+            return failed;
+        };
         for chunk in urls.chunks(30) {
             let r = self
                 .http
@@ -221,6 +249,16 @@ impl AppState {
         }
         failed
     }
+}
+
+/// A block address is an origin: IPFS clients ask for `/ipfs/<cid>` there,
+/// and an announced address has no place for a path.
+fn check_block_url(u: &str) -> anyhow::Result<()> {
+    let ok = kunai_core::util::origin(u).is_ok() && u.trim_end_matches('/').split_once("://").is_some_and(|(_, r)| !r.contains(['/', '?', '#']));
+    if !ok {
+        anyhow::bail!("KUNAI_BLOCK_URL: {u:?} must be an address like https://blocks.example, with no path");
+    }
+    Ok(())
 }
 
 pub fn router(state: AppState) -> Router {
@@ -248,7 +286,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/claim", post(crate::repo::claim))
         .route("/api/v1/usage", post(crate::repo::usage))
         .route("/api/v1/pins/{pin}", get(api::pin_info))
-        .route("/api/v1/blocks/{cid}", get(api::block))
+        .route("/ipfs/{*rest}", get(crate::gateway::ipfs))
+        .route("/ipns/{pin}", get(crate::gateway::ipns))
         .route("/api/v1/car/{cid}", get(api::car))
         .route("/api/v1/ipns/{pin}", get(api::ipns))
         .route("/api/v1/keychain", get(keychain::get).put(keychain::put))
@@ -261,6 +300,6 @@ pub fn router(state: AppState) -> Router {
         // Reads its body itself, with its own limits.
         .route(crate::repo::STAGE_CAR, post(crate::repo::stage_car))
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::stats::count))
-        .layer(axum::middleware::from_fn(headers::security))
+        .layer(axum::middleware::from_fn_with_state(std::sync::Arc::new(headers::Addresses::new(&state)), headers::security))
         .with_state(state)
 }

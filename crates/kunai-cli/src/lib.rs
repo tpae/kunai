@@ -449,7 +449,7 @@ impl Source for Instance {
         Ok(rec)
     }
     fn block(&self, cid: &Cid) -> kunai_core::Result<Vec<u8>> {
-        let b = self.get(&format!("/api/v1/blocks/{cid}"))?;
+        let b = self.get(&format!("/ipfs/{cid}"))?;
         cids::check(cid, &b)?;
         Ok(b)
     }

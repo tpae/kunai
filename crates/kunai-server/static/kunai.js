@@ -197,9 +197,9 @@ export async function fetchState(pin) {
   const ipns = await getBytes(`/api/v1/ipns/${pin}`);
   const info = K.verify_ipns(pin, ipns, now());
   checkFresh(pin, Number(info.sequence));
-  const head = await getBytes(`/api/v1/blocks/${info.head}`);
+  const head = await getBytes(`/ipfs/${info.head}`);
   const h = K.verify_head(pin, info.head, head);
-  const version = await getBytes(`/api/v1/blocks/${h.version}`);
+  const version = await getBytes(`/ipfs/${h.version}`);
   const v = K.verify_version(pin, h.version, version);
   return { ipns, head, version, info, h, v, headCid: info.head };
 }
@@ -537,7 +537,7 @@ export const picker = () => lazily('kunai_pick_wasm');
 
 /// A block by CID. Blocks are immutable, so the browser's cache may keep them.
 export async function getBlock(cid) {
-  const r = await ok(await fetch(`/api/v1/blocks/${cid}`));
+  const r = await ok(await fetch(`/ipfs/${cid}`));
   return new Uint8Array(await r.arrayBuffer());
 }
 
@@ -580,7 +580,7 @@ export async function walkHistory(pin, state, target, progress) {
   let count = 1;
   while (child.v.prev) {
     const cid = child.v.prev;
-    const bytes = await getBytes(`/api/v1/blocks/${cid}`);
+    const bytes = await getBytes(`/ipfs/${cid}`);
     const v = K.verify_version(pin, cid, bytes);
     K.verify_link(child.cid, child.bytes, cid, bytes);
     child = { cid, bytes, v };

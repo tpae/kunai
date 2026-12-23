@@ -220,7 +220,7 @@ pub fn staged_size(c: &Connection, pin: &str, cid: &str) -> rusqlite::Result<Opt
     c.prepare_cached("SELECT size FROM staged WHERE pin = ?1 AND cid = ?2")?.query_row(params![pin, cid], |r| r.get(0)).optional()
 }
 
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 /// The multihash of a CID, as stored in `held.mh` and `staged.mh`.
 pub fn mh(cid: &str) -> String {
@@ -235,20 +235,28 @@ pub fn mh_of(c: &kunai_core::cids::Cid) -> String {
     c.hash().digest().iter().flat_map(|b| [HEX[(b >> 4) as usize] as char, HEX[(b & 15) as usize] as char]).collect()
 }
 
-/// Refuse an index this server cannot read, before touching it. Versions 1
-/// to 4 (and 0, which only the first milestones wrote) index protocol 1
-/// pins, some of them public plaintext: they are never migrated or guessed at.
 /// Whether the index at `path` is one this server reads, without opening it
 /// for writing.
 pub fn check_file(path: &std::path::Path) -> Result<()> {
     check_version(&Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?)
 }
 
+/// Refuse an index this server cannot read, before touching it. Versions 1
+/// to 4 (and 0, which only the first milestones wrote) index protocol 1
+/// pins, some of them public plaintext: they are never migrated or guessed at.
+/// Version 5 belongs to a store with blocks under `blocks/` and a Kubo that
+/// holds content (before session 8).
 fn check_version(c: &Connection) -> Result<()> {
     let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     let pins: bool = c.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pins'")?.exists([])?;
     if v > SCHEMA_VERSION {
         anyhow::bail!("the index database is schema version {v}; this kunai-server knows up to {SCHEMA_VERSION}");
+    }
+    if pins && v == 5 {
+        anyhow::bail!(
+            "the index database is schema version 5, made by an older kunai whose block store is laid out differently (blocks/ and not \
+             ipfs/). This kunai-server does not convert it: start with an empty KUNAI_DATA directory and an empty block store, and publish again"
+        );
     }
     if pins && v < SCHEMA_VERSION {
         anyhow::bail!(
@@ -655,7 +663,7 @@ mod tests {
     #[test]
     fn an_old_index_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        for v in [0, 1, 4] {
+        for v in [0, 1, 4, 5] {
             let path = dir.path().join(format!("{v}.db"));
             let path = path.to_str().unwrap();
             {
@@ -667,7 +675,7 @@ mod tests {
             }
             let before = std::fs::read(path).unwrap();
             let e = Db::open(path).err().expect("refused").to_string();
-            assert!(e.contains("protocol 1") && e.contains("older kunai") && e.contains("empty KUNAI_DATA"), "{e}");
+            assert!((e.contains("protocol 1") || v == 5) && e.contains("older kunai") && e.contains("empty KUNAI_DATA"), "{e}");
             assert_eq!(std::fs::read(path).unwrap(), before);
         }
         let path = dir.path().join("new.db");

@@ -1,0 +1,74 @@
+{
+ "file_bytes": 5368721465,
+ "store": "local",
+ "cpus": 14,
+ "resumed_upload": {
+  "secs": 6.4,
+  "mib_per_sec": 485.4,
+  "server_received": 3256510335,
+  "server_sent": 135380,
+  "server_cpu_secs": 9.6,
+  "client_cpu_secs": 25.0,
+  "store_cpu_secs": 0,
+  "server_peak_mib": 126.3,
+  "client_peak_mib": 69.4,
+  "secs_before_first_block": 2.3,
+  "received_mib_per_sec": 788.8
+ },
+ "resume": {
+  "stored_at_kill": 2113090822,
+  "sent_again": 879692
+ },
+ "targets": {
+  "bytes sent again by a resumed upload, % of what was stored": {
+   "value": 0.042,
+   "under": 1,
+   "met": true
+  },
+  "server memory, MiB": {
+   "value": 138.5,
+   "under": 512,
+   "met": true
+  },
+  "1 MiB at a random offset, seconds (slowest of 30)": {
+   "value": 0.015,
+   "under": 1,
+   "met": true
+  }
+ },
+ "unpin": {
+  "blocks": 5125,
+  "answered_secs": 0.83,
+  "served_just_after": 0,
+  "none_served_after_secs": 1.47
+ },
+ "upload": {
+  "secs": 9.44,
+  "mib_per_sec": 542.2,
+  "server_received": 5369763242,
+  "server_sent": 17582,
+  "server_cpu_secs": 15.8,
+  "client_cpu_secs": 32.8,
+  "store_cpu_secs": 0,
+  "server_peak_mib": 138.1,
+  "client_peak_mib": 69.9,
+  "secs_before_first_block": 2.3,
+  "received_mib_per_sec": 748.8
+ },
+ "download": {
+  "secs": 15.8,
+  "mib_per_sec": 324.0,
+  "server_received": 0,
+  "server_sent": 5369138012,
+  "server_cpu_secs": 1.8,
+  "client_cpu_secs": 19.0,
+  "store_cpu_secs": 0,
+  "server_peak_mib": 138.5,
+  "client_peak_mib": 123.3,
+  "identical": true
+ },
+ "range_secs": {
+  "median": 0.013,
+  "most": 0.015
+ }
+}

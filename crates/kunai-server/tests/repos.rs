@@ -323,6 +323,24 @@ fn the_same_files_in_two_pins() {
     }
 }
 
+/// Once the unpin of a large pin has answered, the store holds none of its
+/// blocks: what a public address of the store serves has stopped (D225).
+#[test]
+fn a_large_pin_is_gone_when_its_unpin_answers() {
+    let srv = start(|_| {});
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let files: BTreeMap<String, FileNode> = (0..7000).map(|i| (format!("f{i}.txt"), FileNode::File { data: format!("{i}\n").into_bytes(), exec: false })).collect();
+    let p = publish_new(&inst, &seed, &files, false).unwrap();
+    let held = || -> u64 {
+        srv.state.db.conn().query_row("SELECT count(*) FROM held WHERE pin = ?1", [&p.published.pin], |r| r.get(0)).unwrap()
+    };
+    assert!(held() > 7000);
+    kunai_cli::unpin(&inst, &seed, &PinId::parse(&p.published.pin).unwrap(), None).unwrap();
+    let waiting: u64 = srv.state.db.conn().query_row("SELECT count(*) FROM gc_blocks", [], |r| r.get(0)).unwrap();
+    assert_eq!((held(), waiting), (0, 0), "blocks still to be deleted after the answer");
+}
+
 fn plans_file(dir: &std::path::Path) -> String {
     let p = dir.join("plans.toml");
     std::fs::write(

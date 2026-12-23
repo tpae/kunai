@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Start (or stop) an S3-compatible store (MinIO) in Docker for tests.
 #   scripts/minio.sh start     on 127.0.0.1:9100
+#                              (a bucket also at http://<bucket>.localhost:9100)
 #   scripts/minio.sh stop      and delete what it held
 #   eval "$(scripts/minio.sh env)"   the variables the tests and kunai-server read
 # With KUNAI_TEST_S3 set, the server and CLI tests keep their blocks there, each
@@ -15,7 +16,7 @@ USER_=kunaitest PASS=kunaitestsecret
 case "${1:-start}" in
   start)
     docker rm -fv "$NAME" >/dev/null 2>&1 || true
-    docker run -d --name "$NAME" -p "127.0.0.1:$PORT:9000" -e MINIO_ROOT_USER=$USER_ -e MINIO_ROOT_PASSWORD=$PASS \
+    docker run -d --name "$NAME" -p "127.0.0.1:$PORT:9000" -e MINIO_ROOT_USER=$USER_ -e MINIO_ROOT_PASSWORD=$PASS -e MINIO_DOMAIN=localhost \
       -v /data "$IMAGE" server /data >/dev/null
     for _ in $(seq 1 60); do
       if curl -sf "http://127.0.0.1:$PORT/minio/health/live" >/dev/null; then echo "minio: http://127.0.0.1:$PORT"; exit 0; fi

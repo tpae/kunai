@@ -29,9 +29,22 @@ pub fn links(cid: &Cid, bytes: &[u8]) -> Vec<Cid> {
     vec![]
 }
 
-/// Steps of queue work done inline after an unpin before the rest is left
-/// to the background loop.
-pub const INLINE_STEPS: usize = 2000;
+/// How long an unpin works on the queue before it answers and leaves the rest
+/// to the background loop. The store's public address serves a block until
+/// it is deleted, so an answer that comes first would promise too much (D225).
+pub const INLINE: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Work on the queue until it is empty or `INLINE` has passed. Returns
+/// whether work remains.
+pub async fn run_inline(s: &AppState) -> Result<bool> {
+    let until = std::time::Instant::now() + INLINE;
+    while run(s, 2000).await? {
+        if std::time::Instant::now() >= until {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
 
 /// Run up to `budget` steps of queued work: releases first, then deletion
 /// of the blocks they freed. Returns whether work remains.

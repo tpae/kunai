@@ -2093,11 +2093,23 @@ fn stats_are_off_by_default_and_name_routes_only() {
     let inst = Instance::new(&srv.base);
     let p = kunai_cli::publish_new(&inst, &Seed::generate(), b"x\n", meta_for("text", None), &[]).unwrap();
     assert_eq!(code(&p.address), 403);
+    // Bodies are counted as they pass, and an answer keeps its length.
+    let traffic = || -> (u64, u64) {
+        let v: serde_json::Value = c.get(format!("{}/api/v1/stats", srv.base)).send().unwrap().json().unwrap();
+        (v["bytes_in"].as_u64().unwrap(), v["bytes_out"].as_u64().unwrap())
+    };
+    let was = traffic();
+    let r = c.post(format!("{}/api/v1/stage", srv.base)).body(vec![7u8; 5000]).send().unwrap();
+    assert_eq!(r.status(), 400);
+    let length: u64 = r.headers()["content-length"].to_str().unwrap().parse().unwrap();
+    assert_eq!(r.bytes().unwrap().len() as u64, length);
+    let now = traffic();
+    assert_eq!((now.0 - was.0, now.1 - was.1), (5000, length));
     let t = c.get(format!("{}/api/v1/stats", srv.base)).send().unwrap().text().unwrap();
     let v: serde_json::Value = serde_json::from_str(&t).unwrap();
     assert_eq!(v["routes"]["POST /api/v1/publish"]["calls"], 1);
     assert_eq!(v["routes"]["GET /p/{*rest}"]["calls"], 1);
-    assert_eq!(v["requests"], 3, "the probe, the publish and the page: {t}");
+    assert_eq!(v["requests"], 4, "the probe, the publish, the page and the refused stage: {t}");
     assert!(!t.contains(&p.pin) && !t.contains("127.0.0.1"));
 }
 

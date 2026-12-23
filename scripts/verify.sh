@@ -328,6 +328,8 @@ s8() {
   t -p kunai-cli --test big -- --nocapture
   step "S8 E: sizes over the plan are refused before the bytes, and as they arrive; the example plans; memory shared by uploads"
   t -p kunai-server --lib --test transfer
+  step "S8 F: 1 GiB through MinIO: upload, cut and resumed; what the server sends, holds and keeps; ranges; a removed pin is not served"
+  scripts/big-load.sh 1 s3 > /dev/null
 }
 # The same with the blocks in the S3 store that scripts/minio.sh started.
 s3store() { (eval "$(scripts/minio.sh env)"; t "$@"); }

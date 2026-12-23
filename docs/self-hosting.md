@@ -321,6 +321,9 @@ protect the server:
 | `KUNAI_RATE_PIN_BURST` / `_PER_MIN` | 20 / 12 | Writes per pin key |
 | `KUNAI_RATE_IP_BYTES_BURST` / `_PER_MIN` | 16 MiB / 4 MiB | Bytes written per client address |
 | `KUNAI_RATE_PIN_BYTES_BURST` / `_PER_MIN` | 8 MiB / 2 MiB | Bytes written per pin key |
+| `KUNAI_RATE_IP_UPLOAD_BURST` / `_PER_HOUR` | 2 GiB / 1 GiB | Bytes of blocks uploaded per client address, in bytes; on top of the budget of the pin's plan. Raise both for large files |
+| `KUNAI_PLANS` | the shipped plans | The file with this instance's plans (see [plans.md](plans.md)) |
+| `KUNAI_STAGED_TTL_SECS` | 86400 | How long uploaded blocks wait for their publish. An interrupted upload can be resumed for this long |
 | `KUNAI_RATE_LINK_BURST` / `_PER_MIN` | 300 / 300 | Requests that use a share link, per client address |
 | `KUNAI_RATE_LINK_MISS_BURST` / `_PER_MIN` | 30 / 10 | Links that do not work, per client address. Over it, all links are refused for that address with 429 |
 | `KUNAI_LINK_MAX_BYTES` | 1 GiB | A file or folder larger than this is not read out through a share link's own address: it answers with the `kunai get` command that fetches it |
@@ -337,7 +340,7 @@ protect the server:
 | `KUNAI_CONTACT_EMAIL` | none | Who to write to about the instance, shown on its About page |
 | `KUNAI_OFFICIAL` | none | The file that names this instance's official pins (see [Official pins](#official-pins)) |
 | `KUNAI_INSTALL_COMMAND` | the README's | The command the app shows for installing the CLI and the git helper |
-| `KUNAI_STATS` | off | `true` adds `GET /api/v1/stats`: request counts, times and Kubo calls, for benchmarks. It is public, so leave it off on a real instance |
+| `KUNAI_STATS` | off | `true` adds `GET /api/v1/stats`: request counts, times, bytes of request and answer bodies, and Kubo calls, for benchmarks. It is public, so leave it off on a real instance |
 | `KUNAI_MAX_CONNECTIONS` | 1024 | Open connections. More are closed on accept |
 | `KUNAI_KUBO_WRITE_TIMEOUT_SECS` | 15 | First time limit of a Kubo call in the background; each retry gets twice as long. No request waits for these calls |
 
@@ -387,8 +390,8 @@ When someone unpins a version or a pin, or you `deny` one:
   version.
 - **The block address stops serving it at once**, also when that is the store's
   own public address: the blocks are deleted from the store before the answer
-  is sent. A very large pin (more than 2000 blocks) is finished in the
-  background, within seconds to minutes; the server refuses it meanwhile.
+  is sent. A removal that takes longer than 20 seconds is finished in the
+  background; the server refuses the blocks meanwhile.
 - **The CDN** is then asked to purge its copies (see [Purging](#purging)).
   Without `KUNAI_CF_ZONE` or `KUNAI_PURGE_HOOK` they live on until they expire,
   which for a block is a year.

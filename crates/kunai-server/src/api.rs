@@ -541,8 +541,9 @@ pub async fn unpin(
     }
     drop(pin_lock);
     s.kubo_wake.notify_one();
-    // Release what can be released now; the rest continues in the background.
-    match crate::gc::run(&s, crate::gc::INLINE_STEPS).await {
+    // Delete the blocks before answering. What is not done in 20 seconds
+    // continues in the background.
+    match crate::gc::run_inline(&s).await {
         Ok(true) => s.gc_wake.notify_one(),
         Ok(false) => {}
         Err(e) => {

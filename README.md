@@ -191,6 +191,8 @@ moves a few GiB and takes minutes. Run `scripts/scale-test.sh`; it writes
 `scripts/verify.sh s5` is the gate of session 5 (the web app).
 `scripts/verify.sh s6` is the gate of session 6 (every pin encrypted, share
 links).
+`scripts/verify.sh s8` is the gate of session 8 (one block store, big files); it needs
+Go for IPFS's conformance tests.
 `scripts/browser-test.sh` runs every browser test in about two minutes.
 `scripts/bench.sh <label> [small|medium|large]` measures kunai beside git on
 real repositories; the results are in [docs/performance.md](docs/performance.md).

@@ -7,7 +7,7 @@
 | `exit-test.sh` | **A server with a public IP** | The real exit test against public IPFS gateways |
 | `ipns-measure.sh` | **A server with a public IP**, for a week | Milestone 2: how fast and how reliably IPNS resolves from outside |
 | `m2-check.sh` | Anywhere with Docker | Milestone 2 offline: checks the measurement tool against a fake gateway with known faults, and runs `ipns-measure.sh` end to end |
-| `verify.sh 1\|2\|3\|4\|5\|6\|7\|fixes\|i2m0\|i2b\|i2c\|s2\|s3\|s4\|s5\|s6\|s7\|all` | Anywhere with Docker, Node and Playwright | The milestone gates: every automated check for a milestone. A milestone is done only when its gate passes. A test filter that matches no test fails its gate |
+| `verify.sh 1\|2\|3\|4\|5\|6\|7\|fixes\|i2m0\|i2b\|i2c\|s2\|s3\|s4\|s5\|s6\|s7\|s8\|all` | Anywhere with Docker, Node and Playwright | The milestone gates: every automated check for a milestone. A milestone is done only when its gate passes. A test filter that matches no test fails its gate |
 | `browser-test.sh` | Anywhere with Node and Playwright | Headless Chromium tests against a fresh kunai-server |
 | `scale-test.sh` | Anywhere | Iteration 2's repository scale test (10,000 files, ~200 MiB), release build; writes `target/scale-report.json` |
 | `git-scale-test.sh` | Anywhere with git 2.36+ | The same repository through plain git: clone, push and fetch times, written to `target/git-scale-report.json` |
@@ -15,6 +15,10 @@
 | `m3-e2e.sh` | Anywhere with Docker | Server, Kubo and CLI with the real binaries: publish, share, update, turn a link off, unpin, and recovery from the loss of Kubo's data, the block store and the index |
 | `m6-e2e.sh` | Anywhere with Docker | Share links and secrets with the real binaries: a share link that reaches a finding is refused, every address below a link, what a link that was turned off answers, no token in the server's log or files, key file formats |
 | `kubo-away.sh` | Anywhere with Docker | Every write answers quickly while Kubo is stopped or paused, and Kubo has the right pins once it is back |
+| `minio.sh start\|stop\|env` | Anywhere with Docker | An S3-compatible store (MinIO) on 127.0.0.1:9100; `eval "$(scripts/minio.sh env)"` makes the server and CLI tests keep their blocks in it |
+| `gateway-conformance.sh` | Anywhere with Go, and the network the first time | IPFS's gateway conformance tests that apply to a block address, against the server and, with MinIO running, against the store's own address |
+| `stranger.sh [image...]` | Anywhere with Docker | On a closed network with its own DHT, a stock Kubo that is told only a pin's name finds and fetches all of it over HTTPS |
+| `big-load.sh [GiB] [s3\|local]` | Anywhere with Docker (for `s3`) and three times the size in free disk | One file of random bytes: upload, kill, resume, unpin, fetch, ranges; fails if a target of `docs/performance.md` is missed |
 | `docker-build.sh` | Anywhere with Docker | Builds the `kunai:local` image that `deploy/compose.yaml` runs. Behind a TLS-intercepting proxy, set `KUNAI_BUILD_CA` to its CA bundle |
 | `m7-compose.sh` | Anywhere with Docker | Milestone 7: runs the Compose stack (Kubo offline) and checks exposure, the non-root user, restart, backup and restore after losing the data volume (without share links, or with `--keep-grants`), and that no token is in the logs |
 | `make-index-fixture.sh <rev> <dir>` | Anywhere with git and Rust | Builds an older revision in a git worktree and writes an index it made, for migration tests. Only for revisions before protocol 2, whose CLI it drives; its fixtures now test that such an index is refused |

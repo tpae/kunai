@@ -1,6 +1,10 @@
 # Performance
 
-> **These numbers are from before session 6.** The "public" and "private" columns
+> **The newest numbers are in [One block store](#one-block-store) (session 8).** Everything from
+> [Times](#times) to [Many pins](#many-pins) is older, and Kubo's second copy of every
+> block, which several sections weigh, is gone.
+>
+> **The tables of sessions 3 and 4 are from before session 6.** The "public" and "private" columns
 > of sessions 3 and 4 are kinds of pin that protocol 1 had. Now every pin is encrypted: see [A key per folder](#a-key-per-folder).
 
 How long kunai takes to publish, clone and browse real repositories, beside
@@ -25,6 +29,87 @@ default ones would have been all there was to measure; what they cost is
 **Sessions.** The tables under Times, Server work and Disk are from session 3.
 Session 4 took Kubo off the request path and measured the medium
 repository again: [After Kubo left the request path](#after-kubo-left-the-request-path).
+
+## One block store
+
+Session 8. Kubo keeps no content any more, blocks are read from the block address, and
+files of any size go through in pieces. **This was measured on another machine than the sections
+below: a 14-core Mac, other work running on it, client and server on one
+computer.** So the code of session 6 was measured again, on this machine, in turns with
+the new code. Compare the columns here with each other, not with older tables.
+
+### Small loads: every operation within 10%
+
+The medium repository, medians (fastest–slowest) of 12 to 24 runs a column, in four to eight rounds
+that alternated between the old and the new code. Samples: [session 6's
+code](bench/before-one-store/medium.json), [new code](bench/one-store/medium.json) and
+[new code with its blocks in MinIO](bench/one-store-s3/medium.json) (three runs), read from MinIO's own address.
+
+| Operation | git | Session 6's code | New code | Change | Blocks in MinIO |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First publish | 0.80 s (0.73–1.61) | 4.05 s (3.27–5.74) | **3.89 s** (3.25–6.06) | -4% | 11.80 s (9.37–14.13) |
+| `kunai update`, 10 files changed |  | 0.58 s (0.52–0.82) | **0.54 s** (0.48–0.56) | -7% | 0.54 s (0.54–0.61) |
+| `git push`, 10 files changed | 0.19 s (0.18–0.35) | 0.18 s (0.16–0.21) | **0.18 s** (0.17–0.31) | +2% | 0.25 s (0.24–0.27) |
+| `git push`, 10 commits | 0.24 s (0.20–0.45) | 0.23 s (0.17–0.43) | **0.22 s** (0.17–0.33) | -3% | 0.31 s (0.26–0.32) |
+| `git clone` | 2.41 s (2.05–4.62) | 3.39 s (2.90–6.22) | **3.31 s** (2.97–6.44) | -2% | 5.58 s (4.68–5.65) |
+| `git clone` through a share link |  | 3.45 s (2.84–6.02) | **3.40 s** (2.93–4.70) | -2% | 5.03 s (4.82–5.23) |
+| `git fetch`, 10 files changed | 0.17 s (0.15–0.31) | 0.08 s (0.07–0.10) | **0.08 s** (0.07–0.10) | 0% | 0.11 s (0.10–0.12) |
+| `git fetch` through a share link |  | 0.09 s (0.07–0.10) | **0.08 s** (0.07–0.10) | -2% | 0.11 s (0.10–0.12) |
+| `kunai get` |  | 2.17 s (1.85–3.16) | **2.08 s** (1.84–3.62) | -4% | 2.21 s (1.83–2.53) |
+| `kunai get` through a share link |  | 2.10 s (1.89–3.35) | **2.14 s** (1.86–4.27) | +2% | 1.91 s (1.73–2.16) |
+| Repository page, 50th | | 0.75 ms | **0.75 ms** | 0% | 1.82 ms |
+| Deep directory, 50th | | 2.49 ms | **2.46 ms** | -1% | 7.79 ms |
+| Repository page through a link, 50th | | 0.37 ms | **0.37 ms** | -1% | 2.29 ms |
+| Deep directory through a link, 50th | | 1.27 ms | **1.24 ms** | -2% | 7.45 ms |
+
+**Target (within 10%, or faster): met for every operation,** with the local store, which is what session 6
+had. The spread between runs is wider than most of the changes, so read them as "no
+difference seen".
+
+| Disk, medium repository | Session 6's code | New code |
+| --- | ---: | ---: |
+| After the first publish: block store + index + Kubo | 218 + 44 + 223 = 485 MB | 218 + 44 + 0.2 = **262 MB** |
+| After all operations | 444 + 61 + 449 = 954 MB | 444 + 33 + 1.0 = **479 MB** |
+
+With the blocks in MinIO a first publish takes about three times as long: it is 18,700 objects, each its own
+request. A clone takes 1.7 times as long. The server is asked for one or two things in a `kunai get` and
+spends no measurable CPU on it.
+
+### Big files
+
+`scripts/big-load.sh 5 s3`: one file of 5 GiB of random bytes, blocks in MinIO in Docker,
+read from MinIO's own address with no kunai server in the path. The second column has the blocks in the
+server's own directory (`scripts/big-load.sh 5 local`), read from the server. One run each; samples in
+[docs/bench/big](bench/big).
+
+| | MinIO | Local store |
+| --- | ---: | ---: |
+| Upload, whole command | 40.7 s, 126 MiB/s | 9.4 s, 542 MiB/s |
+| of which the first pass over the file (IDs), before a block is sent | 2.3 s | 2.3 s |
+| while blocks are sent | 135 MiB/s | 749 MiB/s |
+| `kunai get` | 20.4 s, 251 MiB/s | 15.8 s, 324 MiB/s |
+| Server CPU for the upload | 12.1 s | 15.8 s |
+| Client CPU: upload, `get` | 33.8 s, 18.9 s | 32.8 s, 19.0 s |
+| Client memory at most: upload, `get` | 75, 99 MiB | 70, 123 MiB |
+| Unpin, 5,125 blocks: answered after; still served then | 0.50 s; none | 0.83 s; none |
+
+| Target | MinIO | |
+| --- | ---: | --- |
+| Bytes the server sends for a `kunai get` under 1% of the file | 397 bytes | met |
+| Server memory flat and under 512 MB | 202 MiB at most (168 MiB with a file of 0.5 GiB) | met |
+| Server disk growth under 1% of the file | 0.23% (the index) | met |
+| A resumed upload sends again under 1% of what was stored | 0.04% | met |
+| 1 MiB at a random offset in under 1 s | slowest of 30: 0.06 s | met |
+
+- **What limits the MinIO column is MinIO, in Docker on this Mac.** Sixteen writers and readers with no kunai
+  between moved 1 MiB objects at 135 MiB/s in and 251 MiB/s out: what kunai reached.
+- **What limits a local `get` is one core of the client,** which checks and decrypts: 19.0 s
+  of CPU in 15.8 s.
+- **What the server can carry:** about 750 MiB/s in, for 15.8 s of CPU per 5 GiB, or roughly 340 MiB per
+  CPU second. A 10 Gbit/s link is about 1,190 MiB/s and a 1 Gbit/s link 119 MiB/s. On a server with a
+  1 Gbit/s link the link is the limit long before kunai is. On this machine the loopback stands in for the network.
+- **Memory** does not follow the size of the file. Uploads share 192 MiB (`KUNAI_UPLOAD_BUFFER_MIB`).
+- **20 GiB was not run.** It needs the file, its blocks and the fetched copy, 60 GiB, and 43 GB were free.
 
 ## What was measured
 
@@ -584,8 +669,8 @@ unpinned version at once in every case.
   repository's 162 MB. kunai sends and stores whole files. On loopback that costs
   CPU; on a real link it costs transfer time, for private pins the full size,
   since ciphertext does not compress.
-- **Whole-file storage, twice.** The instance keeps its own copy of every
-  block and Kubo keeps another, plus an index. That is about 3 times the
+- **Whole-file storage, twice** (once, since session 8). The instance kept its own copy of every
+  block and Kubo another, plus an index. That was about 3 times the
   working tree, and 11 times git's repository, on the medium one. Small files
   cost more: the large repository takes 4.6 times its working tree. A private
   pin does not share blocks with other pins.
@@ -593,7 +678,7 @@ unpinned version at once in every case.
   is computed again. `git clone` through kunai then writes a pack that
   `git index-pack` hashes once more: when profiled, about half of a medium
   clone was git's own indexing and checkout.
-- **Kubo.** Every new block is written to Kubo a second time. The publish no longer waits for it, but the work is done on the same box: in a first publish of the medium repository about 4 to 5 s of Kubo's CPU beside the server's 8.
+- **Kubo** (gone in session 8). Every new block was written to Kubo a second time. The publish no longer waits for it, but the work is done on the same box: in a first publish of the medium repository about 4 to 5 s of Kubo's CPU beside the server's 8.
 - **Encryption** is a small cost. On the medium repository private pins are as
   fast as public ones, because they are not scanned for secrets and their
   streams are not compressed. On the large one, clone and `kunai get` of a
@@ -610,8 +695,8 @@ L is more.
 
 | Gap | What it needs | Size | Format change |
 | --- | --- | --- | --- |
-| A collection walks everything the node pins, however little there is to delete | Kubo reading the instance's store (next row), or a node that keeps reference counts as kunai does | L | No |
-| Disk: a second copy of every block in Kubo | Kubo reading the instance's store through a datastore plugin or a small Bitswap server | L | No |
+| ~~A collection walks everything the node pins~~ (session 8: there are no collections) | Kubo reading the instance's store (next row), or a node that keeps reference counts as kunai does | L | No |
+| ~~Disk: a second copy of every block in Kubo~~ (session 8: gone) | Kubo reading the instance's store through a datastore plugin or a small Bitswap server | L | No |
 | First publish: a file and a request into Kubo per block | Import whole streams (`dag/import`); store small blocks in packs on the instance | M | No |
 | `kunai update` reads everything | A local cache of size, time and block ID per file | S | No |
 | `kunai get` and clone of private pins send full size | Compress before sealing | M | Yes |
@@ -630,6 +715,12 @@ scripts/bench.sh my-run small medium
 
 ```bash
 python3 -I scripts/bench/tables.py times --labels my-run --repos small,medium
+```
+
+One large file, in GiB, with the blocks in MinIO or in a local directory. It fails if a target is missed:
+
+```bash
+scripts/big-load.sh 5 s3
 ```
 
 The large repository needs about 30 GB free: the server refuses new pins when

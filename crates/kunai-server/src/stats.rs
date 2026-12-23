@@ -1,5 +1,6 @@
 //! Counters for measuring an instance: requests and handler time per
-//! route, calls to Kubo and the time they took, block store operations.
+//! route, calls to Kubo and the time they took, block store operations,
+//! bytes of request and answer bodies.
 //! `GET /api/v1/stats` returns them, only with `KUNAI_STATS=true`: they
 //! say how busy an instance is, which is nobody else's business. They hold
 //! route patterns, never paths, pins or addresses.
@@ -7,12 +8,16 @@
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use axum::Json;
+use axum::body::{Body, HttpBody};
 use axum::extract::{MatchedPath, Request, State};
 use axum::middleware::Next;
 use axum::response::Response;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 /// Calls and total time by name.
@@ -43,16 +48,52 @@ impl Timings {
     }
 }
 
+/// Bytes of bodies received and sent, as they pass.
+#[derive(Default)]
+pub struct Traffic {
+    received: Arc<AtomicU64>,
+    sent: Arc<AtomicU64>,
+}
+
+/// A body that counts what is read from it, and is otherwise the same: its
+/// size stays known, so the answer keeps its Content-Length.
+struct Counted(Body, Arc<AtomicU64>);
+
+impl HttpBody for Counted {
+    type Data = bytes::Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
+        let r = Pin::new(&mut self.0).poll_frame(cx);
+        if let Poll::Ready(Some(Ok(f))) = &r {
+            self.1.fetch_add(f.data_ref().map_or(0, |d| d.len() as u64), Relaxed);
+        }
+        r
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.0.is_end_stream()
+    }
+
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        self.0.size_hint()
+    }
+}
+
 /// Count a request under its route pattern. The time is until the answer
 /// starts; a streamed body goes on after it.
 pub async fn count(State(s): State<AppState>, req: Request, next: Next) -> Response {
     let route = req.extensions().get::<MatchedPath>().map(|p| format!("{} {}", req.method(), p.as_str()));
+    let counted = route.filter(|r| !r.ends_with("/api/v1/stats") && !r.ends_with("/healthz"));
+    // Bodies are only wrapped where somebody can read the counts.
+    let bytes = s.cfg.stats && counted.is_some();
+    let req = if bytes { req.map(|b| Body::new(Counted(b, s.traffic.received.clone()))) } else { req };
     let t = Instant::now();
     let r = next.run(req).await;
-    if let Some(route) = route.filter(|r| !r.ends_with("/api/v1/stats") && !r.ends_with("/healthz")) {
+    if let Some(route) = counted {
         s.requests.add(&route, t.elapsed());
     }
-    r
+    if bytes { r.map(|b| Body::new(Counted(b, s.traffic.sent.clone()))) } else { r }
 }
 
 pub async fn get(State(s): State<AppState>) -> ApiResult<Json<Value>> {
@@ -65,6 +106,7 @@ pub async fn get(State(s): State<AppState>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({
         "requests": requests, "handler_secs": handler_secs, "routes": routes,
         "kubo_calls": kubo_calls, "kubo_secs": kubo_secs, "kubo": kubo,
+        "bytes_in": s.traffic.received.load(Relaxed), "bytes_out": s.traffic.sent.load(Relaxed),
         "store_reads": reads, "store_writes": writes, "store_deletes": deletes,
     })))
 }

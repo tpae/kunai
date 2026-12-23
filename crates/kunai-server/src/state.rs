@@ -45,6 +45,7 @@ pub struct Inner {
     pub http: reqwest::Client,
     /// Requests by route, for `stats`.
     pub requests: crate::stats::Timings,
+    pub traffic: crate::stats::Traffic,
     /// CAR streams being served or received.
     pub streams: crate::car::Streams,
     /// What uploaded streams may still hold, in KiB.
@@ -103,6 +104,7 @@ impl AppState {
             locks: Default::default(),
             http: reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?,
             requests: Default::default(),
+            traffic: Default::default(),
             streams,
             upload_room,
         }));

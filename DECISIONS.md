@@ -2636,3 +2636,15 @@ together with what the pin and its account store.
 64 streams with 16 MiB each made 1 GiB. They now take their share from one pool of
 192 MiB. A stream that finds it empty stores what it has gathered, gives its share
 back and only then waits, so no stream waits while holding memory another needs.
+
+### D225: an unpin deletes before it answers, for up to 20 seconds
+
+It used to do 2,000 steps and leave the rest to the background. The server refuses such
+blocks at once, but the store's own public address serves them until they are deleted. In the first
+5 GiB run the answer came after 0.06 s and the last of 5,125 blocks went within 1.5 s. Now the
+answer waits for the deletion. The limit keeps a request from running into its timeout when the store is slow.
+
+### D226: `/api/v1/stats` counts bytes
+
+The measurements of session 8 need what the server sends and receives. A body is wrapped only when
+`KUNAI_STATS` is on, and keeps its length.

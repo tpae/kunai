@@ -1,7 +1,7 @@
 // A new pin, a new version of one, and the moment after. Keys, sealing and
 // signing happen in this browser; the server gets sealed blocks.
 import * as kunai from './kunai.js';
-import { $, $$, el, icon, copy, flash, size, human, limits, planName, wireView, KIND_ICON } from './ui.js';
+import { $, $$, el, icon, copy, flash, size, human, count, limits, planName, wireView, KIND_ICON } from './ui.js';
 import { addPasskey, saveKeyFile } from './account.js';
 
 const EXT = {
@@ -18,6 +18,57 @@ const typeName = (lang) => TYPE[lang] || lang[0].toUpperCase() + lang.slice(1);
 const TEXT_MAX = 1024 * 1024 - 64;
 const bytesOf = (text) => new TextEncoder().encode(text).length;
 
+/// Files and folders the browser is asked about at once.
+const READS = 64;
+
+/// What was dropped: `name` for one folder, `folders` if there is any, and
+/// `files(on)`, which finds every file with its path and calls `on` with how
+/// many so far; it stops when `on` returns false. Call this while the drop is
+/// being handled, before any wait (loading a module is one): the browser
+/// empties the list right after.
+function dropped(transfer) {
+  const roots = [...transfer.items].map((i) => (i.webkitGetAsEntry ? i.webkitGetAsEntry() : null)).filter(Boolean);
+  const plain = roots.length ? [] : [...transfer.files].map((file) => ({ path: file.name, file }));
+  const folders = roots.filter((e) => e.isDirectory);
+  let free = READS;
+  const queue = [];
+  const ask = async (f) => {
+    if (free) free--; else await new Promise((go) => { queue.push(go); });
+    try { return await new Promise(f); } finally { if (queue.length) queue.shift()(); else free++; }
+  };
+  return {
+    name: folders.length === 1 && roots.length === 1 ? folders[0].name : null,
+    folders: folders.length > 0,
+    async files(on) {
+      let n = 0;
+      let stop = false;
+      const walk = async (e, at) => {
+        if (stop) return [];
+        const path = at ? `${at}/${e.name}` : e.name;
+        if (e.isFile) {
+          const file = await ask((yes, no) => { e.file(yes, (why) => no(new Error(`${path}: ${why.message}`))); });
+          n++;
+          if (!stop && !on(n)) stop = true;
+          return [{ path, file }];
+        }
+        const reader = e.createReader();
+        const inside = [];
+        while (!stop) {
+          const some = await ask((yes, no) => { reader.readEntries(yes, no); });
+          if (!some.length) break;
+          for (const x of some) {
+            const w = walk(x, path);
+            w.catch(() => {}); // it is waited for below
+            inside.push(w);
+          }
+        }
+        return (await Promise.all(inside)).flat();
+      };
+      return plain.concat((await Promise.all(roots.map((e) => walk(e, '')))).flat());
+    },
+  };
+}
+
 export async function editorPage() {
   const text = $('#text');
   const name = $('#fname');
@@ -28,6 +79,9 @@ export async function editorPage() {
   let folder = null; // the folder chooser, while there is one
   let retry = null; // a pin whose upload failed: its link is out already
   let busy = false;
+  let reading = false; // files on their way into the page
+  let blocked = false; // whether nothing could be pinned before that
+  const add = $('#add-files');
   let hits = [];
   let dismissed = '';
   let copied = null; // the first attempt's copying of the link
@@ -45,10 +99,8 @@ export async function editorPage() {
   // Nothing leaves the page by the form itself, however early Enter comes.
   $('#publish-form').addEventListener('submit', (ev) => ev.preventDefault());
   if (!target) text.focus();
-  await kunai.ready;
-  const K = kunai.K;
 
-  // --- Notes, labels, what kind of thing this is ----------------------------------------
+  // --- Notes ---------------------------------------------------------------------------
 
   const note = $('#note');
   /// The strip above the buttons: what to know before pinning.
@@ -68,6 +120,104 @@ export async function editorPage() {
   };
   const button = (label, run, id) => el('button', { type: 'button', class: 'ghost strong', id, onclick: run }, label);
   const plans = () => el('a', { class: 'ghost strong', href: '/plans' }, 'See plans');
+
+  // --- Dropped files -------------------------------------------------------------------
+
+  // Files are taken anywhere on the pane, however early they come. Beside it
+  // and when none can be taken the browser is told so: left alone, it would
+  // open the file in place of the page, and the draft with it.
+  const takes = (ev) => !target && !busy && !reading && $('#landed').hidden && pane.contains(ev.target);
+  const hasFiles = (ev) => [...ev.dataTransfer.types].includes('Files');
+  document.addEventListener('dragover', (ev) => {
+    if (!hasFiles(ev)) return;
+    ev.preventDefault();
+    ev.dataTransfer.dropEffect = takes(ev) ? 'copy' : 'none';
+    pane.classList.toggle('dropping', takes(ev));
+  });
+  document.addEventListener('dragleave', (ev) => { if (!pane.contains(ev.relatedTarget)) pane.classList.remove('dropping'); });
+  document.addEventListener('drop', async (ev) => {
+    pane.classList.remove('dropping');
+    if (!hasFiles(ev)) return;
+    ev.preventDefault();
+    if (!takes(ev)) return;
+    const d = dropped(ev.dataTransfer); // now: the list is empty after a wait
+    await bring(d.name, d.folders, async (on) => {
+      const list = await d.files(on);
+      await kunai.ready;
+      return list;
+    });
+  });
+
+  /// Get files into the page, showing at once that it is at work and how far
+  /// it is. `find(on)` gives the files and tells `on` how many so far. What
+  /// was there before comes back if nothing comes of it.
+  async function bring(name, folders, find) {
+    const box = $('#folder');
+    const was = { nodes: [...box.childNodes], hidden: box.hidden, text: text.hidden, preview: $('#preview').hidden };
+    const words = el('span', {}, name ? `Reading ${name}…` : 'Reading your files…');
+    const sofar = el('span', { class: 'sofar' });
+    const panel = el('div', { class: 'reading', id: 'reading' }, el('span', { class: 'spin' }), el('p', { role: 'status' }, words), sofar,
+      button('Cancel', () => { over = true; back(); if (!text.hidden) text.focus(); }, 'stop-reading'));
+    let over = false;
+    const back = () => {
+      clearTimeout(soon);
+      if (panel.isConnected) {
+        box.replaceChildren(...was.nodes);
+        box.hidden = was.hidden;
+        text.hidden = was.text;
+        $('#preview').hidden = was.preview;
+      }
+      setReading(false);
+      kunai.ready.then(check); // what it had to say about the text
+    };
+    const show = () => {
+      box.replaceChildren(panel);
+      box.hidden = false;
+      text.hidden = true;
+      $('#preview').hidden = true;
+    };
+    setReading(true);
+    quiet();
+    // A few files are there before anybody could read this.
+    const soon = setTimeout(show, folders ? 0 : 150);
+    let drawn = 0;
+    try {
+      const list = await find((n) => {
+        if (performance.now() - drawn > 100) { drawn = performance.now(); sofar.textContent = count(n, 'file'); }
+        return !over;
+      });
+      if (over) return;
+      if (!list.length) {
+        back();
+        await kunai.ready;
+        say('unread', 'There is nothing to pin in there', 'The folder has no files in it.');
+        return;
+      }
+      sofar.textContent = count(list.length, 'file');
+      if (panel.isConnected) await new Promise((go) => { setTimeout(go, 0); });
+      await take(list, () => over, back);
+    } catch (e) {
+      if (over) return;
+      back();
+      await kunai.ready;
+      say('unread', 'That could not be read', `${(e.message || 'The browser could not open it').replace(/\.$/, '')}. Try "Add files" instead.`);
+    } finally {
+      clearTimeout(soon);
+    }
+  }
+  /// Nothing is pinned, and nothing else brought in, while files are read.
+  function setReading(on) {
+    reading = on;
+    $('#compose').setAttribute('aria-busy', String(on));
+    add.disabled = on;
+    for (const x of $$('#write-preview button')) x.disabled = on;
+    if ($('#remove-folder')) $('#remove-folder').hidden = on;
+    if (on) { blocked = publish.disabled; publish.disabled = true; } else publish.disabled = blocked;
+  }
+  await kunai.ready;
+  const K = kunai.K;
+
+  // --- Labels, what kind of thing this is -----------------------------------------------
 
   const isPublic = () => $('#public').getAttribute('aria-pressed') === 'true';
   // Text too long to be pinned as text only needs a label: its start is enough.
@@ -99,7 +249,7 @@ export async function editorPage() {
   }
 
   function check() {
-    if (folder || busy) return;
+    if (folder || busy || reading) return;
     const n = bytesOf(text.value);
     if (n > TEXT_MAX) {
       hits = [];
@@ -169,7 +319,6 @@ export async function editorPage() {
   // --- Files and folders ---------------------------------------------------------------------
 
   const menu = $('#add-menu');
-  const add = $('#add-files');
   function openMenu(open, focus = true) {
     menu.hidden = !open;
     add.setAttribute('aria-expanded', String(open));
@@ -188,34 +337,22 @@ export async function editorPage() {
   const picked = async (input) => {
     const list = [...input.files].map((file) => ({ path: file.webkitRelativePath || file.name, file }));
     input.value = '';
-    await take(list);
+    if (list.length) await bring(list[0].path.includes('/') ? list[0].path.split('/')[0] : null, list.length > 200, async () => list);
   };
   $('#files').addEventListener('change', (ev) => picked(ev.target));
   $('#dir').addEventListener('change', (ev) => picked(ev.target));
 
-  pane.addEventListener('dragover', (ev) => {
-    if (base || busy || ![...ev.dataTransfer.types].includes('Files')) return;
-    ev.preventDefault();
-    pane.classList.add('dropping');
-  });
-  pane.addEventListener('dragleave', (ev) => { if (!pane.contains(ev.relatedTarget)) pane.classList.remove('dropping'); });
-  pane.addEventListener('drop', async (ev) => {
-    pane.classList.remove('dropping');
-    if (base || busy || !ev.dataTransfer.files.length) return;
-    ev.preventDefault();
-    const { dropped } = await import('./folder.js');
-    await take(await dropped(ev.dataTransfer));
-  });
-
   /// What was picked or dropped: one short text goes into the editor, all
-  /// else into the chooser.
-  async function take(list) {
-    if (!list.length) return;
+  /// else into the chooser. `stopped()` says whether it is still wanted,
+  /// and `back()` puts the editor back as it was.
+  async function take(list, stopped, back) {
     if (list.length === 1 && !list[0].path.includes('/') && list[0].file.size <= TEXT_MAX) {
       const bytes = new Uint8Array(await list[0].file.arrayBuffer());
       let t = null;
       try { t = bytes.includes(0) ? null : new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); } catch (_) { /* not text */ }
+      if (stopped()) return;
       if (t !== null) {
+        back();
         if (folder) leaveFolder();
         text.value = t;
         name.value = list[0].path;
@@ -225,7 +362,7 @@ export async function editorPage() {
         return;
       }
     }
-    await choose(list);
+    await choose(list, stopped);
   }
 
   function asFile(content) {
@@ -233,10 +370,10 @@ export async function editorPage() {
     return choose([{ path: n, file: new File([content], n) }]);
   }
 
-  async function choose(list) {
+  async function choose(list, stopped = () => false) {
     const { chooser } = await import('./folder.js');
     quiet();
-    folder = await chooser(list, {
+    const made = await chooser(list, {
       say,
       quiet,
       button,
@@ -248,6 +385,10 @@ export async function editorPage() {
       setBusy,
       leave: leaveFolder,
     });
+    if (stopped()) return;
+    folder = made;
+    setReading(false);
+    folder.draw();
     name.value = folder.name;
     $('#name-icon').replaceChildren(icon('folder', 18));
     $('#type-label').textContent = folder.type;
@@ -326,8 +467,9 @@ export async function editorPage() {
 
   $('#publish-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
+    if (reading) return;
     if (folder) { await folder.submit(name.value.trim()); return; }
-    if (busy || publish.disabled) return;
+    if (busy || reading || publish.disabled) return;
     if (!text.value.trim()) { text.focus(); return; }
     // A secret found only now is shown before anything is sent.
     const warned = note.dataset.note === 'secret';

@@ -39,7 +39,7 @@ echo 'v2' | $BIN/kunai update "$PUB" - >/dev/null
 [ "$(curl -s "$PUB")" = v2 ] && pass "latest link follows the new version" || fail latest
 [ "$(curl -s "$V1")" = v1 ] && pass "permanent link stays on version 1" || fail permanent
 curl -sD - -o /dev/null "$PUB" | grep -qi '^kunai-number: 2; latest' && pass "provenance headers" || fail headers
-[ "$($BIN/kunai history "$PUB" | wc -l)" = 2 ] && pass "history: 2 versions" || fail history
+[ "$($BIN/kunai history "$PUB" | wc -l)" -eq 2 ] && pass "history: 2 versions" || fail history
 kubo_done
 $BIN/kunai verify "$PUB" --gateway http://127.0.0.1:8088 | grep -q 'v2 of 2' && pass "verified through Kubo's gateway, no kunai server" || fail gateway
 

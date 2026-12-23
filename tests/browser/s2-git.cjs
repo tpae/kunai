@@ -5,7 +5,8 @@ const { base, person, go, pin: publish, newVersion, idOf, verdict, kunai, run, a
 
 run('s2-git', async (browser, ok) => {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'kunai-s2-'));
-  const git = (cwd, args, extra = {}) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: {
+  // No upkeep in the background: it would still write while `work` is deleted.
+  const git = (cwd, args, extra = {}) => execFileSync('git', ['-c', 'maintenance.auto=false', '-c', 'gc.auto=0', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: {
     PATH: `${process.env.GIT_REMOTE_KUNAI_DIR}:${process.env.PATH}`, HOME: work, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', KUNAI_CONFIG_DIR: path.join(work, 'kunai'),
     GIT_AUTHOR_NAME: 'A U Thor', GIT_AUTHOR_EMAIL: 'author@example.test', GIT_COMMITTER_NAME: 'C O Mitter', GIT_COMMITTER_EMAIL: 'committer@example.test', ...extra } }).trim();
   const { page, clean } = await person(browser);

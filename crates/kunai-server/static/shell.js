@@ -1,4 +1,4 @@
-// The parts every page has: the pins panel and its search, the details
+// The parts every page has: the sidebar, the search over the page, the details
 // panel, the shortcuts, the theme, and who is signed in here.
 import * as kunai from './kunai.js';
 import { $, $$, el, icon, short, planName, mac, phone, KIND_ICON } from './ui.js';
@@ -13,9 +13,18 @@ function keep(key, value) {
 
 // --- Panels --------------------------------------------------------------------------
 
-export function openSide(open) {
-  if (open) root.dataset.side = 'open'; else delete root.dataset.side;
-  keep('kunai-side', open ? 'open' : null);
+function nameSide() {
+  const open = root.dataset.side !== 'shut';
+  const b = $('#side-toggle');
+  b.setAttribute('aria-expanded', String(open));
+  b.setAttribute('aria-label', open ? 'Collapse sidebar' : 'Expand sidebar');
+  b.title = b.getAttribute('aria-label');
+}
+
+function openSide(open) {
+  root.dataset.side = open ? 'open' : 'shut';
+  keep('kunai-side', root.dataset.side);
+  nameSide();
 }
 
 const railButton = () => $('#details-toggle');
@@ -24,7 +33,7 @@ export function openRail(open) {
   if (open) root.dataset.rail = 'open'; else delete root.dataset.rail;
   // Beside the page it stays as it was left; over the page it does not.
   if (matchMedia('(min-width:1041px)').matches) keep('kunai-rail', open ? 'open' : null);
-  if (railButton()) railButton().setAttribute('aria-pressed', String(open));
+  if (railButton()) railButton().setAttribute('aria-expanded', String(open));
   if (open) document.dispatchEvent(new Event('details-open'));
 }
 
@@ -73,10 +82,7 @@ function isLight() {
 
 function nameTheme() {
   const to = isLight() ? 'Switch to dark' : 'Switch to light';
-  for (const b of $$('.ib[data-do="theme"]')) {
-    b.setAttribute('aria-label', to);
-    b.title = to;
-  }
+  $('#side-menu [data-do="theme"] .word').textContent = to;
 }
 
 /// The first press leaves the system's setting; a press that lands on what
@@ -107,27 +113,40 @@ export function matching(pins, words) {
   return pins.filter((p) => all.every((w) => pinName(p).toLowerCase().includes(w)));
 }
 
+const RECENT = 12;
+const FOUND = 50;
 let listed = [];
 
-function showMine() {
-  const words = $('#q').value;
+function rows(pins) {
   const here = document.body.dataset.page === 'pin' && $('#pin') ? $('#pin').dataset.pin : null;
-  const some = matching(listed, words);
-  $('#mine-list').replaceChildren(...some.map((p) => el('li', {},
+  return pins.map((p) => el('li', {},
     el('a', { href: `/p/${p.pin}`, 'aria-current': p.pin === here ? 'page' : null, title: pinName(p) },
-      icon(pinIcon(p), 18), el('span', { class: 'name' }, pinName(p)), p.private ? null : icon('globe', 14, 'Public')))));
-  $('#mine-count').textContent = String(listed.length);
-  $('#mine-empty').hidden = listed.length > 0;
-  $('#mine-none').hidden = !(listed.length && !some.length);
+      icon(pinIcon(p), 18), el('span', { class: 'name' }, pinName(p)), p.private ? null : icon('globe', 14, 'Public'))));
 }
 
 export async function refreshPins() {
   listed = await myPins();
-  const badge = $('#rail-pins .badge');
-  badge.hidden = !listed.length;
-  badge.textContent = listed.length > 99 ? '99+' : String(listed.length);
-  $('#rail-pins').setAttribute('aria-label', `Pins, ${listed.length}`);
-  showMine();
+  $('#mine-list').replaceChildren(...rows(listed.slice(0, RECENT)));
+  $('#mine-empty').hidden = listed.length > 0;
+  $('#to-mine .count').textContent = listed.length ? String(listed.length) : '';
+  if ($('#find').open) showFound();
+}
+
+// --- Search --------------------------------------------------------------------------
+
+function showFound() {
+  const some = matching(listed, $('#q').value);
+  $('#found').replaceChildren(...rows(some.slice(0, FOUND)));
+  $('#found-none').textContent = some.length ? '' : listed.length ? 'No pin has that name.' : 'Nothing pinned yet. Your pins will show up here.';
+}
+
+/// Up and down go through the field and the pins under it.
+function walk(ev) {
+  if (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp') return;
+  const stops = [$('#q'), ...$$('#found a')];
+  const to = stops[stops.indexOf(document.activeElement) + (ev.key === 'ArrowDown' ? 1 : -1)];
+  ev.preventDefault();
+  if (to) to.focus();
 }
 
 // --- Who is here ---------------------------------------------------------------------
@@ -137,17 +156,19 @@ export async function refreshAccount() {
   const as = o.state === 'none' ? ['out', 'keyless'] : o.state === 'device' ? ['in', 'keyless'] : ['in'];
   for (const n of $$('[data-when]')) n.hidden = !as.includes(n.dataset.when);
   $('#mine').hidden = o.state === 'none';
+  $('#account').title = o.state === 'none' ? 'More' : 'Account and more';
   await refreshPins();
-  if (o.state === 'none') return;
+  if (o.state === 'none') { $('#account').removeAttribute('aria-label'); return; }
   await kunai.ready;
   const key = kunai.K.account_id(await kunai.getSeed());
   $('.account .key').textContent = short(key);
+  $('#account').setAttribute('aria-label', `Account ${short(key)}`);
   try {
     const u = await kunai.usage();
     const words = u.percent === null ? planName(u.account.plan) : `${planName(u.account.plan)}, ${u.percent}%`;
     $('.account .words').textContent = words;
     $('.account .meter span').style.width = `${u.percent || 0}%`;
-    $('.account').setAttribute('aria-label', `Account ${short(key)}, ${words}`);
+    $('#account').setAttribute('aria-label', `Account ${short(key)}, ${words}`);
   } catch (e) {
     // The panel works without it: the account page says why.
     $('.account .words').textContent = planName();
@@ -161,6 +182,7 @@ export async function refreshAccount() {
 const LABELS = { new: mac ? '⌥N' : 'Alt N', search: mac ? '⌘K' : 'Ctrl K', pin: mac ? '⌘ ↵' : 'Ctrl ↵' };
 
 function newPin() {
+  $('#find').close();
   if (document.body.dataset.page === 'editor') document.dispatchEvent(new Event('new-pin')); else location.href = '/';
 }
 
@@ -170,9 +192,13 @@ function search() {
     if (pq) pq.focus(); else location.href = '/pins';
     return;
   }
-  openSide(true);
+  const d = $('#find');
+  if (d.open) { d.close(); return; }
+  if (root.dataset.sheet) openSheet(null);
+  $('#q').value = '';
+  showFound();
+  d.showModal();
   $('#q').focus();
-  $('#q').select();
 }
 
 function keys(ev) {
@@ -185,20 +211,14 @@ function keys(ev) {
     ev.preventDefault();
     search();
   } else if (ev.key === 'Escape') {
+    if ($('#find').open || $('#side-menu').matches(':popover-open')) return; // the browser shuts these
     if (root.dataset.sheet) openSheet(null);
-    else if (ev.target.id === 'q' && ev.target.value) { ev.target.value = ''; showMine(); }
     else if (root.dataset.rail && !matchMedia('(min-width:1041px)').matches) { openRail(false); railButton().focus(); }
   }
 }
 
 const DO = {
-  side() {
-    const open = !root.dataset.side;
-    openSide(open);
-    // The button that was pressed is gone: go to its twin.
-    const twin = $(open ? '.side.open [data-do="side"]' : '.side.shut [data-do="side"]');
-    if (twin) twin.focus();
-  },
+  side() { openSide(root.dataset.side === 'shut'); },
   rail() { openRail(!root.dataset.rail); },
   search,
   theme: switchTheme,
@@ -210,8 +230,9 @@ const DO = {
 export async function shell() {
   for (const k of $$('kbd[data-key]')) k.textContent = LABELS[k.dataset.key];
   for (const a of $$('[data-do="new"]')) a.setAttribute('aria-keyshortcuts', 'Alt+N');
-  $('#q').setAttribute('aria-keyshortcuts', mac ? 'Meta+K' : 'Control+K');
-  if (railButton()) railButton().setAttribute('aria-pressed', String(!!root.dataset.rail));
+  $('#open-search').setAttribute('aria-keyshortcuts', mac ? 'Meta+K' : 'Control+K');
+  if (railButton()) railButton().setAttribute('aria-expanded', String(!!root.dataset.rail));
+  nameSide();
   nameTheme();
   matchMedia('(prefers-color-scheme:light)').addEventListener('change', nameTheme);
   document.addEventListener('click', (ev) => {
@@ -224,8 +245,11 @@ export async function shell() {
     if (DO[b.dataset.do]) DO[b.dataset.do]();
   });
   document.addEventListener('keydown', keys);
-  $('#q').addEventListener('input', showMine);
-  $('#q').addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && ev.target.value.trim()) $('#mine-list a')?.click(); });
+  $('#q').addEventListener('input', showFound);
+  $('#q').addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && ev.target.value.trim()) $('#found a')?.click(); });
+  $('#find').addEventListener('keydown', walk);
+  // A press beside the box lands on the dialog itself.
+  $('#find').addEventListener('click', (ev) => { if (ev.target === ev.currentTarget || ev.target.closest('a')) ev.currentTarget.close(); });
   document.addEventListener('pins-changed', () => refreshAccount().catch(console.error));
   // Another tab may have made a pin or signed in.
   window.addEventListener('pageshow', (ev) => { if (ev.persisted) refreshAccount().catch(console.error); });

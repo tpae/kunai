@@ -17,8 +17,7 @@ WORK=$(mktemp -d)
 PORT=${KUNAI_COMPOSE_PORT:-18080}
 P=kunai-m7-test
 export KUNAI_CONFIG_DIR=$WORK/cli KUNAI_INSTANCE=http://127.0.0.1:$PORT
-cp deploy/env.example "$WORK/.env"
-sed -i "s|^KUNAI_PUBLIC_URL=.*|KUNAI_PUBLIC_URL=http://127.0.0.1:$PORT|" "$WORK/.env"
+sed "s|^KUNAI_PUBLIC_URL=.*|KUNAI_PUBLIC_URL=http://127.0.0.1:$PORT|" deploy/env.example > "$WORK/.env"
 echo "KUNAI_KUBO_OFFLINE=true" >> "$WORK/.env"
 # Test override: no IPFS network here, so Kubo runs offline, and the ports
 # move out of the way of anything else on this machine.
@@ -87,6 +86,10 @@ printf 'after restore\n' | $BIN/kunai update "$PUBLINK" - >/dev/null && [ "$(cur
 
 # No key in any log.
 KEY=${LINK#*\?k=}
-"${DC[@]}" logs 2>&1 | grep -q -- "$KEY" && fail "the link key is in the logs"
-"${DC[@]}" logs kunai 2>&1 | grep -q 'GET /p/.*?…' && pass "logs show the query as ?… and never the key" || fail "no request log lines"
+# Into a file first: `logs | grep -q` can fail when grep finds a match and stops
+# reading, which with pipefail would hide a key that is there.
+"${DC[@]}" logs > "$WORK/logs" 2>&1
+[ -s "$WORK/logs" ] || fail "no logs"
+grep -q -- "$KEY" "$WORK/logs" && fail "the link key is in the logs"
+grep -q 'GET /p/.*?…' "$WORK/logs" && pass "logs show the query as ?… and never the key" || fail "no request log lines"
 echo "milestone 7 compose: all checks passed"

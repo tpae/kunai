@@ -261,7 +261,14 @@ export async function pinPage() {
     lastChanged(at.entries, path, k).catch((e) => console.warn(e));
   }
 
-  async function showDirectory(r, entries, path) {
+  /// The order a directory is shown in, here and by the server
+  /// (`folders_first`): folders, then everything else, each by name.
+  function foldersFirst(entries) {
+    return [...entries.filter((e) => e.kind === 'dir'), ...entries.filter((e) => e.kind !== 'dir')];
+  }
+
+  async function showDirectory(r, signed, path) {
+    const entries = foldersFirst(signed);
     if (!priv) {
       const shown = $$('#listing > li').map((li) => `${li.dataset.name} ${li.dataset.cid}`);
       if (shown.join('\n') !== entries.map((e) => `${e.name} ${e.cid}`).join('\n')) throw new Error('the server listed different entries than the verified directory');

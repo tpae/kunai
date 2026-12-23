@@ -153,10 +153,18 @@ run('s5-screens', async (browser, ok) => {
 
     await go(q, spec); await verdict(q);
     await shot('App', '#rendered h1');
-    await q.click('.side.shut [data-do="side"]');
     await q.click('#details-toggle');
     await q.waitForFunction(() => document.querySelector('#history .diff').textContent !== '');
     await shot('AppOpen');
+    await q.click('#details-toggle');
+    await q.click('#account');
+    await shot('AppMenu', '#side-menu:popover-open');
+    await q.keyboard.press('Escape');
+    await q.click('#side-toggle');
+    await shot('AppNarrow');
+    await q.click('#open-search');
+    await shot('AppSearch', '#find[open]');
+    await q.keyboard.press('Escape');
     await q.evaluate(() => { localStorage.removeItem('kunai-side'); localStorage.removeItem('kunai-rail'); });
     await go(q, code); await verdict(q);
     await shot('AppCode', '#rendered .ln');
@@ -180,7 +188,7 @@ run('s5-screens', async (browser, ok) => {
     await q.fill('#text', '# Everything we logged\n\nPasting the rest below.\n');
     await q.evaluate(() => navigator.clipboard.writeText('a line of text that goes on\n'.repeat(1e6)));
     await q.focus('#text');
-    await q.keyboard.press('Control+V');
+    await q.keyboard.press('ControlOrMeta+V');
     await shot('AppLimit', '#note[data-note="limit"]');
     me.clean(theme);
     await me.ctx.close();
@@ -188,7 +196,6 @@ run('s5-screens', async (browser, ok) => {
     // Signed in, nothing pinned.
     const none = await person(browser, { ...desk, signedIn: true });
     await go(none.page, '/');
-    await none.page.click('.side.shut [data-do="side"]');
     await at(none)('AppEmpty', '#mine-empty:not([hidden])');
     none.clean(theme);
     await none.ctx.close();
@@ -274,7 +281,9 @@ run('s5-screens', async (browser, ok) => {
     await pocket.ctx.close();
 
     const boards = fs.readdirSync(path.join(__dirname, '../../docs/design')).filter((f) => /^(App|M)[A-Z]?.*\.dc\.html$/.test(f) && !/Light\.dc/.test(f)).map((f) => f.replace('.dc.html', '')).sort();
-    assert.deepStrictEqual([...seen].sort(), boards, 'every artboard has its screen');
+    // The canvas has no board for these: DECISIONS D143.
+    const added = ['AppMenu', 'AppNarrow', 'AppSearch'];
+    assert.deepStrictEqual([...seen].sort(), [...boards, ...added].sort(), 'every artboard has its screen');
     ok(`${theme}: ${seen.length} screens, each with names, contrast, no foreign request and no key in a request`);
   }
 });

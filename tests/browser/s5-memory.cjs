@@ -3,7 +3,7 @@
 // folder. Usage: node s5-memory.cjs <base-url>
 const { base, go, folder, run, assert, fs, os, path } = require('./lib.cjs');
 const { chromium } = require('playwright');
-const { spawn } = require('child_process');
+const { execFileSync, spawn } = require('child_process');
 const crypto = require('crypto');
 
 /// How many MB a page grows while it uploads a folder. A debugger attached
@@ -25,13 +25,9 @@ async function memory(dir) {
     await page.evaluate(() => setTimeout(() => document.querySelector('#publish').click(), 1500));
     await one.close(); // lets go; the browser and its page go on
     // The largest page process of this browser, as the system sees it.
-    const rss = () => Math.max(0, ...fs.readdirSync('/proc').filter((x) => /^\d+$/.test(x)).map((x) => {
-      try {
-        const line = fs.readFileSync(`/proc/${x}/cmdline`, 'latin1');
-        if (!line.includes('--type=renderer') || !line.includes(profile)) return 0;
-        return Number(/VmRSS:\s+(\d+)/.exec(fs.readFileSync(`/proc/${x}/status`, 'latin1'))[1]) / 1024;
-      } catch { return 0; }
-    }));
+    // `ps`, not /proc: it is there on Linux and on a Mac.
+    const rss = () => Math.max(0, ...execFileSync('ps', ['-axww', '-o', 'rss=,command='], { encoding: 'latin1', maxBuffer: 1 << 26 }).split('\n')
+      .filter((x) => x.includes('--type=renderer') && x.includes(profile)).map((x) => parseInt(x, 10) / 1024));
     await nap(1000);
     const idle = rss();
     assert(idle > 20, `the page's process was not found (${idle})`);

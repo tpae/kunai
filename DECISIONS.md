@@ -2114,3 +2114,20 @@ was done instead. Each entry: what the spec said, what was done, and why.
 - `scripts/browser-test.sh` gives each test its own server and runs three at a
   time. The per-address write limit is raised there, since every person in the
   tests has the same address; the 429 behaviour has its own tests.
+
+### D143. The sidebars leave the canvas
+- On the canvas the sidebar starts narrow, and its Search and Pins icons only
+  widen it; the strip on the right has two buttons for the one details panel.
+  Buttons that look different did the same thing.
+- Now each does what it shows: Search opens a box over the page, Pins is
+  `/pins`, and the theme, CLI, About and source are in the account's menu. The
+  sidebar starts open on a wide screen. The strip on the right is gone, and the
+  button in the bar says "Details".
+- `docs/design` still shows the canvas as it was drawn.
+
+### D144. One content width
+- The canvas has six: 680 px of text, 796 for folders and the editor, 896 for
+  data and HTML, 620 for the account, and the whole window for code and pins.
+  Going from one pin to the next moved everything. All pages now have 796 px,
+  and code has the box that HTML has. Notices and sign-in stay centred, and the
+  phone is as it was.

@@ -54,7 +54,8 @@ $BIN/kunai publish --public - <<<"see $PRIV" >/dev/null 2>&1 && fail "public pin
 pass "a keyed kunai link in a public pin is caught"
 
 # Old key files (bare base64url, before the prefix) still work for updates.
-sed -i 's/^kunai-seed-v1://' "$KUNAI_CONFIG_DIR/seed"
+sed 's/^kunai-seed-v1://' "$KUNAI_CONFIG_DIR/seed" > "$KUNAI_CONFIG_DIR/bare" # no sed -i: BSD's differs
+cat "$KUNAI_CONFIG_DIR/bare" > "$KUNAI_CONFIG_DIR/seed"; rm "$KUNAI_CONFIG_DIR/bare"
 $BIN/kunai update "$PRIV" - <<<'v3 private' >/dev/null && pass "bare base64url key file still owns its pins" || fail "bare seed"
 KUNAI_SEED="kunai-seed-v1:$(cat "$KUNAI_CONFIG_DIR/seed")" $BIN/kunai update "$PRIV" - <<<'v4 private' >/dev/null && pass "KUNAI_SEED accepts the prefixed form" || fail "env seed"
 

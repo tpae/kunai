@@ -20,7 +20,7 @@ run('m7-repo', async (browser, ok) => {
   const u = await person(browser);
   const { page } = u;
   const names = () => page.$$eval('#listing > li', (ls) => ls.map((l) => l.dataset.name));
-  const NAMES = ['README.md', 'data', 'docs', 'link', 'src'];
+  const NAMES = ['data', 'docs', 'src', 'README.md', 'link']; // folders first, then files
 
   await go(page, `/p/${pin}`);
   let v = await verdict(page);

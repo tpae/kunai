@@ -2,6 +2,7 @@
 
 | Script | Where to run | What it does |
 | --- | --- | --- |
+| `local.sh [start\|status\|stop]` | Your own computer, with Docker | The whole site with an **online** IPFS node, on http://localhost:8080 |
 | `kubo-offline.sh start\|stop` | Anywhere with Docker | Kubo in Docker, `--offline`, RPC on 127.0.0.1:5001, gateway on 127.0.0.1:8088 |
 | `m1-offline.sh` | Anywhere with Docker | Milestone 1 without a network: vectors, wasm32 build, Kubo interop, private pin published straight to Kubo then read back through Kubo's gateway |
 | `exit-test.sh` | **A server with a public IP** | The real exit test against public IPFS gateways |

@@ -72,7 +72,10 @@ fn a_staging_request_costs_the_same_whatever_is_staged() {
         let count = Instant::now();
         let used = state.db.staged_usage(&pin).unwrap();
         let count = count.elapsed().as_secs_f64() * 1e3;
-        println!("{n:6} blocks staged before: {:.1} ms a request of 60 blocks ({:.1} to {:.1}, a quarter under {:.1}); working out the staged total {count:.2} ms", t[7], t[0], t[14], t[3]);
+        println!(
+            "{n:6} blocks staged before: {:.1} ms a request of 60 blocks ({:.1} to {:.1}, a quarter under {:.1}); working out the staged total {count:.2} ms",
+            t[7], t[0], t[14], t[3]
+        );
         assert_eq!(used.0 as usize, n + serial);
         quarters.push(t[3]);
     }

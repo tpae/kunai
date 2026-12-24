@@ -85,6 +85,7 @@ here. *Deferred*: known and left. `scripts/docs-test.sh` checks that each test n
 | A wrong setting showed only when it hurt | medium | Fixed and tested | `every_mistake_is_named`, `a_wrong_setting_stops_the_start` |
 | No binaries | medium | Fixed, offline only: Linux builds were made and started here (arm64 under qemu), macOS never | `scripts/install-test.sh`, `scripts/release-build.sh`, `.github/workflows/release.yml` |
 | **The install command does not work for a stranger:** the repository is private, and there is no release | high | Needs the owner: make it public, merge, push a tag | GitHub says `private: true`, 0 releases |
+| **CI does not run now:** GitHub refuses to start jobs until the account's payment or spending limit is settled. A full run takes about 300 minutes of a private repository's allowance; a public one pays nothing | high | Needs the owner | `.github/workflows/ci.yml`; the message on the runs of 2026-12-24 |
 | Releases are not signed; the Mac ones are not notarised | medium | Needs the owner: somebody has to keep a key | D263 |
 | The CLI was silent while it waited | low | Fixed and tested | `a_wait_is_announced_with_its_length`, `waiting_ends_with_a_clear_error` |
 | Runbooks nobody has followed in earnest | medium | Needs a server: deploy, upgrade and restore were run by scripts, the rest was only written | `scripts/m7-compose.sh` |

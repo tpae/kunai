@@ -81,6 +81,17 @@ run('s7-panel', async (browser, ok) => {
   await accessible(r.page, 'a saved link that ended');
   await go(r.page, '/');
   assert.match(await r.page.textContent('#saved'), /Ended/);
+  // The list is drawn again whenever something of it is read: between the
+  // two clicks too, and what was asked stays asked.
+  const again = () => r.page.evaluate(() => document.dispatchEvent(new CustomEvent('book-changed')));
+  await r.page.click('#saved .forget');
+  await again();
+  await again();
+  assert.strictEqual(await r.page.locator('#saved .forget.sure').count(), 1, 'drawn again, the question is gone');
+  await r.page.evaluate(() => document.activeElement.blur());
+  await r.page.waitForFunction(() => !document.querySelector('#saved .forget.sure'));
+  await again();
+  assert.strictEqual(await r.page.locator('#saved .forget.sure').count(), 0, 'left, it is asked still');
   await r.page.click('#saved .forget');
   await r.page.click('#saved .forget.sure');
   await r.page.waitForSelector('#saved', { state: 'hidden' });

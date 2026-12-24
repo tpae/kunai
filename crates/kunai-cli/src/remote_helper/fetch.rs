@@ -632,7 +632,7 @@ impl Writer<'_> {
         self.stats.blocks += 1;
         self.stats.bytes += content.len() as u64;
         let opened = verify::open_version(&v.rec, root, &content)?;
-        verify::check_single_file_git(&v.rec, &opened.meta, &opened.text, parent)?;
+        verify::check_single_file_git(&v.rec, &opened.meta, &opened.text, parent.map(std::slice::from_ref).unwrap_or_default())?;
         let blob = git::blob_id(&opened.text);
         if !self.db.has(&blob)? {
             self.pack.add(ObjKind::Blob, &opened.text)?;

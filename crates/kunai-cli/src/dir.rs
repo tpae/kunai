@@ -334,8 +334,8 @@ pub fn open_version(src: &dyn Source, r: &Reader) -> Result<RepoVersion> {
 /// previous version's commit, when that record is available).
 pub fn check_commit(src: &dyn Source, rv: &RepoVersion, root_oid: &Oid) -> Result<()> {
     let meta = rv.access.meta(&rv.record)?.expect("the whole pin is covered");
-    if let Some(parent) = fetch::parent_commit(src, &rv.pin, &rv.record, &rv.access)? {
-        verify::check_tree_git(&rv.record, &meta, root_oid, parent.as_ref())?;
+    if let Some(parents) = fetch::parent_commits(src, &rv.pin, &rv.record, &rv.access)? {
+        verify::check_tree_git(&rv.record, &meta, root_oid, &parents)?;
     }
     Ok(())
 }

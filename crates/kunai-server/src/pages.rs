@@ -494,10 +494,10 @@ pub async fn plans(State(s): State<AppState>) -> Response {
             div.scroll { article.doc {
                 h1 { "What a plan holds" }
                 p { "Every pin starts on the " strong { (s.plans.default) } " plan. The people who run this instance assign the others by hand; there is nothing to buy here." }
-                table { thead { tr { th { "Plan" } th { "Largest file" } th { "Files in a version" } th { "One version" } th { "One pin, all versions" } th { "One account" } th { "Share links of a pin" } } }
+                table { thead { tr { th { "Plan" } th { "Largest file" } th { "Files in a version" } th { "One version" } th { "One pin, all versions" } th { "One account" } th { "Share links of a pin" } th { "Branches and tags of a pin" } th { "Versions of a pin" } } }
                     tbody { @for (name, p) in &s.plans.plans { tr {
                         td { strong { (name) } } td { (size(p.file_size)) } td { (p.files_per_version.map(|n| n.to_string()).unwrap_or_else(|| "no limit".into())) }
-                        td { (size(p.bytes_per_version)) } td { (size(p.live_bytes_per_pin)) } td { (size(p.live_bytes_per_account)) } td { (p.grants_per_pin.map(|n| n.to_string()).unwrap_or_else(|| "no limit".into())) }
+                        td { (size(p.bytes_per_version)) } td { (size(p.live_bytes_per_pin)) } td { (size(p.live_bytes_per_account)) } @for v in [p.grants_per_pin, p.names_per_pin, p.versions_per_pin] { td { (v.map(|n| n.to_string()).unwrap_or_else(|| "no limit".into())) } }
                     } } } }
                 p { "A single text or code pin holds up to 1 MiB. Anything larger is pinned as files." }
             } }

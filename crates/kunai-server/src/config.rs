@@ -135,7 +135,7 @@ pub struct Config {
     #[arg(long, env = "KUNAI_UPLOAD_BUFFER_MIB", default_value_t = 192)]
     pub upload_buffer_mib: u32,
     /// Versions one batch publish may commit.
-    #[arg(long, env = "KUNAI_MAX_BATCH_VERSIONS", default_value_t = 100)]
+    #[arg(long, env = "KUNAI_MAX_BATCH_VERSIONS", default_value_t = 1000)]
     pub max_batch_versions: usize,
     /// Cloudflare zone and API token, to purge cached URLs on publish, unpin and denylist.
     #[arg(long, env = "KUNAI_CF_ZONE")]
@@ -192,7 +192,7 @@ pub struct Config {
     #[arg(long, env = "KUNAI_RATE_PIN_PER_MIN", default_value_t = 12.0)]
     pub rate_pin_per_min: f64,
     /// Highest version number a pin may reach.
-    #[arg(long, env = "KUNAI_MAX_VERSIONS", default_value_t = 10_000)]
+    #[arg(long, env = "KUNAI_MAX_VERSIONS", default_value_t = 1_000_000)]
     pub max_versions: u64,
     /// Plans file (TOML, see docs/plans.md). Without it the built-in free
     /// and pro plans apply, and every pin is on free.
@@ -291,7 +291,7 @@ impl Config {
             stream_idle_secs: 30,
             stream_timeout_secs: 1800,
             upload_buffer_mib: 192,
-            max_batch_versions: 100,
+            max_batch_versions: 1000,
             cf_zone: None,
             cf_token: None,
             cf_api: "https://api.cloudflare.com".into(),
@@ -312,7 +312,7 @@ impl Config {
             disk_high_water_pct: std::env::var("KUNAI_DISK_HIGH_WATER_PCT").ok().and_then(|v| v.parse().ok()).unwrap_or(90.0),
             rate_pin_burst: 1000.0,
             rate_pin_per_min: 1000.0,
-            max_versions: 10_000,
+            max_versions: 1_000_000,
             plans: None,
             staged_ttl_secs: 86_400,
             rate_ip_upload_burst: 1e12,

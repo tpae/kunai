@@ -102,6 +102,7 @@ pub fn prepare(inst: &Instance, seed: &Seed, pin: &PinId, ask: &Ask) -> Result<(
         label: ask.label.as_deref(),
         expires: ask.expires,
         window: ask.window,
+        follow: None,
     };
     let g = grant::prepare_grant(seed, index, &inst.base, &token, &terms, now())?;
     Ok((token, g))

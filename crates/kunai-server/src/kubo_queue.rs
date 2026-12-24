@@ -1,7 +1,7 @@
 //! What Kubo still has to be told (D122). kunai answers from its own store
-//! and index; Kubo follows. Kubo holds no content (D207): only the signed
-//! records of each pin and the root block of each repository version, which
-//! it announces to the IPFS network together with the block address. What
+//! and index; Kubo follows. Kubo holds no content (D207): only each pin's
+//! head record and, of each version a branch or tag points at, the signed
+//! record and the root block (D268), which it announces to the IPFS network together with the block address. What
 //! they link to is read from there.
 //!
 //! A change that concerns Kubo puts a row in `kubo_queue` in the same
@@ -10,8 +10,9 @@
 //!
 //! | op     | does                                                            |
 //! | ------ | --------------------------------------------------------------- |
-//! | `put`  | puts and pins the records and roots of versions `first` to `last` and the head `cid` |
+//! | `put`  | puts and pins the head `cid`, and record and root of those of versions `first` to `last` that a name points at |
 //! | `drop` | removes the block `cid`, or, with none, every record and root of the pin |
+//! | `trim` | removes the records and roots of versions no name points at   |
 //! | `ipns` | puts the pin's current IPNS record                              |
 //!
 //! Operations on one pin's blocks run one at a time, in order; different
@@ -51,7 +52,8 @@ const TICK: Duration = Duration::from_secs(1);
 
 // ------------------------------------------------------------------ writing
 
-/// Versions `first` to `last` of a pin and its new head are in the index.
+/// A pin has a new head in the index, and names that point at versions between
+/// `first` and `last` which none pointed at before.
 pub fn put(s: &AppState, tx: &Connection, pin: &str, head: &str, first: i64, last: i64) -> rusqlite::Result<()> {
     if s.kubo.is_none() {
         return Ok(());
@@ -69,7 +71,7 @@ pub fn put(s: &AppState, tx: &Connection, pin: &str, head: &str, first: i64, las
 /// Every live version of a pin again.
 pub fn sync(tx: &Connection, pin: &str) -> rusqlite::Result<()> {
     tx.execute(
-        "INSERT INTO kubo_queue (pin, op, cid, first, last, created) SELECT id, 'put', head_cid, 1, latest_n, ?2 FROM pins WHERE id = ?1",
+        "INSERT INTO kubo_queue (pin, op, cid, first, last, created) SELECT id, 'put', head_cid, 1, last_n, ?2 FROM pins WHERE id = ?1",
         params![pin, now()],
     )?;
     Ok(())
@@ -140,6 +142,7 @@ async fn blocks_op(s: &AppState, k: &Kubo, id: i64) -> Result<bool> {
         "put" => put_op(s, &k, &op).await,
         "drop" if op.cid.is_empty() => drop_op(s, &k, &op.pin).await,
         "drop" => remove(s, &k, &op.cid).await,
+        "trim" => trim_op(s, &k, &op.pin).await,
         other => Err(anyhow::anyhow!("unknown operation {other:?}")),
     };
     let c = s.db.conn();
@@ -169,8 +172,9 @@ async fn put_op(s: &AppState, k: &Kubo, op: &Op) -> Result<()> {
     let mut all: Vec<String> = {
         let c = s.db.conn();
         let mut st = c.prepare_cached(
-            "SELECT cid FROM versions WHERE pin = ?1 AND n BETWEEN ?2 AND ?3
-             UNION SELECT content_cid FROM versions WHERE pin = ?1 AND n BETWEEN ?2 AND ?3 AND tree = 1 AND removed = 0",
+            "WITH t AS (SELECT DISTINCT n FROM refs WHERE pin = ?1 AND n BETWEEN ?2 AND ?3)
+             SELECT v.cid FROM t JOIN versions v ON v.pin = ?1 AND v.n = t.n
+             UNION SELECT v.content_cid FROM t JOIN versions v ON v.pin = ?1 AND v.n = t.n WHERE v.tree = 1 AND v.removed = 0",
         )?;
         st.query_map(params![op.pin, op.first, op.last], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
     };
@@ -215,13 +219,48 @@ async fn drop_op(s: &AppState, k: &Kubo, pin: &str) -> Result<()> {
     let cids: Vec<String> = {
         let c = s.db.conn();
         let mut st = c.prepare_cached(
-            "SELECT cid FROM versions WHERE pin = ?1 UNION SELECT content_cid FROM versions WHERE pin = ?1 AND tree = 1
+            // A pin from before names may still have every version there.
+            "WITH t AS (SELECT cid, content_cid, tree FROM versions v WHERE pin = ?1
+                AND EXISTS (SELECT 1 FROM refs r WHERE r.pin = ?1 AND (r.n = v.n OR r.handle = x'')))
+             SELECT cid FROM t UNION SELECT content_cid FROM t WHERE tree = 1
              UNION SELECT head_cid FROM pins WHERE id = ?1",
         )?;
         st.query_map([pin], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
     };
     let all: Vec<_> = cids.iter().map(|c| remove(s, k, c)).collect();
     futures::stream::iter(all).buffer_unordered(REMOVALS).try_collect::<Vec<()>>().await?;
+    Ok(())
+}
+
+/// Take what no name points at out of Kubo: before names, every version of a
+/// pin was there.
+async fn trim_op(s: &AppState, k: &Kubo, pin: &str) -> Result<()> {
+    let cids: Vec<String> = {
+        let c = s.db.conn();
+        let mut st = c.prepare_cached(
+            "WITH o AS (SELECT cid, content_cid, tree FROM versions v WHERE pin = ?1 AND NOT EXISTS (SELECT 1 FROM refs r WHERE r.pin = ?1 AND r.n = v.n))
+             SELECT cid FROM o UNION SELECT content_cid FROM o WHERE tree = 1",
+        )?;
+        st.query_map([pin], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+    };
+    let all: Vec<_> = cids.iter().map(|c| remove(s, k, c)).collect();
+    futures::stream::iter(all).buffer_unordered(REMOVALS).try_collect::<Vec<()>>().await?;
+    Ok(())
+}
+
+/// Once per index: queue a `trim` for every pin from before names.
+pub fn trim_all(s: &AppState) -> Result<()> {
+    if s.kubo.is_none() || s.db.meta("kubo_tips")?.is_some() {
+        return Ok(());
+    }
+    let mut c = s.db.conn();
+    let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let n = tx.execute("INSERT INTO kubo_queue (pin, op, created) SELECT id, 'trim', ?1 FROM pins WHERE removed = 0 AND last_n > 1", [now()])?;
+    tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('kubo_tips', '1')", [])?;
+    tx.commit()?;
+    if n > 0 {
+        tracing::info!("kubo: only what branches and tags point at stays there from now on; {n} pin(s) are trimmed in the background");
+    }
     Ok(())
 }
 

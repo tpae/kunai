@@ -172,6 +172,7 @@ impl AppState {
             body_counts: Default::default(),
             writing: Default::default(),
         }));
+        crate::kubo_queue::trim_all(&s)?;
         Ok(s)
     }
 
@@ -336,6 +337,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/grants/{lookup}", get(crate::grants::lookup))
         .route("/api/v1/publish", post(api::publish))
         .route("/api/v1/unpin", post(api::unpin))
+        .route("/api/v1/prune", post(api::prune))
         .route("/api/v1/have", post(crate::repo::have))
         .route("/api/v1/claim", post(crate::repo::claim))
         .route("/api/v1/usage", post(crate::repo::usage))

@@ -131,7 +131,7 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
         Some(_) => Some(kunai_core::fetch::latest(&isrc, &pin, crate::now()).map_err(|e| anyhow!("{e}"))?.0),
         None => None,
     };
-    let remote_head: Option<Oid> = build::parent_commit(&seed, index, state.as_ref())?;
+    let remote_head: Option<Oid> = build::parent_commits(&seed, index, state.as_ref())?.first().copied();
     if remote_head == Some(new_tip) {
         return Ok(None);
     }

@@ -211,6 +211,7 @@ impl Client {
             version: p.version_cid,
             latest_n: p.n,
             record: verify::verify_version(&p.pin, &p.version_cid, &p.body.version)?,
+            names: verify::verify_head(&p.pin, &p.head_cid, &p.body.head)?.names,
         };
         let (s, _) = self.timed(op, "POST", "/api/v1/publish", &p.body.encode(), text.len() as u64);
         let ok = (200..300).contains(&s.2);
@@ -222,7 +223,7 @@ impl Client {
         let p = &self.pins[which];
         let token = Token::generate();
         let key = self.seed.root_key(p.index, p.state.record.enc.epoch);
-        let terms = Terms { key: &key, path: "", route: &[], version: None, label: None, expires: None, window: None };
+        let terms = Terms { key: &key, path: "", route: &[], version: None, label: None, expires: None, window: None, follow: None };
         let g = grant::prepare_grant(&self.seed, p.index, &self.base, &token, &terms, now())?;
         let (s, _) = self.timed(5, "POST", "/api/v1/grants", &grant::grant_body(&g).encode(), 0);
         Ok((s, format!("/s/{}", token.text())))

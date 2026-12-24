@@ -234,7 +234,7 @@ pub fn verify_version(pin_id: &str, cid_s: &str, bytes: &[u8]) -> R<JsValue> {
     js(&version_out(&c, &v)?)
 }
 
-/// Check that `prev` of the child names the parent, one step back.
+/// Check that the child names the parent as one of its parents.
 #[wasm_bindgen]
 pub fn verify_link(child_cid: &str, child: &[u8], parent_cid: &str, parent: &[u8]) -> R<()> {
     let (c, p) = (cid(child_cid)?, cid(parent_cid)?);
@@ -474,7 +474,8 @@ pub struct Version {
     record: VersionRecord,
     blocks: std::collections::HashMap<Cid, Vec<u8>>,
     /// The previous version's commit: Some(None) for version 1.
-    parent: Option<Option<git::Oid>>,
+    /// The commit ID of each parent, as far as they are known.
+    parents: Vec<Option<git::Oid>>,
 }
 
 #[derive(Serialize)]
@@ -587,11 +588,11 @@ impl Version {
     pub fn new(access: &Access, version_cid: &str, version: &[u8]) -> R<Version> {
         let cid = cid(version_cid)?;
         let record = verify::verify_version(&access.pin, &cid, version).map_err(err)?;
-        let parent = if record.prev.is_none() { Some(None) } else { None };
-        Ok(Version { pin: access.pin, access: access.access.clone(), cid, record, blocks: Default::default(), parent })
+        let parents = record.all_parents().map(|_| None).collect();
+        Ok(Version { pin: access.pin, access: access.access.clone(), cid, record, blocks: Default::default(), parents })
     }
 
-    /// Give the previous version record, so the commit's parent is checked.
+    /// Give the record of a parent. With all of them the commit is checked.
     pub fn set_prev(&mut self, prev_cid: &str, prev: &[u8]) -> R<()> {
         let c = cid(prev_cid)?;
         let pv = verify::verify_version(&self.pin, &c, prev).map_err(err)?;
@@ -599,7 +600,12 @@ impl Version {
         // A link reaches back to the last re-key of the whole pin.
         let locked = matches!(self.access, CoreAccess::Shared(_)) && pv.enc.epoch != self.record.enc.epoch;
         if let Some(m) = if locked { None } else { self.access.meta(&pv).map_err(err)? } {
-            self.parent = Some(Some(m.git.id20().map_err(err)?));
+            let id = m.git.id20().map_err(err)?;
+            for (p, at) in self.record.all_parents().zip(&mut self.parents) {
+                if *p == c {
+                    *at = Some(id);
+                }
+            }
         }
         Ok(())
     }
@@ -705,6 +711,7 @@ impl Version {
                 label: ask.label.as_deref(),
                 expires: ask.expires,
                 window: ask.window,
+                follow: None,
             };
             let g = grant::prepare_grant(seed, *index, origin, &token, &terms, now as u64)?;
             Ok(SharedOut { body: grant::grant_body(&g).encode(), token: token.text(), id: cids::cbor_cid(&g.encode()).to_string(), short: g.short_id() })
@@ -720,9 +727,9 @@ impl Version {
     /// Check the signed commit where the access can open it.
     fn commit(&self, f: &Found) -> kunai_core::Result<&'static str> {
         let (Some(meta), true) = (self.access.meta(&self.record)?, self.record.is_tree()) else { return Ok("path") };
-        match &self.parent {
+        match self.parents.iter().copied().collect::<Option<Vec<_>>>() {
             Some(p) => {
-                verify::check_tree_git(&self.record, &meta, &f.top.entry.oid(), p.as_ref())?;
+                verify::check_tree_git(&self.record, &meta, &f.top.entry.oid(), &p)?;
                 Ok("checked")
             }
             None => Ok("unchecked"),

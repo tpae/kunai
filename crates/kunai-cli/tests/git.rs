@@ -1604,10 +1604,10 @@ fn a_push_after_a_rekey_does_not_bring_an_old_key_back() {
     let key_of = |path: &str| {
         let v = at(&inst, &pin, Which::Latest, 0).unwrap().version;
         if path.is_empty() {
-            return Access::Shared(Shared { key: owner.root_key(&v).unwrap(), name: None, route: vec![], version: None });
+            return Access::Shared(Shared { key: owner.root_key(&v).unwrap(), name: None, route: vec![], version: None, follow: None });
         }
         let f = owner.find(&mut |c| inst.block(c), &v, path).unwrap().unwrap();
-        Access::Shared(Shared { name: Some(f.child.entry.name.clone()), key: f.child.key, route: f.route, version: None })
+        Access::Shared(Shared { name: Some(f.child.entry.name.clone()), key: f.child.key, route: f.route, version: None, follow: None })
     };
     let opens = |a: &Access| {
         let v = at(&inst, &pin, Which::Latest, 0).unwrap().version;

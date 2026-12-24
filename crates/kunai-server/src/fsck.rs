@@ -213,9 +213,14 @@ async fn pins(s: &AppState, f: &mut Found, o: Options) -> Result<()> {
         for p in col(
             &c,
             "SELECT p.id FROM pins p LEFT JOIN versions v ON v.pin = p.id AND v.n = p.latest_n WHERE p.removed = 0
-             AND (v.cid IS NOT p.version_cid OR p.latest_n != (SELECT max(n) FROM versions WHERE pin = p.id))",
+             AND (v.cid IS NOT p.version_cid OR p.last_n < (SELECT max(n) FROM versions WHERE pin = p.id))",
         )? {
             f.add("pins whose newest version is another", false, format!("{p}: kunai-server reindex takes it from the signed records"));
+        }
+        for t in ["refs", "kept", "parents"] {
+            for p in col(&c, &format!("SELECT DISTINCT r.pin FROM {t} r LEFT JOIN versions v ON v.pin = r.pin AND v.n = r.n WHERE v.cid IS NULL"))? {
+                f.add("names of versions that are not there", false, format!("{p}: kunai-server reindex takes them from the signed records"));
+            }
         }
         for g in col(&c, "SELECT g.id FROM grants g LEFT JOIN pins p ON p.id = g.pin AND p.removed = 0 WHERE p.id IS NULL")? {
             if o.repair {

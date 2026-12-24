@@ -298,6 +298,27 @@ const MIGRATIONS: &[&str] = &[
      END;",
     // 10: a removal looks for its own pin's releases in a long queue (D258).
     "CREATE INDEX gc_queue_pin ON gc_queue(pin, id);",
+    // 11: history is a graph and a pin has names (D265 to D268). `latest_n`
+    // and `version_cid` are what the pin's head names, `last_n` is the highest
+    // number given. `named` is 0 while no branch is the default. `refs` has a
+    // row per name, by its handle; a pin whose head is of schema 2 has one, with
+    // an empty handle. `kept` are tips that no name reaches.
+    "ALTER TABLE pins ADD COLUMN last_n INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE pins ADD COLUMN named INTEGER NOT NULL DEFAULT 1;
+     UPDATE pins SET last_n = latest_n;
+     CREATE TABLE parents (
+        pin    TEXT NOT NULL,
+        n      INTEGER NOT NULL,
+        i      INTEGER NOT NULL,
+        parent INTEGER NOT NULL,
+        PRIMARY KEY (pin, n, i)
+     ) WITHOUT ROWID;
+     CREATE INDEX parents_parent ON parents(pin, parent);
+     INSERT INTO parents SELECT pin, n, 0, n - 1 FROM versions WHERE n > 1;
+     CREATE TABLE refs (pin TEXT NOT NULL, handle BLOB NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (pin, handle)) WITHOUT ROWID;
+     CREATE INDEX refs_n ON refs(pin, n);
+     INSERT INTO refs SELECT id, x'', latest_n FROM pins WHERE latest_n > 0;
+     CREATE TABLE kept (pin TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (pin, n)) WITHOUT ROWID;",
 ];
 
 pub const SCHEMA_VERSION: i64 = OLDEST + MIGRATIONS.len() as i64;
@@ -424,6 +445,11 @@ pub struct PinRow {
     pub head_cid: String,
     pub version_cid: String,
     pub latest_n: u64,
+    /// The highest number given to a version of the pin.
+    pub last_n: u64,
+    /// Whether a branch is the default. While none is, `version_cid` is only
+    /// some version of the pin.
+    pub named: bool,
     pub ipns: Vec<u8>,
     pub created: u64,
     pub updated: u64,
@@ -467,10 +493,12 @@ fn pin_row(r: &rusqlite::Row) -> rusqlite::Result<PinRow> {
         updated: r.get(7)?,
         removed: r.get::<_, i64>(8)? != 0,
         by_instance: r.get::<_, i64>(8)? == BY_INSTANCE,
+        last_n: r.get(9)?,
+        named: r.get(10)?,
     })
 }
 
-const PIN_COLS: &str = "id, seq, head_cid, version_cid, latest_n, ipns, created, updated, removed";
+const PIN_COLS: &str = "id, seq, head_cid, version_cid, latest_n, ipns, created, updated, removed, last_n, named";
 const VERSION_COLS: &str = "n, cid, content_cid, created, removed, pin, tree, files, bytes";
 
 fn version_row(r: &rusqlite::Row) -> rusqlite::Result<VersionRow> {
@@ -486,6 +514,64 @@ fn version_row(r: &rusqlite::Row) -> rusqlite::Result<VersionRow> {
         files: r.get(7)?,
         bytes: r.get(8)?,
     })
+}
+
+/// What version ?2 of pin ?1 follows from and has a number of ?3 or more,
+/// itself among them. SQLite works it out newest first, as it is read.
+const HISTORY: &str = "WITH RECURSIVE h(n) AS (SELECT ?2 UNION
+    SELECT p.parent FROM h JOIN parents p ON p.pin = ?1 AND p.n = h.n WHERE p.parent >= ?3 ORDER BY 1 DESC)";
+
+/// What a pin's names are, in the index: the handle and version number of
+/// each, and the tips that no name reaches.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Tips {
+    pub refs: std::collections::BTreeMap<Vec<u8>, u64>,
+    pub kept: std::collections::BTreeSet<u64>,
+}
+
+pub fn tips(c: &Connection, pin: &str) -> rusqlite::Result<Tips> {
+    Ok(Tips {
+        refs: c
+            .prepare_cached("SELECT handle, n FROM refs WHERE pin = ?1")?
+            .query_map([pin], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?,
+        kept: c.prepare_cached("SELECT n FROM kept WHERE pin = ?1")?.query_map([pin], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?,
+    })
+}
+
+/// Change a pin's names from `old` to `new`.
+pub fn set_tips(c: &Connection, pin: &str, old: &Tips, new: &Tips) -> rusqlite::Result<()> {
+    for h in old.refs.keys().filter(|h| !new.refs.contains_key(*h)) {
+        c.prepare_cached("DELETE FROM refs WHERE pin = ?1 AND handle = ?2")?.execute(params![pin, h])?;
+    }
+    for (h, n) in new.refs.iter().filter(|(h, n)| old.refs.get(*h) != Some(n)) {
+        c.prepare_cached("INSERT OR REPLACE INTO refs (pin, handle, n) VALUES (?1, ?2, ?3)")?.execute(params![pin, h, n])?;
+    }
+    for n in old.kept.difference(&new.kept) {
+        c.prepare_cached("DELETE FROM kept WHERE pin = ?1 AND n = ?2")?.execute(params![pin, n])?;
+    }
+    for n in new.kept.difference(&old.kept) {
+        c.prepare_cached("INSERT INTO kept (pin, n) VALUES (?1, ?2)")?.execute(params![pin, n])?;
+    }
+    Ok(())
+}
+
+pub fn set_parents(c: &Connection, pin: &str, n: u64, parents: &[u64]) -> rusqlite::Result<()> {
+    for (i, p) in parents.iter().enumerate() {
+        c.prepare_cached("INSERT OR REPLACE INTO parents (pin, n, i, parent) VALUES (?1, ?2, ?3, ?4)")?.execute(params![pin, n, i as i64, p])?;
+    }
+    Ok(())
+}
+
+/// Every version of a pin that a name or a kept tip reaches.
+pub fn reached(c: &Connection, pin: &str) -> rusqlite::Result<std::collections::HashSet<u64>> {
+    c.prepare_cached(
+        "WITH RECURSIVE h(n) AS (SELECT n FROM refs WHERE pin = ?1 UNION SELECT n FROM kept WHERE pin = ?1 UNION
+            SELECT p.parent FROM h JOIN parents p ON p.pin = ?1 AND p.n = h.n)
+         SELECT n FROM h",
+    )?
+    .query_map([pin], |r| r.get(0))?
+    .collect()
 }
 
 impl Db {
@@ -563,13 +649,60 @@ impl Db {
         Ok(rows)
     }
 
-    /// The newest version below `n` that its author has not removed.
-    pub fn newest_remaining(&self, pin: &str, below: u64) -> Result<Option<VersionRow>> {
-        Ok(self
-            .read()
-            .prepare_cached(&format!("SELECT {VERSION_COLS} FROM versions WHERE pin = ?1 AND n < ?2 AND removed = 0 ORDER BY n DESC LIMIT 1"))?
-            .query_row(params![pin, below], version_row)
-            .optional()?)
+    /// Version `tip`, or if it was removed the nearest one before it that was
+    /// not, by first parents: what a name that points at `tip` shows.
+    pub fn remaining(&self, pin: &str, tip: u64) -> Result<Option<VersionRow>> {
+        let c = self.read();
+        let mut look = c.prepare_cached(&format!("SELECT {VERSION_COLS} FROM versions WHERE pin = ?1 AND n = ?2"))?;
+        let mut before = c.prepare_cached("SELECT parent FROM parents WHERE pin = ?1 AND n = ?2 AND i = 0")?;
+        let mut at = Some(tip);
+        while let Some(n) = at {
+            match look.query_row(params![pin, n], version_row).optional()? {
+                Some(v) if !v.removed => return Ok(Some(v)),
+                Some(_) => at = before.query_row(params![pin, n], |r| r.get(0)).optional()?,
+                None => return Ok(None),
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether version `n` is `tip` or one it follows from.
+    pub fn reaches(&self, pin: &str, tip: u64, n: u64) -> Result<bool> {
+        let sql = format!("{HISTORY} SELECT 1 FROM h WHERE n = ?3");
+        Ok(tip == n || (n < tip && self.read().prepare_cached(&sql)?.exists(params![pin, tip, n])?))
+    }
+
+    /// Up to `limit` of the versions `tip` follows from, itself among them,
+    /// with numbers below `before`, newest first.
+    pub fn history_page(&self, pin: &str, tip: u64, before: Option<u64>, limit: u64) -> Result<Vec<VersionRow>> {
+        let c = self.read();
+        let cols = VERSION_COLS.split(", ").map(|c| format!("v.{c}")).collect::<Vec<_>>().join(", ");
+        let mut st = c.prepare_cached(&format!("{HISTORY} SELECT {cols} FROM h JOIN versions v ON v.pin = ?1 AND v.n = h.n WHERE h.n < ?4 LIMIT ?5"))?;
+        let rows = st.query_map(params![pin, tip, 0, before.unwrap_or(u64::MAX >> 1), limit], version_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// The version a name points at, by its handle.
+    pub fn name(&self, pin: &str, handle: &[u8]) -> Result<Option<u64>> {
+        Ok(self.read().prepare_cached("SELECT n FROM refs WHERE pin = ?1 AND handle = ?2")?.query_row(params![pin, handle], |r| r.get(0)).optional()?)
+    }
+
+    /// The parents of the versions `from` to `to`, by number, in order.
+    pub fn parents(&self, pin: &str, from: u64, to: u64) -> Result<std::collections::HashMap<u64, Vec<u64>>> {
+        let c = self.read();
+        let mut st = c.prepare_cached("SELECT n, parent FROM parents WHERE pin = ?1 AND n BETWEEN ?2 AND ?3 ORDER BY n, i")?;
+        let mut out: std::collections::HashMap<u64, Vec<u64>> = Default::default();
+        for r in st.query_map(params![pin, from, to], |r| Ok((r.get(0)?, r.get(1)?)))? {
+            let (n, p) = r?;
+            out.entry(n).or_default().push(p);
+        }
+        Ok(out)
+    }
+
+    /// Versions a pin has, and names.
+    pub fn counts(&self, pin: &str) -> Result<(u64, u64)> {
+        let names = self.read().prepare_cached("SELECT count(*) FROM refs WHERE pin = ?1")?.query_row([pin], |r| r.get(0))?;
+        Ok((self.version_count(pin)?, names))
     }
 
     pub fn version_count(&self, pin: &str) -> Result<u64> {
@@ -804,15 +937,22 @@ impl Db {
             .unwrap_or((0, 0)))
     }
 
-    /// Whether kunai wants `cid` in Kubo: a record of a live pin, or the
-    /// root tree of a live version, and still served. Content never is.
+    /// Whether kunai wants `cid` in Kubo: the head record of a live pin, or
+    /// the record or root tree of a version one of its names points at, and
+    /// still served. Older versions are found from there (D268). Content never is.
     pub fn wanted_in_kubo(&self, cid: &str) -> Result<bool> {
         let named = {
             let c = self.read();
-            c.prepare_cached("SELECT 1 FROM held h JOIN pins p ON p.id = h.pin WHERE h.cid = ?1 AND h.data = 0 AND p.removed = 0")?.exists([cid])?
+            c.prepare_cached("SELECT 1 FROM held h JOIN pins p ON p.id = h.pin AND p.head_cid = h.cid WHERE h.cid = ?1 AND p.removed = 0")?.exists([cid])?
                 || c.prepare_cached(
                     "SELECT 1 FROM versions v JOIN pins p ON p.id = v.pin
-                     WHERE v.content_cid = ?1 AND v.tree = 1 AND v.removed = 0 AND p.removed = 0",
+                     WHERE v.cid = ?1 AND p.removed = 0 AND EXISTS (SELECT 1 FROM refs r WHERE r.pin = v.pin AND r.n = v.n)",
+                )?
+                .exists([cid])?
+                || c.prepare_cached(
+                    "SELECT 1 FROM versions v JOIN pins p ON p.id = v.pin
+                     WHERE v.content_cid = ?1 AND v.tree = 1 AND v.removed = 0 AND p.removed = 0
+                       AND EXISTS (SELECT 1 FROM refs r WHERE r.pin = v.pin AND r.n = v.n)",
                 )?
                 .exists([cid])?
         };

@@ -165,10 +165,10 @@ pub async fn open_report(cfg: Config, id: i64, to: Option<&Path>) -> Result<()> 
     let pin = g.pin_id()?;
     let v = match &g.version {
         Some(c) => s.db.version_by_cid(&c.to_string())?,
-        None => {
-            let latest = s.db.pin(&pin.to_string())?.map_or(0, |p| p.latest_n);
-            s.db.newest_remaining(&pin.to_string(), latest + 1)?
-        }
+        None => match crate::link::followed(&s, &pin.to_string(), &access)? {
+            Some(tip) => s.db.remaining(&pin.to_string(), tip)?,
+            None => None,
+        },
     }
     .context("the version this link shows is gone")?;
     println!("report   {id}: {}", shown(&reason));

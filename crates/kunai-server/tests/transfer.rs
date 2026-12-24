@@ -745,7 +745,7 @@ fn versions_are_published_as_a_batch() {
     assert_eq!(post_batch(&srv, &bad).0, 400);
     let mut bad = b.body.clone();
     bad.versions.remove(0);
-    assert_eq!(post_batch(&srv, &bad).0, 409, "the first does not follow the pin's head");
+    assert_eq!(post_batch(&srv, &bad).0, 400, "the first does not have the pin's next number");
     let mut bad = b.body.clone();
     bad.versions.pop();
     assert_eq!(post_batch(&srv, &bad).0, 400, "the head points elsewhere");
@@ -790,22 +790,26 @@ fn versions_are_published_as_a_batch() {
             .unwrap();
     assert_eq!(post_batch(&srv, &old.body).0, 409);
 
-    // The cap, and no import: a batch cannot start a pin.
+    // The cap. A batch may start a pin: an import does (session 10).
     let st = state(&inst, &pin);
     let six: Vec<TreeDraft> = (0..6).map(|i| draft(&sample(1, 1, &format!("six {i}")), &k)).collect();
     let b = batch(&inst, &seed, index, &st, &six);
     assert_eq!(post_batch(&srv, &b.body).0, 400);
     let fresh = index + 1000;
-    let root = draft(&sample(1, 1, "first"), &seed.root_key(fresh, 0)).root;
-    let first = build::prepare_publish_tree(&seed, fresh, None, &root, None, &[], kunai_cli::now()).unwrap();
+    let d = draft(&sample(1, 1, "first"), &seed.root_key(fresh, 0));
+    let first = build::prepare_publish_tree(&seed, fresh, None, &d.root, None, &[], kunai_cli::now()).unwrap();
     let body = wire::BatchBody {
         schema: kunai_core::SCHEMA,
         versions: vec![wire::BatchVersion { content: None, version: first.body.version.clone() }],
         head: first.body.head.clone(),
         ipns: first.body.ipns.clone(),
     };
-    assert_eq!(post_batch(&srv, &body).0, 400);
+    assert_eq!(post_batch(&srv, &body).0, 400, "its blocks are not there");
     assert!(!inst.pin_exists(&first.pin).unwrap());
+    let (need, _) = repo::missing(&inst, &seed, fresh, &d.root.cid, &d.blocks).unwrap();
+    repo::stage_all(&inst, &seed, fresh, &need, &d.blocks, &inst.usage(&seed, Some(fresh)).unwrap(), &no_progress).unwrap();
+    assert_eq!(post_batch(&srv, &body).0, 201);
+    assert_eq!(state(&inst, &first.pin).latest_n, 1);
 }
 
 // ------------------------------------------------------------ limits on declared sizes

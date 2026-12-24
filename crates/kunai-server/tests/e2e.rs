@@ -1085,6 +1085,11 @@ fn backup_and_restore() {
 /// A pin by `seed` whose version record names someone else's ciphertext
 /// block as its content: correctly signed by its own key, so the server
 /// accepts it, though its owner cannot decrypt it.
+fn point_at(h: &mut kunai_core::records::HeadRecord, v: kunai_core::cids::Cid) {
+    h.head = v;
+    h.names.as_mut().unwrap().refs[0].1 = v;
+}
+
 fn forge_copy(seed: &Seed, victim_ciphertext: &[u8]) -> kunai_core::build::Prepared {
     use kunai_core::records::{HeadRecord, Signed, VersionRecord, from_cbor_strict};
     let mut p = prepare_publish(seed, 0, None, &draft(b"decoy"), kunai_cli::now()).unwrap();
@@ -1095,7 +1100,7 @@ fn forge_copy(seed: &Seed, victim_ciphertext: &[u8]) -> kunai_core::build::Prepa
     let v = v.sign_with(&key);
     let (vcid, vbytes) = v.to_block();
     let mut h: HeadRecord = from_cbor_strict(&p.body.head).unwrap();
-    h.head = vcid;
+    point_at(&mut h, vcid);
     h.sig.clear();
     let h = h.sign_with(&key);
     let (hcid, hbytes) = h.to_block();
@@ -1999,16 +2004,16 @@ fn an_oversized_head_record_is_refused_clearly() {
     v.enc.meta = vec![7; kunai_core::MAX_RECORD];
     let (vcid, version) = v.sign_with(&key).to_block();
     let mut hd: HeadRecord = from_cbor_strict(&next.body.head).unwrap();
-    hd.head = vcid;
+    point_at(&mut hd, vcid);
     let (hcid, head) = hd.sign_with(&key).to_block();
     let big_version = kunai_core::wire::PublishBody { version, head, ipns: ipns(&hcid), ..next.body.clone() };
     let mut hd: HeadRecord = from_cbor_strict(&next.body.head).unwrap();
-    hd.sig = vec![7; kunai_core::MAX_RECORD];
+    hd.sig = vec![7; kunai_core::MAX_HEAD];
     let (hcid, head) = hd.to_block();
     let len = head.len();
     let big_head = kunai_core::wire::PublishBody { head, ipns: ipns(&hcid), ..next.body.clone() };
     for (what, body, says) in [
-        ("head", big_head, vec!["head record".to_string(), format!("{len} bytes"), "65536-byte record cap".into()]),
+        ("head", big_head, vec!["head record".to_string(), format!("{len} bytes"), "1048576-byte cap".into()]),
         ("version", big_version, vec!["too large".to_string(), "record".into()]),
     ] {
         let r = http().post(format!("{b}/api/v1/publish")).body(body.encode()).send().unwrap();

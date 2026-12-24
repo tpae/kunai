@@ -903,3 +903,146 @@ fn an_existing_repository_goes_to_a_new_pin() {
     assert_eq!(names(&to), names(a.to_str().unwrap()));
     assert!(w.kunai(&["pins"]).contains(to.rsplit('/').next().unwrap()), "it is in the account's list");
 }
+
+fn status(url: &str) -> (u16, String) {
+    let r = reqwest::blocking::Client::builder().no_proxy().build().unwrap().get(url).send().unwrap();
+    (r.status().as_u16(), r.text().unwrap())
+}
+
+/// Every kind of link, for the pin and for a path, by `curl`, by `kunai get`
+/// and by git, and no name in anything that is sent.
+#[test]
+fn links_follow_a_branch_a_tag_or_a_version() {
+    let w = World::new();
+    let a = w.init("a");
+    w.commit(&a, "d/f", "main 1");
+    w.git(&a, &["checkout", "-q", "-b", "topic-zebra"]);
+    w.commit(&a, "d/f", "topic 2");
+    w.git(&a, &["tag", "-a", "-m", "x", "rel-okapi"]);
+    w.commit(&a, "d/f", "topic 3");
+    w.git(&a, &["checkout", "-q", "main"]);
+    w.commit(&a, "d/f", "main 4");
+    w.push(&a, &["main", "topic-zebra", "rel-okapi"]);
+    let pin = w.pin.to_string();
+    let n = |b: &str| {
+        w.kunai(&["--json", "branches", &pin]).parse::<serde_json::Value>().unwrap().as_array().unwrap().iter().find(|r| r["name"] == b).unwrap()["n"]
+            .to_string()
+    };
+    let (n_topic, n_main) = (n("topic-zebra"), n("main"));
+    w.requests();
+    let link = |args: &[&str]| w.kunai(&[&["share", &pin][..], args].concat());
+    let read = |l: &str, whole: bool| {
+        let by_curl = status(&format!("{l}/raw/{}f", if whole { "d/" } else { "" }));
+        assert_eq!(by_curl.0, 200, "{l}: {}", by_curl.1);
+        let o = w.command(false, w.t.path(), "kunai", &["get", &format!("{l}/files/{}f", if whole { "d/" } else { "" })]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), by_curl.1, "{}", String::from_utf8_lossy(&o.stderr));
+        by_curl.1
+    };
+    let kinds: [&[&str]; 4] = [&[], &["--branch", "topic-zebra"], &["--tag", "rel-okapi"], &["--version", &n_topic]];
+    let mut links = vec![];
+    for k in kinds {
+        links.push((link(k), link(&[&["d"], k].concat())));
+    }
+    let show = |links: &[(String, String)]| links.iter().map(|(all, d)| (read(all, true), read(d, false))).collect::<Vec<_>>();
+    let both = |s: &str| (s.to_string(), s.to_string());
+    assert_eq!(show(&links), [both("main 4"), both("topic 3"), both("topic 2"), both("topic 3")]);
+    // They move with what they follow.
+    w.git(&a, &["checkout", "-q", "topic-zebra"]);
+    let tip = w.commit(&a, "d/f", "topic 5");
+    w.git(&a, &["tag", "-f", "rel-okapi"]);
+    w.push(&a, &["-f", "topic-zebra", "rel-okapi"]);
+    assert_eq!(show(&links), [both("main 4"), both("topic 5"), both("topic 5"), both("topic 3")]);
+    // By number only what the branch followed leads to.
+    assert_eq!(status(&format!("{}/v/{n_topic}/raw/d/f", links[1].0)), (200, "topic 3".into()));
+    assert_eq!(status(&format!("{}/v/{n_main}/raw/d/f", links[1].0)).0, 404);
+    let o = w.command(false, w.t.path(), "kunai", &["get", &format!("{}/v/{n_main}/files/d/f", links[1].0)]).output().unwrap();
+    assert!(!o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
+    // git: the one branch, under its own name; a tag's link has the tag.
+    let from = |l: &str| l.replacen("http://", "kunai://", 1);
+    let o = w.run(false, w.t.path(), &["ls-remote", &from(&links[1].0)]);
+    assert!(o.ok && o.out.contains(&format!("{tip}\trefs/heads/topic-zebra")) && !o.out.contains("main") && !o.out.contains("okapi"), "{}{}", o.out, o.err);
+    let o = w.run(false, w.t.path(), &["clone", "-q", &from(&links[1].0), "r"]);
+    assert!(o.ok, "{}", o.err);
+    let o = w.run(false, w.t.path(), &["ls-remote", &from(&links[2].0)]);
+    assert!(o.ok && o.out.contains("okapi") && !o.out.contains("zebra"), "{}{}", o.out, o.err);
+    // The owner's list says what each follows.
+    let list = w.kunai(&["links", &pin]);
+    for want in ["(topic-zebra)", "(tags/rel-okapi)", "(one version)"] {
+        assert_eq!(list.matches(want).count(), 2, "{want}: {list}");
+    }
+    // What a link follows is deleted: it answers like any that has ended.
+    w.push(&a, &["--delete", "topic-zebra", "rel-okapi"]);
+    let ended = status(&format!("{}/s/{}", w.base, kunai_core::util::b64url(&[7; 32])));
+    assert_eq!(ended.0, 404);
+    for (all, d) in &links[1..3] {
+        for l in [all, d] {
+            assert_eq!(status(l), ended);
+            assert_eq!(status(&format!("{l}/v/{n_topic}")).0, 404);
+            let o = w.command(false, w.t.path(), "kunai", &["get", l]).output().unwrap();
+            assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("may have expired"), "{}", String::from_utf8_lossy(&o.stderr));
+        }
+    }
+    assert_eq!((read(&links[0].0, true), read(&links[3].0, true)), ("main 4".into(), "topic 3".into()));
+    // Made again, the name works again.
+    w.push(&a, &["topic-zebra"]);
+    assert_eq!(read(&links[1].1, false), "topic 5");
+    w.never_said(&["zebra", "okapi"]);
+}
+
+/// `get`, `history` and `verify` at a branch, a tag or a version.
+#[test]
+fn commands_take_a_branch_a_tag_or_a_version() {
+    let w = World::new();
+    let a = w.init("a");
+    w.commit(&a, "f", "1");
+    w.git(&a, &["checkout", "-q", "-b", "topic-zebra"]);
+    w.commit(&a, "f", "2");
+    w.git(&a, &["tag", "rel-okapi"]);
+    w.commit(&a, "f", "3");
+    w.push(&a, &["main", "topic-zebra", "rel-okapi"]);
+    let pin = format!("{}/p/{}", w.base, w.pin);
+    let file = format!("{pin}/files/f");
+    assert_eq!(w.kunai(&["get", &file]), "1");
+    assert_eq!(w.kunai(&["get", &file, "--branch", "topic-zebra"]), "3");
+    assert_eq!(w.kunai(&["get", &file, "--tag", "rel-okapi"]), "2");
+    assert_eq!(w.kunai(&["get", &file, "--version", "2"]), "2");
+    // A number is one version, whatever branch it is on.
+    assert_eq!(w.kunai(&["get", &format!("{pin}/v/3/files/f")]), "3");
+    let lines = |args: &[&str]| w.kunai(&[&["history", &pin][..], args].concat()).lines().count();
+    assert_eq!((lines(&[]), lines(&["--branch", "topic-zebra"]), lines(&["--tag", "rel-okapi"]), lines(&["--version", "2"])), (1, 3, 2, 2));
+    assert!(w.kunai(&["verify", &pin, "--branch", "topic-zebra"]).contains("3 versions, each signed and linked"));
+    let fails = |args: &[&str]| {
+        let o = w.command(true, w.t.path(), "kunai", args).output().unwrap();
+        assert!(!o.status.success());
+        String::from_utf8_lossy(&o.stderr).to_string()
+    };
+    assert!(fails(&["get", &file, "--branch", "nope"]).contains("no branch nope"));
+    assert!(fails(&["get", &file, "--tag", "a", "--branch", "b"]).contains("cannot be used with"));
+    let l = w.kunai(&["share", &pin]);
+    assert!(fails(&["get", &l, "--branch", "topic-zebra"]).contains("need a pin of yours"));
+    w.never_said(&["zebra", "okapi"]);
+}
+
+/// A link to a branch that has not moved since a re-key: the branch gets the
+/// new keys first, so that the link also opens what is pushed to it later.
+#[test]
+fn a_link_to_a_branch_from_before_a_rekey() {
+    let w = World::new();
+    let a = w.init("a");
+    w.commit(&a, "d/f", "1");
+    w.git(&a, &["checkout", "-q", "-b", "old"]);
+    w.commit(&a, "d/f", "2");
+    w.push(&a, &["main", "old"]);
+    let pin = w.pin.to_string();
+    let before = w.kunai(&["share", &pin, "d", "--branch", "old"]);
+    w.kunai(&["rekey", &pin]);
+    assert_eq!(status(&format!("{before}/raw/f")).0, 404);
+    let (all, d) = (w.kunai(&["share", &pin, "--branch", "old"]), w.kunai(&["share", &pin, "d", "--branch", "old"]));
+    let read = || (status(&format!("{all}/raw/d/f")), status(&format!("{d}/raw/f")));
+    assert_eq!(read(), ((200, "2".into()), (200, "2".into())));
+    w.git(&a, &["pull", "-q", "--ff-only", "origin", "old"]);
+    w.commit(&a, "d/f", "3");
+    w.git(&a, &["push", "-q", "origin", "old"]);
+    assert_eq!(read(), ((200, "3".into()), (200, "3".into())));
+    w.git(&w.clone("c"), &["fsck", "--full", "--strict"]);
+}

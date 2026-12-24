@@ -7,10 +7,10 @@ use crate::{Instance, PublishError, index_of, now, pace};
 use anyhow::{Result, anyhow, bail};
 use kunai_core::build;
 use kunai_core::cids::Cid;
-use kunai_core::fetch;
+use kunai_core::fetch::{self, Source};
 use kunai_core::git;
 use kunai_core::keys::Seed;
-use kunai_core::names::{Names, Ref, branch};
+use kunai_core::names::{Names, Ref, TAGS, branch};
 use kunai_core::pinid::PinId;
 use kunai_core::records::VersionRecord;
 use kunai_core::util::shown;
@@ -38,9 +38,43 @@ pub struct Row {
 
 /// The pin's verified state and its names.
 pub fn read(inst: &Instance, seed: &Seed, pin: &PinId) -> Result<(PinState, Names)> {
-    let (state, _, _) = fetch::latest(inst, pin, now())?;
+    read_from(inst, seed, pin)
+}
+
+/// The same from any source of blocks.
+pub fn read_from(src: &dyn Source, seed: &Seed, pin: &PinId) -> Result<(PinState, Names)> {
+    let (state, _, _) = fetch::latest(src, pin, now())?;
     let names = Names::of_owner(seed, index_of(seed, pin)?, &state)?;
     Ok((state, names))
+}
+
+/// The full name of a branch or tag that a person gave.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Named {
+    Branch(String),
+    Tag(String),
+}
+
+impl Named {
+    pub fn full(&self) -> String {
+        match self {
+            Named::Branch(n) => branch(n),
+            Named::Tag(n) if n.starts_with(TAGS) => n.clone(),
+            Named::Tag(n) => format!("{TAGS}{n}"),
+        }
+    }
+    /// Where it points. The error says the name to its owner only.
+    pub fn find<'a>(&self, names: &'a Names) -> Result<&'a Ref> {
+        let (kind, n) = match self {
+            Named::Branch(n) => ("branch", n),
+            Named::Tag(n) => ("tag", n),
+        };
+        let r = names.refs.get(&self.full()).ok_or_else(|| anyhow!("the pin has no {kind} {}", shown(n)))?;
+        if r.what.is_some() {
+            bail!("the {kind} {} leads to no commit", shown(n));
+        }
+        Ok(r)
+    }
 }
 
 /// The branches of a pin, or its tags.

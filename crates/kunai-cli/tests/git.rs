@@ -949,7 +949,9 @@ fn a_secret_in_a_push_is_named_and_remembered() {
         assert!(!o.stderr.contains(secret), "the secret itself is printed:\n{}", o.stderr);
         o.stderr
     };
-    let found = |pin: &PinId| -> Vec<(u64, String, u64)> { share::findings(&inst, &seed, pin).unwrap().into_iter().map(|f| (f.n, f.path, f.line)).collect() };
+    let found = |pin: &PinId| -> Vec<(u64, String, u64)> {
+        share::findings(&inst, &seed, pin, &Default::default()).unwrap().into_iter().map(|f| (f.n, f.path, f.line)).collect()
+    };
     let warning = "warning: conf/deploy.env:2 looks like a AWS access key";
 
     // An existing repository. A dry run warns too, and sends nothing.
@@ -970,7 +972,7 @@ fn a_secret_in_a_push_is_named_and_remembered() {
     assert_eq!(found(&pin), vec![first.clone()]);
 
     // A link to the file or above it reaches it; one beside it does not.
-    let f = share::findings(&inst, &seed, &pin).unwrap();
+    let f = share::findings(&inst, &seed, &pin, &Default::default()).unwrap();
     for (path, n) in [("", 1), ("conf", 1), ("conf/deploy.env", 1), ("con", 0), ("d0", 0)] {
         assert_eq!(kunai_core::build::reached(&f, path, None).len(), n, "{path:?}");
     }

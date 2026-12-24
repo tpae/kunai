@@ -253,6 +253,10 @@ pub struct HeadNames {
 }
 
 impl HeadNames {
+    /// Every version that a name points at or that is kept.
+    pub fn tips(&self) -> impl Iterator<Item = Cid> + '_ {
+        self.refs.iter().map(|r| r.1).chain(self.kept.iter().copied())
+    }
     /// The version of the name with this handle.
     pub fn at(&self, handle: &[u8; 16]) -> Option<Cid> {
         let i = self.refs.binary_search_by(|(h, _)| h.as_slice().cmp(handle)).ok()?;

@@ -46,9 +46,19 @@ pub fn latest<S: Source + ?Sized>(src: &S, pin: &PinId, now: u64) -> Result<(Pin
 /// first, each record and each link verified. Stops below number `stop_at`.
 /// For a pin with one branch this is its line of versions.
 pub fn walk<S: Source + ?Sized>(src: &S, pin: &PinId, start: (Cid, VersionRecord), stop_at: Option<u64>) -> Result<Vec<(Cid, VersionRecord)>> {
+    walk_all(src, pin, vec![start], stop_at)
+}
+
+/// The same from several versions at once.
+fn walk_all<S: Source + ?Sized>(src: &S, pin: &PinId, from: Vec<(Cid, VersionRecord)>, stop_at: Option<u64>) -> Result<Vec<(Cid, VersionRecord)>> {
     let mut out: Vec<(Cid, VersionRecord)> = vec![];
-    let mut seen = std::collections::HashSet::from([start.0]);
-    let mut open = std::collections::BTreeMap::from([(start.1.n, start)]);
+    let mut seen: std::collections::HashSet<Cid> = from.iter().map(|v| v.0).collect();
+    let mut open = std::collections::BTreeMap::new();
+    for v in from {
+        if open.insert(v.1.n, v).is_some() {
+            return Err(Error::Record("two versions have one number".into()));
+        }
+    }
     while let Some((_, (cid, cur))) = open.pop_last() {
         for p in cur.all_parents() {
             // A parent's number is lower than its child's, so nothing below
@@ -89,6 +99,16 @@ pub fn parent_commits<S: Source + ?Sized>(src: &S, pin: &PinId, version: &Versio
     Ok(Some(out))
 }
 
+/// Version `n` among those that `tip` follows from, itself included.
+pub fn behind<S: Source + ?Sized>(src: &S, pin: &PinId, tip: (Cid, VersionRecord), n: u64) -> Result<(Cid, VersionRecord)> {
+    numbered(src, pin, vec![tip], n)
+}
+
+fn numbered<S: Source + ?Sized>(src: &S, pin: &PinId, from: Vec<(Cid, VersionRecord)>, n: u64) -> Result<(Cid, VersionRecord)> {
+    let from = from.into_iter().filter(|v| v.1.n >= n).collect();
+    walk_all(src, pin, from, Some(n))?.pop().filter(|v| n > 0 && v.1.n == n).ok_or_else(|| Error::Invalid(format!("version {n} does not exist")))
+}
+
 /// Which version of a pin to read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Which {
@@ -96,6 +116,7 @@ pub enum Which {
     Latest,
     /// What the name with this handle points at.
     Name(crate::names::Handle),
+    /// The version with this number, on whatever branch.
     Number(u64),
     Version(Cid),
 }
@@ -115,7 +136,8 @@ pub fn at<S: Source + ?Sized>(src: &S, pin: &PinId, which: Which, now: u64) -> R
     let (cid, version) = match which {
         Which::Latest if head.default_version().is_none() => return Err(Error::Invalid("this pin has no default branch".into())),
         Which::Name(h) => {
-            let gone = || Error::Invalid("this branch or tag does not exist".into());
+            // Only a share link asks by handle: it ends with the name.
+            let gone = || Error::Invalid("this link does not work: it may have expired or been turned off".into());
             // A pin from before names has one, whose handle only its root key gives.
             let c = state.names.as_ref().and_then(|n| n.at(&h)).ok_or_else(gone)?;
             (c, verify::verify_version(pin, &c, &src.block(&c)?)?)
@@ -125,11 +147,14 @@ pub fn at<S: Source + ?Sized>(src: &S, pin: &PinId, which: Which, now: u64) -> R
             (c, verify::verify_version(pin, &c, &bytes)?)
         }
         Which::Number(n) => {
-            let none = || Error::Invalid(format!("version {n} does not exist"));
-            if n == 0 || n > state.latest_n {
-                return Err(none());
+            // On the default branch or on any other: the head says every tip.
+            let mut from = std::collections::BTreeMap::from([(state.version, latest)]);
+            for c in state.names.iter().flat_map(|h| h.tips()) {
+                if n <= state.last_n() && !from.contains_key(&c) {
+                    from.insert(c, verify::verify_version(pin, &c, &src.block(&c)?)?);
+                }
             }
-            walk(src, pin, (state.version, latest), Some(n))?.pop().filter(|v| v.1.n == n).ok_or_else(none)?
+            numbered(src, pin, from.into_iter().collect(), n)?
         }
         _ => (state.version, latest),
     };

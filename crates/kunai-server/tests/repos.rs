@@ -370,10 +370,11 @@ fn an_unpin_waits_for_its_own_blocks_alone() {
 fn unpins_at_once_each_wait_for_their_blocks() {
     let srv = start(|_| {});
     let seeds: Vec<Seed> = (0..24).map(|_| Seed::generate()).collect();
-    let store = std::path::Path::new(&srv.state.cfg.data).join("store/ipfs");
+    // Asked of the store itself, which may be a local one or an S3 one.
+    let there = |cid: &str| rt().block_on(srv.state.store.get_block(cid)).unwrap().is_some();
     std::thread::scope(|t| {
         for (i, seed) in seeds.iter().enumerate() {
-            let (srv, store) = (&srv, &store);
+            let (srv, there) = (&srv, &there);
             t.spawn(move || {
                 let inst = Instance::new(&srv.base);
                 for round in 0..4 {
@@ -389,9 +390,9 @@ fn unpins_at_once_each_wait_for_their_blocks() {
                         .map(|r| r.unwrap())
                         .collect();
                     drop(c);
-                    assert!(held.len() >= 3 && held.iter().all(|c| store.join(c).exists()), "{held:?}");
+                    assert!(held.len() >= 3 && held.iter().all(|c| there(c)), "{held:?}");
                     kunai_cli::unpin(&inst, seed, &pin, None).unwrap();
-                    let left: Vec<_> = held.iter().filter(|c| store.join(c).exists()).collect();
+                    let left: Vec<_> = held.iter().filter(|c| there(c)).collect();
                     assert!(left.is_empty(), "the unpin answered and {left:?} are still in the store");
                 }
             });

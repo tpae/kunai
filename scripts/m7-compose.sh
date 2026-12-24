@@ -39,7 +39,10 @@ services:
     env_file: !override $WORK/.env
 YAML
 DC=(docker compose -p $P -f deploy/compose.yaml -f "$WORK/override.yaml")
-cleanup() { "${DC[@]}" down -v >/dev/null 2>&1 || true; rm -rf "$WORK"; }
+cleanup() { "${DC[@]}" down -v >/dev/null 2>&1 || true
+  # The backup belongs to the container's user, whom only root can clean up after.
+  docker run --rm --user 0 --entrypoint chown -v "$WORK:/work" "${KUNAI_IMAGE:-kunai:local}" -R "$(id -u)" /work >/dev/null 2>&1 || true
+  rm -rf "$WORK"; }
 trap cleanup EXIT
 pass() { echo "ok   $*"; }
 code() { curl -s -o /dev/null -w '%{http_code}' "$1"; }
@@ -47,7 +50,12 @@ fail() { echo "FAIL $*"; "${DC[@]}" logs --tail 30 >&2 || true; exit 1; }
 kubo_done() { for _ in $(seq 300); do curl -s "http://$OPERATOR/healthz" | grep -q '"kubo_queue":{"depth":0' && return; sleep 0.2; done; echo "FAIL Kubo's queue did not empty"; exit 1; }
 up() { "${DC[@]}" up -d --no-build --wait --wait-timeout 120 >/dev/null 2>&1 || fail "stack did not become healthy"; }
 
+# Before it serves: the configuration, the volume and Kubo, as docs/runbook-deploy.md does it.
+"${DC[@]}" up -d --no-build --wait --wait-timeout 120 kubo >/dev/null 2>&1 || fail "Kubo did not start"
+SAID=$("${DC[@]}" run --rm -T kunai check 2>&1) || fail "check: $SAID"
+grep -q 'is Kubo 0\.' <<<"$SAID" && pass "kunai-server check passes before the start, and reaches Kubo" || fail "check: $SAID"
 up
+SAID=$("${DC[@]}" run --rm --no-deps -T kunai check 2>&1) && grep -q 'a kunai-server is running' <<<"$SAID" && pass "and beside the running server" || fail "check: $SAID"
 pass "stack up; both services healthy (Kubo: ipfs id; kunai: kunai-server healthcheck)"
 curl -sf "http://$OPERATOR/healthz" | grep -q '"kubo":"ok"' && pass "kunai reaches Kubo at 127.0.0.1:5001 in the shared namespace" || fail healthz
 
@@ -105,5 +113,6 @@ code "$KUNAI_INSTANCE/p/${LINK##*/s/}" >/dev/null; code "$KUNAI_INSTANCE/${LINK#
 "${DC[@]}" logs > "$WORK/logs" 2>&1
 [ -s "$WORK/logs" ] || fail "no logs"
 for l in "$LINK" "$LINK2"; do grep -qF -- "${l##*/s/}" "$WORK/logs" && fail "a share link's token is in the logs"; done
-grep -q 'GET /s/{' "$WORK/logs" && pass "the logs have the route of a share link and never its token" || fail "no request log lines"
+# deploy/env.example asks for the JSON form.
+grep -q '"method":"GET","route":"/s/{\*rest}"' "$WORK/logs" && pass "the logs have the route of a share link and never its token" || fail "no request log lines"
 echo "milestone 7 compose: all checks passed"

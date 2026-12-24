@@ -4,6 +4,12 @@ One box runs `kunai-server` next to Kubo, with Docker Compose. Tested
 offline only (see REPORT.md): the stack has not been run against the public
 IPFS network.
 
+Step by step: [deploy](runbook-deploy.md), [upgrade](runbook-upgrade.md),
+[back up](runbook-backup.md), [restore](runbook-restore.md),
+[handle a report](runbook-report.md), [remove content](runbook-removal.md),
+[a leaked operator key](runbook-operator-key.md), [a server compromise](runbook-compromise.md).
+This page has the reasons.
+
 ## What you need
 
 - A Linux box with Docker and Docker Compose. The spec sizes it at 2 vCPU,
@@ -32,9 +38,13 @@ be left out). Then:
 docker compose -f deploy/compose.yaml up -d
 ```
 
-Check it:
+Check it. The first command looks at the configuration, the data, the block store and
+Kubo, and names what is wrong; it can also be run before the start (`up -d kubo`
+first) or beside a running server, and it changes nothing. `serve` refuses the same wrong
+settings, but waits for neither the store nor Kubo.
 
 ```bash
+docker compose -f deploy/compose.yaml run --rm --no-deps kunai check
 curl -s http://127.0.0.1:8080/healthz    # {"accepting_pins":true,"up":true}
 curl -s http://127.0.0.1:8090/healthz    # the detail
 ```
@@ -339,6 +349,7 @@ Run these with `docker compose -f deploy/compose.yaml exec kunai kunai-server <c
 | --- | --- |
 | `deny <pin or CID> --reason "..."` | Stops serving it, refuses re-publishing, queues its removal from Kubo, and purges the CDN. Denying a pin deletes its share links, denying a version deletes the links to that version. You can only judge what someone shows you through a link: `/s/<token>` answers with the pin and version in the `kunai-pin` and `kunai-version` headers. Its blocks are deleted from the block store before the command ends, but for those another pin still uses |
 | `allow <pin or CID>` | Takes a pin or CID off the denylist. The deny deleted the blocks, so restore them from a backup and run `resync-kubo` afterwards |
+| `check` | Looks at the whole configuration, the data, the block store and Kubo, and names what is wrong. Ends with 1 if anything is |
 | `check-block-url [<url>]` | Tests the public block address from outside (see [The CDN rule](#the-cdn-rule)) |
 | `denylist` | Lists denied targets and reasons |
 | `remove <pin or version CID> --reason "..."` | Removes it for good, as its owner could. Whoever opens its address or a link to it reads that the instance removed it; so does its owner |
@@ -379,7 +390,8 @@ protect the server:
 | `KUNAI_STREAM_IDLE_SECS` | 30 | A stream on which nothing moves for this long is ended |
 | `KUNAI_STREAM_TIMEOUT_SECS` | 1800 | Time for one uploaded stream |
 | `KUNAI_MAX_BATCH_VERSIONS` | 100 | Versions one batch publish may hold |
-| `KUNAI_OPERATOR_BIND` | none | An address for the operator alone, such as `127.0.0.1:8090`: health in detail. It has no password |
+| `KUNAI_OPERATOR_BIND` | none | An address for the operator alone, such as `127.0.0.1:8090`: health in detail, and metrics. It has no password |
+| `KUNAI_LOG_FORMAT` | `text` | `json` writes one JSON object a line |
 | `KUNAI_CONTACT_EMAIL` | none | Who to write to about the instance, shown on its About page |
 | `KUNAI_OFFICIAL` | none | The file that names this instance's official pins (see [Official pins](#official-pins)) |
 | `KUNAI_INSTALL_COMMAND` | the README's | The command the app shows for installing the CLI and the git helper |
@@ -490,6 +502,55 @@ link, and it neither logs nor stores the token or an opened key.
 
 `RUST_LOG` sets the level for kunai itself. Libraries stay at `info` at most,
 because below that they write out what they handle.
+
+No client address is logged, at any level, and there is no setting that turns it on. A
+test asks every route with every secret and looks for each in the log (`tests/check.rs`).
+
+`KUNAI_LOG_FORMAT=json` writes one JSON object a line, for a program to read. A request
+is then `{"timestamp":…,"level":"INFO","target":"kunai_server::headers","fields":{"message":"request",
+"method":"GET","route":"/s/{*rest}","query":false,"status":200,"ms":3}}`.
+
+## Metrics
+
+`http://127.0.0.1:8090/metrics`, at the operator's address, is in the form that Prometheus reads:
+
+| Metric | What |
+| --- | --- |
+| `kunai_up`, `kunai_accepting_pins`, `kunai_kubo_up` | 1 or 0 |
+| `kunai_requests_total{method,route,status}` | Requests. The route is its pattern. Status 0: it ended without an answer |
+| `kunai_request_seconds{method,route}` | A histogram of the time until the answer began |
+| `kunai_received_bytes_total`, `kunai_sent_bytes_total` | Bytes of bodies |
+| `kunai_connections`, `kunai_connections_refused_total` | Open now; closed at once because there were too many |
+| `kunai_queue_depth{queue}` | `kubo`, `purge`, `release` (versions whose blocks are to be let go), `delete` (blocks to delete), `reports` |
+| `kunai_queue_oldest_seconds{queue}` | Age of the oldest entry for Kubo and the CDN |
+| `kunai_store_operations_total{op}`, `kunai_store_errors_total{op}` | The block store |
+| `kunai_limit_hits_total{limit}` | Requests refused with 413, 429 or 507, by reason |
+| `kunai_removals{by}` | The log of removals: `owner`, `operator`, `lifetime` |
+| `kunai_unclaimed_pins`, `kunai_unclaimed_bytes` | What belongs to no account |
+| `kunai_ipns_oldest_seconds`, `kunai_ipns_never_published` | Republishing |
+| `kunai_kubo_calls_total{rpc}`, `kunai_kubo_seconds_total{rpc}` | Kubo's RPC |
+| `kunai_disk_used_ratio`, `kunai_resident_memory_bytes`, `kunai_panics_total` | The process |
+
+No label names a pin, a link, a person or an address. Counters start at 0 when the server does. With
+millions of entries in Kubo's queue a scrape counts them for a second or so; scrape once a minute.
+
+Alerts to begin with:
+
+```yaml
+groups:
+  - name: kunai
+    rules:
+      - { alert: KunaiDown, expr: 'kunai_up == 0 or up{job="kunai"} == 0', for: 2m }
+      - { alert: KunaiRefusesPins, expr: kunai_accepting_pins == 0, for: 5m }
+      - { alert: KunaiDiskFilling, expr: kunai_disk_used_ratio > 0.8, for: 30m }
+      - { alert: KunaiErrors, expr: 'sum(rate(kunai_requests_total{status=~"5.."}[5m])) > 0.1', for: 5m }
+      - { alert: KunaiStoreErrors, expr: 'increase(kunai_store_errors_total[10m]) > 5' }
+      - { alert: KunaiPurgesWait, expr: 'kunai_queue_oldest_seconds{queue="purge"} > 900' }
+      - { alert: KunaiKuboBehind, expr: 'kunai_queue_oldest_seconds{queue="kubo"} > 3600' }
+      - { alert: KunaiRecordsStale, expr: kunai_ipns_oldest_seconds > 129600 }
+      - { alert: KunaiPanic, expr: 'increase(kunai_panics_total[1h]) > 0' }
+      - { alert: KunaiReports, expr: 'kunai_queue_depth{queue="reports"} > 0' }
+```
 
 ## Backups
 
@@ -624,7 +685,7 @@ scripts/docker-build.sh
 docker compose -f deploy/compose.yaml up -d
 ```
 
-Back up first. The index and the block store carry a version each
+Back up first; [the runbook](runbook-upgrade.md) has every step and the way back. The index and the block store carry a version each
 (`PRAGMA user_version`, `meta/layout`). A newer kunai-server brings both up to date
 when it starts, one step at a time, and can be stopped or killed while it does: the
 next start goes on. An older kunai-server refuses data from a newer one, so going back

@@ -52,7 +52,13 @@ pub struct Inner {
     pub locks: crate::locks::KeyedLocks,
     pub http: reqwest::Client,
     /// Requests by route, for `stats`.
-    pub requests: crate::stats::Timings,
+    pub requests: crate::stats::Requests,
+    /// Requests refused by a limit, by the error's code.
+    pub limit_hits: crate::stats::Named,
+    /// Connections open now, and those refused since the start because there
+    /// were too many.
+    pub connections: std::sync::atomic::AtomicU64,
+    pub connections_refused: std::sync::atomic::AtomicU64,
     pub traffic: crate::stats::Traffic,
     /// CAR streams being served or received.
     pub streams: crate::car::Streams,
@@ -154,6 +160,9 @@ impl AppState {
             locks: Default::default(),
             http: reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?,
             requests: Default::default(),
+            limit_hits: Default::default(),
+            connections: Default::default(),
+            connections_refused: Default::default(),
             traffic: Default::default(),
             streams,
             upload_room,
@@ -296,7 +305,7 @@ pub fn serving(data: &str) -> anyhow::Result<Option<std::fs::File>> {
 
 /// A block address is an origin: IPFS clients ask for `/ipfs/<cid>` there,
 /// and an announced address has no place for a path.
-fn check_block_url(u: &str) -> anyhow::Result<()> {
+pub fn check_block_url(u: &str) -> anyhow::Result<()> {
     let ok = kunai_core::util::origin(u).is_ok() && u.trim_end_matches('/').split_once("://").is_some_and(|(_, r)| !r.contains(['/', '?', '#']));
     if !ok {
         anyhow::bail!("KUNAI_BLOCK_URL: {u:?} must be an address like https://blocks.example, with no path");

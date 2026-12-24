@@ -7,7 +7,7 @@
 | `exit-test.sh` | **A server with a public IP** | The real exit test against public IPFS gateways |
 | `ipns-measure.sh` | **A server with a public IP**, for a week | Milestone 2: how fast and how reliably IPNS resolves from outside |
 | `m2-check.sh` | Anywhere with Docker | Milestone 2 offline: checks the measurement tool against a fake gateway with known faults, and runs `ipns-measure.sh` end to end |
-| `verify.sh 1\|2\|3\|4\|5\|6\|7\|fixes\|i2m0\|i2b\|i2c\|s2\|s3\|s4\|s5\|s6\|s7\|s8\|all` | Anywhere with Docker, Node and Playwright | The milestone gates: every automated check for a milestone. A milestone is done only when its gate passes. A test filter that matches no test fails its gate |
+| `verify.sh 1\|2\|3\|4\|5\|6\|7\|fixes\|i2m0\|i2b\|i2c\|s2\|s3\|s4\|s5\|s6\|s7\|s8\|s9\|lint\|deps\|debug\|release\|web\|fuzz\|all` | Anywhere with Docker, Node and Playwright | The milestone gates: every automated check for a milestone. A milestone is done only when its gate passes. A test filter that matches no test fails its gate |
 | `browser-test.sh` | Anywhere with Node and Playwright | Headless Chromium tests against a fresh kunai-server |
 | `scale-test.sh` | Anywhere | Iteration 2's repository scale test (10,000 files, ~200 MiB), release build; writes `target/scale-report.json` |
 | `git-scale-test.sh` | Anywhere with git 2.36+ | The same repository through plain git: clone, push and fetch times, written to `target/git-scale-report.json` |
@@ -27,6 +27,10 @@
 | `load-server.sh <dir> <port>`, `load-index.sh`, `load-kubo.sh` | Anywhere; `load-kubo.sh` with Docker, and 25 GB free for its largest run | What one server carries (`docs/scaling.md`): requests from many clients at once, indexes of millions of blocks, Kubo's queue. `bench/one_server.py` makes the tables |
 | `git-history.sh` | Anywhere with git | Clone, fetch and push of histories of up to 5,000 commits, with a delay to the server if `KUNAI_ROUND_TRIP_MS` is set |
 | `fuzz.sh [secs] [target...]` | Anywhere with a nightly Rust and cargo-fuzz | `docs/fuzzing.md` |
+| `backup.sh`, `restore.sh` | The instance | `docs/runbook-backup.md`, `docs/runbook-restore.md` |
+| `install.sh` | Anybody's machine | Installs the newest release of the CLI and the git helper. `install-test.sh` tests it and the way from source |
+| `release-build.sh <dir> <target>...`, `release-notes.sh <tag>` | Linux with zig, or a Mac | What `.github/workflows/release.yml` runs for a tag |
+| `docs-test.sh` | Anywhere | The documents name files, settings, commands, metrics and tests that exist |
 | `scan-corpus.sh [max%]` | Anywhere (after a build fills the cargo registry) | Secret-scanner false positives: scans every crate source in the cargo registry; fails if more than 0.5% of files are flagged |
 
 ## The real exit test (milestone 1)

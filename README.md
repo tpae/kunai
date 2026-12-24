@@ -59,11 +59,19 @@ One command puts `kunai` and `git-remote-kunai` (which git needs for
 `kunai://` links) on your path:
 
 ```bash
+curl -fsSL https://raw.githubusercontent.com/tpae/kunai/HEAD/scripts/install.sh | sh
+```
+
+It fetches the newest release for this machine (Linux or macOS, x86_64 or
+arm64), checks its SHA-256 and puts both into `~/.local/bin`; `scripts/install.sh`
+says what can be set. Built from source instead, with [Rust](https://rustup.rs):
+
+```bash
 cargo install --git https://github.com/tpae/kunai kunai-cli --locked
 ```
 
 From a checkout, `--path crates/kunai-cli` in place of `--git …` does the same.
-The app shows this command too; an instance that offers another way sets
+The app shows the first command too; an instance that offers another way sets
 `KUNAI_INSTALL_COMMAND`.
 
 ```bash

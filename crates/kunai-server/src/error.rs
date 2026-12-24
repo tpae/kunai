@@ -2,6 +2,10 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
+/// The code of the error an answer reports, for `stats`.
+#[derive(Clone, Copy)]
+pub struct Code(pub &'static str);
+
 /// An API error. Always `no-store`; JSON for API routes, plain text otherwise.
 #[derive(Debug)]
 pub struct ApiError {
@@ -90,6 +94,7 @@ impl From<rusqlite::Error> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        let code = Code(self.code);
         let mut r = if self.plain {
             (self.status, format!("{}\n", self.message)).into_response()
         } else {
@@ -100,6 +105,7 @@ impl IntoResponse for ApiError {
             (self.status, axum::Json(body)).into_response()
         };
         r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        r.extensions_mut().insert(code);
         if let Some(s) = self.retry_after {
             r.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(s));
         }

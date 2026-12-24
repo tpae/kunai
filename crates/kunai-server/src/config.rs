@@ -2,7 +2,13 @@ use clap::Args;
 
 /// The documented install command: README.md says the same, and
 /// scripts/install-test.sh runs it.
-pub const INSTALL_COMMAND: &str = "cargo install --git https://github.com/tpae/kunai kunai-cli --locked";
+pub const INSTALL_COMMAND: &str = "curl -fsSL https://raw.githubusercontent.com/tpae/kunai/HEAD/scripts/install.sh | sh";
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogFormat {
+    Text,
+    Json,
+}
 
 /// Server configuration. Every option can also be set by environment variable.
 #[derive(Args, Clone, Debug)]
@@ -11,9 +17,12 @@ pub struct Config {
     #[arg(long, env = "KUNAI_BIND", default_value = "127.0.0.1:8080")]
     pub bind: String,
     /// Address for the operator alone, such as 127.0.0.1:8090: the detail of
-    /// /healthz. It asks for no password, so keep it off the internet.
+    /// /healthz, and /metrics. It asks for no password, so keep it off the internet.
     #[arg(long, env = "KUNAI_OPERATOR_BIND")]
     pub operator_bind: Option<String>,
+    /// How the log is written: `text`, or `json` with one object a line.
+    #[arg(long, env = "KUNAI_LOG_FORMAT", value_enum, default_value_t = LogFormat::Text)]
+    pub log_format: LogFormat,
     /// Public base URL used in links and headers, without a trailing slash.
     #[arg(long, env = "KUNAI_PUBLIC_URL", default_value = "http://localhost:8080")]
     pub public_url: String,
@@ -246,6 +255,7 @@ impl Config {
         Config {
             bind: "127.0.0.1:0".into(),
             operator_bind: None,
+            log_format: LogFormat::Text,
             public_url: "http://localhost".into(),
             data: data.into(),
             blockstore: "local".into(),

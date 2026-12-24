@@ -385,6 +385,9 @@ s9() {
   t -p kunai-server --test repos -- an_unpin_waits unpins_at_once
   t -p kunai-cli --test git -- a_long_history
   scripts/browser-test.sh tests/browser/s9-memory.cjs
+  step "S9 F: check names every mistake; every route asked, and nothing secret in the log; metrics; the documents name what exists"
+  t -p kunai-server --test check --test operator
+  scripts/docs-test.sh
 }
 # Every input the fuzzers kept (docs/fuzzing.md).
 corpus() { (cd fuzz && t --no-default-features --test corpus); }

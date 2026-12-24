@@ -1,5 +1,5 @@
 //! What only the operator sees, on an address of its own
-//! (`KUNAI_OPERATOR_BIND`, D231): the detail of `/healthz`. It asks for no
+//! (`KUNAI_OPERATOR_BIND`, D231): the detail of `/healthz`, and `/metrics`. It asks for no
 //! password, so it must listen where only the operator can reach it.
 
 use crate::api::{disk_status, now};
@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
 pub fn router(s: AppState) -> axum::Router {
-    axum::Router::new().route("/healthz", get(healthz)).layer(axum::middleware::from_fn(by_address)).with_state(s)
+    axum::Router::new().route("/healthz", get(healthz)).route("/metrics", get(crate::metrics::get)).layer(axum::middleware::from_fn(by_address)).with_state(s)
 }
 
 /// A web page can point its own name at this address, and then the browser
@@ -34,7 +34,7 @@ async fn by_address(req: axum::extract::Request, next: axum::middleware::Next) -
 
 /// Whether kunai can serve and accept writes. Kubo works behind it: without
 /// it everything is still served and every write is accepted (D129).
-async fn up(s: &AppState) -> (bool, bool) {
+pub async fn up(s: &AppState) -> (bool, bool) {
     (s.store.healthy().await, s.db.writable())
 }
 

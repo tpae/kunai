@@ -372,10 +372,14 @@ pub const STEP: usize = 64 << 10;
 
 // ------------------------------------------------------------------- panics
 
+/// Panics since the start.
+pub static PANICS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// A panic says where it happened and not what: its message may quote data.
 pub fn quiet_panics() {
     std::panic::set_hook(Box::new(|p| {
         let at = p.location().map_or_else(|| "an unknown place".into(), |l| format!("{}:{}", l.file(), l.line()));
+        PANICS.fetch_add(1, Ordering::Relaxed);
         tracing::error!("panic at {at}");
     }));
 }

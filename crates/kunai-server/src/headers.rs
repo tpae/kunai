@@ -19,6 +19,8 @@ pub struct Addresses {
     /// The pages' policy: [`CSP`], and leave to connect to the block address
     /// where that is not this server.
     csp: HeaderValue,
+    /// The log is read by a program: a request is fields and not a sentence.
+    fields: bool,
 }
 
 impl Addresses {
@@ -29,19 +31,19 @@ impl Addresses {
             _ => CSP.into(),
         };
         let value = |v: &str| HeaderValue::from_str(v).unwrap_or_else(|_| HeaderValue::from_static(""));
-        Addresses { blocks: value(base), csp: value(&csp) }
+        Addresses { blocks: value(base), csp: value(&csp), fields: s.cfg.log_format == crate::config::LogFormat::Json }
     }
 }
 
 /// What the log calls a request: its route's pattern, never its path. A
 /// share link's address holds its token, and a token pasted into any other
 /// address would be there too. One that matches no route has no pattern.
-fn log_name(route: Option<&str>) -> &str {
+pub fn log_name(route: Option<&str>) -> &str {
     route.unwrap_or("(no route)")
 }
 
 pub async fn security(State(at): State<Arc<Addresses>>, req: Request, next: Next) -> Response {
-    let method = req.method().clone();
+    let method = crate::stats::method(req.method());
     let had_query = req.uri().query().is_some();
     let name = log_name(req.extensions().get::<MatchedPath>().map(|m| m.as_str())).to_string();
     // Only the canonical spelling of a URL may be cached publicly: purges
@@ -86,8 +88,13 @@ pub async fn security(State(at): State<Arc<Addresses>>, req: Request, next: Next
     if !h.contains_key(header::CACHE_CONTROL) || (public && !canonical) {
         set(h, header::CACHE_CONTROL, "no-store");
     }
-    // Query strings are never logged.
-    tracing::info!("{method} {name}{} {} {}ms", if had_query { "?…" } else { "" }, res.status().as_u16(), started.elapsed().as_millis());
+    // Neither a query string nor an address is ever logged.
+    let (status, ms) = (res.status().as_u16(), started.elapsed().as_millis() as u64);
+    if at.fields {
+        tracing::info!(method, route = name, query = had_query, status, ms, "request");
+    } else {
+        tracing::info!("{method} {name}{} {status} {ms}ms", if had_query { "?…" } else { "" });
+    }
     res
 }
 

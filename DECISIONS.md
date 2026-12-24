@@ -2910,3 +2910,24 @@ shallow clone: a full one is linear, and 5,000 commits take 11 seconds plus the 
 
 The module is loaded when something first needs it. That is the only part of the page's memory that is
 kunai's and not needed at once; the rest is Chromium's (docs/scaling.md). The editor needs it at once and gains nothing.
+
+### D261: metrics have route patterns for labels, and the log has a JSON form
+
+`/metrics` is at the operator's address, written by hand: it is text, and a library would bring its own server and
+registry. No label comes from a request: a made-up method counts as `other`. Removals are counted from the log of
+removals, not since the start. The log is text or JSON by setting; both say the same and neither has an
+address. There is no setting to log addresses: an operator who must have them has a proxy.
+
+### D262: `check` names everything at once, and `serve` refuses the same settings
+
+A wrong setting is a line that starts with FAIL and the setting's name. What works and is seldom meant (no trusted
+proxy, no purge, no operator address) is a note. `serve` refuses the wrong settings but does not wait for the store
+or Kubo, since a restart after a power cut must not depend on what comes up first.
+
+### D263: releases are static binaries, installed by a script that only checks for accidents
+
+musl and zig give one file for every Linux and let one runner build both architectures. macOS needs a Mac. The
+installer asks for no root, runs nothing until all of it has arrived, and compares a SHA-256 that comes from the
+same place as the archive: it finds a broken download, not a taken-over repository. Signed releases need a key that somebody
+keeps; that is the owner's to decide. The app's command is the script's address on the default branch, so it exists before the first
+release does, and then names the way to build from source.

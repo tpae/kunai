@@ -43,7 +43,7 @@ tokio = { version = "1", features = ["full"] }
 rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
 object_store = { version = "0.14", features = ["aws"] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 futures = "0.3"
 bytes = "1"
 tempfile = "3"

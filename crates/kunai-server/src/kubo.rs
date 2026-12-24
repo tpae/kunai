@@ -168,6 +168,15 @@ impl Kubo {
         Ok(self.pin_type(cid).await?.as_deref() == Some("direct"))
     }
 
+    /// What the node says it is.
+    pub async fn version(&self) -> Result<String> {
+        let v = self.call("version", &[], None).await?;
+        match v.get("Version").and_then(|v| v.as_str()) {
+            Some(v) => Ok(v.to_string()),
+            None => bail!("the answer is not Kubo's"),
+        }
+    }
+
     pub async fn healthy(&self) -> bool {
         self.within(Duration::from_secs(2)).call("version", &[], None).await.is_ok()
     }

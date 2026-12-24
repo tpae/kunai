@@ -27,6 +27,7 @@ pub mod admin;
 pub mod api;
 pub mod backup;
 pub mod car;
+pub mod check;
 pub mod config;
 pub mod db;
 pub mod error;
@@ -43,6 +44,7 @@ pub mod layout;
 pub mod limits;
 pub mod link;
 pub mod locks;
+pub mod metrics;
 pub mod moderation;
 pub mod official;
 pub mod operator;
@@ -58,6 +60,8 @@ pub mod state;
 pub mod stats;
 pub mod store;
 
+use std::sync::atomic::Ordering::Relaxed;
+
 pub use config::Config;
 pub use state::{AppState, router};
 
@@ -65,6 +69,7 @@ pub use state::{AppState, router};
 /// second one stops it at once).
 pub async fn run(cfg: Config) -> anyhow::Result<()> {
     use tokio::signal::unix::{SignalKind, signal};
+    check::or_stop(&cfg)?;
     std::fs::create_dir_all(&cfg.data)?;
     // Held until this process ends, however it ends.
     let _lock = state::serving(&cfg.data)?.ok_or_else(|| anyhow::anyhow!("another kunai-server serves {}", cfg.data))?;
@@ -83,21 +88,51 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
         }
     });
     state.spawn_republisher();
-    let listener = tokio::net::TcpListener::bind(&cfg.bind).await?;
+    // The operator's address answers by the time the public one does.
+    operator_address(&state).await?;
+    let listener = tokio::net::TcpListener::bind(&cfg.bind).await.map_err(|e| anyhow::anyhow!("KUNAI_BIND {}: {e}", cfg.bind))?;
     tracing::info!("kunai listening on {} as {}", listener.local_addr()?, cfg.public_url);
     serve_until(listener, state, told).await
 }
 
-/// `serve_until` with no end.
+/// `serve_until` with no end, and the operator's address.
 pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> anyhow::Result<()> {
     let (_never, told) = tokio::sync::watch::channel(false);
+    operator_address(&state).await?;
     serve_until(listener, state, told).await
+}
+
+/// Serve `KUNAI_OPERATOR_BIND`, if it is set.
+async fn operator_address(state: &AppState) -> anyhow::Result<()> {
+    if let Some(at) = &state.cfg.operator_bind {
+        let l = tokio::net::TcpListener::bind(at).await.map_err(|e| anyhow::anyhow!("KUNAI_OPERATOR_BIND {at}: {e}"))?;
+        tracing::info!("the operator's address is {}", l.local_addr()?);
+        let app = operator::router(state.clone());
+        tokio::spawn(async move { axum::serve(l, app).await });
+    }
+    Ok(())
 }
 
 /// Until the server is told to stop.
 async fn stopped(told: &mut tokio::sync::watch::Receiver<bool>) {
     if told.wait_for(|t| *t).await.is_err() {
         std::future::pending().await
+    }
+}
+
+/// A connection that is open, for `metrics`.
+struct Open(AppState);
+
+impl Open {
+    fn new(s: &AppState) -> Self {
+        s.connections.fetch_add(1, Relaxed);
+        Open(s.clone())
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.0.connections.fetch_sub(1, Relaxed);
     }
 }
 
@@ -125,12 +160,6 @@ pub async fn serve_until(listener: tokio::net::TcpListener, state: AppState, mut
     purge::spawn(&state);
     policy::spawn(&state);
     removal::spawn_watch(&state);
-    if let Some(at) = &cfg.operator_bind {
-        let l = tokio::net::TcpListener::bind(at).await.map_err(|e| anyhow::anyhow!("KUNAI_OPERATOR_BIND {at}: {e}"))?;
-        tracing::info!("the operator's address is {}", l.local_addr()?);
-        let app = operator::router(state.clone());
-        tokio::spawn(async move { axum::serve(l, app).await });
-    }
     let total = Duration::from_secs(cfg.request_timeout_secs);
     let app = router(state.clone()).layer(axum::middleware::from_fn(move |req: axum::extract::Request, next: axum::middleware::Next| async move {
         // An uploaded stream may take longer; it has limits of its own.
@@ -165,18 +194,22 @@ pub async fn serve_until(listener: tokio::net::TcpListener, state: AppState, mut
         // for the client's delayed acknowledgement, 40 ms on Linux.
         let _ = sock.set_nodelay(true);
         let Ok(slot) = slots.clone().try_acquire_owned() else {
+            state.connections_refused.fetch_add(1, Relaxed);
             drop(sock);
             continue;
         };
         let mine = match guard::connection_key(&state, addr.ip()).map(|k| by_address.take(k, of_one)) {
-            Some(None) => continue,
+            Some(None) => {
+                state.connections_refused.fetch_add(1, Relaxed);
+                continue;
+            }
             m => m,
         };
         let svc = app.clone().map_request(move |mut req: axum::http::Request<hyper::body::Incoming>| {
             req.extensions_mut().insert(axum::extract::ConnectInfo(addr));
             req
         });
-        let mut told = told.clone();
+        let (mut told, open) = (told.clone(), Open::new(&state));
         tokio::spawn(async move {
             let mut b = Builder::new();
             b.timer(TokioTimer::new()).header_read_timeout(header_timeout);
@@ -188,7 +221,7 @@ pub async fn serve_until(listener: tokio::net::TcpListener, state: AppState, mut
                     let _ = conn.await;
                 }
             }
-            drop((slot, mine));
+            drop((slot, mine, open));
         });
     }
     drop(listener);

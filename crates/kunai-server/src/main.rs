@@ -1,5 +1,6 @@
 use clap::builder::TypedValueParser;
 use clap::{Parser, Subcommand};
+use kunai_server::config::LogFormat;
 use kunai_server::{Config, admin, backup, fsck, moderation};
 
 #[derive(Parser)]
@@ -113,6 +114,10 @@ enum Cmd {
     /// outside: what IPFS nodes and kunai's clients need from it, and that
     /// nothing but blocks and signed records can be read there.
     CheckBlockUrl { url: Option<String> },
+    /// Look at the whole configuration, the data, the block store and Kubo, and
+    /// say what is wrong. Serves nothing; ends with 1 if anything is. Run it
+    /// before `serve`.
+    Check,
     /// Exit 0 if the server on KUNAI_BIND's port answers /healthz with 200
     /// (for container health checks).
     Healthcheck,
@@ -147,18 +152,22 @@ enum PlanCmd {
 /// whatever it says: below that an HTML parser logs the text it parses and
 /// an HTTP library the paths it is sent, and those hold decrypted pins and
 /// the tokens of share links.
-fn log() {
+fn log(format: LogFormat) {
     use tracing_subscriber::{EnvFilter, filter::filter_fn, prelude::*};
     let ours = filter_fn(|m| m.target().starts_with("kunai") || *m.level() <= tracing::Level::INFO);
     let env = EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
-    tracing_subscriber::registry().with(env).with(ours).with(tracing_subscriber::fmt::layer()).init();
+    let all = tracing_subscriber::registry().with(env).with(ours);
+    match format {
+        LogFormat::Text => all.with(tracing_subscriber::fmt::layer()).init(),
+        LogFormat::Json => all.with(tracing_subscriber::fmt::layer().json().with_current_span(false).with_span_list(false)).init(),
+    }
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    log();
     kunai_server::guard::quiet_panics();
     let cli = Cli::parse();
+    log(cli.cfg.log_format);
     match cli.cmd.unwrap_or(Cmd::Serve) {
         Cmd::Serve => kunai_server::run(cli.cfg).await,
         Cmd::Deny { target, reason } => admin::deny(cli.cfg, &target, &reason).await,
@@ -185,6 +194,7 @@ async fn main() -> anyhow::Result<()> {
         Cmd::Plan { cmd: PlanCmd::Usage { id } } => admin::plan_usage(cli.cfg, &id).await,
         Cmd::Guides { dir } => kunai_server::official::write_guides(&cli.cfg, &dir),
         Cmd::CheckBlockUrl { url } => admin::check_block_url_command(&cli.cfg, url).await,
+        Cmd::Check => kunai_server::check::command(cli.cfg).await,
         Cmd::Healthcheck => admin::healthcheck(cli.cfg).await,
     }
 }

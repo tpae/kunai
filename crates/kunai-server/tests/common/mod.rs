@@ -171,3 +171,17 @@ pub fn bins() -> PathBuf {
     })
     .clone()
 }
+
+/// What a program said, if it ended within `secs`; else it is stopped.
+pub fn ended(mut c: Child, secs: u64) -> Option<Output> {
+    let t = Instant::now();
+    while c.try_wait().unwrap().is_none() {
+        if t.elapsed() > Duration::from_secs(secs) {
+            let _ = c.kill();
+            let _ = c.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Some(c.wait_with_output().unwrap())
+}

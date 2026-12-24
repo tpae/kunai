@@ -66,12 +66,17 @@ pub struct Store {
 
 /// Block reads, writes and deletes since start, for tests that check an
 /// operation's cost follows the change and not the repository.
-#[derive(Default, Debug)]
+#[derive(Default)]
 pub struct Counters {
     pub reads: std::sync::atomic::AtomicU64,
     pub writes: std::sync::atomic::AtomicU64,
     pub deletes: std::sync::atomic::AtomicU64,
+    /// Operations the store failed, by kind.
+    pub errors: crate::stats::Named,
 }
+
+/// The kinds of `Counters::errors`.
+pub const OPERATIONS: [&str; 4] = ["read", "write", "delete", "list"];
 
 impl Counters {
     /// (reads, writes, deletes)
@@ -107,6 +112,16 @@ impl Store {
             other => bail!("unknown block store {other}"),
         };
         Ok(Store { objects: s, counters: Default::default(), headers: cfg.blockstore == "s3" })
+    }
+
+    /// Count an operation that failed. Not finding something is no failure.
+    fn seen<T>(&self, op: &'static str, r: object_store::Result<T>) -> object_store::Result<T> {
+        if let Err(e) = &r
+            && !matches!(e, object_store::Error::NotFound { .. })
+        {
+            self.counters.errors.add(op);
+        }
+        r
     }
 
     fn block_path(cid: &str) -> Path {
@@ -170,6 +185,20 @@ impl Store {
         Ok(())
     }
 
+    /// Write, read and delete an object, for `check`.
+    pub async fn probe(&self) -> Result<()> {
+        let at = Path::from("meta/check");
+        let said = format!("kunai-server check, process {}\n", std::process::id()).into_bytes();
+        self.objects.put(&at, PutPayload::from(said.clone())).await.context("cannot write")?;
+        let back = self.objects.get(&at).await.context("cannot read")?.bytes().await.context("cannot read")?;
+        self.objects.delete(&at).await.context("cannot delete")?;
+        if back != said {
+            bail!("does not give back what was written");
+        }
+        self.objects.list(Some(&Path::from("ipns"))).try_next().await.context("cannot list")?;
+        Ok(())
+    }
+
     #[doc(hidden)]
     pub async fn put_raw_for_tests(&self, name: &str, bytes: impl Into<Bytes>) -> Result<()> {
         self.objects.put(&Path::from(name), PutPayload::from_bytes(bytes.into())).await?;
@@ -183,7 +212,7 @@ impl Store {
     async fn put(&self, cid: &str, bytes: Bytes) -> Result<()> {
         bump(&self.counters.writes);
         let o = self.options(RAW, IMMUTABLE.into(), format!("{cid}.bin"));
-        self.objects.put_opts(&Self::block_path(cid), PutPayload::from(bytes), o).await?;
+        self.seen("write", self.objects.put_opts(&Self::block_path(cid), PutPayload::from(bytes), o).await)?;
         Ok(())
     }
 
@@ -201,8 +230,8 @@ impl Store {
 
     pub async fn get_block(&self, cid: &str) -> Result<Option<Bytes>> {
         bump(&self.counters.reads);
-        match self.objects.get(&Self::block_path(cid)).await {
-            Ok(r) => Ok(Some(r.bytes().await?)),
+        match self.seen("read", self.objects.get(&Self::block_path(cid)).await) {
+            Ok(r) => Ok(Some(self.seen("read", r.bytes().await)?)),
             Err(object_store::Error::NotFound { .. }) => Ok(None),
             Err(e) => Err(e.into()),
         }
@@ -210,7 +239,7 @@ impl Store {
 
     /// A block's size, without reading it.
     pub async fn block_size(&self, cid: &str) -> Result<Option<u64>> {
-        match self.objects.head(&Self::block_path(cid)).await {
+        match self.seen("read", self.objects.head(&Self::block_path(cid)).await) {
             Ok(m) => Ok(Some(m.size)),
             Err(object_store::Error::NotFound { .. }) => Ok(None),
             Err(e) => Err(e.into()),
@@ -242,19 +271,22 @@ impl Store {
             }
         }
         // A request that failed as a whole ends the stream early.
+        for _ in &failed {
+            self.counters.errors.add("delete");
+        }
         failed.extend(cids.iter().skip(answered).map(|c| (c.clone(), anyhow::anyhow!("the store did not answer for it"))));
         failed
     }
 
     pub async fn put_ipns(&self, pin: &str, record: &[u8]) -> Result<()> {
         let o = self.options(IPNS_RECORD, record_cache(record), format!("{pin}.ipns-record"));
-        self.objects.put_opts(&Self::ipns_path(pin), PutPayload::from(Bytes::copy_from_slice(record)), o).await?;
+        self.seen("write", self.objects.put_opts(&Self::ipns_path(pin), PutPayload::from(Bytes::copy_from_slice(record)), o).await)?;
         Ok(())
     }
 
     pub async fn get_ipns(&self, pin: &str) -> Result<Option<Bytes>> {
-        match self.objects.get(&Self::ipns_path(pin)).await {
-            Ok(r) => Ok(Some(r.bytes().await?)),
+        match self.seen("read", self.objects.get(&Self::ipns_path(pin)).await) {
+            Ok(r) => Ok(Some(self.seen("read", r.bytes().await)?)),
             Err(object_store::Error::NotFound { .. }) => Ok(None),
             Err(e) => Err(e.into()),
         }
@@ -267,7 +299,7 @@ impl Store {
     }
 
     pub async fn delete_ipns(&self, pin: &str) -> Result<()> {
-        match self.objects.delete(&Self::ipns_path(pin)).await {
+        match self.seen("delete", self.objects.delete(&Self::ipns_path(pin)).await) {
             Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
             Err(e) => Err(e.into()),
         }
@@ -290,7 +322,7 @@ impl Store {
     /// version or pin shares it, so the removal itself is recorded.
     pub async fn put_tombstone(&self, t: &Tombstone) -> Result<()> {
         let bytes: &'static [u8] = if t.by_instance { b"instance" } else { b"" };
-        self.objects.put(&Path::from(t.path()), PutPayload::from_static(bytes)).await?;
+        self.seen("write", self.objects.put(&Path::from(t.path()), PutPayload::from_static(bytes)).await)?;
         Ok(())
     }
 
@@ -315,6 +347,6 @@ impl Store {
     }
 
     pub async fn healthy(&self) -> bool {
-        self.objects.list(Some(&Path::from("ipns"))).try_next().await.is_ok()
+        self.seen("list", self.objects.list(Some(&Path::from("ipns"))).try_next().await).is_ok()
     }
 }

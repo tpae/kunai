@@ -101,7 +101,7 @@ share "$LATE" --version 1 --label 'for the test' || fail "share: $(cat "$WORK/er
 [ "$(reader get "$LINK")" = 'clean at first' ] || fail "the link before it is turned off"
 NEVER=$KUNAI_INSTANCE/s/$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')
 answer() { curl -s -i "$@" | tr -d '\r' | grep -vi '^date:'; }
-$BIN/kunai links "$LATE" | grep -q 'for the test' || fail "links does not list it"
+LIST=$($BIN/kunai links "$LATE"); grep -q 'for the test' <<< "$LIST" || fail "links does not list it"
 $BIN/kunai unshare "$LATE" "$LINK" >/dev/null || fail unshare
 for p in "" /v/1 /raw /raw/x /files/x /ls /bundle; do
   for accept in '*/*' text/html; do
@@ -113,7 +113,7 @@ curl -s "$LINK" | grep -q 'this link does not work: it may have expired or been 
 A=$(reader get "$LINK" 2>&1 || true); B=$(reader get "$NEVER" 2>&1 || true)
 [ "$A" = "$B" ] && [ -n "$A" ] || fail "kunai get tells them apart: $A / $B"
 pass "unshare: status, headers and body are those of a link that never existed, on every address"
-$BIN/kunai links "$LATE" | grep -q 'for the test' && fail "links still lists it"
+LIST=$($BIN/kunai links "$LATE"); grep -q 'for the test' <<< "$LIST" && fail "links still lists it"
 [ "$(curl -s "$DOCS/raw/a.md")" = '# Read me' ] && [ "$(status "$SEEN")" = 200 ] && pass "other links go on working" || fail "another link"
 $BIN/kunai unshare "$REPO" "$(basename "$($BIN/kunai links "$REPO" | cut -f1)")" >/dev/null && [ "$(status "$DOCS")" = 404 ] && pass "unshare takes the ID from kunai links" || fail "unshare by ID"
 

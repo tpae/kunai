@@ -66,7 +66,7 @@ fetched() {
   done
 }
 fetched
-$BIN/kunai verify "$PUB" --gateway "$GW" | grep -q 'v2 of 2' && pass "the owner verifies through the gateway of a node that fetched the pin" || fail gateway
+SAID=$($BIN/kunai verify "$PUB" --gateway "$GW"); grep -q 'v2 of 2' <<< "$SAID" && pass "the owner verifies through the gateway of a node that fetched the pin" || fail gateway
 curl -s "$GW/ipfs/$CONTENT1?format=raw" > "$WORK/block"
 [ -s "$WORK/block" ] && ! grep -qx 'v1' "$WORK/block" && pass "what an IPFS node gets is ciphertext" || fail "the block in Kubo"
 

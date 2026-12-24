@@ -26,6 +26,9 @@ bytes.workspace = true
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 sha1 = "0.11"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 libc = "0.2"
 kunai-server = { path = "../kunai-server" }

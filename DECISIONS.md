@@ -2953,3 +2953,10 @@ installer asks for no root, runs nothing until all of it has arrived, and compar
 same place as the archive: it finds a broken download, not a taken-over repository. Signed releases need a key that somebody
 keeps; that is the owner's to decide. The app's command is the script's address on the default branch, so it exists before the first
 release does, and then names the way to build from source.
+
+### D264: `kunai` ends quietly when its reader has gone
+
+`kunai links | head -1` could end in a panic message: Rust ignores SIGPIPE, and printing to a closed pipe then
+panics. The command now takes the signal as other commands do. `git-remote-kunai` does not: it writes to git
+processes of its own, and has to be able to say what went wrong. Two scripts piped the CLI into `grep -q`, which
+leaves at its first match, and so failed now and then; they read the whole answer first.

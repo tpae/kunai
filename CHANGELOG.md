@@ -20,6 +20,11 @@ The first release that is meant to be installed. Protocol 2.
 - A pin that the instance removed says so at its address, to its owner too.
 - Long histories clone and fetch several times faster over a slow connection.
 - The app's page loads the WebAssembly module when something needs it.
+- `kunai links | head` and the like end quietly.
+- The app has one sidebar, a search box over the page (Ctrl K), and one Details
+  button for versions, share links and Unpin.
+- Files and folders can be dropped on the page as soon as it shows; reading
+  them shows its progress and can be cancelled.
 
 ### For people who run an instance
 
@@ -27,6 +32,7 @@ The first release that is meant to be installed. Protocol 2.
   block store are brought to their new versions when the server starts.
 - **Behind a proxy:** a client's address is taken from a header only from
   the proxies in `KUNAI_TRUSTED_PROXIES`. The default trusts none, so set it.
+- `scripts/local.sh` runs the whole site on your own computer, with its own IPFS node.
 - `/healthz` tells the public whether the instance is up and accepts pins. The detail,
   and `/metrics` for Prometheus, are at `KUNAI_OPERATOR_BIND`.
 - `KUNAI_LOG_FORMAT=json`. No format logs an address, a token, or a path.

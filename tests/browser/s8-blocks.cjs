@@ -1,7 +1,7 @@
 // Blocks read from an address that is not the server's: where they come
 // from, how many at a time, what a block that was changed does, and files
 // too large for a browser. Usage: node s8-blocks.cjs <base-url>
-const { base, person, go, verdict, publish, landed, pin, folder, accessible, cliFor, run, assert } = require('./lib.cjs');
+const { base, person, go, verdict, publish, landed, pin, folder, accessible, cliFor, run, assert, kunai } = require('./lib.cjs');
 
 const AT = base.replace('localhost', '127.0.0.1');
 const isBlock = (u) => u.startsWith(`${AT}/ipfs/`);
@@ -35,6 +35,27 @@ run('s8-blocks', async (browser, ok) => {
   assert(atServer.every((x) => x.includes('/ipfs/bafyrei')), `the server was asked for ${atServer}`);
   assert(most > 1 && most <= 6, `${most} at a time`);
   ok(`the owner's page reads blocks from the block address, ${most} at a time; the server gives the records`);
+
+  // The list of pins is read beside the page: all of it shares the six.
+  // Each tenth block is refused once and asked for again.
+  const several = await (await kunai(page)).evaluate(async ({ getBlock }) => {
+    const real = window.fetch;
+    const busy = new Set(['b0', 'b10', 'b20', 'b30']);
+    let n = 0;
+    let most = 0;
+    window.fetch = async (url) => {
+      most = Math.max(most, ++n);
+      await new Promise((done) => setTimeout(done, 20));
+      n--;
+      return busy.delete(url.split('/').pop()) ? new Response('', { status: 503 }) : new Response('x');
+    };
+    try {
+      const read = await Promise.all(Array.from({ length: 40 }, (_, i) => getBlock(`b${i}`)));
+      return { most, read: read.length };
+    } finally { window.fetch = real; }
+  });
+  assert.deepStrictEqual(several, { most: 6, read: 40 });
+  ok('several readers in one page share the six');
 
   seen.length = 0;
   await go(page, `${own}#/${encodeURIComponent("it's huge.bin")}`);

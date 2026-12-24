@@ -562,8 +562,23 @@ export const picker = () => lazily('kunai_pick_wasm');
 
 // --- Paths ------------------------------------------------------------------------------
 
-/// How many blocks are fetched at a time.
+/// How many blocks are fetched at a time, by all that a page reads: the list
+/// of pins is read beside what the page shows.
 const PARALLEL = 6;
+let fetching = 0;
+const waiting = [];
+
+/// Run `f` when fewer than `PARALLEL` others are running.
+async function inSix(f) {
+  if (fetching < PARALLEL) fetching++;
+  else await new Promise((go) => waiting.push(go)); // takes over a place
+  try {
+    return await f();
+  } finally {
+    const go = waiting.shift();
+    if (go) go(); else fetching--;
+  }
+}
 
 /// A block by CID, from the block address. Blocks are immutable, so the
 /// browser's cache may keep them. Whoever uses the bytes checks them against
@@ -573,8 +588,11 @@ export async function getBlock(cid) {
   for (let tries = 0; ; tries++) {
     let r = null;
     try {
-      r = await fetch(url, { credentials: 'omit' });
-      if (r.ok) return new Uint8Array(await r.arrayBuffer());
+      const bytes = await inSix(async () => {
+        r = await fetch(url, { credentials: 'omit' });
+        return r.ok ? new Uint8Array(await r.arrayBuffer()) : null;
+      });
+      if (bytes) return bytes;
     } catch (e) {
       if (tries >= 3) throw new Error(`the block address ${blocksAt || location.origin} cannot be reached (${e.message})`);
     }
@@ -587,7 +605,7 @@ export async function getBlock(cid) {
   }
 }
 
-/// Several blocks, in the order asked, no more than `PARALLEL` at a time.
+/// Several blocks, in the order asked.
 /// `each(i, bytes)` is called as they arrive.
 async function getBlocks(cids, each) {
   const out = new Array(each ? 0 : cids.length);

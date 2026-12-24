@@ -10,6 +10,7 @@ use crate::api::now;
 use crate::config::Config;
 use crate::removal::By;
 use crate::state::AppState;
+use crate::store::Tombstone;
 use anyhow::{Context, Result, bail};
 use kunai_core::cids;
 use kunai_core::pinid::PinId;
@@ -195,103 +196,168 @@ pub async fn list_denied(cfg: Config) -> Result<()> {
 /// store and come from backups.
 pub async fn reindex(cfg: Config) -> Result<()> {
     let s = AppState::open(cfg).await?;
-    let t = now();
     let (mut pins, mut versions) = (0, 0);
-    let tombstones: std::collections::HashSet<(String, u64)> = s.store.list_tombstones().await?.into_iter().collect();
-    for (name, rec) in s.store.list_ipns().await? {
+    let tombstones: std::collections::HashSet<Tombstone> = s.store.list_tombstones().await?.into_iter().collect();
+    for name in s.store.list_ipns_names().await? {
         let pin = PinId::parse(&name).with_context(|| format!("bad ipns object {name}"))?;
-        let info = match verify::verify_ipns(&pin, &rec, t) {
-            Ok(i) => i,
-            Err(e) => {
-                eprintln!("skip {pin}: {e}");
+        let Some(rec) = s.store.get_ipns(&name).await? else { continue };
+        if let Some(n) = index_pin(&s, &pin, &rec, &tombstones).await? {
+            pins += 1;
+            versions += n;
+        }
+    }
+    // A pin that was removed stays removed: its key publishes nothing here,
+    // and its address says who removed it.
+    let mut gone = 0;
+    for t in tombstones.iter().filter(|t| t.n.is_none()) {
+        let mark = if t.by_instance { crate::db::BY_INSTANCE } else { crate::db::BY_OWNER };
+        gone += s.db.conn().execute(
+            "INSERT OR IGNORE INTO pins (id, seq, head_cid, version_cid, latest_n, ipns, created, updated, removed) VALUES (?1, 0, '', '', 0, x'', ?2, ?2, ?3)",
+            params![t.pin, now(), mark],
+        )?;
+    }
+    println!("reindexed {pins} pins, {versions} versions{}", if gone > 0 { format!("; {gone} removed pins stay removed") } else { String::new() });
+    Ok(())
+}
+
+/// Put one pin into the index from what the store has under its signed
+/// record. Returns its versions, or `None` if it cannot be rebuilt.
+pub async fn index_pin(s: &AppState, pin: &PinId, rec: &[u8], tombstones: &std::collections::HashSet<Tombstone>) -> Result<Option<usize>> {
+    let t = now();
+    let ps = pin.to_string();
+    let tomb = |n: Option<u64>| [false, true].into_iter().find(|b| tombstones.contains(&Tombstone { pin: ps.clone(), n, by_instance: *b }));
+    if tomb(None).is_some() {
+        eprintln!("skip {pin}: it was removed");
+        return Ok(None);
+    }
+    let info = match verify::verify_ipns(pin, rec, t) {
+        Ok(i) => i,
+        Err(e) => {
+            eprintln!("skip {pin}: {e}");
+            return Ok(None);
+        }
+    };
+    let hs = info.head.to_string();
+    let Some(hbytes) = s.store.get_block(&hs).await? else {
+        eprintln!("skip {pin}: its head record {hs} is not in the store");
+        return Ok(None);
+    };
+    let head = verify::verify_head(pin, &info.head, &hbytes)?;
+    let mut cur = Some(head.head);
+    let mut chain = vec![];
+    while let Some(c) = cur {
+        // A takedown deletes a version's record, and with it the way
+        // to the versions before it.
+        let Some(vb) = s.store.get_block(&c.to_string()).await? else {
+            eprintln!("{pin}: version record {c} is not in the store; it and the versions before it are left out");
+            break;
+        };
+        let v = verify::verify_version(pin, &c, &vb)?;
+        cur = v.prev;
+        chain.push((c, v, vb.len() as u64));
+    }
+    let Some((latest_cid, latest, _)) = chain.first() else { return Ok(None) };
+    let mut rows = vec![];
+    let mut w = Walk::default();
+    for (c, v, vsize) in &chain {
+        let body = v.body_cid().to_string();
+        let dead = tomb(Some(v.n));
+        let present = dead.is_none() && s.store.block_size(&body).await?.is_some();
+        if present {
+            w.version(s, &body).await?;
+        }
+        let mark = if present {
+            0
+        } else if dead == Some(true) {
+            crate::db::BY_INSTANCE
+        } else {
+            crate::db::BY_OWNER
+        };
+        rows.push((c.to_string(), v.clone(), mark, *vsize));
+    }
+    for b in &w.missing {
+        eprintln!("{pin}: block {b} is missing from the store");
+    }
+    // The chain runs from the newest version to the first.
+    let created = chain.last().map_or(0, |(_, v, _)| v.created);
+    let n = rows.len();
+    let mut c = s.db.conn();
+    let tx = c.transaction()?;
+    tx.execute(
+        "INSERT INTO pins (id, seq, head_cid, version_cid, latest_n, ipns, created, updated, removed)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0)
+         ON CONFLICT(id) DO UPDATE SET seq = ?2, head_cid = ?3, version_cid = ?4, latest_n = ?5, ipns = ?6, updated = ?8, ipns_put = NULL, removed = 0",
+        params![ps, head.seq, hs, latest_cid.to_string(), latest.n, rec, created, t],
+    )?;
+    tx.execute("DELETE FROM gc_queue WHERE pin = ?1", [&ps])?;
+    tx.execute("INSERT OR IGNORE INTO gc_blocks (cid) SELECT cid FROM held WHERE pin = ?1", [&ps])?;
+    tx.execute("DELETE FROM held WHERE pin = ?1", [&ps])?;
+    tx.execute("DELETE FROM usage WHERE pin = ?1", [&ps])?;
+    crate::db::hold(&tx, &ps, &hs, Some(hbytes.len() as u64), false, 1)?;
+    for (vc, v, mark, vsize) in rows {
+        // Files and bytes of a repository version stay as they were counted
+        // when it was published; an index that lost them has none (D87).
+        let (files, bytes) = if v.is_tree() {
+            (None, None)
+        } else {
+            (Some(1u64), w.held.get(&v.body_cid().to_string()).map(|h| h.1.saturating_sub(kunai_core::SEAL_OVERHEAD as u64)))
+        };
+        tx.execute(
+            "INSERT INTO versions (pin, n, cid, content_cid, created, removed, tree, files, bytes)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(pin, n) DO UPDATE SET cid = ?3, content_cid = ?4, created = ?5, removed = ?6, tree = ?7,
+                 files = coalesce(?8, files), bytes = coalesce(?9, bytes)",
+            params![ps, v.n, vc, v.body_cid().to_string(), v.created, mark, v.is_tree(), files, bytes],
+        )?;
+        crate::db::hold(&tx, &ps, &vc, Some(vsize), false, 1)?;
+    }
+    for (cid, (count, size)) in &w.held {
+        crate::db::hold(&tx, &ps, cid, Some(*size), true, *count)?;
+    }
+    tx.commit()?;
+    Ok(Some(n))
+}
+
+/// The blocks below a pin's live versions, as `held` counts them: how often
+/// each is named, by a version or by another block of the pin, and its size.
+#[derive(Default)]
+pub struct Walk {
+    pub held: std::collections::BTreeMap<String, (i64, u64)>,
+    pub missing: Vec<String>,
+    walked: std::collections::HashSet<String>,
+}
+
+impl Walk {
+    /// Add one live version, by its content block or root tree. Reads what
+    /// links to other blocks; of the rest it asks for the size alone.
+    pub async fn version(&mut self, s: &AppState, body: &str) -> Result<()> {
+        self.held.entry(body.to_string()).or_insert((0, 0)).0 += 1;
+        let mut stack = vec![body.to_string()];
+        while let Some(b) = stack.pop() {
+            if !self.walked.insert(b.clone()) {
                 continue;
             }
-        };
-        let hs = info.head.to_string();
-        let Some(hbytes) = s.store.get_block(&hs).await? else {
-            eprintln!("skip {pin}: its head record {hs} is not in the store");
-            continue;
-        };
-        let head = verify::verify_head(&pin, &info.head, &hbytes)?;
-        let mut cur = Some(head.head);
-        let mut chain = vec![];
-        while let Some(c) = cur {
-            // A takedown deletes a version's record, and with it the way
-            // to the versions before it.
-            let Some(vb) = s.store.get_block(&c.to_string()).await? else {
-                eprintln!("{pin}: version record {c} is not in the store; it and the versions before it are left out");
-                break;
-            };
-            let v = verify::verify_version(&pin, &c, &vb)?;
-            cur = v.prev;
-            chain.push((c, v, vb.len() as u64));
-        }
-        let Some((latest_cid, latest, _)) = chain.first() else { continue };
-        let ps = pin.to_string();
-        let mut rows = vec![];
-        // Held data blocks: (count, size), found by walking each live body.
-        let mut held: std::collections::BTreeMap<String, (i64, u64)> = Default::default();
-        let mut walked = std::collections::HashSet::new();
-        for (c, v, vsize) in &chain {
-            let body = v.body_cid().to_string();
-            let present = !tombstones.contains(&(pin.to_string(), v.n)) && s.store.get_block(&body).await?.is_some();
-            if present {
-                held.entry(body.clone()).or_insert((0, 0)).0 += 1;
-                let mut stack = vec![body];
-                while let Some(b) = stack.pop() {
-                    if !walked.insert(b.clone()) {
-                        continue;
-                    }
-                    let Some(bytes) = s.store.get_block(&b).await? else {
-                        eprintln!("{pin}: block {b} is missing from the store");
-                        continue;
-                    };
-                    held.entry(b.clone()).or_insert((0, 0)).1 = bytes.len() as u64;
-                    for l in crate::gc::links(&cids::parse(&b)?, &bytes) {
-                        let l = l.to_string();
-                        held.entry(l.clone()).or_insert((0, 0)).0 += 1;
-                        stack.push(l);
-                    }
+            let cid = cids::parse(&b)?;
+            if cid.codec() != cids::DAG_CBOR {
+                match s.store.block_size(&b).await? {
+                    Some(n) => self.held.entry(b).or_insert((0, 0)).1 = n,
+                    None => self.missing.push(b),
                 }
+                continue;
             }
-            rows.push((c.to_string(), v.clone(), present, *vsize));
-        }
-        // The chain runs from the newest version to the first.
-        let created = chain.last().map_or(0, |(_, v, _)| v.created);
-        let mut c = s.db.conn();
-        let tx = c.transaction()?;
-        tx.execute(
-            "INSERT OR REPLACE INTO pins (id, seq, head_cid, version_cid, latest_n, ipns, created, updated, removed)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0)",
-            params![ps, head.seq, hs, latest_cid.to_string(), latest.n, rec.to_vec(), created, t],
-        )?;
-        tx.execute("DELETE FROM held WHERE pin = ?1", [&ps])?;
-        tx.execute("DELETE FROM usage WHERE pin = ?1", [&ps])?;
-        crate::db::hold(&tx, &ps, &hs, Some(hbytes.len() as u64), false, 1)?;
-        for (vc, v, present, vsize) in rows {
-            // Files and bytes of a repository version are filled in again
-            // only for versions published after the reindex.
-            let (files, bytes) = if v.is_tree() {
-                (None, None)
-            } else {
-                (Some(1u64), held.get(&v.body_cid().to_string()).map(|h| h.1.saturating_sub(kunai_core::SEAL_OVERHEAD as u64)))
+            let Some(bytes) = s.store.get_block(&b).await? else {
+                self.missing.push(b);
+                continue;
             };
-            tx.execute(
-                "INSERT OR REPLACE INTO versions (pin, n, cid, content_cid, created, removed, tree, files, bytes)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![ps, v.n, vc, v.body_cid().to_string(), v.created, !present, v.is_tree(), files, bytes],
-            )?;
-            crate::db::hold(&tx, &ps, &vc, Some(vsize), false, 1)?;
-            versions += 1;
+            self.held.entry(b).or_insert((0, 0)).1 = bytes.len() as u64;
+            for l in crate::gc::links(&cid, &bytes) {
+                let l = l.to_string();
+                self.held.entry(l.clone()).or_insert((0, 0)).0 += 1;
+                stack.push(l);
+            }
         }
-        for (cid, (count, size)) in &held {
-            crate::db::hold(&tx, &ps, cid, Some(*size), true, *count)?;
-        }
-        tx.commit()?;
-        pins += 1;
+        Ok(())
     }
-    println!("reindexed {pins} pins, {versions} versions");
-    Ok(())
 }
 
 /// Put the records and tree roots of every live pin into Kubo again, then
@@ -328,142 +394,17 @@ pub async fn resync_kubo(cfg: Config) -> Result<()> {
     Ok(())
 }
 
-/// Write a backup to `dir`: a consistent snapshot of the index database
-/// (the only copy of keychains, claims and the denylist), then every block
-/// and IPNS record the snapshot refers to. Safe while the server runs.
-/// Blocks are immutable, so a block already in `dir` is not copied again:
-/// running it nightly into the same directory is incremental.
+/// `backup` with the default number of older indexes.
 pub async fn backup(cfg: Config, dir: &str) -> Result<()> {
-    let s = AppState::open(cfg).await?;
-    let root = std::path::Path::new(dir);
-    std::fs::create_dir_all(root.join("store/ipfs"))?;
-    std::fs::create_dir_all(root.join("store/ipns"))?;
-    // 1. The database first, so every block it names exists below (blocks
-    //    published after the snapshot are copied too, and are harmless).
-    let tmp = root.join("kunai.db.tmp");
-    let _ = std::fs::remove_file(&tmp);
-    s.db.conn().execute("VACUUM INTO ?1", [tmp.to_str().context("backup path is not UTF-8")?])?;
-    std::fs::rename(&tmp, root.join("kunai.db"))?;
-    // 2. Blocks, checked against their CIDs on the way.
-    let (mut copied, mut kept, mut missing) = (0, 0, 0);
-    for cid in s.db.live_cids()? {
-        let path = root.join("store/ipfs").join(&cid);
-        if path.exists() {
-            kept += 1;
-            continue;
-        }
-        match s.store.get_block(&cid).await? {
-            Some(b) => {
-                cids::check(&cids::parse(&cid)?, &b)?;
-                write_atomic(&path, &b)?;
-                copied += 1;
-            }
-            None => missing += 1, // unpinned or denied with purge
-        }
-    }
-    // 3. Tombstones of unpinned versions, which reindex needs.
-    let mut tombs = 0;
-    for (pin, n) in s.store.list_tombstones().await? {
-        let d = root.join("store/removed").join(PinId::parse(&pin)?.to_string());
-        std::fs::create_dir_all(&d)?;
-        std::fs::write(d.join(n.to_string()), b"")?;
-        tombs += 1;
-    }
-    // 4. The latest IPNS record of each pin (these change; always rewritten).
-    let mut ipns = 0;
-    for (name, rec) in s.store.list_ipns().await? {
-        let pin = PinId::parse(&name)?.to_string();
-        write_atomic(&root.join("store/ipns").join(pin), &rec)?;
-        ipns += 1;
-    }
-    let summary = format!(
-        "kunai backup\ncreated {}\nblocks copied {copied}, already present {kept}, not in store {missing}\nipns records {ipns}\ntombstones {tombs}\n",
-        now()
-    );
-    std::fs::write(root.join("BACKUP.txt"), &summary)?;
-    print!("{summary}");
-    Ok(())
+    crate::backup::backup(cfg, dir, KEEP).await
 }
 
-fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
-}
+/// Snapshots of the index a backup keeps.
+pub const KEEP: usize = 7;
 
-/// Restore a backup written by `backup` into the configured data directory
-/// and block store. Run it with the server stopped. Refuses to replace an
-/// existing index database unless `force` is set. Kubo is not touched: run
-/// `resync-kubo` afterwards to pin everything there again.
-///
-/// Share links are dropped unless `keep_grants` is set: a backup does not
-/// know which were revoked after it was made.
+/// `restore` of the newest index in a backup.
 pub async fn restore(cfg: Config, dir: &str, force: bool, keep_grants: bool) -> Result<()> {
-    let root = std::path::Path::new(dir);
-    let db_src = root.join("kunai.db");
-    if !db_src.exists() {
-        bail!("{} has no kunai.db; is it a kunai backup?", root.display());
-    }
-    std::fs::create_dir_all(&cfg.data)?;
-    let db_dst = std::path::Path::new(&cfg.data).join("kunai.db");
-    if db_dst.exists() && !force {
-        bail!("{} exists; stop the server and pass --force to replace it", db_dst.display());
-    }
-    crate::db::check_file(&db_src).with_context(|| format!("the backup in {}", root.display()))?;
-    for ext in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(format!("{}{ext}", db_dst.display()));
-    }
-    std::fs::copy(&db_src, &db_dst)?;
-    let s = AppState::open(cfg).await?;
-    let mut dropped = 0;
-    if !keep_grants {
-        let c = s.db.conn();
-        dropped = c.execute("DELETE FROM grants", [])?;
-        crate::grants::erase(&c);
-    }
-    let (mut blocks, mut ipns) = (0, 0);
-    for e in std::fs::read_dir(root.join("store/ipfs"))? {
-        let e = e?;
-        let name = e.file_name().into_string().map_err(|_| anyhow::anyhow!("bad file name in backup"))?;
-        let Ok(cid) = cids::parse(&name) else {
-            continue;
-        }; // leftovers such as *.tmp
-        let b = std::fs::read(e.path())?;
-        cids::check(&cid, &b).with_context(|| format!("{name} in the backup is corrupt"))?;
-        s.store.put_block(&cid.to_string(), &b).await?;
-        blocks += 1;
-    }
-    for e in std::fs::read_dir(root.join("store/ipns"))? {
-        let e = e?;
-        let name = e.file_name().into_string().map_err(|_| anyhow::anyhow!("bad file name in backup"))?;
-        let Ok(pin) = PinId::parse(&name) else {
-            continue;
-        };
-        let rec = std::fs::read(e.path())?;
-        verify::verify_ipns(&pin, &rec, now()).with_context(|| format!("IPNS record of {pin} in the backup does not verify"))?;
-        s.store.put_ipns(&pin.to_string(), &rec).await?;
-        ipns += 1;
-    }
-    let removed = root.join("store/removed");
-    if removed.exists() {
-        for e in std::fs::read_dir(&removed)? {
-            let e = e?;
-            let Ok(pin) = PinId::parse(&e.file_name().to_string_lossy()) else {
-                continue;
-            };
-            for f in std::fs::read_dir(e.path())? {
-                if let Ok(n) = f?.file_name().to_string_lossy().parse::<u64>() {
-                    s.store.put_tombstone(&pin.to_string(), n).await?;
-                }
-            }
-        }
-    }
-    if dropped > 0 {
-        println!("dropped {dropped} share links: some may have been revoked since the backup (--keep-grants keeps them)");
-    }
-    println!("restored the index, {blocks} blocks and {ipns} IPNS records; run resync-kubo to pin them in Kubo again");
-    Ok(())
+    crate::backup::restore(cfg, dir, &crate::backup::Restore { force, keep_grants, ..Default::default() }).await
 }
 
 /// `plan set <account> <plan>`: assign a plan to an account. Its linked
@@ -584,7 +525,11 @@ pub async fn check_block_url_command(cfg: &Config, url: Option<String>) -> Resul
 /// a pin that should be there.
 pub async fn check_block_url(cfg: &Config, base: &str) -> Result<Vec<Check>> {
     let base = base.trim_end_matches('/');
-    let db = crate::db::Db::open(&format!("{}/kunai.db", cfg.data))?;
+    let path = format!("{}/kunai.db", cfg.data);
+    if crate::layout::index_is_old(&path)? {
+        bail!("the index is of an older version: start this kunai-server once, then try again");
+    }
+    let db = crate::db::Db::open(&path)?;
     let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(std::time::Duration::from_secs(30)).build()?;
     let get = async |path: &str| -> Result<(reqwest::StatusCode, reqwest::Version, reqwest::header::HeaderMap, bytes::Bytes)> {
         let r = http
@@ -648,6 +593,8 @@ pub async fn check_block_url(cfg: &Config, base: &str) -> Result<Vec<Check>> {
     // With nothing removed yet a refusal is the only proof; a 404 from a
     // store says that the name could be read if it were there.
     let open = st.is_success() || (gone.is_none() && base != cfg.public_url.trim_end_matches('/') && st == reqwest::StatusCode::NOT_FOUND);
-    say(!open, format!("names outside ipfs/ and ipns/ (removed/…) are refused ({st})"));
+    // This one is there from the first start on.
+    let (meta, ..) = get(&format!("/{}", crate::store::LAYOUT_AT)).await?;
+    say(!open && !meta.is_success(), format!("names outside ipfs/ and ipns/ (removed/…, {}) are refused ({st}, {meta})", crate::store::LAYOUT_AT));
     Ok(out)
 }

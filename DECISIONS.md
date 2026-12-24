@@ -2831,3 +2831,47 @@ nonsense, and holds 20 reports a link and 10,000 in all.
 
 Blocking stops new versions, new links and claims. Taking down what is there is a decision of its
 own, pin by pin, with a reason in the log. The owner can still unpin and turn off links.
+
+### D251: stored data is migrated, by one process, and the store has a version
+
+The index had numbered migrations since milestone 0. The block store now says its layout in
+`meta/layout`; a store without it that is not empty is version 1, the one of the start of session 9.
+Version 2 adds a marker for a pin that was removed as a whole, and who removed it: `reindex`
+forgot both. A step writes nothing that doing it again would not write the same, and the number
+changes last, so a cut is harmless. Data is migrated under the lock that a serving process holds:
+a command of a new release beside the old server says to stop it. Layouts from before are
+refused as they were. The fixture (`scripts/make-layout-fixture.sh`) was written by the
+binaries of 6dd90df.
+
+### D252: a write that has begun ends, whoever hangs up
+
+A request that was dropped, by its client or by the time limit, was dropped wherever it stood: with
+the store changed and the index not. Commits, unpins and stage batches now run in a task of
+their own, which the request only waits for. A server that stops waits for these. The local store
+now waits for the disk before a block counts as written (`KUNAI_STORE_FSYNC`), since the index,
+which names it, was already durable. The order "store, then index" stays: a crash between them leaves a block
+or a record too many, never one too few, and `fsck` finds it.
+
+### D253: a backup is one unit, and its index goes last on both ways
+
+Blocks first, the snapshot of the index last; restoring in the same order. Older snapshots are
+kept with the blocks they name, 7 by default: without them a mistake is backed up over the only good copy,
+and without an end to them removed content would stay for ever. Reports are cut out of the snapshot
+since they hold tokens. When the store survived, `restore` prefers what it knows over the backup, because
+a signed newer version is proof of itself, and a removal must not be undone. When it did not,
+removals since the backup are undone, and nobody but the owner and the operator's own notes can say so;
+the documentation does.
+
+### D254: fsck repairs what follows from something else, and nothing more
+
+Counts and sums follow from the versions; a block without a name follows from there being none; a
+signed record in the store that the index does not have belongs to a publish that was never confirmed. A
+missing block, a version chain that does not fit and a half-done removal are reported and left. It repairs
+only with the server stopped, and looks beside a running one.
+
+### D255: the Compose stack restarts kunai after Kubo, in order
+
+kunai lives in Kubo's network namespace. `docker compose restart` stopped both at once; as long as
+kunai ignored the signal and took 10 seconds to be killed, Kubo was back first. Now that it stops in
+milliseconds it came back to a namespace that was gone, and stayed down. `depends_on: restart: true`
+puts them in order.

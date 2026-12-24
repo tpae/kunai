@@ -62,6 +62,8 @@ pub struct Inner {
     /// each address has of it.
     pub body_room: std::sync::Arc<tokio::sync::Semaphore>,
     pub body_counts: crate::guard::Counts,
+    /// Held by what must not be cut short (see `AppState::whole`).
+    pub writing: Arc<tokio::sync::RwLock<()>>,
 }
 
 #[derive(Clone)]
@@ -75,16 +77,37 @@ impl std::ops::Deref for AppState {
 }
 
 impl AppState {
+    /// Open the index and the store for a command, beside a running server or
+    /// without one.
     pub async fn open(cfg: Config) -> anyhow::Result<Self> {
+        Self::open_as(cfg, false).await
+    }
+
+    /// `alone`: the caller holds the lock of `serving`.
+    pub async fn open_as(cfg: Config, alone: bool) -> anyhow::Result<Self> {
         // Unpin commands are signed for this origin (D70).
         kunai_core::util::origin(&cfg.public_url).map_err(|e| anyhow::anyhow!("KUNAI_PUBLIC_URL: {e}"))?;
         if let Some(u) = &cfg.block_url {
             check_block_url(u)?;
         }
         std::fs::create_dir_all(&cfg.data)?;
-        let db = Db::open(&format!("{}/kunai.db", cfg.data))?;
+        let path = format!("{}/kunai.db", cfg.data);
+        let old = crate::layout::index_is_old(&path)?;
         let store = Store::open(&cfg)?;
-        store.prepare().await?;
+        let layout = store.layout().await?;
+        // Old data is brought up to date by one process with nobody else at it.
+        let mut lock = None;
+        if (old || layout < crate::store::LAYOUT) && !alone {
+            lock = serving(&cfg.data)?;
+            if lock.is_none() {
+                anyhow::bail!("the stored data is of an older version and a kunai-server is running on it: stop it, start the new one, then try again");
+            }
+        }
+        let db = Db::open(&path)?;
+        if layout < crate::store::LAYOUT {
+            crate::layout::migrate(&db, &store, layout).await?;
+        }
+        drop(lock);
         let kubo = cfg.kubo_api.as_deref().map(|u| Kubo::new(u, cfg.kubo_offline));
         if kubo.is_none() {
             tracing::warn!("KUNAI_KUBO_API is not set: blocks are stored but not pinned on IPFS");
@@ -132,8 +155,29 @@ impl AppState {
             proxies,
             body_room,
             body_counts: Default::default(),
+            writing: Default::default(),
         }));
         Ok(s)
+    }
+
+    /// Run a write to its end whatever happens to the request it is for: a
+    /// client that hangs up, or a time limit, must not leave the store changed
+    /// and the index not. A server that stops waits for these.
+    pub async fn whole<T: Send + 'static>(&self, f: impl Future<Output = T> + Send + 'static) -> T {
+        let held = self.writing.clone().read_owned().await;
+        let t = tokio::spawn(async move {
+            let r = f.await;
+            drop(held);
+            r
+        });
+        match t.await {
+            Ok(r) => r,
+            // It is never cancelled: it panicked, and `guard::catch` answers.
+            Err(e) => match e.try_into_panic() {
+                Ok(p) => std::panic::resume_unwind(p),
+                Err(_) => std::future::pending().await,
+            },
+        }
     }
 
     pub fn url(&self, path: &str) -> String {

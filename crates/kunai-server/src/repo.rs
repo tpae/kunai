@@ -294,17 +294,24 @@ fn max_staged_blocks(p: &Plan) -> Option<u64> {
 /// `fresh` are written; the rest just have their expiry pushed back.
 async fn store_staged(s: &AppState, ip: &str, pin: &str, blocks: &[(Cid, Bytes)], fresh: &HashSet<Cid>) -> ApiResult<Stored> {
     let mut once = HashSet::new();
-    let new: Vec<&(Cid, Bytes)> = blocks.iter().filter(|(c, _)| fresh.contains(c) && once.insert(*c)).collect();
+    let new: Vec<(Cid, Bytes)> = blocks.iter().filter(|(c, _)| fresh.contains(c) && once.insert(*c)).cloned().collect();
+    let again: Vec<Cid> = blocks.iter().filter(|b| !fresh.contains(&b.0)).map(|b| b.0).collect();
     let bytes: u64 = new.iter().map(|b| b.1.len() as u64).sum();
     let p = plan_of(s, pin)?;
     has_room(s, pin, &p, new.len() as u64, bytes)?;
     if bytes > 0 {
         take_upload(s, ip, pin, &p, bytes)?;
     }
-    let keys: Vec<String> = blocks.iter().map(|b| format!("cid:{}", b.0)).collect();
+    let (st, pin) = (s.clone(), pin.to_string());
+    s.whole(async move { write_staged(&st, &pin, new, again, bytes).await }).await
+}
+
+/// Blocks to the store, then their rows: a block without a row would never go.
+async fn write_staged(s: &AppState, pin: &str, new: Vec<(Cid, Bytes)>, again: Vec<Cid>, bytes: u64) -> ApiResult<Stored> {
+    let keys: Vec<String> = new.iter().map(|b| b.0).chain(again.iter().copied()).map(|c| format!("cid:{c}")).collect();
     let _locks = s.locks.lock_all(keys).await;
     crate::grants::step("stage.received");
-    s.store.put_blocks(new.iter().map(|b| (b.0, b.1.clone())).collect()).await?;
+    s.store.put_blocks(new.clone()).await?;
     crate::grants::step("stage.stored");
     let expires = now() + s.cfg.staged_ttl_secs;
     let mut c = s.db.conn();
@@ -316,7 +323,7 @@ async fn store_staged(s: &AppState, ip: &str, pin: &str, blocks: &[(Cid, Bytes)]
             ins.execute(params![pin, cid.to_string(), db::mh_of(cid), b.len() as u64, expires])?;
         }
         let mut up = tx.prepare_cached("UPDATE staged SET expires = ?3 WHERE pin = ?1 AND cid = ?2")?;
-        for (cid, _) in blocks.iter().filter(|b| !fresh.contains(&b.0)) {
+        for cid in &again {
             up.execute(params![pin, cid.to_string(), expires])?;
         }
     }

@@ -27,6 +27,34 @@ pub fn record_cache(record: &[u8]) -> String {
     format!("public, max-age={}", ttl.min(86_400))
 }
 
+/// Where the store says how it is laid out, and what this kunai writes.
+/// 1: `ipfs/`, `ipns/` and `removed/<pin>/<n>`. 2: a pin that was removed as a
+/// whole has `removed/<pin>/all`, and a tombstone says whether the instance
+/// removed it (see `layout`).
+pub const LAYOUT_AT: &str = "meta/layout";
+pub const LAYOUT: u32 = 2;
+
+/// A removal, as the store remembers it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Tombstone {
+    pub pin: String,
+    /// `None`: the whole pin.
+    pub n: Option<u64>,
+    pub by_instance: bool,
+}
+
+impl Tombstone {
+    pub fn path(&self) -> String {
+        format!("removed/{}/{}", self.pin, self.n.map_or("all".into(), |n| n.to_string()))
+    }
+    pub fn parse(path: &str, size: u64) -> Option<Self> {
+        let mut p = path.rsplit('/');
+        let (n, pin) = (p.next()?, p.next()?);
+        let n = if n == "all" { None } else { Some(n.parse().ok()?) };
+        Some(Tombstone { pin: pin.to_string(), n, by_instance: size > 0 })
+    }
+}
+
 #[derive(Clone)]
 pub struct Store {
     objects: Arc<dyn ObjectStore>,
@@ -63,7 +91,9 @@ impl Store {
             "local" => {
                 let dir = std::path::Path::new(&cfg.data).join("store");
                 std::fs::create_dir_all(&dir)?;
-                Arc::new(object_store::local::LocalFileSystem::new_with_prefix(dir)?)
+                // The index is written through to the disk; a block it names
+                // must not be behind it when the power goes (D252).
+                Arc::new(object_store::local::LocalFileSystem::new_with_prefix(dir)?.with_fsync(cfg.store_fsync))
             }
             "s3" => {
                 let mut b =
@@ -98,15 +128,41 @@ impl Store {
         PutOptions { attributes: Attributes::from_iter(a), ..Default::default() }
     }
 
-    /// Refuse a store another kunai laid out, by name, and put the probe
-    /// object. Called once, when the server or a command opens the store.
-    pub async fn prepare(&self) -> Result<()> {
+    /// The version of the store's layout: `meta/layout` says it. A store from
+    /// before there was such an object is version 1, and an empty one has the
+    /// newest. Refuses, by name, a store that this kunai cannot read.
+    pub async fn layout(&self) -> Result<u32> {
+        match self.objects.get(&Path::from(LAYOUT_AT)).await {
+            Ok(r) => {
+                let b = r.bytes().await?;
+                let v = std::str::from_utf8(&b).ok().and_then(|t| t.trim().parse().ok());
+                let v: u32 = v.with_context(|| format!("the block store's {LAYOUT_AT} does not hold a number"))?;
+                if v > LAYOUT {
+                    bail!("the block store has layout {v}, made by a newer kunai; this kunai-server knows up to {LAYOUT}");
+                }
+                return Ok(v);
+            }
+            Err(object_store::Error::NotFound { .. }) => {}
+            Err(e) => return Err(e.into()),
+        }
         if self.objects.list(Some(&Path::from("blocks"))).try_next().await?.is_some() {
             bail!(
                 "the block store has objects under blocks/, made by an older kunai. This one keeps blocks under ipfs/ and does not \
                  convert a store: start with an empty store and an empty KUNAI_DATA directory, and publish again"
             );
         }
+        let any = self.objects.list(None).try_next().await?.is_some();
+        Ok(if any { 1 } else { 0 })
+    }
+
+    /// Say which layout the store has now.
+    pub async fn set_layout(&self, v: u32) -> Result<()> {
+        self.objects.put(&Path::from(LAYOUT_AT), PutPayload::from(format!("{v}\n").into_bytes())).await?;
+        Ok(())
+    }
+
+    /// Put the probe object. Called when the store is new.
+    pub async fn put_probe(&self) -> Result<()> {
         let probe = Self::block_path(PROBE);
         if let Err(object_store::Error::NotFound { .. }) = self.objects.head(&probe).await {
             self.objects.put_opts(&probe, PutPayload::new(), self.options(RAW, IMMUTABLE.into(), format!("{PROBE}.bin"))).await?;
@@ -196,6 +252,20 @@ impl Store {
         Ok(())
     }
 
+    pub async fn get_ipns(&self, pin: &str) -> Result<Option<Bytes>> {
+        match self.objects.get(&Self::ipns_path(pin)).await {
+            Ok(r) => Ok(Some(r.bytes().await?)),
+            Err(object_store::Error::NotFound { .. }) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The pins that have an IPNS record.
+    pub async fn list_ipns_names(&self) -> Result<Vec<String>> {
+        let at = Path::from("ipns");
+        self.objects.list(Some(&at)).map(|m| Ok(m?.location.filename().unwrap_or_default().to_string())).try_collect().await
+    }
+
     pub async fn delete_ipns(&self, pin: &str) -> Result<()> {
         match self.objects.delete(&Self::ipns_path(pin)).await {
             Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
@@ -214,28 +284,34 @@ impl Store {
         Ok(out)
     }
 
-    /// A marker that version `n` of `pin` was unpinned by its author. The
-    /// block store is the source `reindex` rebuilds from, and a removed
-    /// version's content can still be present when another version or pin
-    /// shares it, so the removal itself is recorded.
-    pub async fn put_tombstone(&self, pin: &str, n: u64) -> Result<()> {
-        self.objects.put(&Path::from(format!("removed/{pin}/{n}")), PutPayload::from(Bytes::new())).await?;
+    /// A marker that a version of `pin` was removed, or the whole pin (`n` is
+    /// `None`), and by whom. The block store is the source `reindex` rebuilds
+    /// from, and a removed version's content can still be present when another
+    /// version or pin shares it, so the removal itself is recorded.
+    pub async fn put_tombstone(&self, t: &Tombstone) -> Result<()> {
+        let bytes: &'static [u8] = if t.by_instance { b"instance" } else { b"" };
+        self.objects.put(&Path::from(t.path()), PutPayload::from_static(bytes)).await?;
         Ok(())
     }
 
-    /// Every tombstone, as (pin, n).
-    pub async fn list_tombstones(&self) -> Result<Vec<(String, u64)>> {
+    /// Every tombstone.
+    pub async fn list_tombstones(&self) -> Result<Vec<Tombstone>> {
         let metas: Vec<_> = self.objects.list(Some(&Path::from("removed"))).try_collect().await?;
-        let mut out = Vec::new();
-        for m in metas {
-            let parts: Vec<_> = m.location.parts().map(|p| p.as_ref().to_string()).collect();
-            if let [_, pin, n] = parts.as_slice()
-                && let Ok(n) = n.parse()
-            {
-                out.push((pin.clone(), n));
-            }
-        }
-        Ok(out)
+        Ok(metas.iter().filter_map(|m| Tombstone::parse(m.location.as_ref(), m.size)).collect())
+    }
+
+    /// Every block in the store with its size and when it was written (Unix
+    /// seconds), a few thousand at a time. In no order.
+    pub fn list_blocks(&self) -> impl futures::Stream<Item = Result<Vec<(String, u64, i64)>>> + '_ {
+        self.objects.list(Some(&Path::from("ipfs"))).chunks(4096).map(|part| {
+            part.into_iter()
+                .map(|m| {
+                    let m = m?;
+                    Ok((m.location.filename().unwrap_or_default().to_string(), m.size, m.last_modified.timestamp()))
+                })
+                .filter(|r: &Result<(String, _, _)>| !matches!(r, Ok((c, ..)) if c == PROBE))
+                .collect()
+        })
     }
 
     pub async fn healthy(&self) -> bool {

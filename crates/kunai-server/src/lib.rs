@@ -25,10 +25,12 @@
 
 pub mod admin;
 pub mod api;
+pub mod backup;
 pub mod car;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod fsck;
 pub mod gateway;
 pub mod gc;
 pub mod grants;
@@ -37,6 +39,7 @@ pub mod headers;
 pub mod keychain;
 pub mod kubo;
 pub mod kubo_queue;
+pub mod layout;
 pub mod limits;
 pub mod link;
 pub mod locks;
@@ -58,15 +61,44 @@ pub mod store;
 pub use config::Config;
 pub use state::{AppState, router};
 
-/// Run the server until the process is stopped.
+/// Run the server until the process is told to stop (SIGTERM or SIGINT; a
+/// second one stops it at once).
 pub async fn run(cfg: Config) -> anyhow::Result<()> {
-    let state = AppState::open(cfg.clone()).await?;
+    use tokio::signal::unix::{SignalKind, signal};
+    std::fs::create_dir_all(&cfg.data)?;
     // Held until this process ends, however it ends.
     let _lock = state::serving(&cfg.data)?.ok_or_else(|| anyhow::anyhow!("another kunai-server serves {}", cfg.data))?;
+    let (mut term, mut int) = (signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?);
+    let state = AppState::open_as(cfg.clone(), true).await?;
+    let (tell, told) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        for n in 0.. {
+            tokio::select! { _ = term.recv() => {}, _ = int.recv() => {} }
+            if n > 0 {
+                tracing::warn!("told to stop again: stopping at once");
+                std::process::exit(1);
+            }
+            tracing::info!("told to stop: finishing what is under way");
+            let _ = tell.send(true);
+        }
+    });
     state.spawn_republisher();
     let listener = tokio::net::TcpListener::bind(&cfg.bind).await?;
     tracing::info!("kunai listening on {} as {}", listener.local_addr()?, cfg.public_url);
-    serve(listener, state).await
+    serve_until(listener, state, told).await
+}
+
+/// `serve_until` with no end.
+pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> anyhow::Result<()> {
+    let (_never, told) = tokio::sync::watch::channel(false);
+    serve_until(listener, state, told).await
+}
+
+/// Until the server is told to stop.
+async fn stopped(told: &mut tokio::sync::watch::Receiver<bool>) {
+    if told.wait_for(|t| *t).await.is_err() {
+        std::future::pending().await
+    }
 }
 
 /// Serve HTTP on `listener`. Unlike `axum::serve` this sets limits for
@@ -75,7 +107,11 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
 /// nobody reads, and a cap on open connections, in all and per address. It
 /// speaks HTTP/1.1 alone: proxies speak it to what is behind them, and one
 /// connection is then one request at a time (D240).
-pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> anyhow::Result<()> {
+///
+/// Once `told` is true it takes no more connections or requests, gives those
+/// under way `shutdown_secs`, waits for writes that have begun, and returns.
+/// What the background workers still have to do is in the index.
+pub async fn serve_until(listener: tokio::net::TcpListener, state: AppState, mut told: tokio::sync::watch::Receiver<bool>) -> anyhow::Result<()> {
     use hyper::server::conn::http1::Builder;
     use hyper_util::rt::{TokioIo, TokioTimer};
     use hyper_util::service::TowerToHyperService;
@@ -112,7 +148,11 @@ pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> anyhow
     let header_timeout = Duration::from_secs(cfg.header_timeout_secs);
     let idle = Duration::from_secs(cfg.stream_idle_secs.max(1));
     loop {
-        let (sock, addr) = match listener.accept().await {
+        let accepted = tokio::select! {
+            a = listener.accept() => a,
+            () = stopped(&mut told) => break,
+        };
+        let (sock, addr) = match accepted {
             Ok(c) => c,
             Err(e) => {
                 // Out of file descriptors and similar: back off, keep serving.
@@ -136,11 +176,31 @@ pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> anyhow
             req.extensions_mut().insert(axum::extract::ConnectInfo(addr));
             req
         });
+        let mut told = told.clone();
         tokio::spawn(async move {
             let mut b = Builder::new();
             b.timer(TokioTimer::new()).header_read_timeout(header_timeout);
-            let _ = b.serve_connection(TokioIo::new(guard::Stall::new(sock, idle)), TowerToHyperService::new(svc)).await;
+            let mut conn = std::pin::pin!(b.serve_connection(TokioIo::new(guard::Stall::new(sock, idle)), TowerToHyperService::new(svc)));
+            tokio::select! {
+                _ = conn.as_mut() => {}
+                () = stopped(&mut told) => {
+                    conn.as_mut().graceful_shutdown();
+                    let _ = conn.await;
+                }
+            }
             drop((slot, mine));
         });
     }
+    drop(listener);
+    let all = u32::try_from(cfg.max_connections).unwrap_or(u32::MAX);
+    if tokio::time::timeout(Duration::from_secs(cfg.shutdown_secs), slots.acquire_many(all)).await.is_err() {
+        tracing::warn!("{} connection(s) cut off after {} s", cfg.max_connections - slots.available_permits(), cfg.shutdown_secs);
+    }
+    // A write that has begun changes the store and then the index.
+    if tokio::time::timeout(Duration::from_secs(10), state.writing.write()).await.is_err() {
+        tracing::warn!("a write did not end: kunai-server fsck finds what it left");
+    }
+    state.db.conn().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    tracing::info!("stopped");
+    Ok(())
 }

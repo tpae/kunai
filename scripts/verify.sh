@@ -376,6 +376,11 @@ s9() {
   step "S9 C: limits for pins without an account, the lifetime, accounts required, reports, removal, blocking, and nothing readable"
   t -p kunai-server --test abuse
   scripts/browser-test.sh tests/browser/s9-abuse.cjs
+  step "S9 D: old layouts migrated, backup and restore, fsck, a clean stop; with local blocks and with blocks in S3"
+  t -p kunai-server --test data
+  scripts/minio.sh start
+  s3store -p kunai-server --test data
+  scripts/minio.sh stop
 }
 # Every input the fuzzers kept (docs/fuzzing.md).
 corpus() { (cd fuzz && t --no-default-features --test corpus); }

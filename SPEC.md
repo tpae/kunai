@@ -735,7 +735,8 @@ One store holds the content. It is object storage: R2, any S3-compatible store, 
 | `ipfs/<cid>` | One block: ciphertext, or a signed record. `<cid>` is the canonical CIDv1 in base32 | Yes |
 | `ipfs/bafkqaaa` | The empty identity block, which IPFS clients ask for to see if an address is a gateway | Yes |
 | `ipns/<pin id>` | The pin's latest signed IPNS record | Yes |
-| `removed/<pin id>/<n>` | A marker that version n was unpinned, for `reindex` | **No** |
+| `removed/<pin id>/<n>`, `removed/<pin id>/all` | A marker that version n, or the whole pin, was removed, for `reindex` and `restore`; empty if the owner did it, `instance` if the instance did | **No** |
+| `meta/layout` | The version of this layout (2) | **No** |
 
 The names are the paths of IPFS's [trustless gateway specification](https://specs.ipfs.tech/http-gateways/trustless-gateway/), so a CDN or the store's own public address answers the same requests as the server, with no server in the path. Each object carries its `Content-Type` (`application/vnd.ipld.raw`, `application/vnd.ipfs.ipns-record`), its `Cache-Control` and, for a block, `Content-Disposition: attachment; filename="<cid>.bin"`.
 
@@ -827,7 +828,7 @@ IPNS over the DHT can be slow and occasionally fails to resolve. Kunai does not 
 
 | Lost | Rebuilt from |
 | --- | --- |
-| Index database | Version and IPNS records in the block store |
+| Index database | A backup; or, without grants, keychains and claims, the records in the block store (`reindex`) |
 | The block store | A backup. There is no second copy: Kubo holds none |
 | Kubo datastore | `resync-kubo`: records and root trees from the block store |
 | Grants | Nothing. Owners make new links |

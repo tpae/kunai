@@ -189,7 +189,8 @@ the answer (content type, `Cache-Control`, `Content-Disposition`):
 | `ipfs/<cid>` | One block: ciphertext, or a signed record | yes |
 | `ipfs/bafkqaaa` | Nothing, 0 bytes: IPFS nodes ask for it to see whether a gateway answers | yes |
 | `ipns/<pin id>` | A pin's signed IPNS record | yes |
-| `removed/<pin id>/<n>` | A note that a version was removed, for `reindex` | **no** |
+| `removed/<pin id>/<n>`, `removed/<pin id>/all` | A note that a version or the whole pin was removed, for `reindex` and `restore`. It holds the word `instance` if the instance did it | **no** |
+| `meta/layout` | The version of this layout, a number | **no** |
 
 ### The store's public address
 
@@ -347,7 +348,8 @@ Run these with `docker compose -f deploy/compose.yaml exec kunai kunai-server <c
 | `report close <n>` | Deletes a report, and with it the link's token |
 | `block <pin or account> --reason "..."`, `unblock`, `blocked` | A blocked key publishes nothing and makes no links. Blocking an account blocks its pins. What is there stays |
 | `owned <pin or account>` | Every pin claimed to the same account. A pin without an account shows only itself: nothing on the server ties such pins together |
-| `backup <dir>` | See below |
+| `backup <dir or s3://bucket/prefix> [--keep <n>]`, `restore <the same>` | See [Backups](#backups) |
+| `fsck [--read] [--repair]` | Whether the index and the block store agree. See [Checking](#checking-what-is-stored) |
 | `reindex`, `resync-kubo` | Recovery. See below |
 
 Every option is listed by `kunai-server --help`. Each one also has an
@@ -502,53 +504,115 @@ Pins and versions in it can be rebuilt from the block store. With local
 storage, the block store (`/data/store`) holds the only copy of each block
 apart from Kubo's.
 
-**How.** `kunai-server backup <dir>` writes, in order:
-- a consistent snapshot of the database (`VACUUM INTO`, safe while the server runs);
-- every block the snapshot refers to, each checked against its CID;
-- each pin's latest signed IPNS record.
-
-Blocks never change, so running it again into the same directory copies only
-new blocks. Back up nightly into a directory, then copy that directory off
-the box:
+Both parts have to be from the same moment, so `kunai-server backup` takes
+them together.
 
 ```bash
-docker compose -f deploy/compose.yaml exec -T kunai kunai-server backup /data/backup
-docker compose -f deploy/compose.yaml cp kunai:/data/backup ./kunai-backup
+scripts/backup.sh /srv/kunai-backup              # a directory
+scripts/backup.sh s3://my-backups/kunai          # any S3-compatible bucket
 ```
 
-Then copy `./kunai-backup` to other storage (restic, rsync, a bucket). A
-backup holds no key that opens a pin: pins are ciphertext in it, and the keys
-behind share links are wrapped by tokens the server does not have. But someone
-with a backup *and* a link can use the link for as long as they keep both, even
-after it was turned off, so treat backups as you would the pins.
+Both work whether the block store is a directory or a bucket. Run one every
+night, off the box or into a directory that is copied off it (restic, rsync).
+The server keeps running. Blocks never change, so only new ones are copied. The
+script ends with 1, and `BACKUP.txt` and the output say so, if a block that a pin
+needs is not in the store.
 
-**Restore** onto a fresh box, or after losing the `kunai` volume:
+What it writes, in order: every block that the index names, each checked against
+its CID; notes of what was removed; each pin's signed IPNS record; and last a
+snapshot of the index (`kunai.db`). A run that is cut short leaves the backup
+before it usable. The last 7 snapshots are kept (`--keep`), older ones under
+`older/`, and a block goes when no snapshot that is kept names it: **what you
+remove from the instance leaves a nightly backup after a week.** If the law gives
+you less time, use a smaller `--keep`.
+
+For a bucket, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
+`KUNAI_S3_ENDPOINT` are used, as for the block store. Give the backup its own
+key if you can, in `KUNAI_BACKUP_ACCESS_KEY_ID`, `KUNAI_BACKUP_SECRET_ACCESS_KEY` and
+`KUNAI_BACKUP_S3_ENDPOINT`, and turn on object versioning or a lock on that bucket:
+somebody who has taken over the server can use every key it has. Never make that
+bucket public.
+
+A backup holds no key that opens a pin: pins are ciphertext in it, and the keys
+behind share links are wrapped by tokens the server does not have. Reports, which
+do hold tokens, are left out. But someone with a backup *and* a link can use the
+link for as long as they keep both, even after it was turned off, so treat backups
+as you would the pins.
+
+### Restoring
 
 ```bash
-docker compose -f deploy/compose.yaml stop kunai
-docker compose -f deploy/compose.yaml run --rm --no-deps -v "$PWD/kunai-backup:/backup:ro" kunai restore /backup --force
-docker compose -f deploy/compose.yaml run --rm --no-deps kunai resync-kubo
-docker compose -f deploy/compose.yaml up -d
+scripts/restore.sh /srv/kunai-backup             # or s3://…; --force if an index is there
 ```
 
-`restore` checks every block against its CID and every IPNS record's
-signature before writing it. **Share links are not restored:** a link that was
-turned off after the backup would work again. Owners make new ones.
-`--keep-grants` brings them back, for a move to another box in which nothing
-happened since the backup. `--force` is needed when an index database
-already exists. `resync-kubo` pins every record and tree root in Kubo again and
-re-publishes the IPNS records; it skips denied content. Run it after `reindex` or `restore` too: the
-queue of work for Kubo is part of the index.
+The script stops the server, restores, runs `fsck`, gives Kubo its records again
+and starts the server. Every block is checked against its CID and every record's
+signature before it is written, and the index is replaced last. If it is cut short,
+run it again.
 
-`scripts/m7-compose.sh` runs this whole cycle: back up from the running
-stack, delete the data volume, restore, and check that every pin opens for its
-owner, that share links are gone, and that `--keep-grants` brings them back.
+**If the block store is lost too**, the instance is as it was at the backup:
+
+| Done after the backup | After the restore | What the person sees |
+| --- | --- | --- |
+| A new pin | Lost | `/p/<pin>` says 403 private, as for any unknown pin; the API and the CLI say 404. Its owner can publish the text again, if they have it |
+| A new version | Lost | A CLI that saw it refuses the older one: "rollback … if the instance was restored from a backup and you accept that versions after sequence N are lost on it, run the command again with --accept-rollback". A device that never saw it shows the older version as the newest and cannot know better. git and `kunai update` refuse in the same way |
+| A pin or version removed | **It is back** | Its owner has to unpin it again. What the instance removed, look up in the log of removals (`kunai-server removals`; keep a copy of it) |
+| A link made or turned off | All links are dead | Links are never restored, since one that was turned off would work again. Owners make new ones |
+| A pin linked to an account, a passkey added, a plan set, a key blocked | As at the backup | Done again |
+
+`--keep-grants` keeps the links, for a move to another box where nothing happened
+since the backup.
+
+**If the block store is still there** (a bucket survives the box), `restore`
+takes from it what is newer than the backup: pins and versions published since are
+in the index again, and what was removed since stays removed. Only links, keychains,
+claims and plans go back. `--exact` turns this off.
+
+A backup from an older kunai-server is brought up to date as it is restored.
+`--index <file>` takes one of the snapshots under `older/`.
+
+`tests/data.rs` runs this drill with a local store and with S3, and
+`scripts/m7-compose.sh` runs both scripts on the real stack. Run it yourself
+too, on a second machine, before you need it.
+
+## Checking what is stored
+
+```bash
+docker compose -f deploy/compose.yaml exec kunai kunai-server fsck
+```
+
+compares the index with the block store and with itself, prints what disagrees and
+ends with 1 if anything does. `--read` also reads and hashes every block, which
+finds rot and takes as long as reading the whole store. Beside a running server it
+only looks, and what is being published at that moment can show up.
+
+With the server stopped, `--repair` sets right what follows from the rest:
+
+| Reported | `--repair` |
+| --- | --- |
+| Blocks that nothing names; unfinished files; uploads without their block | Removes them |
+| Wrong counts, sizes and sums | Counts again from the live versions |
+| A signed record that is not the index's | Writes the index's. Such a publish was cut short and its author was not told that it worked |
+| Signed records of removed pins; denied blocks in the store | Deletes them |
+| Removals the store does not know | Writes the note |
+| Share links without a pin | Deletes them |
+| **Missing or damaged blocks** | Cannot: `restore` from a backup puts them back |
+| Pins only in the store; a newest version that is another | Cannot: run `reindex` |
+| Removals that were cut short | Cannot: the removal has to be made again |
+
+## Stopping
+
+On SIGTERM or SIGINT the server takes no new requests, gives those under way
+`KUNAI_SHUTDOWN_SECS` (25), finishes every write that has begun, and ends with 0.
+A second signal ends it at once. After a power cut or `kill -9`, what was answered
+is there; at worst blocks are left that nothing names, which `fsck --repair` removes.
+With local blocks every write waits for the disk (`KUNAI_STORE_FSYNC`).
 
 ## Recovery without a backup
 
 | Lost | Command | Comes back | Does not come back |
 | --- | --- | --- | --- |
-| Index database | `reindex` | Pins and versions, from the records in the block store | Share links, keychains, denylist, account plans and claims |
+| Index database | `reindex` | Pins and versions, and that something was removed, from the block store | Share links, keychains, denylist, account plans and claims |
 | Block store | none | Nothing. It is the only copy of the content, so back it up. (A block that some other IPFS node fetched can be read from there, by whoever has the key) | Every block |
 | Kubo datastore | `resync-kubo` | Every record, tree root and IPNS record, from the block store | Nothing |
 
@@ -560,8 +624,12 @@ scripts/docker-build.sh
 docker compose -f deploy/compose.yaml up -d
 ```
 
-Back up first. The index database carries a schema version
-(`PRAGMA user_version`), and kunai-server refuses to open one it does not read.
+Back up first. The index and the block store carry a version each
+(`PRAGMA user_version`, `meta/layout`). A newer kunai-server brings both up to date
+when it starts, one step at a time, and can be stopped or killed while it does: the
+next start goes on. An older kunai-server refuses data from a newer one, so going back
+means restoring the backup. Commands run beside an old server that is still running
+refuse to migrate under it.
 
 **From a kunai before protocol 2.** Protocol 2 encrypts every pin and has other
 keys, records and pin IDs. It does not read or convert the pins of protocol 1:

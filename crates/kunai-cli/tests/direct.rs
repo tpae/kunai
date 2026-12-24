@@ -48,7 +48,9 @@ fn blocks_come_from_the_block_address() {
     assert!(sent < one, "the server sent {sent} bytes for a file of {}", big.len());
     assert!(asked.len() >= 25 + 41, "{} blocks", asked.len());
     let most = s.front.most.load(Ordering::SeqCst);
-    assert!((6..=16).contains(&most), "{most} requests at once");
+    // Sixteen ahead of the reader, and one the reader itself is waiting for.
+    let bound = kunai_cli::blocks::PARALLEL + 1;
+    assert!((6..=bound).contains(&most), "{most} requests at once");
 
     let file = format!("{addr}/files/weights.bin");
     s.ok(&["get", &file, "-o", "one"]);

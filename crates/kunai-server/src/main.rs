@@ -1,5 +1,6 @@
+use clap::builder::TypedValueParser;
 use clap::{Parser, Subcommand};
-use kunai_server::{Config, admin, moderation};
+use kunai_server::{Config, admin, backup, fsck, moderation};
 
 #[derive(Parser)]
 #[command(name = "kunai-server", about = "kunai: immutable, signed, verifiable pins")]
@@ -58,14 +59,43 @@ enum Cmd {
     Reindex,
     /// Re-put every record, tree root and IPNS record into Kubo (after losing Kubo's datastore).
     ResyncKubo,
-    /// Back up the index database, blocks and IPNS records into a directory
-    /// (incremental; safe while the server runs).
-    Backup { dir: String },
-    /// Restore a backup into the data directory and block store (server stopped).
+    /// Back up the index database, blocks and IPNS records into a directory or
+    /// s3://<bucket>/<prefix> (incremental; safe while the server runs).
+    Backup {
+        target: String,
+        /// Snapshots of the index to keep. A removed block leaves the backup
+        /// when no snapshot kept there names it.
+        #[arg(long, default_value_t = admin::KEEP, value_parser = clap::value_parser!(u16).range(1..).map(usize::from))]
+        keep: usize,
+    },
+    /// Check the index against the block store and itself, and say every
+    /// disagreement. Ends with 1 if any remain.
+    Fsck {
+        /// Set right what can be (server stopped).
+        #[arg(long)]
+        repair: bool,
+        /// Read every block and check its hash.
+        #[arg(long)]
+        read: bool,
+        /// Print every disagreement, not the first ten of each kind.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Restore a backup into the data directory and block store (server
+    /// stopped). A store that survived knows what was published and removed
+    /// since; that is kept.
     Restore {
-        dir: String,
+        target: String,
+        /// Replace the index that is there.
         #[arg(long)]
         force: bool,
+        /// Go back to the backup exactly, also where the store knows newer
+        /// versions and removals.
+        #[arg(long)]
+        exact: bool,
+        /// Use an older index of the backup: its file name under older/.
+        #[arg(long)]
+        index: Option<String>,
         /// Keep the share links in the backup, also those revoked after it was
         /// made. Without this they are dropped and owners make new ones.
         #[arg(long)]
@@ -145,8 +175,11 @@ async fn main() -> anyhow::Result<()> {
         Cmd::Owned { key } => moderation::owned(cli.cfg, &key).await,
         Cmd::Reindex => admin::reindex(cli.cfg).await,
         Cmd::ResyncKubo => admin::resync_kubo(cli.cfg).await,
-        Cmd::Backup { dir } => admin::backup(cli.cfg, &dir).await,
-        Cmd::Restore { dir, force, keep_grants } => admin::restore(cli.cfg, &dir, force, keep_grants).await,
+        Cmd::Backup { target, keep } => backup::backup(cli.cfg, &target, keep).await,
+        Cmd::Restore { target, force, keep_grants, exact, index } => {
+            backup::restore(cli.cfg, &target, &backup::Restore { force, keep_grants, exact, index }).await
+        }
+        Cmd::Fsck { repair, read, all } => fsck::command(cli.cfg, fsck::Options { repair, read, all }).await,
         Cmd::Plan { cmd: PlanCmd::Set { account, plan } } => admin::plan_set(cli.cfg, &account, &plan).await,
         Cmd::Plan { cmd: PlanCmd::List } => admin::plan_list(cli.cfg).await,
         Cmd::Plan { cmd: PlanCmd::Usage { id } } => admin::plan_usage(cli.cfg, &id).await,

@@ -79,26 +79,23 @@ printf 'services:\n  kunai:\n    env_file: !override %s\n' "$WORK/.env" > "$WORK
 [ "$("${DC[@]}" exec -T kunai id -u | tr -d '\r')" = 10001 ] && pass "kunai runs as uid 10001, not root" || fail "uid"
 
 # Restart keeps data.
-"${DC[@]}" restart >/dev/null 2>&1; up
+"${DC[@]}" restart > "$WORK/restart" 2>&1 || { cat "$WORK/restart"; "${DC[@]}" ps -a; "${DC[@]}" logs --tail 5 kunai; fail restart; }; up
 [ "$(curl -s "$LINK")" = "compose one" ] && pass "data and share links survive a restart" || fail restart
 
 # Backup from the running stack, lose the data volume, restore.
-"${DC[@]}" exec -T kunai kunai-server backup /data/backup | grep -q 'blocks copied' || fail backup
-"${DC[@]}" cp kunai:/data/backup "$WORK/backup" >/dev/null 2>&1
-chmod -R a+rX "$WORK/backup"
+export KUNAI_COMPOSE="${DC[*]}"
+scripts/backup.sh "$WORK/backup" > "$WORK/backup.log" 2>&1 && grep -q 'missing from the store 0' "$WORK/backup.log" || { cat "$WORK/backup.log"; fail backup; }
+scripts/backup.sh "$WORK/backup" 2>/dev/null | grep -q 'blocks copied 0,' || fail "a second backup copies again"
 "${DC[@]}" stop kunai >/dev/null 2>&1
 "${DC[@]}" rm -f kunai >/dev/null 2>&1
 docker volume rm ${P}_kunai >/dev/null
-"${DC[@]}" run --rm --no-deps -v "$WORK/backup:/backup:ro" kunai restore /backup > "$WORK/restore" 2>&1 || fail restore
+scripts/restore.sh "$WORK/backup" > "$WORK/restore" 2>&1 || { cat "$WORK/restore"; fail restore; }
 grep -q 'dropped 1 share links' "$WORK/restore" || fail "restore does not say what it dropped: $(cat "$WORK/restore")"
-"${DC[@]}" run --rm --no-deps kunai resync-kubo >/dev/null 2>&1 || fail resync
 up
 [ "$($BIN/kunai get "$ADDR")" = "compose one" ] && [ "$($BIN/kunai get "$OTHER")" = "compose two" ] && pass "backup restored after losing the data volume" || fail "after restore"
 [ "$(code "$LINK")" = 404 ] && pass "share links are not restored" || fail "a share link after restore: $(code "$LINK")"
 printf 'after restore\n' | $BIN/kunai update "$OTHER" - >/dev/null && LINK2=$($BIN/kunai share "$OTHER" 2>/dev/null) && [ "$(curl -s "$LINK2")" = "after restore" ] && pass "publishing and sharing continue on the restored instance" || fail "update after restore"
-"${DC[@]}" stop kunai >/dev/null 2>&1
-"${DC[@]}" run --rm --no-deps -v "$WORK/backup:/backup:ro" kunai restore /backup --force --keep-grants >/dev/null 2>&1 || fail "restore --keep-grants"
-"${DC[@]}" run --rm --no-deps kunai resync-kubo >/dev/null 2>&1 || fail resync
+scripts/restore.sh "$WORK/backup" --force --keep-grants > "$WORK/restore" 2>&1 || { cat "$WORK/restore"; fail "restore --keep-grants"; }
 up
 [ "$(curl -s "$LINK")" = "compose one" ] && pass "restore --keep-grants brings them back" || fail "a kept link: $(code "$LINK")"
 

@@ -25,6 +25,10 @@ pub struct Config {
     /// KUNAI_S3_BUCKET and KUNAI_S3_ENDPOINT).
     #[arg(long, env = "KUNAI_BLOCKSTORE", default_value = "local")]
     pub blockstore: String,
+    /// Wait until the disk has each block (local store). Off, a power cut can
+    /// leave blocks empty that the index names.
+    #[arg(long, env = "KUNAI_STORE_FSYNC", default_value_t = true, action = clap::ArgAction::Set)]
+    pub store_fsync: bool,
     #[arg(long, env = "KUNAI_S3_BUCKET")]
     pub s3_bucket: Option<String>,
     #[arg(long, env = "KUNAI_S3_ENDPOINT")]
@@ -42,6 +46,10 @@ pub struct Config {
     /// `{"urls": [...]}`, up to 1000 at a time.
     #[arg(long, env = "KUNAI_PURGE_HOOK", hide_env_values = true)]
     pub purge_hook: Option<String>,
+    /// Seconds that requests under way get to finish when the server is told
+    /// to stop.
+    #[arg(long, env = "KUNAI_SHUTDOWN_SECS", default_value_t = 25)]
+    pub shutdown_secs: u64,
     /// Kubo RPC URL. Without it, kunai stores blocks but does not pin them
     /// on IPFS or publish IPNS records.
     #[arg(long, env = "KUNAI_KUBO_API")]
@@ -241,6 +249,8 @@ impl Config {
             public_url: "http://localhost".into(),
             data: data.into(),
             blockstore: "local".into(),
+            store_fsync: false,
+            shutdown_secs: 5,
             s3_bucket: None,
             s3_endpoint: None,
             block_url: None,

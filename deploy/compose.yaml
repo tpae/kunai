@@ -38,9 +38,11 @@ services:
     build: { context: .., dockerfile: Dockerfile }
     image: ${KUNAI_IMAGE:-kunai:local}
     restart: unless-stopped
+    # Longer than KUNAI_SHUTDOWN_SECS (25): a write that has begun is finished.
+    stop_grace_period: 45s
     network_mode: "service:kubo"
     depends_on:
-      kubo: { condition: service_healthy }
+      kubo: { condition: service_healthy, restart: true }
     env_file: .env
     environment:
       KUNAI_BIND: 0.0.0.0:8080

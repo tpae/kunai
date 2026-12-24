@@ -236,7 +236,8 @@ pub async fn publish(State(s): State<AppState>, headers: HeaderMap, addr: Option
     let body = PublishBody::decode(&body)?;
     let head = verify_head_and_ipns(&body.head, &body.ipns)?;
     crate::grants::step("publish.received");
-    commit(&s, &ip, head, vec![BatchVersion { content: body.content, version: body.version }], size).await
+    let st = s.clone();
+    s.whole(async move { commit(&st, &ip, head, vec![BatchVersion { content: body.content, version: body.version }], size).await }).await
 }
 
 /// `POST /api/v1/publish/batch`: several versions of an existing pin in one
@@ -264,7 +265,8 @@ pub async fn publish_batch(
     {
         return Err(ApiError::bad("a batch adds versions to an existing pin: publish its first version on its own (history is not imported)"));
     }
-    commit(&s, &ip, head, body.versions, size).await
+    let st = s.clone();
+    s.whole(async move { commit(&st, &ip, head, body.versions, size).await }).await
 }
 
 /// A version of a publish, checked on its own.
@@ -493,20 +495,24 @@ pub async fn unpin(State(s): State<AppState>, headers: HeaderMap, addr: Option<E
     // another instance that holds the same pin (D70).
     let (pin, cmd) = repo::signed_command(&s, &body.command, "unpin")?;
     limit_pin(&s, &pin)?;
-    let pin_s = pin.to_string();
+    let st = s.clone();
+    s.whole(async move { unpin_signed(&st, pin.to_string(), cmd.target).await }).await
+}
+
+async fn unpin_signed(s: &AppState, pin_s: String, target: Option<Cid>) -> ApiResult<Response> {
     let pin_lock = s.locks.lock(format!("pin:{pin_s}")).await;
     let r = s.db.pin(&pin_s)?.ok_or_else(|| ApiError::not_found("pin"))?;
     // `None`: it was removed before. The blocks may still be on their way out.
-    let purge = match cmd.target {
-        None => removal::pin(&s, &r, By::Owner, "").await?,
+    let purge = match target {
+        None => removal::pin(s, &r, By::Owner, "").await?,
         Some(target) => {
             let v = s.db.version_by_cid(&target.to_string())?.filter(|v| v.pin == pin_s).ok_or_else(|| ApiError::not_found("version"))?;
-            removal::version(&s, &v, By::Owner, "").await?
+            removal::version(s, &v, By::Owner, "").await?
         }
     };
     drop(pin_lock);
-    removal::finish(&s, &purge.unwrap_or_default()).await?;
-    Ok(Json(json!({ "pin": pin_s, "removed": cmd.target.map(|c| c.to_string()).unwrap_or_else(|| "pin".into()) })).into_response())
+    removal::finish(s, &purge.unwrap_or_default()).await?;
+    Ok(Json(json!({ "pin": pin_s, "removed": target.map(|c| c.to_string()).unwrap_or_else(|| "pin".into()) })).into_response())
 }
 
 pub async fn pin_info(State(s): State<AppState>, Path(pin): Path<String>, axum::extract::RawQuery(q): axum::extract::RawQuery) -> ApiResult<Response> {

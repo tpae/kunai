@@ -304,6 +304,13 @@ pub fn check_file(path: &std::path::Path) -> Result<()> {
     check_version(&Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?)
 }
 
+/// The schema version of the index at `path`, which this server can read.
+pub fn version_of(path: &std::path::Path) -> Result<i64> {
+    let c = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    check_version(&c)?;
+    Ok(c.query_row("PRAGMA user_version", [], |r| r.get(0))?)
+}
+
 /// Refuse an index this server cannot read, before touching it. Versions 1
 /// to 4 (and 0, which only the first milestones wrote) index protocol 1
 /// pins, some of them public plaintext: they are never migrated or guessed at.
@@ -347,8 +354,10 @@ fn migrate(c: &mut Connection) -> Result<()> {
             tx.execute_batch(step.with_context(|| format!("no migration from schema version {v}"))?)?;
             v + 1
         };
+        crate::grants::step(&format!("migrate.index.{to}"));
         tx.pragma_update(None, "user_version", to)?;
         tx.commit()?;
+        crate::grants::step(&format!("migrated.index.{to}"));
         if v >= OLDEST {
             tracing::info!("the index database is now schema version {to}");
         }

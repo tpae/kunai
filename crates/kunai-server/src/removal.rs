@@ -9,6 +9,7 @@ use crate::api::{latest_urls, now, version_urls};
 use crate::db::{BY_INSTANCE, BY_OWNER, PinRow, VersionRow};
 use crate::kubo_queue;
 use crate::state::AppState;
+use crate::store::Tombstone;
 use anyhow::Result;
 use rusqlite::{Transaction, params};
 use std::time::Duration;
@@ -69,7 +70,10 @@ pub async fn pin(s: &AppState, r: &PinRow, by: By, reason: &str) -> Result<Optio
         purge.extend(version_urls(s, &v));
     }
     purge.extend(s.block_urls(&r.head_cid));
+    s.store.put_tombstone(&Tombstone { pin: id.clone(), n: None, by_instance: by != By::Owner }).await?;
+    crate::grants::step("remove.tombstone");
     s.store.delete_ipns(id).await?;
+    crate::grants::step("remove.ipns");
     let mut c = s.db.conn();
     let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     if tx.execute("UPDATE pins SET removed = ?3, updated = ?2 WHERE id = ?1 AND removed = 0", params![id, now(), by.mark()])? == 0 {
@@ -98,7 +102,7 @@ pub async fn pin(s: &AppState, r: &PinRow, by: By, reason: &str) -> Result<Optio
 pub async fn version(s: &AppState, v: &VersionRow, by: By, reason: &str) -> Result<Option<Vec<String>>> {
     let mut purge = latest_urls(s, &v.pin);
     purge.extend(version_urls(s, v));
-    s.store.put_tombstone(&v.pin, v.n).await?;
+    s.store.put_tombstone(&Tombstone { pin: v.pin.clone(), n: Some(v.n), by_instance: by != By::Owner }).await?;
     let mut c = s.db.conn();
     let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     if tx.execute("UPDATE versions SET removed = ?2 WHERE cid = ?1 AND removed = 0", params![v.cid, by.mark()])? == 0 {

@@ -253,7 +253,7 @@ impl Config {
         self.operator_bind = (0..12_000)
             .map(|_| NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
             .map(|n| format!("127.0.0.1:{}", 20_000 + (std::process::id().wrapping_mul(101).wrapping_add(6_000 + n)) % 12_000))
-            .find(|at| std::net::TcpListener::bind(at).is_ok());
+            .find(|at| std::net::TcpStream::connect(at).is_err());
         self
     }
 

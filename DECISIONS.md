@@ -2960,3 +2960,10 @@ release does, and then names the way to build from source.
 panics. The command now takes the signal as other commands do. `git-remote-kunai` does not: it writes to git
 processes of its own, and has to be able to say what went wrong. Two scripts piped the CLI into `grep -q`, which
 leaves at its first match, and so failed now and then; they read the whole answer first.
+
+### D265: tests look for a free port by connecting, not by listening
+
+A listener that a test opens to see whether a port is free is inherited, until `exec`, by a process that another
+thread starts at that moment. The test then connected to it, took it for its own server, and found nobody there a
+moment later (seen once). With three threads starting processes, 792 of 490,505
+ports had such a listener; found by connecting, none of 315,208. A test that fails now prints what its server wrote.

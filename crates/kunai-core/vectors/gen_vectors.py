@@ -432,5 +432,34 @@ v["staging"] = {
     "usage_body": H(dagcbor({"schema": 2, "command": ucmd_bytes})),
 }
 
+# Schema 3: a merge, the head record with its names, a submodule, a link that
+# follows a branch.
+def ref_handle(name): return hkdf(root0, f"kunai/v3/ref/{name}")[:16]
+def cid_of_n(i): return cid_bytes(0x71, dagcbor({"n": i}))
+c1, c2, c3 = cid_of_n(1), cid_of_n(2), cid_of_n(3)
+_, merge, merge_cid, _ = signed(sk, D_VERSION, {"schema": 3, "pin": pub, "n": 9, "content": None, "tree": link(c1), "origin": None,
+    "parents": [link(c2), link(c3), link(c2)], "prev": link(c1), "created": CREATED,
+    "enc": {"alg": ALG, "epoch": 0, "meta": b"m", "own": b"o"}, "author": None})
+tagged = bytes([0x22] * 20)
+tag_body = b"object " + tagged.hex().encode() + b"\ntype commit\ntag v1\ntagger T <t@t> 1 +0000\n\nhi\n"
+tag_id = git_obj("tag", tag_body)
+names = {"default": "refs/heads/main", "refs": [
+    {"name": "refs/heads/dev", "id": bytes([0x33] * 20), "tags": [], "what": None},
+    {"name": "refs/heads/main", "id": bytes([0x11] * 20), "tags": [], "what": None},
+    {"name": "refs/tags/v1", "id": tag_id, "tags": [tag_body], "what": None}]}
+at = {"refs/heads/dev": c2, "refs/heads/main": c1, "refs/tags/v1": c3}
+n_names, n_own = bytes([5] * 24), bytes([6] * 24)
+own_names = {"rekeyed": [{"path": "src", "epoch": 2}]}
+_, h3, h3_cid, _ = signed(sk, D_HEAD, {"schema": 3, "pin": pub, "seq": 4, "head": link(c1), "names": {
+    "replaces": link(c3), "last": 9, "epoch": 0,
+    "refs": [[h, link(c)] for h, c in sorted((ref_handle(n), c) for n, c in at.items())],
+    "kept": [link(merge_cid)],
+    "sealed": seal(hkdf(root0, "kunai/v3/names"), n_names, b"kunai/v3/names" + pub, pad(dagcbor(names))),
+    "own": seal(own, n_own, b"kunai/v3/names-own" + pub, pad(dagcbor(own_names)))}})
+dep = hkdf(root0, "kunai/v2/node/0/dep")
+v["graph"] = {"handles": {n: H(ref_handle(n)) for n in at}, "merge": H(merge), "merge_cid": cid_str(merge_cid),
+    "head": H(h3), "head_cid": cid_str(h3_cid), "tag_id": H(tag_id), "versions": {n: cid_str(c) for n, c in at.items()},
+    "gitlink": H(seal_det(hkdf(dep, "kunai/v2/seal"), b"kunai/v3/gitlink" + pub, tagged)), "gitlink_commit": H(tagged)}
+
 json.dump(v, sys.stdout, indent=2)
 print()

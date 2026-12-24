@@ -163,6 +163,52 @@ fn single_version(f: &Fx) -> VersionRecord {
     .sign_with(&f.seed.pin_key(f.index))
 }
 
+/// Rule: schema 3. A merge, a head with names, handles, a submodule's block.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn rule_graph() {
+    use kunai_core::names::{Names, handle};
+    let f = fx();
+    let g = &f.v["graph"];
+    let pin = f.seed.pin_key(f.index).pin_id();
+    let m = verify::verify_version(&pin, &cid(&g["merge_cid"]), &hex(&g["merge"])).unwrap();
+    assert_eq!((m.schema, m.n, m.all_parents().count()), (3, 9, 4));
+    assert_eq!(m.parents.as_ref().unwrap()[0], m.parents.as_ref().unwrap()[2], "a parent may repeat");
+    let head = verify::verify_head(&pin, &cid(&g["head_cid"]), &hex(&g["head"])).unwrap();
+    for (name, h16) in g["handles"].as_object().unwrap() {
+        assert_eq!(h(&handle(&f.root, name)), s(h16));
+        assert_eq!(head.names.as_ref().unwrap().at(&handle(&f.root, name)), Some(cid(&g["versions"][name])));
+    }
+    let state = verify::PinState {
+        pin,
+        seq: 4,
+        head_record: cid(&g["head_cid"]),
+        version: head.head,
+        latest_n: 1,
+        record: VersionRecord { n: 1, prev: None, parents: None, ..m },
+        names: head.names.clone(),
+    };
+    let n = Names::of_owner(&f.seed, f.index, &state).unwrap();
+    assert_eq!((n.default.as_deref(), n.last, n.kept.len(), n.refs.len()), (Some("refs/heads/main"), 9, 1, 3));
+    assert_eq!((n.rekeyed[0].path.as_str(), n.rekeyed[0].epoch), ("src", 2));
+    assert_eq!(h(&n.refs["refs/tags/v1"].id), s(&g["tag_id"]));
+    assert_eq!(n.refs["refs/tags/v1"].peeled().unwrap(), [0x22; 20]);
+    // Built again it is the same but for the random nonces.
+    let again = n.head_record(&f.seed, f.index, 4, head.names.as_ref().unwrap().replaces, head.head).unwrap();
+    let blank = |r: &HeadRecord| {
+        let mut r = r.clone();
+        r.sig = vec![];
+        let n = r.names.as_mut().unwrap();
+        let sizes = (n.sealed.len(), n.own.len());
+        (n.sealed, n.own) = (vec![], vec![]);
+        (r, sizes)
+    };
+    assert_eq!(blank(&again), blank(&head));
+    let commit: [u8; 20] = hex(&g["gitlink_commit"]).try_into().unwrap();
+    let (_, b) = tree::build_gitlink("dep", commit, &f.root.child("dep", 0)).unwrap();
+    assert_eq!(h(&b[0].1), s(&g["gitlink"]));
+}
+
 /// Rule: a record is signed over its deterministic DAG-CBOR encoding with
 /// `sig` absent; the CID is computed over the signed record. A single file
 /// is sealed under the root key, its metadata under the metadata key.
@@ -181,7 +227,7 @@ fn rule_records() {
     assert_eq!(vcid.to_string(), s(&p["version_cid"]));
     assert_eq!(verify::verify_version(&pin, &vcid, &vbytes).unwrap(), v);
 
-    let head = HeadRecord { schema: 2, pin: f.pk.to_vec(), seq: 1, head: vcid, sig: vec![] }.sign_with(&key);
+    let head = HeadRecord { schema: 2, pin: f.pk.to_vec(), seq: 1, head: vcid, names: None, sig: vec![] }.sign_with(&key);
     let (hcid, hbytes) = head.to_block();
     assert_eq!(h(&hbytes), s(&p["head_bytes"]));
     assert_eq!(hcid.to_string(), s(&p["head_cid"]));
@@ -192,8 +238,8 @@ fn rule_records() {
     assert_eq!(o.meta.lang.as_deref(), Some("rust"));
     assert_eq!(git::single_file_name(&o.meta), s(&p["git_file"]));
     assert_eq!(h(&git::single_file_tree(&o.meta, &o.text)), s(&p["git_tree"]));
-    verify::check_single_file_git(&v, &o.meta, &o.text, None).unwrap();
-    assert!(verify::check_single_file_git(&v, &o.meta, b"other", None).is_err());
+    verify::check_single_file_git(&v, &o.meta, &o.text, &[]).unwrap();
+    assert!(verify::check_single_file_git(&v, &o.meta, b"other", &[]).is_err());
     assert_eq!(verify::open_note(&v, &f.seed.owner_key(f.index)).unwrap().findings.len(), 1);
     // No other key opens anything.
     for k in [f.seed.root_key(f.index, 1), f.seed.root_key(f.index + 1, 0), f.root.child("pin.rs", 0)] {
@@ -420,15 +466,31 @@ fn rule_grants() {
     assert_eq!(rec.ends(None), Some(f.created + 604_800));
     assert_eq!(rec.ends(Some(f.created + 5)), Some(f.created + 605));
 
-    // The builder makes the same record but for its random nonces.
-    let terms =
-        Terms { key: &lib, path: "src/lib", route: &a.route, version: None, label: Some(" for Sam "), expires: Some(f.created + 604_800), window: Some(600) };
+    // The builder makes the same record but for its random nonces, under schema 3.
+    let terms = Terms {
+        key: &lib,
+        path: "src/lib",
+        route: &a.route,
+        version: None,
+        label: Some(" for Sam "),
+        expires: Some(f.created + 604_800),
+        window: Some(600),
+        follow: None,
+    };
     let made = prepare_grant(&f.seed, f.index, "https://kunai.example/x", &t, &terms, f.created).unwrap();
     assert_eq!(made.open(&t.wrap()).unwrap().path_name(), Some("lib"));
     assert_eq!(made.note(&f.seed.owner_key(f.index)).unwrap(), note);
-    let blank = |g: &Grant| Grant { body: vec![], own: vec![], sig: vec![], ..g.clone() };
+    let blank = |g: &Grant| Grant { schema: 3, body: vec![], own: vec![], sig: vec![], ..g.clone() };
     assert_eq!(blank(&made), blank(&rec));
     assert_eq!((made.body.len(), made.own.len()), (rec.body.len(), rec.own.len()));
+    // One that follows a branch.
+    let dev = kunai_core::names::handle(&f.root, "refs/heads/dev");
+    let on =
+        prepare_grant(&f.seed, f.index, "https://kunai.example/x", &t, &Terms { follow: Some((dev, "refs/heads/dev")), ..terms.clone() }, f.created).unwrap();
+    let Access::Shared(sh) = on.open(&t.wrap()).unwrap() else { panic!() };
+    assert_eq!(sh.follow, Some((dev, "refs/heads/dev".to_string())));
+    assert_eq!(on.note(&f.seed.owner_key(f.index)).unwrap().follows.as_deref(), Some("refs/heads/dev"));
+    assert!(!on.encode().windows(3).any(|x| x == b"dev") && !on.encode().windows(16).any(|x| x == dev), "a name or handle in the clear");
     // Nothing names the path outside sealed data.
     for w in [&b"lib"[..], b"Sam"] {
         assert!(!made.encode().windows(w.len()).any(|x| x == w));
@@ -569,9 +631,9 @@ fn rule_tree() {
     let v = verify::verify_version(&pin, &cid(&t["version_cid"]), &bytes).unwrap();
     assert_eq!(v.enc.meta, seal_with_nonce(&f.root.meta_key(), &nonce, &ad_meta(&f.pk, 1), &to_cbor(&m)));
     assert_eq!(verify::open_meta(&v, &f.root).unwrap(), m);
-    verify::check_tree_git(&v, &m, &root.entry.oid(), None).unwrap();
-    assert!(verify::check_tree_git(&v, &m, &root.entry.oid(), Some(&[1; 20])).is_err(), "wrong parent");
-    assert!(verify::check_tree_git(&v, &m, &[2; 20], None).is_err(), "wrong tree");
+    verify::check_tree_git(&v, &m, &root.entry.oid(), &[]).unwrap();
+    assert!(verify::check_tree_git(&v, &m, &root.entry.oid(), &[[1; 20]]).is_err(), "wrong parent");
+    assert!(verify::check_tree_git(&v, &m, &[2; 20], &[]).is_err(), "wrong tree");
     // The builder stamps the same commit.
     let p = prepare_publish_tree(&f.seed, f.index, None, &root, Some("demo".into()), &[], f.created).unwrap();
     assert!(p.body.content.is_none());

@@ -10,10 +10,11 @@ use crate::verify::{self, PinState};
 use crate::{Error, Result};
 
 /// The epochs that paths of this pin start at when they do not exist, as
-/// its latest version remembers them.
+/// its head remembers them.
 pub fn floors(seed: &Seed, index: u64, prev: Option<&PinState>) -> Floors {
-    let note = prev.and_then(|p| verify::open_note(&p.record, &seed.owner_key(index)).ok()).unwrap_or_default();
-    Floors(note.rekeyed.into_iter().map(|r| (r.path, r.epoch)).collect())
+    // Names that do not open are found by whoever signs the next head.
+    let names = crate::build::names_of(seed, index, prev).unwrap_or_default();
+    Floors(names.rekeyed.into_iter().map(|r| (r.path, r.epoch)).collect())
 }
 
 /// A folder pin whose blocks were sealed again, ready to be published once
@@ -54,7 +55,7 @@ pub fn reseal_with(seed: &Seed, index: u64, prev: &PinState, root: &Child, path:
     let segs = tree::segments(path)?;
     let path = segs.join("/");
     if segs.is_empty() {
-        let key = seed.root_key(index, prev.record.enc.epoch + 1);
+        let key = seed.root_key(index, prev.epoch() + 1);
         return Ok(Resealed { root: tree::reseal(io, root, &key)?, path, rekeyed: vec![] });
     }
     let floors = floors(seed, index, Some(prev));
@@ -66,6 +67,49 @@ pub fn reseal_with(seed: &Seed, index: u64, prev: &PinState, root: &Child, path:
     }
     rekeyed.push(Rekeyed { path: path.clone(), epoch });
     Ok(Resealed { root: new, path, rekeyed })
+}
+
+/// The root to build a version of the pin on: `root`, of any version, with the
+/// root and every re-keyed path at the epoch the pin has them at now. What was
+/// sealed under an older key is sealed again, so that no key from before a
+/// re-key opens a version made after it, on any branch. `names` are the owner's.
+pub fn raise(seed: &Seed, index: u64, names: &crate::names::Names, root: &Child, io: &mut dyn Resealing) -> Result<Child> {
+    let mut at = root.clone();
+    if at.key.epoch < names.epoch {
+        at = tree::reseal(io, &at, &seed.root_key(index, names.epoch))?;
+    }
+    // A folder before what is in it: sealing it again starts those epochs anew.
+    let mut paths: Vec<&Rekeyed> = names.rekeyed.iter().collect();
+    paths.sort_by(|a, b| a.path.cmp(&b.path));
+    for r in paths {
+        if let Some(new) = raise_at(io, &at, &tree::segments(&r.path)?, r.epoch)? {
+            at = new;
+        }
+    }
+    Ok(at)
+}
+
+/// `dir` with the path at `epoch`; `None` when it is, or is not there.
+fn raise_at(io: &mut dyn Resealing, dir: &Child, segs: &[&str], epoch: u64) -> Result<Option<Child>> {
+    let (Some((name, rest)), Kind::Dir) = (segs.split_first(), dir.entry.kind) else { return Ok(None) };
+    let mut kids = {
+        let mut src = |c: &crate::cids::Cid| io.block(c);
+        let node = tree::load_node(&mut src, &dir.cid, &dir.key)?;
+        tree::list_dir(&mut src, &node)?
+    };
+    let Some(c) = kids.iter_mut().find(|c| c.entry.name == *name) else { return Ok(None) };
+    let new = if !rest.is_empty() {
+        raise_at(io, c, rest, epoch)?
+    } else if c.entry.epoch < epoch {
+        Some(tree::reseal(io, c, &dir.key.child(name, epoch))?)
+    } else {
+        None
+    };
+    let Some(new) = new else { return Ok(None) };
+    *c = new;
+    let (d, blocks) = tree::build_dir(&dir.entry.name, kids, &dir.key)?;
+    blocks.into_iter().try_for_each(|b| io.put(b))?;
+    Ok(Some(d))
 }
 
 fn at(io: &mut dyn Resealing, dir: &Child, segs: &[&str], floor: u64) -> Result<(Child, u64)> {
@@ -101,7 +145,7 @@ pub fn prepare(seed: &Seed, index: u64, prev: &PinState, r: &Resealed, now: u64)
 pub fn prepare_text(seed: &Seed, index: u64, prev: &PinState, content: &[u8], now: u64) -> Result<Prepared> {
     let epoch = prev.record.enc.epoch;
     let o = verify::open_version(&prev.record, &seed.root_key(index, epoch), content)?;
-    let key = seed.root_key(index, epoch + 1);
+    let key = seed.root_key(index, prev.epoch() + 1);
     let (cid, block) = tree::seal_text(&key, &o.text);
     next(seed, index, prev, &key, &git::single_file_tree(&o.meta, &o.text), Some(block), cid, vec![], now)
 }
@@ -120,13 +164,13 @@ fn next(
 ) -> Result<Prepared> {
     let pin = seed.pin_key(index).pin_id();
     check_prev(&pin, Some(prev))?;
-    let n = prev.latest_n + 1;
+    let n = prev.last_n() + 1;
     let mut meta = verify::open_meta(&prev.record, &seed.root_key(index, prev.record.enc.epoch))?;
     let parent = meta.git.id20()?;
     meta.git = git::unstamped();
-    git::stamp(&mut meta, &pin.to_string(), now, tree, Some(&parent));
+    git::stamp(&mut meta, &pin.to_string(), now, tree, &[parent]);
     let is_tree = content.is_none();
     meta.check_shape(is_tree)?;
-    let enc = enc(seed, index, Some(prev), n, key, &meta, &[], Some(rekeyed));
-    finish(seed, index, Some(prev), n, content, cid, is_tree.then_some(cid), enc, now)
+    let enc = enc(seed, index, Some(prev), n, key, &meta, &[]);
+    finish(seed, index, Some(prev), n, content, cid, is_tree.then_some(cid), enc, &meta, Some(rekeyed), now)
 }

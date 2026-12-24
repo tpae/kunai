@@ -49,6 +49,18 @@ pub fn ad_file(pin: &[u8; 32]) -> Vec<u8> {
 pub fn ad_symlink(pin: &[u8; 32]) -> Vec<u8> {
     ad(AD_SYMLINK, pin, &[])
 }
+/// A submodule's commit ID: purpose ‖ pin.
+pub fn ad_gitlink(pin: &[u8; 32]) -> Vec<u8> {
+    ad(b"kunai/v3/gitlink", pin, &[])
+}
+/// The names of a pin in its head record: purpose ‖ pin.
+pub fn ad_names(pin: &[u8; 32]) -> Vec<u8> {
+    ad(b"kunai/v3/names", pin, &[])
+}
+/// What of the names only the owner reads: purpose ‖ pin.
+pub fn ad_names_own(pin: &[u8; 32]) -> Vec<u8> {
+    ad(b"kunai/v3/names-own", pin, &[])
+}
 /// Sealed entries of a tree block: purpose ‖ pin.
 pub fn ad_tree(pin: &[u8; 32]) -> Vec<u8> {
     ad(AD_TREE, pin, &[])

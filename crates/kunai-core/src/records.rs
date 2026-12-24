@@ -32,6 +32,10 @@ pub fn wrong_schema(schema: u64) -> Error {
     Error::Record(format!("unsupported schema {schema}: {why}"))
 }
 
+/// The schema of records that belong to a history with branches
+/// (SPEC.md, "Schema 3"): versions, heads and grants.
+pub const GRAPH: u64 = 3;
+
 /// Refuse the bytes of another protocol version by name, before anything
 /// about their shape is said. Bytes with no readable schema pass: they fail
 /// where they are decoded.
@@ -41,7 +45,7 @@ pub fn check_schema(bytes: &[u8]) -> Result<()> {
         schema: u64,
     }
     match serde_ipld_dagcbor::from_slice::<Only>(bytes) {
-        Ok(o) if o.schema != SCHEMA => Err(wrong_schema(o.schema)),
+        Ok(o) if o.schema < SCHEMA || o.schema > GRAPH => Err(wrong_schema(o.schema)),
         _ => Ok(()),
     }
 }
@@ -193,8 +197,8 @@ pub struct VersionRecord {
     /// Reserved: where version 1 was copied from. Verifiers accept and
     /// ignore it; instances refuse records that set it.
     pub origin: Option<Cid>,
-    /// Reserved: other parents of a merge. Verifiers accept and ignore it;
-    /// instances refuse records that set it.
+    /// The parents of a merge after the first, which is `prev`. Reserved in
+    /// schema 2.
     pub parents: Option<Vec<Cid>>,
     pub prev: Option<Cid>,
     pub created: u64,
@@ -211,8 +215,69 @@ pub struct HeadRecord {
     pub pin: Vec<u8>,
     pub seq: u64,
     pub head: Cid,
+    /// Every branch and tag; only a head of schema 2 has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub names: Option<HeadNames>,
     #[serde(with = "serde_bytes", default, skip_serializing_if = "Vec::is_empty")]
     pub sig: Vec<u8>,
+}
+
+/// The names of a pin as its head record carries them (see [`crate::names`]).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct HeadNames {
+    /// The head record this one replaces.
+    pub replaces: Option<Cid>,
+    /// The highest number given to a version.
+    pub last: u64,
+    /// The epoch of the root key that new versions use and `sealed` is under.
+    pub epoch: u64,
+    /// The handle of each name and its version, in order of the handles.
+    pub refs: Vec<(serde_bytes::ByteBuf, Cid)>,
+    /// The tips of what no name reaches.
+    pub kept: Vec<Cid>,
+    #[serde(with = "serde_bytes")]
+    pub sealed: Vec<u8>,
+    #[serde(with = "serde_bytes")]
+    pub own: Vec<u8>,
+}
+
+impl HeadNames {
+    /// The version of the name with this handle.
+    pub fn at(&self, handle: &[u8; 16]) -> Option<Cid> {
+        let i = self.refs.binary_search_by(|(h, _)| h.as_slice().cmp(handle)).ok()?;
+        self.refs.get(i).map(|r| r.1)
+    }
+}
+
+impl HeadRecord {
+    /// Rules beyond the signature.
+    pub fn check_shape(&self) -> Result<()> {
+        let bad = |m: &str| Err(Error::Record(format!("head record: {m}")));
+        let n = match (&self.names, self.schema) {
+            (None, SCHEMA) => return Ok(()),
+            (Some(n), GRAPH) => n,
+            _ => return bad("schema 3, and only it, has names"),
+        };
+        if n.refs.iter().any(|(h, _)| h.len() != 16) || n.refs.windows(2).any(|w| matches!(w, [a, b] if a.0 >= b.0)) {
+            return bad("handles are 16 bytes, in order, each once");
+        }
+        let mut seen = std::collections::HashSet::new();
+        if !n.kept.iter().all(|c| seen.insert(*c)) {
+            return bad("a kept version is listed once");
+        }
+        if n.last == 0 {
+            return bad("a pin has at least one version");
+        }
+        Ok(())
+    }
+    /// The version a link that follows no name of its own shows: that of the
+    /// default branch, if there is one.
+    pub fn default_version(&self) -> Option<Cid> {
+        match &self.names {
+            Some(n) if !n.refs.iter().any(|r| r.1 == self.head) => None,
+            _ => Some(self.head),
+        }
+    }
 }
 
 /// A small signed instruction, such as unpin.
@@ -244,6 +309,8 @@ pub trait Signed: Serialize + DeserializeOwned + Clone {
     fn sig(&self) -> &[u8];
     fn pin_bytes(&self) -> &[u8];
     fn schema(&self) -> u64;
+    /// The newest schema this kind of record has.
+    const NEWEST: u64 = SCHEMA;
 
     /// The bytes the pin key signs.
     fn signing_bytes(&self) -> Vec<u8> {
@@ -267,7 +334,7 @@ pub trait Signed: Serialize + DeserializeOwned + Clone {
 
     /// Check the schema and that the pin key in the record signed it.
     fn verify_sig(&self) -> Result<PinId> {
-        if self.schema() != SCHEMA {
+        if self.schema() < SCHEMA || self.schema() > Self::NEWEST {
             return Err(wrong_schema(self.schema()));
         }
         let pin = self.pin_id()?;
@@ -300,9 +367,13 @@ pub trait Signed: Serialize + DeserializeOwned + Clone {
 #[doc(hidden)]
 macro_rules! signed_record {
     ($t:ty, $dom:expr, $what:expr) => {
+        $crate::signed_record!($t, $dom, $what, $crate::SCHEMA);
+    };
+    ($t:ty, $dom:expr, $what:expr, $newest:expr) => {
         impl $crate::records::Signed for $t {
             const DOMAIN: &'static [u8] = $dom;
             const WHAT: &'static str = $what;
+            const NEWEST: u64 = $newest;
             fn sig_mut(&mut self) -> &mut Vec<u8> {
                 &mut self.sig
             }
@@ -318,8 +389,8 @@ macro_rules! signed_record {
         }
     };
 }
-signed_record!(VersionRecord, DOMAIN_VERSION, "version record");
-signed_record!(HeadRecord, DOMAIN_HEAD, "head record");
+signed_record!(VersionRecord, DOMAIN_VERSION, "version record", GRAPH);
+signed_record!(HeadRecord, DOMAIN_HEAD, "head record", GRAPH);
 signed_record!(Command, DOMAIN_COMMAND, "command");
 
 impl Meta {
@@ -348,18 +419,26 @@ impl VersionRecord {
     pub fn body_cid(&self) -> Cid {
         self.content.or(self.tree).expect("check_shape: one of content and tree is set")
     }
-    /// Whether the record uses a field kunai reserves for later (origin,
-    /// parents). Verifiers ignore them; instances refuse such records.
+    /// Every parent, the first one first.
+    pub fn all_parents(&self) -> impl Iterator<Item = &Cid> {
+        self.prev.iter().chain(self.parents.iter().flatten().filter(|_| self.schema >= GRAPH))
+    }
+    /// Whether the record uses a field its schema reserves for later (origin,
+    /// and in schema 2 parents). Verifiers ignore them; instances refuse such
+    /// records.
     pub fn uses_reserved(&self) -> bool {
-        self.origin.is_some() || self.parents.is_some()
+        self.origin.is_some() || (self.schema < GRAPH && self.parents.is_some())
     }
     /// Structural rules beyond the signature.
     pub fn check_shape(&self) -> Result<()> {
         if self.n == 0 {
             return Err(Error::Record("version numbers start at 1".into()));
         }
-        if (self.n == 1) != self.prev.is_none() {
+        if self.schema < GRAPH && (self.n == 1) != self.prev.is_none() {
             return Err(Error::Record("only version 1 has no prev".into()));
+        }
+        if self.n == 1 && (self.prev.is_some() || (self.schema >= GRAPH && self.parents.is_some())) {
+            return Err(Error::Record("version 1 has no parent".into()));
         }
         match (&self.content, &self.tree) {
             (Some(c), None) if c.codec() == crate::cids::RAW => {}
@@ -371,7 +450,13 @@ impl VersionRecord {
         if self.origin.is_some() && self.n != 1 {
             return Err(Error::Record("only version 1 may name an origin".into()));
         }
-        if let Some(ps) = &self.parents {
+        if let Some(ps) = &self.parents
+            && self.schema >= GRAPH
+        {
+            if ps.is_empty() || self.prev.is_none() {
+                return Err(Error::Record("further parents come after a first one, or are null".into()));
+            }
+        } else if let Some(ps) = &self.parents {
             let mut seen = std::collections::BTreeSet::new();
             if ps.is_empty() || !ps.iter().all(|p| seen.insert(p.to_bytes())) || self.prev.is_some_and(|p| ps.contains(&p)) {
                 return Err(Error::Record("parents must be distinct, non-empty and not repeat prev".into()));

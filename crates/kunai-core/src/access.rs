@@ -27,6 +27,9 @@ pub struct Shared {
     pub route: Vec<Tag>,
     /// The only version the link shows, if it names one.
     pub version: Option<Cid>,
+    /// The branch or tag the link follows, its handle and full name; `None`
+    /// for the default branch.
+    pub follow: Option<(crate::names::Handle, String)>,
 }
 
 impl Access {
@@ -39,6 +42,15 @@ impl Access {
     }
     pub fn whole_pin(&self) -> bool {
         self.path_name().is_none()
+    }
+    /// What this access shows when nothing else is asked for.
+    pub fn follows(&self) -> crate::fetch::Which {
+        use crate::fetch::Which;
+        match self {
+            Access::Shared(Shared { version: Some(v), .. }) => Which::Version(*v),
+            Access::Shared(Shared { follow: Some((h, _)), .. }) => Which::Name(*h),
+            _ => Which::Latest,
+        }
     }
     pub fn is_owner(&self) -> bool {
         matches!(self, Access::Owner { .. })

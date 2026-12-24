@@ -10,7 +10,7 @@ use crate::crypto::{ad_meta, ad_own, open, open_padded};
 use crate::ipns::{IpnsInfo, IpnsRecord};
 use crate::keys::NodeKey;
 use crate::pinid::PinId;
-use crate::records::{HeadRecord, Meta, Note, Signed, VersionRecord, from_cbor_strict};
+use crate::records::{HeadNames, HeadRecord, Meta, Note, Signed, VersionRecord, from_cbor_strict};
 use crate::{Error, MAX_BLOCK, Result};
 
 /// What a client needs to know about a pin before writing to it.
@@ -21,8 +21,21 @@ pub struct PinState {
     pub head_record: Cid,
     pub version: Cid,
     pub latest_n: u64,
-    /// The latest version record.
+    /// The latest version record: that of the default branch.
     pub record: VersionRecord,
+    /// What the head record says of names; none before schema 3.
+    pub names: Option<HeadNames>,
+}
+
+impl PinState {
+    /// The highest number given to a version of the pin.
+    pub fn last_n(&self) -> u64 {
+        self.names.as_ref().map_or(self.latest_n, |n| n.last)
+    }
+    /// The epoch of the root key that new versions are sealed under.
+    pub fn epoch(&self) -> u64 {
+        self.names.as_ref().map_or(self.record.enc.epoch, |n| n.epoch)
+    }
 }
 
 pub fn verify_ipns(pin: &PinId, bytes: &[u8], now: u64) -> Result<IpnsInfo> {
@@ -39,6 +52,7 @@ fn same_pin(pin: &PinId, got: PinId, what: &str) -> Result<()> {
 pub fn verify_head(pin: &PinId, cid: &Cid, bytes: &[u8]) -> Result<HeadRecord> {
     let h = HeadRecord::decode_verified(cid, bytes)?;
     same_pin(pin, h.pin_id()?, "head record")?;
+    h.check_shape()?;
     Ok(h)
 }
 
@@ -64,12 +78,14 @@ pub fn verify_content(version: &VersionRecord, bytes: &[u8]) -> Result<()> {
     check(&version.content_cid()?, bytes)
 }
 
-/// `parent` must be the record `child.prev` names, one step back.
+/// `parent` must be the record `child` names as a parent, made before it.
 pub fn verify_link(child: &VersionRecord, parent_cid: &Cid, parent: &VersionRecord) -> Result<()> {
-    if child.prev.as_ref() != Some(parent_cid) {
+    if !child.all_parents().any(|p| p == parent_cid) {
         return Err(Error::Record("prev does not name this record".into()));
     }
-    if parent.pin != child.pin || parent.n.checked_add(1) != Some(child.n) {
+    // In schema 2 versions are a line. After it a parent has any lower number.
+    let order = if child.schema < crate::records::GRAPH { parent.n.checked_add(1) == Some(child.n) } else { parent.n < child.n };
+    if parent.pin != child.pin || !order {
         return Err(Error::Record("broken version chain".into()));
     }
     Ok(())
@@ -83,7 +99,15 @@ pub fn verify_state(pin: &PinId, ipns: &[u8], head_bytes: &[u8], version_bytes: 
         return Err(Error::Record("ipns sequence does not match head seq".into()));
     }
     let version = verify_version(pin, &head.head, version_bytes)?;
-    let state = PinState { pin: *pin, seq: head.seq, head_record: info.head, version: head.head, latest_n: version.n, record: version.clone() };
+    let state = PinState {
+        pin: *pin,
+        seq: head.seq,
+        head_record: info.head,
+        version: head.head,
+        latest_n: version.n,
+        record: version.clone(),
+        names: head.names.clone(),
+    };
     Ok((state, head, version))
 }
 
@@ -118,16 +142,16 @@ pub fn open_note(version: &VersionRecord, owner_key: &[u8; 32]) -> Result<Note> 
 }
 
 /// Check a single-file version's `git.id`: the commit of a tree holding one
-/// file, `pin.<ext>`, with the text, whose parent is the previous version's
-/// commit (`parent`, null for version 1).
-pub fn check_single_file_git(version: &VersionRecord, meta: &Meta, text: &[u8], parent: Option<&crate::git::Oid>) -> Result<()> {
+/// file, `pin.<ext>`, with the text, whose parents are the commits
+/// of the versions before it (`parents`).
+pub fn check_single_file_git(version: &VersionRecord, meta: &Meta, text: &[u8], parents: &[crate::git::Oid]) -> Result<()> {
     let tree = crate::git::single_file_tree(meta, text);
-    crate::git::check_commit(meta, &version.pin_id()?.to_string(), version.created, &tree, parent)
+    crate::git::check_commit(meta, &version.pin_id()?.to_string(), version.created, &tree, parents)
 }
 
 /// Check a repository version's `git.id` against its root tree's git ID.
-pub fn check_tree_git(version: &VersionRecord, meta: &Meta, root: &crate::git::Oid, parent: Option<&crate::git::Oid>) -> Result<()> {
-    crate::git::check_commit(meta, &version.pin_id()?.to_string(), version.created, root, parent)
+pub fn check_tree_git(version: &VersionRecord, meta: &Meta, root: &crate::git::Oid, parents: &[crate::git::Oid]) -> Result<()> {
+    crate::git::check_commit(meta, &version.pin_id()?.to_string(), version.created, root, parents)
 }
 
 /// Text rules: valid UTF-8 and no NUL bytes. Binary content is rejected.

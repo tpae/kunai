@@ -210,8 +210,8 @@ Clients write schema 3. Everything signed under schema 2 stays valid and is read
 | `epoch` | The epoch of the pin's root key that new versions use, and under which `sealed` is sealed |
 | `refs` | `[[handle, version CID], …]`, one for each name, in order of the handles |
 | `kept` | CIDs of versions that no name reaches and that nothing in this list follows from: the tips of what force pushes, deletions and unfinished pushes left. Everything they reach is kept too |
-| `sealed` | `{default, refs}` sealed under the names key (HKDF of the root key, info `kunai/v3/names`), associated data `kunai/v3/names` ‖ pin ‖ `seq`, random nonce, padded to a multiple of 512 bytes |
-| `own` | `{rekeyed}` sealed under the owner's key, associated data `kunai/v3/names-own` ‖ pin ‖ `seq`, padded the same way |
+| `sealed` | `{default, refs}` sealed under the names key (HKDF of the root key, info `kunai/v3/names`), associated data `kunai/v3/names` ‖ pin, random nonce, padded to a multiple of 512 bytes |
+| `own` | `{rekeyed}` sealed under the owner's key, associated data `kunai/v3/names-own` ‖ pin, padded the same way |
 
 - `sealed.default` is the full name of the default branch, or null. `sealed.refs` is one entry for each name in order of its bytes: `{name, id, tags, what}`. `name` is the full ref name (`refs/heads/dev`), `id` the object ID git has for the ref, `tags` the raw tag objects from the ref to the commit, the outermost first, and `what` is null. A ref that leads to a tree or a blob and not to a commit has `what` = `tree` or `blob`; its version is one made for it, holding that tree, or one file `blob`.
 - **A name's handle** is the first 16 bytes of HKDF of the root key with info `kunai/v3/ref/<name>`. Nobody without the root key can guess a name from it or test a guess.
@@ -631,7 +631,7 @@ A **grant** is a DAG-CBOR record the pin key signs (domain `kunai/v2/grant\0`). 
 | `pin` | Pin public key |
 | `lookup` | The lookup ID |
 | `version` | A version record's CID, or null to follow a name |
-| `body` | `{key, epoch, name, route, follow, ref}` sealed under the wrapping key, with associated data `kunai/v2/grant/body` ‖ pin ‖ lookup ID: the node key of the path, that node's own epoch, its last name (null for the whole pin) and its route (empty for the whole pin). `follow` is the handle of the branch or tag the link follows and `ref` its name; both null for the default branch, or when `version` is set. A schema 2 grant has neither field and follows the default branch |
+| `body` | `{key, epoch, name, route, follow, ref}` sealed under the wrapping key, with associated data `kunai/v2/grant/body` ‖ pin ‖ lookup ID: the node key of the path, that node's own epoch, its last name (null for the whole pin) and its route (empty for the whole pin). `follow` is the handle of the branch or tag the link follows and `ref` its name; both left out for the default branch, or when `version` is set |
 | `own` | `{path, label}` sealed under the owner's key, with associated data `kunai/v2/grant/own` ‖ pin ‖ lookup ID |
 | `expires` | Unix seconds, or null |
 | `window` | Seconds after first use at which the grant ends, or null. At most 30 days |

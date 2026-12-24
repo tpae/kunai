@@ -24,6 +24,11 @@ pub fn hex(id: &[u8]) -> String {
     id.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// An object ID from its 40 hex digits.
+pub fn parse_oid(hex: &str) -> Option<Oid> {
+    parse_hex(hex.as_bytes())
+}
+
 fn object_id(kind: &str, body: &[u8]) -> Oid {
     let mut h = Sha1::new();
     h.update(format!("{kind} {}\0", body.len()).as_bytes());
@@ -234,12 +239,11 @@ pub fn fields(meta: &Meta, pin_id: &str, created: u64) -> Fields {
     }
 }
 
-/// The commit ID of a version, given its root tree ID and the previous
-/// version's commit ID (`None` for version 1).
-pub fn version_commit(meta: &Meta, pin_id: &str, created: u64, tree: &Oid, parent: Option<&Oid>) -> Oid {
+/// The commit ID of a version, given its root tree ID and the commit IDs of
+/// its parents, in order.
+pub fn version_commit(meta: &Meta, pin_id: &str, created: u64, tree: &Oid, parents: &[Oid]) -> Oid {
     let f = fields(meta, pin_id, created);
-    let parents: Vec<Oid> = parent.into_iter().copied().collect();
-    commit_id(tree, &parents, &f.author, &f.committer, &f.headers, &f.message)
+    commit_id(tree, parents, &f.author, &f.committer, &f.headers, &f.message)
 }
 
 /// Frozen: the file extension a single-file pin's file has in its git tree,
@@ -280,8 +284,8 @@ pub fn single_file_tree(meta: &Meta, text: &[u8]) -> Oid {
 }
 
 /// Check `meta.git.id` against the commit computed from the version's tree.
-pub fn check_commit(meta: &Meta, pin_id: &str, created: u64, tree: &Oid, parent: Option<&Oid>) -> Result<()> {
-    let want = version_commit(meta, pin_id, created, tree, parent);
+pub fn check_commit(meta: &Meta, pin_id: &str, created: u64, tree: &Oid, parents: &[Oid]) -> Result<()> {
+    let want = version_commit(meta, pin_id, created, tree, parents);
     if meta.git.id20()? != want {
         return Err(Error::Hash(format!("git.id {} does not match the commit computed from the version ({})", hex(&meta.git.id), hex(&want))));
     }
@@ -289,8 +293,8 @@ pub fn check_commit(meta: &Meta, pin_id: &str, created: u64, tree: &Oid, parent:
 }
 
 /// Fill `meta.git.id` for a version about to be signed.
-pub fn stamp(meta: &mut Meta, pin_id: &str, created: u64, tree: &Oid, parent: Option<&Oid>) {
-    meta.git.id = version_commit(meta, pin_id, created, tree, parent).to_vec();
+pub fn stamp(meta: &mut Meta, pin_id: &str, created: u64, tree: &Oid, parents: &[Oid]) {
+    meta.git.id = version_commit(meta, pin_id, created, tree, parents).to_vec();
 }
 
 /// Whether the metadata describes a repository.

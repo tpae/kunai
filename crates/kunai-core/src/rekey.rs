@@ -168,7 +168,7 @@ fn next(
     let mut meta = verify::open_meta(&prev.record, &seed.root_key(index, prev.record.enc.epoch))?;
     let parent = meta.git.id20()?;
     meta.git = git::unstamped();
-    git::stamp(&mut meta, &pin.to_string(), now, tree, &[parent]);
+    git::stamp(&mut meta, &pin.to_string(), now, tree, &[parent], prev.record.enc.epoch != key.epoch);
     let is_tree = content.is_none();
     meta.check_shape(is_tree)?;
     let enc = enc(seed, index, Some(prev), n, key, &meta, &[]);

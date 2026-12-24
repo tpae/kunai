@@ -164,6 +164,26 @@ enum Cmd {
         #[arg(long)]
         accept_rollback: bool,
     },
+    /// List the branches of a pin you own. The default one has a star.
+    Branches {
+        pin: String,
+        /// Make this branch the default: what the pin's address, new clones
+        /// and share links that follow the default branch show.
+        #[arg(long, value_name = "BRANCH")]
+        default: Option<String>,
+    },
+    /// List the tags of a pin you own.
+    Tags { pin: String },
+    /// Remove the versions of a pin you own that no branch and no tag leads
+    /// to: what force pushes and deleted branches left. Lists them and asks
+    /// first. Nothing else removes them, and until then they are stored and
+    /// counted.
+    Prune {
+        pin: String,
+        /// Do not ask.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Remove one version (--version N) or the whole pin from the instance.
     Unpin {
         link: String,
@@ -590,6 +610,53 @@ fn claim_cmd(instance: &str, json: bool, link: &str, op: &str) -> Result<()> {
     })
 }
 
+/// A pin this key made, by its ID or address.
+fn mine(pin: &str, instance: &str) -> Result<(Instance, kunai_core::keys::Seed, kunai_core::pinid::PinId)> {
+    let (l, inst) = parse_link(pin, instance)?;
+    let inst = inst.with_fresh(fresh(false));
+    let seed = load_seed(false)?;
+    let pin = own_pin(&inst, &l)?;
+    account::not_account(&seed, &pin)?;
+    Ok((inst, seed, pin))
+}
+
+fn list_names(json: bool, rows: &Vec<names::Row>) -> Result<()> {
+    print(json, rows, |rows| {
+        for r in rows {
+            let star = if r.default { "*" } else { " " };
+            println!("{star} {}\t{}\tv{}\t{}", shown(&r.name), &r.commit[..12], r.n, shown(r.title.as_deref().unwrap_or("")));
+        }
+    })
+}
+
+/// List what no name leads to, ask, and remove it.
+fn prune_cmd(json: bool, instance: &str, pin: &str, yes: bool) -> Result<()> {
+    let (inst, seed, pin) = mine(pin, instance)?;
+    let found = names::unreached(&inst, &seed, &pin)?;
+    // With --json only the result goes to stdout.
+    for u in &found {
+        let line = format!("v{}\t{}\t{}\t{}", u.n, &u.commit[..12], &kunai_core::util::rfc3339(u.created)[..10], shown(u.title.as_deref().unwrap_or("")));
+        if json { eprintln!("{line}") } else { println!("{line}") }
+    }
+    if found.is_empty() {
+        eprintln!("every version is reached by a branch or a tag; there is nothing to remove");
+    } else if !yes {
+        eprint!("Remove {} for good? Links to exactly one of them end. [y/N] ", plural(found.len() as u64, "version"));
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        if !matches!(answer.trim(), "y" | "Y" | "yes") {
+            bail!("nothing was removed");
+        }
+    }
+    let n = if found.is_empty() { 0 } else { names::prune(&inst, &seed, &pin, &found)? };
+    print(json, &serde_json::json!({ "pin": pin.to_string(), "pruned": n, "versions": found }), |_| {
+        if n > 0 {
+            println!("removed {} from {}", plural(n, "version"), inst.base);
+            eprintln!("Copies that other IPFS nodes already fetched are outside this instance's control.");
+        }
+    })
+}
+
 /// Plan, limits and usage in plain text.
 fn print_usage(base: &str, u: &serde_json::Value) {
     let lim = |k: &str, size: bool| match u["limits"][k].as_u64() {
@@ -894,6 +961,19 @@ fn run() -> Result<()> {
             }
             print(json, &r, |r| println!("{}", r.published.permanent))
         }
+        Cmd::Branches { pin, default } => {
+            let (inst, seed, pin) = mine(&pin, &cli.instance)?;
+            if let Some(d) = &default {
+                names::set_default(&inst, &seed, &pin, d)?;
+                account::pin_changed(&inst.base, &seed, &pin);
+            }
+            list_names(json, &names::list(&inst, &seed, &pin, false)?)
+        }
+        Cmd::Tags { pin } => {
+            let (inst, seed, pin) = mine(&pin, &cli.instance)?;
+            list_names(json, &names::list(&inst, &seed, &pin, true)?)
+        }
+        Cmd::Prune { pin, yes } => prune_cmd(json, &cli.instance, &pin, yes),
         Cmd::Unpin { link, version } => {
             let (l, inst) = parse_link(&link, &cli.instance)?;
             let seed = load_seed(false)?;

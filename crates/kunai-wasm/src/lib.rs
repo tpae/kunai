@@ -588,7 +588,9 @@ impl Version {
     pub fn new(access: &Access, version_cid: &str, version: &[u8]) -> R<Version> {
         let cid = cid(version_cid)?;
         let record = verify::verify_version(&access.pin, &cid, version).map_err(err)?;
-        let parents = record.all_parents().map(|_| None).collect();
+        // After a re-key the version says what its parents' commits are.
+        let said = access.access.meta(&record).ok().flatten().and_then(|m| m.git.parent_ids().ok().flatten()).unwrap_or_default();
+        let parents = record.all_parents().enumerate().map(|(i, _)| said.get(i).copied()).collect();
         Ok(Version { pin: access.pin, access: access.access.clone(), cid, record, blocks: Default::default(), parents })
     }
 

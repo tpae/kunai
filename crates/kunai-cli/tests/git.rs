@@ -755,30 +755,8 @@ fn refused_pushes_publish_nothing() {
         assert_eq!(head_seq(&inst, &pin), seq, "{args:?} published something");
     };
 
-    // A merge commit.
-    git(&d, &me, &["checkout", "-q", "-b", "side"]);
-    write(&d, "side.txt", b"side\n");
-    git(&d, &me, &["add", "-A"]);
-    git(&d, &me, &["commit", "-q", "-m", "side"]);
-    git(&d, &me, &["checkout", "-q", "main"]);
-    write(&d, "main.txt", b"main\n");
-    git(&d, &me, &["add", "-A"]);
-    git(&d, &me, &["commit", "-q", "-m", "main"]);
-    git(&d, &me, &["merge", "-q", "--no-edit", "side"]);
-    refused(&d, &["push", "origin", "main"], "no merges");
-    git(&d, &me, &["reset", "-q", "--hard", "origin/main"]);
-    // Another branch, and a tag.
-    refused(&d, &["push", "origin", "side"], "main only");
-    git(&d, &me, &["tag", "v1"]);
-    refused(&d, &["push", "origin", "v1"], "no tags");
-    // Deleting main.
-    refused(&d, &["push", "origin", ":main"], "no deletes");
-    // A submodule.
-    let sub = git(&d, &me, &["rev-parse", "HEAD"]);
-    git(&d, &me, &["update-index", "--add", "--cacheinfo", &format!("160000,{sub},vendor/lib")]);
-    git(&d, &me, &["commit", "-q", "-m", "submodule"]);
-    refused(&d, &["push", "origin", "main"], "no submodules");
-    git(&d, &me, &["reset", "-q", "--hard", "origin/main"]);
+    // The default branch is not deleted.
+    refused(&d, &["push", "origin", ":main"], "is the default branch and cannot be deleted");
     // A file over the plan's file size, in the second of two commits: the
     // first is not published either.
     write(&d, "ok.txt", b"fine\n");
@@ -817,7 +795,7 @@ fn refused_pushes_publish_nothing() {
     git(&d, &me, &["reset", "-q", "--hard", "origin/main"]);
     // A force push: rewrite the pin's head commit.
     git(&d, &me, &["commit", "-q", "--amend", "-m", "rewritten"]);
-    refused(&d, &["push", "-f", "origin", "main"], "no force pushes");
+    refused(&d, &["push", "-f", "origin", "main"], "no forced push to the default branch");
     git(&d, &me, &["reset", "-q", "--hard", "origin/main"]);
     // Someone without the key.
     write(&d, "x.txt", b"x\n");
@@ -874,8 +852,9 @@ fn push_to_a_single_file_pin() {
     assert_eq!(log(&f), log(&d));
 }
 
+/// A new pin takes the whole history a repository has, in one push.
 #[test]
-fn a_new_pin_starts_from_one_commit() {
+fn a_new_pin_starts_with_a_whole_history() {
     let srv = start(false, |_| {});
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
@@ -889,18 +868,13 @@ fn a_new_pin_starts_from_one_commit() {
     write(&d, "two.txt", b"two\n");
     git(&d, &me, &["add", "-A"]);
     git(&d, &me, &["commit", "-q", "-m", "second"]);
-    // Two commits to a new pin: refused, with what to do instead.
     let pin = seed.pin_key(5).pin_id();
     git(&d, &me, &["remote", "add", "origin", &url(&srv, &pin)]);
-    let o = git_in(&d, &me, &["push", "origin", "main"]);
-    assert!(!o.ok && o.stderr.contains("kunai publish") && o.stderr.contains("no history import"), "{}", o.stderr);
-    assert!(!inst.pin_exists(&pin).unwrap());
-    // One parentless commit: a new pin.
-    git(&d, &me, &["checkout", "-q", "--orphan", "fresh"]);
-    git(&d, &me, &["commit", "-q", "-m", "only"]);
-    git(&d, &me, &["push", "-q", "origin", "fresh:main"]);
+    git(&d, &me, &["push", "-q", "origin", "main"]);
+    assert_eq!((latest_n(&inst, &pin), head_seq(&inst, &pin)), (2, 1), "two versions, one publish");
     let (_b, e) = clone_shared(&srv, &seed, &pin);
-    assert_eq!(log(&e), vec![git(&d, &me, &["rev-parse", "fresh"])]);
+    assert_eq!(log(&e), log(&d));
+    assert_eq!(log(&e).len(), 2);
     assert_eq!(std::fs::read(e.join("two.txt")).unwrap(), b"two\n");
 }
 
@@ -1122,24 +1096,17 @@ fn push_after_the_latest_version_was_removed() {
     commit(&fresh, "six.txt", b"6\n");
     let o = git_in(&fresh, &me, &["push", "origin", "main"]);
     assert!(o.ok, "from a fresh clone:\n{}", o.stderr);
-    assert!(o.stderr.contains("git reset --keep") && o.stderr.contains("signature"), "{}", o.stderr);
     assert_eq!((latest_n(&inst, &pin), head_seq(&inst, &pin)), (7, 5), "three versions, one publish");
-    // What was published builds on the removed version's commit, and
-    // origin/main names it.
+    // What was published is what was committed: on the version the clone had.
     let (_d, check) = clone(&srv, &pin, &me);
     let got = log(&check);
-    assert_eq!(got.len(), 3, "three versions, then the removed one");
-    assert_eq!(git(&fresh, &me, &["rev-parse", "origin/main"]), got[0]);
-    let bottom = git(&check, &me, &["cat-file", "commit", &got[2]]);
-    assert!(bottom.contains(&format!("parent {before}")), "{bottom}");
-    assert_eq!(git(&fresh, &me, &["rev-parse", "main^{tree}"]), git(&check, &me, &["rev-parse", "HEAD^{tree}"]));
-    // The advice works, and the next push is an ordinary one.
-    git(&fresh, &me, &["reset", "-q", "--keep", "origin/main"]);
-    git(&fresh, &me, &["fsck", "--full"]);
-    assert_eq!(log(&fresh), got);
+    assert_eq!(got, log(&fresh));
+    assert_eq!(got.len(), 5, "three new commits on the two versions that are left");
+    assert!(!got.contains(&before) && !got.contains(&removed));
+    git(&check, &me, &["fsck", "--full"]);
     commit(&fresh, "seven.txt", b"7\n");
     let o = git_in(&fresh, &me, &["push", "origin", "main"]);
-    assert!(o.ok && !o.stderr.contains("reset --keep"), "{}", o.stderr);
+    assert!(o.ok, "{}", o.stderr);
     assert_eq!((latest_n(&inst, &pin), head_seq(&inst, &pin)), (8, 6));
 
     // A commit on an older version is still not a fast-forward.
@@ -1375,8 +1342,8 @@ fn a_push_of_several_commits_is_one_batch() {
     assert_eq!(head_seq(&inst, &pin), seq + 1);
     commit(9);
     git(&d, &me, &["push", "-q", "origin", "main"]);
-    // 4, 4 and the last one alone; and the list of pins after each push.
-    assert_eq!((requests(&srv, "POST /api/v1/publish/batch") - b0, requests(&srv, "POST /api/v1/publish HTTP") - s0), (3, 3));
+    // 4, 4 and the last one; and the list of pins after each push.
+    assert_eq!((requests(&srv, "POST /api/v1/publish/batch") - b0, requests(&srv, "POST /api/v1/publish HTTP") - s0), (4, 2));
     let (mut book, late) = kunai_cli::account::sync(&inst, &seed, kunai_cli::account::Look::Lost).unwrap();
     let rows = kunai_cli::account::list(&mut book, &srv.base, "", false).unwrap();
     assert!(late.is_none());

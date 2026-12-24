@@ -207,6 +207,9 @@ fn rule_graph() {
     let commit: [u8; 20] = hex(&g["gitlink_commit"]).try_into().unwrap();
     let (_, b) = tree::build_gitlink("dep", commit, &f.root.child("dep", 0)).unwrap();
     assert_eq!(h(&b[0].1), s(&g["gitlink"]));
+    let meta: Meta = from_cbor_strict(&hex(&g["meta_after_rekey"])).unwrap();
+    assert_eq!(meta.git.parent_ids().unwrap().unwrap(), [[0x44; 20], [0x55; 20]]);
+    assert_eq!(h(&to_cbor(&meta)), s(&g["meta_after_rekey"]));
 }
 
 /// Rule: a record is signed over its deterministic DAG-CBOR encoding with

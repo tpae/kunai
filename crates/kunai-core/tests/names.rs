@@ -79,7 +79,7 @@ impl Pin {
         self.put(b);
         let (root, b) = tree::apply_with(&mut src, &base, &floors, vec![Change::Put(path.into(), c)]).unwrap();
         self.put(b);
-        let ps: Vec<Parent> = parents.iter().map(|p| Parent { cid: p.cid, id: p.id, findings: &p.findings }).collect();
+        let ps: Vec<Parent> = parents.iter().map(|p| Parent { cid: p.cid, id: p.id, epoch: 0, findings: &p.findings }).collect();
         let c = Commit { root, title: Some(text.into()), fields: fields(text), findings: vec![] };
         let m = build::prepare_commit(&self.seed, 0, n, &ps, &c, NOW).unwrap();
         self.put(vec![(m.cid, m.bytes.clone())]);

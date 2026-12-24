@@ -2,7 +2,7 @@
 //!
 //! Capabilities: `fetch` (objects are made here from verified blocks and
 //! written into the repository), `push` (each pushed commit becomes one
-//! version) and `option`. See DECISIONS.md, D99.
+//! version) and `option`. See DECISIONS.md, D99 and D272.
 
 pub mod fetch;
 pub mod gitdb;
@@ -11,6 +11,7 @@ pub mod push;
 pub mod remote;
 
 use anyhow::{Result, anyhow};
+use kunai_core::git;
 use std::io::{BufRead, Write};
 
 /// Options git sets with `option`.
@@ -19,11 +20,14 @@ pub struct Options {
     pub verbosity: u32,
     pub progress: bool,
     pub dry_run: bool,
+    /// All names of a push or none.
+    pub atomic: bool,
+    pub depth: fetch::Depth,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { verbosity: 1, progress: false, dry_run: false }
+        Options { verbosity: 1, progress: false, dry_run: false, atomic: false, depth: Default::default() }
     }
 }
 
@@ -63,34 +67,58 @@ pub fn run(url: &str, input: &mut dyn BufRead, output: &mut dyn Write) -> Result
                     opts.dry_run = value == "true";
                     "ok"
                 }
-                "cloning" | "followtags" => "ok",
+                "atomic" => {
+                    opts.atomic = value == "true";
+                    "ok"
+                }
+                // 0 is no limit; `git fetch --unshallow` asks for a very large one.
+                "depth" => match value.parse() {
+                    Ok(n) => {
+                        opts.depth.depth = Some(n).filter(|n| *n > 0);
+                        "ok"
+                    }
+                    Err(_) => "unsupported",
+                },
+                "deepen-relative" => {
+                    opts.depth.relative = value == "true";
+                    "ok"
+                }
+                // Git compared what a name must be with what `list` said,
+                // and a push moves a name only from there.
+                "cloning" | "followtags" | "cas" | "force-if-includes" => "ok",
                 _ => "unsupported",
             };
             s.progress = opts.verbosity > 0;
             writeln!(output, "{ans}")?;
         } else if cmd == "list" || cmd == "list for-push" {
-            let for_push = cmd == "list for-push";
-            match s.list()? {
-                None => {}
-                Some(l) => {
-                    let v = if for_push { push::advertised(l)? } else { l.main.as_ref().map(|m| m.commit) };
-                    if let Some(v) = v {
-                        writeln!(output, "{} refs/heads/main", kunai_core::git::hex(&v))?;
-                        writeln!(output, "@refs/heads/main HEAD")?;
+            if let Some(l) = s.list()? {
+                for n in &l.names {
+                    writeln!(output, "{} {}", git::hex(&n.to.id), n.name)?;
+                    if !n.to.tags.is_empty() && cmd == "list" {
+                        writeln!(output, "{} {}^{{}}", git::hex(&n.to.peeled()?), n.name)?;
                     }
+                }
+                if let Some(h) = &l.head {
+                    writeln!(output, "@{h} HEAD")?;
                 }
             }
             writeln!(output)?;
         } else if cmd.starts_with("fetch ") {
-            // A batch of fetch lines, ended by a blank line. There is one
-            // ref, so the batch is one walk.
+            // A batch of fetch lines, ended by a blank line.
+            let mut wants = vec![];
+            let mut next = cmd;
             loop {
+                let mut f = next.splitn(3, ' ').skip(1);
+                if let Some(id) = f.next().and_then(git::parse_oid) {
+                    wants.push((id, f.next().unwrap_or_default().to_string()));
+                }
                 line.clear();
                 if input.read_line(&mut line)? == 0 || line.trim().is_empty() {
                     break;
                 }
+                next = line.trim_end_matches(['\n', '\r']).to_string();
             }
-            if let Some(keep) = s.fetch()? {
+            if let Some(keep) = s.fetch(&wants, opts.depth)? {
                 writeln!(output, "lock {}", keep.display())?;
             }
             writeln!(output)?;
@@ -107,8 +135,7 @@ pub fn run(url: &str, input: &mut dyn BufRead, output: &mut dyn Write) -> Result
             }
             for (dst, res) in push::push(&mut s, &opts, &specs) {
                 match res {
-                    Ok(None) => writeln!(output, "ok {dst}")?,
-                    Ok(Some(oid)) => writeln!(output, "ok {dst}\noption new-oid {}", kunai_core::git::hex(&oid))?,
+                    Ok(()) => writeln!(output, "ok {dst}")?,
                     Err(why) => writeln!(output, "error {dst} {}", quote(&why))?,
                 }
             }

@@ -723,6 +723,8 @@ pub async fn pin_info(State(s): State<AppState>, Path(pin): Path<String>, axum::
         "latest": r.latest_n,
         "last": r.last_n,
         "names": s.db.counts(&pin)?.1,
+        // Tips whose content was removed: a client looks further back.
+        "gone": s.db.gone_tips(&pin)?,
         "signer": r.id,
         "created": r.created,
         "updated": r.updated,

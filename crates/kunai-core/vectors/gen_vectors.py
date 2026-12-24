@@ -456,10 +456,13 @@ _, h3, h3_cid, _ = signed(sk, D_HEAD, {"schema": 3, "pin": pub, "seq": 4, "head"
     "kept": [link(merge_cid)],
     "sealed": seal(hkdf(root0, "kunai/v3/names"), n_names, b"kunai/v3/names" + pub, pad(dagcbor(names))),
     "own": seal(own, n_own, b"kunai/v3/names-own" + pub, pad(dagcbor(own_names)))}})
+# A version whose parents are under an older key says what their commits are.
+after = dict(t_meta, git=dict(git_meta(t_commit), parents=[bytes([0x44] * 20), bytes([0x55] * 20)]))
 dep = hkdf(root0, "kunai/v2/node/0/dep")
 v["graph"] = {"handles": {n: H(ref_handle(n)) for n in at}, "merge": H(merge), "merge_cid": cid_str(merge_cid),
     "head": H(h3), "head_cid": cid_str(h3_cid), "tag_id": H(tag_id), "versions": {n: cid_str(c) for n, c in at.items()},
-    "gitlink": H(seal_det(hkdf(dep, "kunai/v2/seal"), b"kunai/v3/gitlink" + pub, tagged)), "gitlink_commit": H(tagged)}
+    "gitlink": H(seal_det(hkdf(dep, "kunai/v2/seal"), b"kunai/v3/gitlink" + pub, tagged)), "gitlink_commit": H(tagged),
+    "meta_after_rekey": H(dagcbor(after))}
 
 json.dump(v, sys.stdout, indent=2)
 print()

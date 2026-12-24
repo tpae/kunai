@@ -71,9 +71,13 @@ pub fn walk<S: Source + ?Sized>(src: &S, pin: &PinId, start: (Cid, VersionRecord
 }
 
 /// The commit IDs of a version's parents, in order; `None` when a parent's
-/// record cannot be fetched or was sealed under a root key this access does
-/// not have (then the commit cannot be checked; everything else still is).
+/// record cannot be fetched, or was sealed under a root key this access does
+/// not have by a client older than `meta.git.parents` (then the commit cannot
+/// be checked; everything else still is).
 pub fn parent_commits<S: Source + ?Sized>(src: &S, pin: &PinId, version: &VersionRecord, access: &Access) -> Result<Option<Vec<crate::git::Oid>>> {
+    if let Some(ids) = access.meta(version)?.map(|m| m.git.parent_ids()).transpose()?.flatten() {
+        return Ok(Some(ids));
+    }
     let mut out = vec![];
     for cid in version.all_parents() {
         let Ok(bytes) = src.block(cid) else { return Ok(None) };

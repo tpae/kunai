@@ -23,6 +23,8 @@ pub mod account;
 pub mod blocks;
 pub mod car;
 pub mod dir;
+pub mod history;
+pub mod names;
 pub mod open;
 pub mod pace;
 pub mod par;
@@ -638,13 +640,7 @@ pub fn unpin(inst: &Instance, seed: &Seed, pin: &PinId, version: Option<u64>) ->
     let index = index_of(seed, pin)?;
     let target = match version {
         None => None,
-        Some(n) => {
-            let (state, _, latest) = fetch::latest(inst, pin, now())?;
-            if n == 0 || n > state.latest_n {
-                bail!("version {n} does not exist");
-            }
-            Some(fetch::walk(inst, pin, (state.version, latest), Some(n))?.pop().unwrap().0)
-        }
+        Some(n) => Some(names::numbered(inst, seed, pin, n)?.0),
     };
     inst.post_signed("/api/v1/unpin", &mut || Ok(prepare_unpin(seed, index, &inst.base, target, now())?.encode())).map_err(|e| match e {
         PublishError::Conflict(v) => anyhow!("conflict: {v}"),

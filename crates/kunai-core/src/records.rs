@@ -100,15 +100,26 @@ pub struct Git {
     /// Everything after the blank line.
     #[serde(with = "serde_bytes")]
     pub message: Option<Vec<u8>>,
+    /// The commit IDs of all parents, where one of them is a version under
+    /// an older key of the pin: who holds only the new key checks the commit
+    /// with them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parents: Option<Vec<serde_bytes::ByteBuf>>,
 }
 
 impl Git {
+    /// `parents`, if they are written.
+    pub fn parent_ids(&self) -> Result<Option<Vec<[u8; 20]>>> {
+        let one = |p: &serde_bytes::ByteBuf| p.as_slice().try_into().map_err(|_| Error::Record("git.parents are 20 bytes each".into()));
+        self.parents.as_ref().map(|ps| ps.iter().map(one).collect()).transpose()
+    }
     /// The commit ID as 20 bytes.
     pub fn id20(&self) -> Result<[u8; 20]> {
         self.id.as_slice().try_into().map_err(|_| Error::Record("git.id must be 20 bytes".into()))
     }
     pub fn check_shape(&self) -> Result<()> {
         self.id20()?;
+        self.parent_ids()?;
         let set = [&self.author, &self.committer, &self.headers, &self.message].iter().filter(|f| f.is_some()).count();
         if set != 0 && set != 4 {
             return Err(Error::Record("git author, committer, headers and message are all set or all null".into()));

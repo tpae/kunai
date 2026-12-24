@@ -11,29 +11,32 @@
 use crate::Fresh;
 use crate::blocks::{self, Ahead, STREAM_MAX};
 use crate::car::{self, Spool, Transfer};
+use crate::history::{Remembered, Walk, read_all};
 use crate::remote_helper::gitdb::GitDb;
 use crate::remote_helper::pack::{self, Kind as ObjKind, PackWriter};
-use crate::remote_helper::remote::{Blocks, Name, Src, Streamed, Url};
+use crate::remote_helper::remote::{Blocks, Name, Once, Src, Streamed, Url};
 use anyhow::{Context, Result, anyhow, bail};
 use kunai_core::access::Access;
 use kunai_core::cids::Cid;
 use kunai_core::fetch::{self as kfetch, Which};
 use kunai_core::git::{self, GitEntry, Oid};
 use kunai_core::keys::{NodeKey, Seed};
+use kunai_core::names::{self, MAIN, Names, Ref, TAGS};
 use kunai_core::pinid::PinId;
 use kunai_core::records::{Meta, VersionRecord};
 use kunai_core::tree::{self, Child, Kind};
-use kunai_core::verify;
+use kunai_core::verify::{self, PinState};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Parallel block requests.
 pub const CONCURRENCY: usize = 16;
-/// Versions read ahead at most.
-const AHEAD: usize = 64;
 /// Small files are fetched in batches of at most this many bytes.
 const BATCH_BYTES: u64 = 64 << 20;
+
+/// Versions whose trees and files are written together.
+const TOGETHER: usize = 256;
 
 /// One version as a commit.
 #[derive(Clone, Debug)]
@@ -44,14 +47,36 @@ pub struct Version {
     pub commit: Oid,
 }
 
-/// What `list` found: the pin's verified state and the version
-/// `refs/heads/main` names.
+/// One name as git is told of it.
+#[derive(Clone, Debug)]
+pub struct Line {
+    pub name: String,
+    /// The object git has for it, and the tag objects from there.
+    pub to: Ref,
+}
+
+/// What `list` found: the pin's verified state and what it calls what.
 pub struct Listed {
-    /// The pin's latest version, or the one a share link names.
-    pub latest: Version,
-    /// The newest version whose content is still stored: what
-    /// `refs/heads/main` names. `None` if every version was removed.
-    pub main: Option<Version>,
+    pub state: PinState,
+    /// Every name, for whoever has the pin's key; for a share link the one it shows.
+    pub names: Vec<Line>,
+    /// The name HEAD stands for.
+    pub head: Option<String>,
+}
+
+impl Listed {
+    pub fn line(&self, name: &str) -> Option<&Line> {
+        self.names.iter().find(|l| l.name == name)
+    }
+}
+
+/// What a fetch asks for beside names.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Depth {
+    /// Commits from each name on, itself included.
+    pub depth: Option<u64>,
+    /// Counted from where the clone ends now.
+    pub relative: bool,
 }
 
 pub struct Session {
@@ -69,11 +94,6 @@ pub struct Session {
     pub which: Which,
     pub progress: bool,
     pub listed: Option<Listed>,
-    /// The body block read last, to see whether a version is still there.
-    body: Mutex<Option<(Cid, Vec<u8>)>>,
-    /// Blocks read ahead of the walk back through the history. `None`: the
-    /// source does not have it.
-    ahead: Mutex<HashMap<Cid, Option<Vec<u8>>>>,
     /// Counters for the last fetch.
     pub stats: Stats,
 }
@@ -87,6 +107,7 @@ pub struct Stats {
 
 impl Session {
     pub fn open(url: &Url, blocks: Arc<dyn Blocks>, fresh: Option<Fresh>) -> Result<Self> {
+        let blocks: Arc<dyn Blocks> = Arc::new(Once::new(blocks));
         let new = |pin, owner, shared, access, which| Session {
             base: url.base.clone(),
             pin,
@@ -98,8 +119,6 @@ impl Session {
             which,
             progress: false,
             listed: None,
-            body: Default::default(),
-            ahead: Default::default(),
             stats: Stats::default(),
         };
         match &url.name {
@@ -122,7 +141,7 @@ impl Session {
         Src { blocks: &*self.blocks, fresh: self.fresh.clone() }
     }
 
-    fn note(&self, msg: &str) {
+    pub(super) fn note(&self, msg: &str) {
         if self.progress {
             eprintln!("kunai: {msg}");
         }
@@ -135,59 +154,16 @@ impl Session {
     }
 
     fn version(&self, cid: Cid, rec: VersionRecord) -> Result<Version> {
-        let meta = self.access()?.meta(&rec)?.expect("the whole pin is covered");
+        let access = self.access()?;
+        if self.shared && access.root_key(&rec).is_err() {
+            bail!("the pin was locked with a new key after version {}, and this link opens only what came later: git needs the whole history", rec.n);
+        }
+        let meta = access.meta(&rec)?.expect("the whole pin is covered");
         let commit = meta.git.id20()?;
         Ok(Version { cid, rec, meta, commit })
     }
 
-    /// The record `v.prev` names, verified, and linked to `v`.
-    fn prev_of(&self, v: &Version) -> Result<Option<Version>> {
-        let Some(pc) = v.rec.prev else { return Ok(None) };
-        let ahead = self.ahead.lock().unwrap().remove(&pc).flatten();
-        let bytes = match ahead {
-            Some(b) => b,
-            None => kunai_core::fetch::Source::block(&self.src(), &pc)?,
-        };
-        let prev = verify::verify_version(&self.pin, &pc, &bytes)?;
-        verify::verify_link(&v.rec, &pc, &prev)?;
-        Ok(Some(self.version(pc, prev)?))
-    }
-
-    fn body_present(&self, v: &Version) -> Result<bool> {
-        let cid = v.rec.body_cid();
-        let ahead = self.ahead.lock().unwrap().remove(&cid);
-        let b = match ahead {
-            Some(b) => b,
-            None => self.blocks.block(&cid)?,
-        };
-        let there = b.is_some();
-        *self.body.lock().unwrap() = b.map(|b| (cid, b));
-        Ok(there)
-    }
-
-    /// Read the records and bodies of the `limit` versions before `v` side by
-    /// side. Each names the one before it, so alone the walk back waits two
-    /// round trips for every version (D259). Returns whether anything came.
-    /// What fails here is asked for again by the walk, which says why.
-    fn read_ahead(&self, v: &Version, limit: usize) -> bool {
-        let Some(list) = self.blocks.versions(&self.pin, v.rec.n, limit) else { return false };
-        let cids: Vec<Cid> = list.into_iter().flatten().collect::<HashSet<_>>().into_iter().collect();
-        let next = AtomicUsize::new(0);
-        std::thread::scope(|sc| {
-            for _ in 0..CONCURRENCY.min(cids.len()) {
-                sc.spawn(|| {
-                    while let Some(c) = cids.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        if let Ok(b) = self.blocks.block(c) {
-                            self.ahead.lock().unwrap().insert(*c, b);
-                        }
-                    }
-                });
-            }
-        });
-        !cids.is_empty()
-    }
-
-    /// The pin's verified state, or `None` if the source has no such pin
+    /// The pin's verified names, or `None` if the source has no such pin
     /// (a new pin, which a push may create).
     pub fn list(&mut self) -> Result<Option<&Listed>> {
         if self.listed.is_none() {
@@ -198,122 +174,217 @@ impl Session {
             if self.blocks.ipns(&self.pin)?.is_none() {
                 return Ok(None);
             }
-            let src = self.src();
-            let at = kfetch::at(&src, &self.pin, self.which, crate::now()).map_err(|e| anyhow!("{e}"))?;
-            let latest = self.version(at.cid, at.version)?;
-            // `main` is the newest version whose content is still stored.
-            let mut cur = Some(latest.clone());
-            let mut main = None;
-            while let Some(v) = cur {
-                if self.body_present(&v)? {
-                    main = Some(v);
-                    break;
-                }
-                self.note(&format!("version {} was removed by the author or the instance; skipping it", v.rec.n));
-                cur = self.prev_of(&v)?;
-            }
-            self.listed = Some(Listed { latest, main });
+            self.listed = Some(self.look()?);
         }
         Ok(self.listed.as_ref())
     }
 
-    /// The newest version whose content the instance still stores, read
-    /// from the instance even when this session reads from a gateway.
-    pub fn newest_on_instance(&self) -> Result<Option<Version>> {
-        let mut s = Session {
-            base: self.base.clone(),
-            pin: self.pin,
-            blocks: Arc::new(crate::remote_helper::remote::InstanceBlocks::new(&self.base)),
-            fresh: self.fresh.clone(),
-            owner: self.owner.clone(),
-            shared: self.shared,
-            access: self.access.clone(),
-            which: self.which,
-            progress: false,
-            listed: None,
-            body: Default::default(),
-            ahead: Default::default(),
-            stats: Stats::default(),
+    fn look(&self) -> Result<Listed> {
+        let src = self.src();
+        let access = self.access()?;
+        let at = kfetch::at(&src, &self.pin, self.which, crate::now()).map_err(|e| anyhow!("{e}"))?;
+        let names = match access {
+            Access::Owner { seed, index } => Names::of_owner(seed, *index, &at.state)?,
+            Access::Shared(_) if matches!(self.which, Which::Version(_) | Which::Number(_)) => {
+                let v = self.version(at.cid, at.version)?;
+                Names { default: Some(MAIN.into()), refs: [(MAIN.to_string(), Ref::commit(v.cid, v.commit))].into(), ..Default::default() }
+            }
+            Access::Shared(s) => {
+                let mut all = Names::open(&at.state, &s.key)?;
+                let name = match &s.follow {
+                    Some((_, name)) => Some(name.clone()),
+                    None => all.default.clone(),
+                };
+                all.refs.retain(|n, _| Some(n) == name.as_ref());
+                if all.refs.is_empty() {
+                    bail!("{}", crate::open::DEAD_LINK);
+                }
+                all.default = name;
+                all
+            }
         };
-        Ok(s.list()?.and_then(|l| l.main.clone()))
+        let gone = self.gone(&names)?;
+        let mut out = vec![];
+        for (name, to) in names.refs {
+            if !gone.contains(&to.at) {
+                out.push(Line { name, to });
+                continue;
+            }
+            // A branch goes back to the newest version that is still stored.
+            // Another name means the object it names, or nothing.
+            if to.tags.is_empty() && to.what.is_none() && !name.starts_with(TAGS) {
+                let mut walk = Walk::new(&*self.blocks, self.pin, true);
+                let mut cur = walk.record(&to.at)?;
+                while let Some((cid, rec)) = walk.parents(&cur)?.into_iter().next() {
+                    self.note(&format!("version {} was removed by the author or the instance; skipping it", cur.n));
+                    if walk.block(&rec.body_cid())?.is_some() {
+                        let commit = self.version(cid, rec)?.commit;
+                        out.push(Line { name, to: Ref::commit(cid, commit) });
+                        break;
+                    }
+                    cur = rec;
+                }
+            } else {
+                self.note(&format!("what {} names was removed by the author or the instance", kunai_core::util::shown(&name)));
+            }
+        }
+        let head = names.default.filter(|d| out.iter().any(|l| l.name == *d));
+        Ok(Listed { state: at.state, names: out, head })
     }
 
-    /// Fetch everything `refs/heads/main` needs that git lacks. Returns the
+    /// The versions that names point at and whose content is gone. With more
+    /// than a few names the instance is asked which to look at.
+    fn gone(&self, names: &Names) -> Result<HashSet<Cid>> {
+        let mut tips: HashSet<Cid> = names.refs.values().map(|r| r.at).collect();
+        if tips.len() > 4
+            && let Some(says) = self.blocks.gone(&self.pin)
+        {
+            tips.retain(|t| says.contains(t));
+        }
+        let tips: Vec<Cid> = tips.into_iter().collect();
+        let records = read_all(&*self.blocks, &tips);
+        let mut bodies: HashMap<Cid, Vec<Cid>> = HashMap::new();
+        for t in &tips {
+            let bytes = records.get(t).cloned().flatten().ok_or_else(|| anyhow!("version {t} is missing on {}", self.blocks.describe()))?;
+            bodies.entry(verify::verify_version(&self.pin, t, &bytes)?.body_cid()).or_default().push(*t);
+        }
+        let there = read_all(&*self.blocks, &bodies.keys().copied().collect::<Vec<_>>());
+        let mut out = HashSet::new();
+        for (body, of) in bodies {
+            // One that could not be read is not one that is gone.
+            let b = match there.get(&body) {
+                Some(b) => b.is_some(),
+                None => self.blocks.block(&body)?.is_some(),
+            };
+            if !b {
+                out.extend(of);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Fetch everything the names in `wants` need that git lacks. Returns the
     /// `.keep` file of the new pack, if one was written.
-    pub fn fetch(&mut self) -> Result<Option<std::path::PathBuf>> {
+    pub fn fetch(&mut self, wants: &[(Oid, String)], depth: Depth) -> Result<Option<std::path::PathBuf>> {
         self.list()?;
         let listed = self.listed.take().ok_or_else(|| anyhow!("the pin {} does not exist", self.pin))?;
-        let r = self.fetch_listed(&listed);
+        let r = self.fetch_listed(&listed, wants, depth);
         self.listed = Some(listed);
         r
     }
 
-    fn fetch_listed(&mut self, listed: &Listed) -> Result<Option<std::path::PathBuf>> {
-        let Some(main) = listed.main.clone() else { bail!("every version of the pin {} was removed by its author or the instance", self.pin) };
+    fn fetch_listed(&mut self, listed: &Listed, wants: &[(Oid, String)], depth: Depth) -> Result<Option<std::path::PathBuf>> {
         let access = self.access()?.clone();
         let mut db = GitDb::open()?;
-        if db.has(&main.commit)? {
+        let mut lines: Vec<&Line> = vec![];
+        for (id, name) in wants {
+            let l = listed.names.iter().find(|l| l.to.id == *id && (l.name == *name || name.is_empty()));
+            let l = l.or_else(|| listed.names.iter().find(|l| l.to.id == *id));
+            let l = l.ok_or_else(|| anyhow!("{} is not what {} names any more: fetch again", git::hex(id), kunai_core::util::shown(name)))?;
+            if (depth.depth.is_some() || !db.has(&l.to.id)?) && !lines.iter().any(|o| o.name == l.name) {
+                lines.push(l);
+            }
+        }
+        if lines.is_empty() {
             return Ok(None);
         }
-        // Walk back to a commit git has, version 1, or a removed version
-        // (whose child becomes a shallow commit).
-        let mut versions: Vec<(Version, Option<Oid>)> = vec![];
-        let mut shallow = vec![];
-        let mut cur = main;
-        // A fetch of a few versions reads none too many; then more and more.
-        let (mut left, mut window) = (2, 8);
-        loop {
-            if left == 0 && window > 0 {
-                (left, window) = if self.read_ahead(&cur, window) { (window, (window * 2).min(AHEAD)) } else { (0, 0) };
+        let limit = depth.depth.map(|d| if depth.relative { d + 1 } else { d });
+        let was_shallow: HashSet<Oid> = pack::shallow().into_iter().collect();
+
+        // Walk back over all parents to commits git has, to the depth asked
+        // for, or to a removed version. The last two make shallow commits.
+        let mut versions: Vec<(Version, Vec<Oid>)> = vec![];
+        let mut others: Vec<(&Line, VersionRecord)> = vec![];
+        let (mut shallow, mut deeper) = (vec![], vec![]);
+        // How deep each version is, by the shortest way; 0 while not counted.
+        let mut deep: HashMap<Cid, u64> = HashMap::new();
+        let blocks = self.blocks.clone();
+        let mut walk = Walk::new(&*blocks, self.pin, true);
+        for l in &lines {
+            let peeled = l.to.peeled()?;
+            if l.to.what.is_some() {
+                others.push((*l, walk.record(&l.to.at)?));
+                continue;
             }
-            left = left.saturating_sub(1);
-            let prev = self.prev_of(&cur)?;
-            let parent = prev.as_ref().map(|p| p.commit);
-            let stop = match &prev {
-                None => true,
-                Some(p) if db.has(&p.commit)? => true,
-                Some(p) if !self.body_present(p)? => {
-                    self.note(&format!("version {} was removed by the author or the instance; history starts after it (shallow)", p.rec.n));
-                    shallow.push(cur.commit);
-                    true
-                }
-                Some(_) => false,
+            let v = self.version(l.to.at, walk.record(&l.to.at)?)?;
+            if v.commit != peeled {
+                bail!("{}: its version is another commit than the name says", kunai_core::util::shown(&l.name));
+            }
+            deep.insert(l.to.at, if limit.is_some() && !depth.relative { 1 } else { 0 });
+            walk.from(l.to.at)?;
+        }
+        while let Some((cid, rec)) = walk.step()? {
+            let v = self.version(cid, rec)?;
+            let mut at = deep.remove(&cid).unwrap_or(0);
+            let have = db.has(&v.commit)?;
+            if have && limit.is_none() {
+                continue;
+            }
+            if at == 0 && limit.is_some() && was_shallow.contains(&v.commit) {
+                at = 1;
+            }
+            // A share link made after a re-key opens no version before it:
+            // the history starts there, and the version says what the commits
+            // before it are.
+            let before = v.meta.git.parent_ids()?.filter(|_| self.shared);
+            let parents = match &before {
+                Some(_) => vec![],
+                None => walk.parents(&v.rec)?.into_iter().map(|(c, r)| self.version(c, r)).collect::<Result<Vec<_>>>()?,
             };
-            versions.push((cur, parent));
-            match prev {
-                Some(p) if !stop => cur = p,
-                _ => break,
+            if before.is_some() {
+                self.note(&format!("the pin was locked with a new key at version {}; history starts there (shallow)", v.rec.n));
+            }
+            let edge = !parents.is_empty() && at > 0 && Some(at) == limit;
+            let mut cut = edge || before.is_some();
+            let ids: Vec<Oid> = before.unwrap_or_else(|| parents.iter().map(|p| p.commit).collect());
+            if !cut {
+                for p in &parents {
+                    if !db.has(&p.commit)? && walk.block(&p.rec.body_cid())?.is_none() {
+                        self.note(&format!("version {} was removed by the author or the instance; history starts after it (shallow)", p.rec.n));
+                        cut = true;
+                    }
+                }
+            }
+            if cut {
+                shallow.push(v.commit);
+            } else {
+                deeper.push(v.commit);
+                let next = if at == 0 { 0 } else { at + 1 };
+                for p in &parents {
+                    deep.entry(p.cid).and_modify(|d| *d = (*d).min(next)).or_insert(next);
+                    walk.from(p.cid)?;
+                }
+            }
+            if !have {
+                versions.push((v, ids));
             }
         }
-        self.ahead.lock().unwrap().clear();
-        self.note(&format!("fetching {} version(s)", versions.len()));
+        drop(walk);
+        self.note(&format!("fetching {} version(s)", versions.len() + others.len()));
 
         // Streams of a very large version would keep it on disk twice.
-        let root = versions[0].0.clone();
-        let large = root.rec.is_tree() && {
-            let cid = root.rec.body_cid();
-            let bytes = match self.body.lock().unwrap().take_if(|(c, _)| *c == cid) {
-                Some((_, b)) => b,
-                None => kunai_core::fetch::Source::block(&self.src(), &cid)?,
-            };
-            let node = tree::open_node(&cid, &bytes, &access.root_key(&root.rec)?)?;
-            node.children.iter().map(|c| c.entry.size).fold(0, u64::saturating_add) > STREAM_MAX
+        let large = match versions.iter().find(|(v, _)| v.rec.is_tree()) {
+            None => false,
+            Some((v, _)) => {
+                let cid = v.rec.body_cid();
+                let node = tree::open_node(&cid, &kunai_core::fetch::Source::block(&self.src(), &cid)?, &access.root_key(&v.rec)?)?;
+                node.children.iter().map(|c| c.entry.size).fold(0, u64::saturating_add) > STREAM_MAX
+            }
         };
-        // One stream per version, each leaving out what the version before
-        // it holds when git has that one or gets it from the next stream.
+        // One stream per version, each leaving out what a version before it
+        // holds when git has that one or gets it from another stream.
         let mode = car::transfer()?;
-        let jobs: Vec<car::Job> = versions
-            .iter()
-            .enumerate()
-            .filter(|(_, (v, _))| v.rec.is_tree())
-            .map(|(i, (v, parent))| {
-                let have = match parent {
-                    Some(p) if i + 1 < versions.len() || db.has(p)? => v.rec.prev,
-                    _ => None,
-                };
-                Ok(car::Job { version: v.cid, body: v.rec.body_cid(), have })
-            })
-            .collect::<Result<_>>()?;
+        let coming: HashSet<Oid> = versions.iter().map(|(v, _)| v.commit).collect();
+        let mut jobs = vec![];
+        for (v, ids) in versions.iter().filter(|(v, _)| v.rec.is_tree()) {
+            let mut have = None;
+            for (c, id) in v.rec.all_parents().zip(ids) {
+                if have.is_none() && (coming.contains(id) || db.has(id)?) {
+                    have = Some(*c);
+                }
+            }
+            jobs.push(car::Job { version: v.cid, body: v.rec.body_cid(), have });
+        }
         let streamed = match mode {
             Transfer::PerBlock => None,
             Transfer::Auto if large || self.blocks.elsewhere() => None,
@@ -328,41 +399,40 @@ impl Session {
             None => self.blocks.clone(),
         };
 
-        let pin_s = self.pin.to_string();
         let tmp = pack::git_dir().join("objects/pack").join(format!("tmp-kunai-{}.pack", std::process::id()));
         let mut pack = PackWriter::create(&tmp)?;
         let result = (|| -> Result<()> {
             let mut w = Writer { blocks, db: &mut db, pack: &mut pack, seen: HashSet::new(), files: vec![], stats: Stats::default() };
-            // Trees of every repository version first, a level at a time
-            // across versions; then their files.
-            let roots: Vec<(Cid, NodeKey)> =
-                versions.iter().filter(|(v, _)| v.rec.is_tree()).map(|(v, _)| Ok((v.rec.body_cid(), access.root_key(&v.rec)?))).collect::<Result<_>>()?;
-            // `versions` is newest first; commits are written oldest first.
-            let mut root_oids = w.trees(&roots)?;
-            for (v, parent) in versions.iter().rev() {
-                let tree = if v.rec.is_tree() {
-                    root_oids.pop().expect("one root per repository version")
+            for some in versions.chunks(TOGETHER) {
+                w.versions(&access, &self.pin.to_string(), some)?;
+            }
+            for (l, rec) in &others {
+                // A name for a tree or a blob: no commit is written.
+                let (cid, key, id) = (rec.body_cid(), access.root_key(rec)?, l.to.peeled()?);
+                let root = if l.to.what.as_deref() == Some("tree") {
+                    w.trees(&[(cid, key)])?[0]
                 } else {
-                    w.single_file(&access.root_key(&v.rec)?, v, parent.as_ref())?
+                    // Only the file: the directory around it is kunai's.
+                    let bytes = w.blocks.block(&cid)?.ok_or_else(|| anyhow!("block {cid} is missing"))?;
+                    let node = tree::open_node(&cid, &bytes, &key)?;
+                    w.files.extend(node.children.into_iter().filter(|c| c.entry.git == id && matches!(c.entry.kind, Kind::File | Kind::Chunked)));
+                    id
                 };
-                let f = git::fields(&v.meta, &pin_s, v.rec.created);
-                let parents: Vec<Oid> = parent.iter().copied().collect();
-                let body = git::commit_body(&tree, &parents, &f.author, &f.committer, &f.headers, &f.message);
-                if git::oid_of("commit", &body) != v.commit {
-                    bail!(
-                        "version {}: its git commit ID {} does not match the commit built from its files ({}):\n{}",
-                        v.rec.n,
-                        git::hex(&v.commit),
-                        git::hex(&git::oid_of("commit", &body)),
-                        String::from_utf8_lossy(&body)
-                    );
-                }
-                if !w.db.has(&v.commit)? {
-                    w.pack.add(ObjKind::Commit, &body)?;
-                    w.db.note(v.commit);
+                w.files()?;
+                if root != id || !w.db.has(&id)? {
+                    bail!("{}: its version holds another object than the name says", kunai_core::util::shown(&l.name));
                 }
             }
-            w.files()?;
+            for l in &lines {
+                let mut id = l.to.id;
+                for t in &l.to.tags {
+                    if !w.db.has(&id)? {
+                        w.pack.add(ObjKind::Tag, t)?;
+                        w.db.note(id);
+                    }
+                    id = names::tag_target(t)?.0;
+                }
+            }
             self.stats = w.stats;
             Ok(())
         })();
@@ -381,7 +451,12 @@ impl Session {
             let path = pack.finish()?;
             pack::index(&path)?
         };
-        pack::add_shallow(&shallow)?;
+        pack::set_shallow(&shallow, &deeper)?;
+        if self.owner.is_some() {
+            let mut known = Remembered::open(&self.pin);
+            versions.iter().for_each(|(v, _)| known.add(v.commit, v.cid));
+            known.save();
+        }
         if let Some(r) = streamed.as_ref().map(|s| s.spool.received()).filter(|r| r.blocks > 0) {
             self.note(&format!("{} blocks came on {} stream(s), {:.1} MiB on the wire", r.blocks, r.streams, r.wire as f64 / (1 << 20) as f64));
         }
@@ -453,6 +528,35 @@ impl Writer<'_> {
     fn count(&mut self, m: &HashMap<Cid, Vec<u8>>) {
         self.stats.blocks += m.len();
         self.stats.bytes += m.values().map(|b| b.len() as u64).sum::<u64>();
+    }
+
+    /// Write these versions: their trees, their commits and their files.
+    fn versions(&mut self, access: &Access, pin: &str, versions: &[(Version, Vec<Oid>)]) -> Result<()> {
+        // Trees of every repository version first, a level at a time across
+        // versions; then their files.
+        let roots: Vec<(Cid, NodeKey)> =
+            versions.iter().filter(|(v, _)| v.rec.is_tree()).map(|(v, _)| Ok((v.rec.body_cid(), access.root_key(&v.rec)?))).collect::<Result<_>>()?;
+        let mut trees = self.trees(&roots)?.into_iter();
+        for (v, parents) in versions {
+            let tree =
+                if v.rec.is_tree() { trees.next().expect("one root per repository version") } else { self.single_file(&access.root_key(&v.rec)?, v, parents)? };
+            let f = git::fields(&v.meta, pin, v.rec.created);
+            let body = git::commit_body(&tree, parents, &f.author, &f.committer, &f.headers, &f.message);
+            if git::oid_of("commit", &body) != v.commit {
+                bail!(
+                    "version {}: its git commit ID {} does not match the commit built from its files ({}):\n{}",
+                    v.rec.n,
+                    git::hex(&v.commit),
+                    git::hex(&git::oid_of("commit", &body)),
+                    String::from_utf8_lossy(&body)
+                );
+            }
+            if !self.db.has(&v.commit)? {
+                self.pack.add(ObjKind::Commit, &body)?;
+                self.db.note(v.commit);
+            }
+        }
+        self.files()
     }
 
     /// Write the tree objects of the given roots that git lacks, a level
@@ -570,8 +674,9 @@ impl Writer<'_> {
                 let mut src = |cid: &Cid| got.get(cid).cloned().ok_or_else(|| kunai_core::Error::Invalid(format!("block {cid} not fetched")));
                 pack::packed(ObjKind::Blob, &tree::read_file(&mut src, c)?)
             });
-            for o in objects {
+            for (o, c) in objects.into_iter().zip(&small[i..j]) {
                 self.pack.add_packed(&o?)?;
+                self.db.note(c.entry.oid());
             }
             i = j;
         }
@@ -620,6 +725,7 @@ impl Writer<'_> {
         }
         r.with_context(|| format!("file {:?}", c.entry.name))?;
         obj.finish()?;
+        self.db.note(c.entry.oid());
         let (n, bytes) = ahead.fetched();
         self.stats.blocks += n + lists.lock().unwrap().len();
         self.stats.bytes += bytes;
@@ -627,12 +733,12 @@ impl Writer<'_> {
     }
 
     /// The blob and tree of a single-file version; returns the tree ID.
-    fn single_file(&mut self, root: &NodeKey, v: &Version, parent: Option<&Oid>) -> Result<Oid> {
+    fn single_file(&mut self, root: &NodeKey, v: &Version, parents: &[Oid]) -> Result<Oid> {
         let content = self.blocks.block(&v.rec.content_cid()?)?.ok_or_else(|| anyhow!("version {}: content is missing", v.rec.n))?;
         self.stats.blocks += 1;
         self.stats.bytes += content.len() as u64;
         let opened = verify::open_version(&v.rec, root, &content)?;
-        verify::check_single_file_git(&v.rec, &opened.meta, &opened.text, parent.map(std::slice::from_ref).unwrap_or_default())?;
+        verify::check_single_file_git(&v.rec, &opened.meta, &opened.text, parents)?;
         let blob = git::blob_id(&opened.text);
         if !self.db.has(&blob)? {
             self.pack.add(ObjKind::Blob, &opened.text)?;

@@ -69,6 +69,7 @@ fn main() {
         committer: Some(b"A <a@b> 1 +0000".to_vec()),
         headers: Some(b"x y\n".to_vec()),
         message: Some(b"m\n".to_vec()),
+        parents: None,
     };
     let meta = |mime: &str, git: Git| Meta { title: Some("t".into()), mime: mime.into(), lang: None, git, ..Default::default() };
     for (body, m) in [(&text.body.version, meta("text/plain", git::unstamped())), (&repo.body.version, meta(kunai_core::records::TREE_MIME, author))] {

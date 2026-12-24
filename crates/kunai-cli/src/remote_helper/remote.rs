@@ -14,6 +14,7 @@ use kunai_core::grant::Token;
 use kunai_core::keys::Seed;
 use kunai_core::pinid::PinId;
 use reqwest::blocking::Client;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -92,6 +93,11 @@ pub trait Blocks: Send + Sync {
     /// Whether blocks are read somewhere else than where streams are.
     fn elsewhere(&self) -> bool {
         false
+    }
+    /// Versions at the tips of names whose content was removed, as this source
+    /// says. Nothing proves it: it says where to look.
+    fn gone(&self, _pin: &PinId) -> Option<HashSet<Cid>> {
+        None
     }
     /// The records and bodies of up to `limit` versions below number
     /// `before`, newest first, if this source has a list of them. Nothing
@@ -198,6 +204,11 @@ impl Blocks for InstanceBlocks {
             Got::Gone => bail!("the pin {pin} was removed by its author or the instance"),
         }
     }
+    fn gone(&self, pin: &PinId) -> Option<HashSet<Cid>> {
+        let Ok(Got::Bytes(b)) = get(&self.http, &format!("{}/api/v1/pins/{pin}?limit=1", self.base), None, None) else { return None };
+        let v: serde_json::Value = serde_json::from_slice(&b).ok()?;
+        v["gone"].as_array()?.iter().map(|c| cids::parse(c.as_str()?).ok()).collect()
+    }
     fn versions(&self, pin: &PinId, before: u64, limit: usize) -> Option<Vec<[Cid; 2]>> {
         let url = format!("{}/api/v1/pins/{pin}?before={before}&limit={limit}", self.base);
         let Ok(Got::Bytes(b)) = get(&self.http, &url, None, None) else { return None };
@@ -213,36 +224,56 @@ impl Blocks for InstanceBlocks {
     }
 }
 
-/// Blocks that are asked for once and kept, for a push: it reads the
+/// Records and directories asked for once and kept: a push reads the
 /// directories it changes to derive their keys, and again to rebuild them.
-/// A block that is missing is asked for again.
-pub struct Once<B> {
-    pub inner: B,
-    kept: std::sync::Mutex<std::collections::HashMap<Cid, Vec<u8>>>,
+/// A block that is missing is asked for again, and so is one after
+/// [`KEPT`] bytes of others: a history is not kept in memory.
+pub struct Once {
+    inner: Arc<dyn Blocks>,
+    kept: std::sync::Mutex<(std::collections::HashMap<Cid, Vec<u8>>, usize)>,
 }
 
-impl<B> Once<B> {
-    pub fn new(inner: B) -> Self {
+/// Bytes [`Once`] keeps at most, and of one block: records and directories,
+/// not files.
+const KEPT: usize = 16 << 20;
+const KEPT_BLOCK: usize = 128 << 10;
+
+impl Once {
+    pub fn new(inner: Arc<dyn Blocks>) -> Self {
         Once { inner, kept: Default::default() }
     }
 }
 
-impl<B: Blocks> Blocks for Once<B> {
+impl Blocks for Once {
     fn block(&self, cid: &Cid) -> Result<Option<Vec<u8>>> {
-        if let Some(b) = self.kept.lock().unwrap().get(cid) {
+        if let Some(b) = self.kept.lock().unwrap().0.get(cid) {
             return Ok(Some(b.clone()));
         }
         let got = self.inner.block(cid)?;
-        if let Some(b) = &got {
-            self.kept.lock().unwrap().insert(*cid, b.clone());
+        if let Some(b) = got.as_ref().filter(|b| b.len() <= KEPT_BLOCK) {
+            let mut k = self.kept.lock().unwrap();
+            if k.1 + b.len() > KEPT {
+                *k = Default::default();
+            }
+            k.1 += b.len();
+            k.0.insert(*cid, b.clone());
         }
         Ok(got)
+    }
+    fn elsewhere(&self) -> bool {
+        self.inner.elsewhere()
     }
     fn ipns(&self, pin: &PinId) -> Result<Option<Vec<u8>>> {
         self.inner.ipns(pin)
     }
     fn describe(&self) -> String {
         self.inner.describe()
+    }
+    fn gone(&self, pin: &PinId) -> Option<HashSet<Cid>> {
+        self.inner.gone(pin)
+    }
+    fn versions(&self, pin: &PinId, before: u64, limit: usize) -> Option<Vec<[Cid; 2]>> {
+        self.inner.versions(pin, before, limit)
     }
     fn car(&self) -> CarSource {
         self.inner.car()

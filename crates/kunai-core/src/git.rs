@@ -197,6 +197,7 @@ pub fn parse_commit(body: &[u8]) -> Result<Commit> {
         committer: Some(c.fields.committer.clone()),
         headers: Some(c.fields.headers.clone()),
         message: Some(c.fields.message.clone()),
+        parents: None,
     };
     g.check_shape().map_err(|e| bad(&e.to_string()))?;
     Ok(c)
@@ -292,9 +293,11 @@ pub fn check_commit(meta: &Meta, pin_id: &str, created: u64, tree: &Oid, parents
     Ok(())
 }
 
-/// Fill `meta.git.id` for a version about to be signed.
-pub fn stamp(meta: &mut Meta, pin_id: &str, created: u64, tree: &Oid, parents: &[Oid]) {
+/// Fill `meta.git.id` for a version about to be signed. `older`: a parent is
+/// a version under an older key of the pin.
+pub fn stamp(meta: &mut Meta, pin_id: &str, created: u64, tree: &Oid, parents: &[Oid], older: bool) {
     meta.git.id = version_commit(meta, pin_id, created, tree, parents).to_vec();
+    meta.git.parents = older.then(|| parents.iter().map(|p| serde_bytes::ByteBuf::from(p.to_vec())).collect());
 }
 
 /// Whether the metadata describes a repository.

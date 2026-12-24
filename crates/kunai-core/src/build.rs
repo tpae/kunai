@@ -132,9 +132,9 @@ pub fn prepare_publish(seed: &Seed, index: u64, prev: Option<&PinState>, draft: 
     let mut meta = draft.meta.clone();
     let parents = parent_commits(seed, index, prev)?;
     let tree = git::single_file_tree(&meta, draft.text);
-    git::stamp(&mut meta, &pin.to_string(), now, &tree, &parents);
-    meta.check_shape(false)?;
     let root = root_key(seed, index, prev);
+    git::stamp(&mut meta, &pin.to_string(), now, &tree, &parents, older(prev, root.epoch));
+    meta.check_shape(false)?;
     let (cid, content) = crate::tree::seal_text(&root, draft.text);
     let enc = enc(seed, index, prev, n, &root, &meta, &draft.findings);
     finish(seed, index, prev, n, Some(content), cid, None, enc, &meta, None, now)
@@ -185,10 +185,15 @@ pub fn prepare_publish_commit(
     }
     let mut meta = Meta { title, mime: crate::records::TREE_MIME.into(), lang: None, git: g };
     let parents = parent_commits(seed, index, prev)?;
-    git::stamp(&mut meta, &pin.to_string(), now, &root.entry.oid(), &parents);
+    git::stamp(&mut meta, &pin.to_string(), now, &root.entry.oid(), &parents, older(prev, root.key.epoch));
     meta.check_shape(true)?;
     let enc = enc(seed, index, prev, n, &root.key, &meta, findings);
     finish(seed, index, prev, n, None, root.cid, Some(root.cid), enc, &meta, None, now)
+}
+
+/// Whether the version before was sealed under an older key than `epoch`'s.
+pub(crate) fn older(prev: Option<&PinState>, epoch: u64) -> bool {
+    prev.is_some_and(|p| p.record.enc.epoch != epoch)
 }
 
 fn next_n(prev: Option<&PinState>) -> u64 {
@@ -320,6 +325,8 @@ pub struct Made {
 pub struct Parent<'a> {
     pub cid: Cid,
     pub id: Oid,
+    /// The epoch of its root key.
+    pub epoch: u64,
     pub findings: &'a [Finding],
 }
 
@@ -331,10 +338,11 @@ pub fn prepare_commit(seed: &Seed, index: u64, n: u64, parents: &[Parent], c: &C
         committer: Some(c.fields.committer.clone()),
         headers: Some(c.fields.headers.clone()),
         message: Some(c.fields.message.clone()),
+        parents: None,
     };
     let mut meta = Meta { title: c.title.clone(), mime: crate::records::TREE_MIME.into(), lang: None, git: g };
     let ids: Vec<Oid> = parents.iter().map(|p| p.id).collect();
-    git::stamp(&mut meta, &seed.pin_key(index).pin_id().to_string(), now, &c.root.entry.oid(), &ids);
+    git::stamp(&mut meta, &seed.pin_key(index).pin_id().to_string(), now, &c.root.entry.oid(), &ids, parents.iter().any(|p| p.epoch != c.root.key.epoch));
     meta.check_shape(true)?;
     let old: Vec<&[Finding]> = parents.iter().map(|p| p.findings).collect();
     let note = note(&old, n, &c.findings);
@@ -342,6 +350,40 @@ pub fn prepare_commit(seed: &Seed, index: u64, n: u64, parents: &[Parent], c: &C
     let at = Place { n, parents: &cids, content: None, tree: Some(c.root.cid) };
     let (cid, bytes) = sign_version(seed, index, at, seal_enc(seed, index, n, &c.root.key, &meta, &note), now)?;
     Ok(Made { n, cid, bytes, id: meta.git.id20()?, findings: note.findings })
+}
+
+/// The same for a commit of a pin that is a single file: its text, and the
+/// version's metadata with the commit's fields in `meta.git`. Returns the
+/// content block too.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_commit_text(
+    seed: &Seed,
+    index: u64,
+    epoch: u64,
+    n: u64,
+    parents: &[Parent],
+    text: &[u8],
+    meta: &Meta,
+    findings: &[Finding],
+    now: u64,
+) -> Result<(Made, Vec<u8>)> {
+    check_text(text)?;
+    if text.len() > MAX_TEXT {
+        return Err(Error::TooLarge(format!("text is over {MAX_TEXT} bytes")));
+    }
+    let mut meta = meta.clone();
+    let ids: Vec<Oid> = parents.iter().map(|p| p.id).collect();
+    let tree = git::single_file_tree(&meta, text);
+    git::stamp(&mut meta, &seed.pin_key(index).pin_id().to_string(), now, &tree, &ids, parents.iter().any(|p| p.epoch != epoch));
+    meta.check_shape(false)?;
+    let root = seed.root_key(index, epoch);
+    let (content_cid, content) = crate::tree::seal_text(&root, text);
+    let old: Vec<&[Finding]> = parents.iter().map(|p| p.findings).collect();
+    let note = note(&old, n, findings);
+    let cids: Vec<Cid> = parents.iter().map(|p| p.cid).collect();
+    let at = Place { n, parents: &cids, content: Some(content_cid), tree: None };
+    let (cid, bytes) = sign_version(seed, index, at, seal_enc(seed, index, n, &root, &meta, &note), now)?;
+    Ok((Made { n, cid, bytes, id: meta.git.id20()?, findings: note.findings }, content))
 }
 
 /// A signed request to remove versions that no name reaches.

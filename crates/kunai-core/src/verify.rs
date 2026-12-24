@@ -132,6 +132,9 @@ pub fn open_meta(version: &VersionRecord, root: &NodeKey) -> Result<Meta> {
     let bytes = open(&root.meta_key(), &ad_meta(&root.pin, version.n), &version.enc.meta, "metadata")?;
     let meta: Meta = from_cbor_strict(&bytes)?;
     meta.check_shape(version.is_tree())?;
+    if meta.git.parents.as_ref().is_some_and(|p| p.len() != version.all_parents().count()) {
+        return Err(Error::Record("git.parents has one commit for each parent".into()));
+    }
     Ok(meta)
 }
 

@@ -20,9 +20,18 @@ const tokens = new Set();
 const TOKEN = /\/s\/([A-Za-z0-9_-]{43})(?=[/?#\s"]|$)/g;
 const learn = (s) => { for (const m of String(s).matchAll(TOKEN)) tokens.add(m[1]); };
 
-/// Where the requests of a person carry a token they must not.
+/// Names of branches and tags, which no request may carry in any spelling.
+const names = new Set();
+const sealed = (...some) => some.forEach((n) => names.add(n));
+
+/// Where the requests of a person carry a token or a name they must not.
 function leaks(requests) {
   const bad = [];
+  for (const n of names) {
+    const b = Buffer.from(n);
+    const forms = [n, encodeURIComponent(n), encodeURIComponent(encodeURIComponent(n)), b.toString('hex'), b.toString('base64').replace(/.{0,1}=*$/, '')];
+    for (const r of requests) if (forms.some((f) => r.rest.includes(f))) bad.push(`the name ${n} in ${r.what}`);
+  }
   for (const t of tokens) {
     const forms = [Buffer.from(t), Buffer.from(t, 'base64url')];
     for (const r of requests) if (forms.some((f) => r.rest.includes(f))) bad.push(`a token in ${r.what}`);
@@ -255,7 +264,7 @@ async function accessible(page, name) {
       for (let x = e; x; x = x.parentElement) { const c = rgba(getComputedStyle(x).backgroundColor); if (c[3] === 1) return c; }
       return [255, 255, 255, 1];
     };
-    for (const e of document.querySelectorAll('a[href],button,input,textarea,[role=button],[role=checkbox]')) {
+    for (const e of document.querySelectorAll('a[href],button,input,select,textarea,[role=button],[role=checkbox]')) {
       if (!shown(e)) continue;
       const label = e.getAttribute('aria-label') || (e.labels && [...e.labels].map((l) => l.textContent).join('')) || e.textContent.trim() || e.title || [...e.querySelectorAll('[aria-label]')].map((x) => x.getAttribute('aria-label')).join('');
       if (!label) out.push(`no name: ${e.outerHTML.slice(0, 120)}`);
@@ -302,4 +311,4 @@ function run(name, body) {
   });
 }
 
-module.exports = { base, person, passkeys, ready, go, pin, landed, copyShare, newLink, newVersion, publish, learn, tokens, verdict, details, cli, kunai, text, seen, cliFor, cliIn, folder, accessible, run, assert, fs, os, path, execFileSync };
+module.exports = { base, sealed, person, passkeys, ready, go, pin, landed, copyShare, newLink, newVersion, publish, learn, tokens, verdict, details, cli, kunai, text, seen, cliFor, cliIn, folder, accessible, run, assert, fs, os, path, execFileSync };

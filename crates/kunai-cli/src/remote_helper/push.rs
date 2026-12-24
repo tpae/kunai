@@ -478,6 +478,7 @@ impl<'a> Pusher<'a> {
         if !new.is_empty() && !away.is_empty() {
             let blocks = self.blocks.clone();
             let mut walk = Walk::new(&*blocks, self.s.pin, false);
+            walk.bring(&away);
             away.iter().try_for_each(|c| walk.from(*c))?;
             let mut more = false;
             while let Some((cid, rec)) = walk.step()? {
@@ -540,6 +541,7 @@ impl<'a> Pusher<'a> {
         let blocks = self.blocks.clone();
         let mut walk = Walk::new(&*blocks, self.s.pin, false);
         let starts: Vec<Cid> = self.names.refs.values().filter(|r| r.what.is_none()).map(|r| r.at).chain(self.names.kept.iter().copied()).collect();
+        walk.bring(&starts);
         starts.into_iter().try_for_each(|c| walk.from(c))?;
         while let Some((cid, rec)) = walk.step()? {
             self.remembered.add(self.commit_of(&rec)?, cid);

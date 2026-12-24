@@ -197,6 +197,7 @@ pub fn unreached(inst: &Instance, seed: &Seed, pin: &PinId) -> Result<Vec<Unreac
     let (_, names) = read(inst, seed, pin)?;
     let mut walk = Walk::new(&blocks, *pin, false);
     let mut used: HashSet<Cid> = HashSet::new();
+    walk.bring(&names.refs.values().map(|r| r.at).collect::<Vec<_>>());
     names.refs.values().try_for_each(|r| walk.from(r.at))?;
     while let Some((cid, rec)) = walk.step()? {
         used.insert(cid);
@@ -252,7 +253,9 @@ pub fn numbered(inst: &Instance, seed: &Seed, pin: &PinId, n: u64) -> Result<(Ci
     let (_, names) = read(inst, seed, pin)?;
     let blocks = InstanceBlocks::new(&inst.base);
     let mut walk = Walk::new(&blocks, *pin, false);
-    names.refs.values().map(|r| r.at).chain(names.kept.iter().copied()).try_for_each(|c| walk.from(c))?;
+    let tips: Vec<Cid> = names.refs.values().map(|r| r.at).chain(names.kept.iter().copied()).collect();
+    walk.bring(&tips);
+    tips.into_iter().try_for_each(|c| walk.from(c))?;
     while let Some((cid, rec)) = walk.step()? {
         if rec.n == n {
             return Ok((cid, rec));

@@ -522,17 +522,66 @@ fn a_fetch_takes_what_it_lacks_and_no_more() {
         w.commit(&a, "two.txt", &format!("{i}\n"));
     }
     w.push(&a, &["one", "two"]);
-    let versions = |r: &[String]| r.iter().filter(|l| l.contains("/api/v1/car/")).count();
+    // Streams, and what the helper says that it got: of each version its
+    // record, and the directories and files that the one before it lacks.
+    let streams = |r: &[String]| r.iter().filter(|l| l.contains("/api/v1/car")).count();
+    let got = |what: &[&str], versions: usize, blocks: usize| {
+        let o = w.run(true, &b, &[&["fetch", "--progress", "origin"], what].concat());
+        assert!(o.ok && o.err.contains(&format!("fetching {versions} version(s)")), "{}", o.err);
+        assert!(o.err.contains(&format!("{blocks} blocks came on 1 stream(s)")), "{}", o.err);
+    };
     w.requests();
-    w.git(&b, &["fetch", "-q", "origin", "one"]);
+    got(&["one"], 1, 4);
     let r = w.requests();
-    assert_eq!(versions(&r), 1, "{r:#?}");
+    assert_eq!(streams(&r), 1, "{r:#?}");
     assert!(r.iter().filter(|l| l.contains("/ipfs/")).count() <= 10, "{r:#?}");
     assert!(!w.run(true, &b, &["cat-file", "-e", &w.git(&a, &["rev-parse", "two"])]).ok);
+    got(&[], 8, 24);
+    assert_eq!(streams(&w.requests()), 2, "the records, read ahead, and what they hold");
     w.git(&b, &["fetch", "-q", "origin"]);
-    assert_eq!(versions(&w.requests()), 8);
-    w.git(&b, &["fetch", "-q", "origin"]);
-    assert_eq!(versions(&w.requests()), 0);
+    assert_eq!(streams(&w.requests()), 0);
+    w.git(&b, &["fsck", "--full", "--strict"]);
+}
+
+/// Branches that began long before they were merged: their versions are read
+/// together too, not a round trip for each.
+#[test]
+fn old_branches_are_read_ahead() {
+    let w = World::new();
+    let a = w.init("a");
+    for i in 0..25 {
+        w.commit(&a, "main.txt", &format!("{i}\n"));
+        w.git(&a, &["branch", &format!("b{i}")]);
+    }
+    for i in 0..25 {
+        w.git(&a, &["checkout", "-q", &format!("b{i}")]);
+        w.commit(&a, &format!("b{i}.txt"), "x\n");
+        w.commit(&a, &format!("b{i}.txt"), "y\n");
+    }
+    w.git(&a, &["checkout", "-q", "main"]);
+    w.push(&a, &["--all"]);
+    for i in 0..60 {
+        w.commit(&a, "main.txt", &format!("more {i}\n"));
+    }
+    for i in 0..25 {
+        w.git(&a, &["merge", "-q", "--no-ff", "--no-edit", &format!("b{i}")]);
+    }
+    w.push(&a, &["main"]);
+    w.requests();
+    // Merges with the root of a parent, which is one block of two versions.
+    for i in 0..25 {
+        w.git(&a, &["checkout", "-q", "-b", &format!("c{i}")]);
+        w.commit(&a, "c.txt", &format!("{i}\n"));
+        w.git(&a, &["checkout", "-q", "main"]);
+        w.git(&a, &["merge", "-q", "--no-ff", "--no-edit", &format!("c{i}")]);
+    }
+    w.push(&a, &["main"]);
+    w.requests();
+    let b = w.clone("b");
+    let r = w.requests();
+    let alone = r.iter().filter(|l| l.contains("GET /ipfs/")).count();
+    assert!(alone <= 25, "{alone} blocks asked for alone, of 210 versions: {r:#?}");
+    assert_eq!(w.git(&a, &["rev-list", "main"]), w.git(&b, &["rev-list", "main"]));
     w.git(&b, &["fsck", "--full", "--strict"]);
 }
 

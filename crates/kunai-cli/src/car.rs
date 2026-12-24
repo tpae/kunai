@@ -29,7 +29,7 @@ const PARALLEL: usize = 4;
 const TOGETHER: usize = 64;
 const MAX_CIDS: usize = 4096;
 /// Versions whose records are asked for in one stream.
-const RECORDS: usize = 256;
+const RECORDS: usize = 64;
 
 /// How blocks are moved: `KUNAI_TRANSFER` is `stream` (streams or an
 /// error), `per-block` (one request per block, batches for uploads), or
@@ -118,8 +118,9 @@ impl CarSource {
     /// `bodies` those too (a root tree, not what is below it). What does not
     /// come is asked for alone by whoever needs it.
     pub fn records(&self, versions: &[[Cid; 2]], bodies: bool) -> HashMap<Cid, Vec<u8>> {
-        let mut out = HashMap::new();
-        for some in versions.chunks(RECORDS) {
+        let some: Vec<_> = versions.chunks(RECORDS).collect();
+        let one = |some: &&[[Cid; 2]]| {
+            let mut out = HashMap::new();
             let r = self.ask(some.iter().map(|v| vec![v[0].to_string()]).collect(), if bodies { "tops" } else { "records" });
             let Ok(Some(mut r)) = r else { return out };
             let want: HashSet<&Cid> = some.iter().flat_map(|v| &v[..if bodies { 2 } else { 1 }]).collect();
@@ -136,8 +137,12 @@ impl CarSource {
                     };
                 }
             }
-        }
-        out
+            out
+        };
+        std::thread::scope(|s| {
+            let running: Vec<_> = some.iter().map(|v| s.spawn(|| one(v))).collect();
+            running.into_iter().filter_map(|h| h.join().ok()).flatten().collect()
+        })
     }
 }
 
@@ -155,6 +160,8 @@ struct State {
     index: HashMap<Cid, (u64, u32)>,
     end: u64,
     jobs: VecDeque<Job>,
+    /// No more jobs come.
+    closed: bool,
     /// Each version is asked for alone: the source does not take several.
     alone: bool,
     /// Workers still running.
@@ -178,6 +185,8 @@ struct Shared {
     file: File,
     state: Mutex<State>,
     arrived: Condvar,
+    /// A job came, or none will.
+    more: Condvar,
 }
 
 impl Shared {
@@ -185,9 +194,12 @@ impl Shared {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The jobs of the next stream.
+    /// The jobs of the next stream, once there are enough for one.
     fn take(&self) -> Option<Vec<Job>> {
         let mut s = self.lock();
+        while !s.stop && !s.closed && s.jobs.len() < TOGETHER {
+            s = self.more.wait(s).unwrap_or_else(|e| e.into_inner());
+        }
         if s.stop {
             return None;
         }
@@ -228,9 +240,32 @@ impl Spool {
     /// Start fetching `jobs`, keeping blocks in a file in `dir`. With
     /// `must`, a stream that fails or is not offered is an error.
     pub fn start(src: &CarSource, jobs: Vec<Job>, dir: &Path, must: bool) -> Result<Self> {
+        let s = Self::with(src, PARALLEL.min(jobs.len()), dir, must)?;
+        s.shared.lock().jobs = jobs.into();
+        s.close();
+        Ok(s)
+    }
+
+    /// The same for jobs that are still being found: each is given to
+    /// [`Spool::push`], and after the last [`Spool::close`] is called.
+    pub fn open(src: &CarSource, dir: &Path, must: bool) -> Result<Self> {
+        Self::with(src, PARALLEL, dir, must)
+    }
+
+    pub fn push(&self, job: Job) {
+        self.shared.lock().jobs.push_back(job);
+        self.shared.more.notify_one();
+    }
+
+    pub fn close(&self) {
+        self.shared.lock().closed = true;
+        self.shared.more.notify_all();
+    }
+
+    fn with(src: &CarSource, workers: usize, dir: &Path, must: bool) -> Result<Self> {
         let file = crate::pieces::unnamed(dir)?;
-        let workers = PARALLEL.min(jobs.len());
-        let shared = Arc::new(Shared { file, state: Mutex::new(State { jobs: jobs.into(), open: workers, ..Default::default() }), arrived: Condvar::new() });
+        let state = Mutex::new(State { open: workers, ..Default::default() });
+        let shared = Arc::new(Shared { file, state, arrived: Condvar::new(), more: Condvar::new() });
         for _ in 0..workers {
             let (shared, src) = (shared.clone(), src.clone());
             std::thread::spawn(move || {
@@ -301,6 +336,11 @@ impl Spool {
         self.shared.lock().got
     }
 
+    /// Whether no stream is running and none is left to start.
+    pub fn ended(&self) -> bool {
+        self.shared.lock().open == 0
+    }
+
     /// Why a stream failed or was not offered, if one was.
     pub fn failed(&self) -> Option<String> {
         self.shared.lock().failed.clone()
@@ -310,6 +350,7 @@ impl Spool {
 impl Drop for Spool {
     fn drop(&mut self) {
         self.shared.lock().stop = true;
+        self.shared.more.notify_all();
     }
 }
 

@@ -21,7 +21,8 @@ use kunai_server::{AppState, Config};
 use reqwest::blocking::{Client, Response};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Write};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 struct Srv {
     base: String,
@@ -366,6 +367,75 @@ fn many_versions_are_one_stream() {
     assert_eq!(set(&sent), blocks(2).into_iter().chain([v[2].0]).collect());
     rt().block_on(kunai_server::admin::deny(srv.cfg.clone(), &pin.to_string(), "test")).unwrap();
     assert_eq!(got(serde_json::json!({"versions": [[c(2)]]})).1.len(), 0);
+}
+
+/// An instance from before one stream held many versions is asked for each
+/// alone, and says so once.
+#[test]
+fn an_older_instance_streams_one_version_at_a_time() {
+    use std::io::{BufRead, BufReader};
+    let srv = start(|_| {});
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let mut files = sample(3, 3, "v1");
+    let pin = publish(&inst, &seed, &files);
+    for i in 2..=6 {
+        files.insert("a.txt".into(), file(format!("version {i}\n")));
+        update(&inst, &seed, &pin, &files);
+    }
+    let v: Vec<(Cid, Cid)> = (1..=6).map(|n| version(&inst, &pin, n)).collect();
+    // The same instance, without the route.
+    let old = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = format!("http://{}", old.local_addr().unwrap());
+    let asked = Arc::new(Mutex::new(vec![]));
+    let (log, base) = (asked.clone(), srv.base.clone());
+    std::thread::spawn(move || {
+        for c in old.incoming().flatten() {
+            let (log, base) = (log.clone(), base.clone());
+            std::thread::spawn(move || {
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                let (mut first, mut size) = (String::new(), 0);
+                r.read_line(&mut first).unwrap();
+                loop {
+                    let mut l = String::new();
+                    if r.read_line(&mut l).unwrap() <= 2 {
+                        break;
+                    }
+                    if let Some(n) = l.to_lowercase().strip_prefix("content-length:") {
+                        size = n.trim().parse().unwrap();
+                    }
+                }
+                r.read_exact(&mut vec![0; size]).unwrap();
+                let (method, path) = first.split_once(' ').unwrap();
+                log.lock().unwrap().push(method.to_string());
+                let mut c = c;
+                if method == "POST" {
+                    c.write_all(b"HTTP/1.1 405 Method Not Allowed\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").unwrap();
+                    return;
+                }
+                let b = get(&format!("{base}{}", path.split(' ').next().unwrap()), "").bytes().unwrap();
+                write!(c, "HTTP/1.1 200 OK\r\ncontent-type: {}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", car::MEDIA_TYPE, b.len()).unwrap();
+                c.write_all(&b).unwrap();
+            });
+        }
+    });
+    let jobs: Vec<Job> = (0..6).rev().map(|i| Job { version: v[i].0, body: v[i].1, have: (i > 0).then(|| v[i - 1].0).into_iter().collect() }).collect();
+    let bring = |from: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Spool::start(&CarSource::instance(from, http()), jobs.clone(), dir.path(), true).unwrap();
+        v.iter().for_each(|(_, root)| assert!(s.block(root).unwrap().is_some()));
+        // The end of the last stream.
+        while !s.ended() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(s.failed(), None);
+        s.received()
+    };
+    let (new, alone) = (bring(&srv.base), bring(&at));
+    assert_eq!((new.streams, alone.streams), (1, 6));
+    assert_eq!((new.blocks, new.bytes), (alone.blocks, alone.bytes), "the same blocks");
+    let asked = asked.lock().unwrap();
+    assert_eq!((asked.iter().filter(|m| *m == "POST").count(), asked.iter().filter(|m| *m == "GET").count()), (1, 6));
 }
 
 /// A stream is ciphertext: no file name or text is in it,

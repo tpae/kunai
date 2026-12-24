@@ -234,7 +234,7 @@ impl Session {
                 let mut cur = walk.record(&to.at)?;
                 while let Some((cid, rec)) = walk.parents(&cur)?.into_iter().next() {
                     self.note(&format!("version {} was removed by the author or the instance; skipping it", cur.n));
-                    if walk.block(&rec.body_cid())?.is_some() {
+                    if walk.body(&rec)? {
                         let commit = self.version(cid, rec)?.commit;
                         out.push(Line { name, to: Ref::commit(cid, commit) });
                         break;
@@ -290,6 +290,25 @@ impl Session {
         r
     }
 
+    /// Streams to bring versions, `newest` the first of them, if that is how
+    /// they are to come.
+    fn streams(&self, newest: &Version) -> Result<Option<Arc<Streamed>>> {
+        let mode = car::transfer()?;
+        if mode == Transfer::PerBlock || (mode == Transfer::Auto && self.blocks.elsewhere()) {
+            return Ok(None);
+        }
+        if mode == Transfer::Auto {
+            // Streams of a very large version would keep it on disk twice.
+            let cid = newest.rec.body_cid();
+            let node = tree::open_node(&cid, &kunai_core::fetch::Source::block(&self.src(), &cid)?, &self.key(&newest.rec)?)?;
+            if node.children.iter().map(|c| c.entry.size).fold(0, u64::saturating_add) > STREAM_MAX {
+                return Ok(None);
+            }
+        }
+        let spool = Spool::open(&self.blocks.car(), &pack::git_dir().join("objects"), mode == Transfer::Stream)?;
+        Ok(Some(Arc::new(Streamed { spool, rest: self.blocks.clone() })))
+    }
+
     fn fetch_listed(&mut self, listed: &Listed, wants: &[(Oid, String)], depth: Depth) -> Result<Option<std::path::PathBuf>> {
         let access = self.access()?.clone();
         let mut db = GitDb::open()?;
@@ -317,6 +336,7 @@ impl Session {
         let mut deep: HashMap<Cid, u64> = HashMap::new();
         let blocks = self.blocks.clone();
         let mut walk = Walk::new(&*blocks, self.pin, true);
+        walk.bring(&lines.iter().map(|l| l.to.at).collect::<Vec<_>>());
         for l in &lines {
             let peeled = l.to.peeled()?;
             if l.to.what.is_some() {
@@ -330,8 +350,23 @@ impl Session {
             deep.insert(l.to.at, if limit.is_some() && !depth.relative { 1 } else { 0 });
             walk.from(l.to.at)?;
         }
+        // Blocks come while the walk goes on (D284).
+        let (mut streamed, mut begun): (Option<Arc<Streamed>>, bool) = (None, false);
+        // Versions read ahead: opened, and their commits looked up, together.
+        let mut opened: HashMap<Cid, Version> = HashMap::new();
         while let Some((cid, rec)) = walk.step()? {
-            let v = self.version(cid, rec)?;
+            let news = walk.news();
+            if !news.is_empty() {
+                opened.retain(|_, v| v.rec.n <= rec.n);
+                let some = crate::par::map(&news, |(c, r)| self.version(*c, r.clone()).ok());
+                opened.extend(some.into_iter().flatten().map(|v| (v.cid, v)));
+                let ask: Vec<Oid> = opened.values().map(|v| v.commit).filter(|c| !db.asked(c)).collect();
+                db.look_up(&ask)?;
+            }
+            let v = match opened.remove(&cid) {
+                Some(v) => v,
+                None => self.version(cid, rec)?,
+            };
             let mut at = deep.remove(&cid).unwrap_or(0);
             let have = db.has(&v.commit)?;
             if have && limit.is_none() {
@@ -346,18 +381,26 @@ impl Session {
             let before = v.meta.git.parent_ids()?.filter(|_| self.shared);
             let parents = match &before {
                 Some(_) => vec![],
-                None => walk.parents(&v.rec)?.into_iter().map(|(c, r)| self.version(c, r)).collect::<Result<Vec<_>>>()?,
+                None => {
+                    let all = walk.parents(&v.rec)?;
+                    for (c, r) in &all {
+                        if !opened.contains_key(c) {
+                            opened.insert(*c, self.version(*c, r.clone())?);
+                        }
+                    }
+                    all.into_iter().map(|(c, r)| (c, r, opened[&c].commit)).collect()
+                }
             };
             if before.is_some() {
                 self.note(&format!("the pin was locked with a new key at version {}; history starts there (shallow)", v.rec.n));
             }
             let edge = !parents.is_empty() && at > 0 && Some(at) == limit;
             let mut cut = edge || before.is_some();
-            let ids: Vec<Oid> = before.unwrap_or_else(|| parents.iter().map(|p| p.commit).collect());
+            let ids: Vec<Oid> = before.unwrap_or_else(|| parents.iter().map(|p| p.2).collect());
             if !cut {
-                for p in &parents {
-                    if !db.has(&p.commit)? && walk.block(&p.rec.body_cid())?.is_none() {
-                        self.note(&format!("version {} was removed by the author or the instance; history starts after it (shallow)", p.rec.n));
+                for (_, p, commit) in &parents {
+                    if !db.has(commit)? && !walk.body(p)? {
+                        self.note(&format!("version {} was removed by the author or the instance; history starts after it (shallow)", p.n));
                         cut = true;
                     }
                 }
@@ -367,50 +410,37 @@ impl Session {
             } else {
                 deeper.push(v.commit);
                 let next = if at == 0 { 0 } else { at + 1 };
-                for p in &parents {
-                    deep.entry(p.cid).and_modify(|d| *d = (*d).min(next)).or_insert(next);
-                    walk.from(p.cid)?;
+                for (p, ..) in &parents {
+                    deep.entry(*p).and_modify(|d| *d = (*d).min(next)).or_insert(next);
+                    walk.from(*p)?;
                 }
             }
             if !have {
+                if v.rec.is_tree() {
+                    if !std::mem::replace(&mut begun, true) {
+                        streamed = self.streams(&v)?;
+                    }
+                    if let Some(s) = &streamed {
+                        // Without what a version before it holds, when git
+                        // has that one or it comes too.
+                        let mut have = vec![];
+                        for (c, id) in v.rec.all_parents().zip(&ids) {
+                            if !cut || db.has(id)? {
+                                have.push(*c);
+                            }
+                        }
+                        s.spool.push(car::Job { version: v.cid, body: v.rec.body_cid(), have });
+                    }
+                }
                 versions.push((v, ids));
             }
         }
         drop(walk);
         self.note(&format!("fetching {} version(s)", versions.len() + others.len()));
 
-        // Streams of a very large version would keep it on disk twice.
-        let large = match versions.iter().find(|(v, _)| v.rec.is_tree()) {
-            None => false,
-            Some((v, _)) => {
-                let cid = v.rec.body_cid();
-                let node = tree::open_node(&cid, &kunai_core::fetch::Source::block(&self.src(), &cid)?, &access.root_key(&v.rec)?)?;
-                node.children.iter().map(|c| c.entry.size).fold(0, u64::saturating_add) > STREAM_MAX
-            }
-        };
-        // One stream per version, each leaving out what a version before it
-        // holds when git has that one or gets it from another stream.
-        let mode = car::transfer()?;
-        let coming: HashSet<Oid> = versions.iter().map(|(v, _)| v.commit).collect();
-        let mut jobs = vec![];
-        for (v, ids) in versions.iter().filter(|(v, _)| v.rec.is_tree()) {
-            let mut have = vec![];
-            for (c, id) in v.rec.all_parents().zip(ids) {
-                if coming.contains(id) || db.has(id)? {
-                    have.push(*c);
-                }
-            }
-            jobs.push(car::Job { version: v.cid, body: v.rec.body_cid(), have });
+        if let Some(s) = &streamed {
+            s.spool.close();
         }
-        let streamed = match mode {
-            Transfer::PerBlock => None,
-            Transfer::Auto if large || self.blocks.elsewhere() => None,
-            _ if jobs.is_empty() => None,
-            _ => Some(Arc::new(Streamed {
-                spool: Spool::start(&self.blocks.car(), jobs, &pack::git_dir().join("objects"), mode == Transfer::Stream)?,
-                rest: self.blocks.clone(),
-            })),
-        };
         let blocks: Arc<dyn Blocks> = match &streamed {
             Some(s) => s.clone(),
             None => self.blocks.clone(),
@@ -554,6 +584,7 @@ impl Writer<'_> {
         let roots: Vec<(Cid, NodeKey)> =
             versions.iter().filter(|(v, _)| v.rec.is_tree()).map(|(v, _)| Ok((v.rec.body_cid(), key(&v.rec)?))).collect::<Result<_>>()?;
         let mut trees = self.trees(&roots)?.into_iter();
+        let mut commits: Vec<(Oid, Vec<u8>)> = vec![];
         for (v, parents) in versions {
             let tree = if v.rec.is_tree() { trees.next().expect("one root per repository version") } else { self.single_file(&key(&v.rec)?, v, parents)? };
             let f = git::fields(&v.meta, pin, v.rec.created);
@@ -567,12 +598,28 @@ impl Writer<'_> {
                     String::from_utf8_lossy(&body)
                 );
             }
-            if !self.db.has(&v.commit)? {
-                self.pack.add(ObjKind::Commit, &body)?;
-                self.db.note(v.commit);
+            commits.push((v.commit, body));
+        }
+        self.add(ObjKind::Commit, &commits)?;
+        self.files()
+    }
+
+    /// Write those of these objects that git lacks: looked up in one go,
+    /// compressed on all threads, written in order.
+    fn add(&mut self, kind: ObjKind, objects: &[(Oid, Vec<u8>)]) -> Result<()> {
+        let ask: Vec<Oid> = objects.iter().map(|(o, _)| *o).filter(|o| !self.db.asked(o)).collect();
+        self.db.look_up(&ask)?;
+        let mut new = vec![];
+        for (id, body) in objects {
+            if !self.db.has(id)? {
+                self.db.note(*id);
+                new.push(body);
             }
         }
-        self.files()
+        for o in crate::par::map(&new, |b| pack::packed(kind, b)) {
+            self.pack.add_packed(&o?)?;
+        }
+        Ok(())
     }
 
     /// Write the tree objects of the given roots that git lacks, a level
@@ -590,13 +637,12 @@ impl Writer<'_> {
             let mut got = fetch_many(&*self.blocks, &want)?;
             self.count(&got);
             let mut next = vec![];
-            let mut opened = Vec::with_capacity(level.len());
-            for (root, job) in level {
-                let bytes = got.get(&job.cid).cloned().ok_or_else(|| anyhow!("block {} not fetched", job.cid))?;
-                let node = tree::open_node(&job.cid, &bytes, &job.key)?;
+            let opened = crate::par::map(&level, |(_, job)| -> Result<(Vec<Child>, usize)> {
+                let bytes = got.get(&job.cid).ok_or_else(|| anyhow!("block {} not fetched", job.cid))?;
+                let node = tree::open_node(&job.cid, bytes, &job.key)?;
+                let mut fetched = 0usize;
                 let children = if node.is_index() {
                     let blocks = self.blocks.clone();
-                    let mut fetched = 0usize;
                     let mut src = |c: &Cid| -> kunai_core::Result<Vec<u8>> {
                         if let Some(b) = got.get(c) {
                             return Ok(b.clone());
@@ -608,20 +654,20 @@ impl Writer<'_> {
                         fetched += b.len();
                         Ok(b)
                     };
-                    let all = tree::list_dir(&mut src, &node)?;
-                    self.stats.bytes += fetched as u64;
-                    all
+                    tree::list_dir(&mut src, &node)?
                 } else {
                     node.children
                 };
-                opened.push((root, job, children));
-            }
+                Ok((children, fetched))
+            });
+            let opened = opened.into_iter().collect::<Result<Vec<_>>>()?;
+            self.stats.bytes += opened.iter().map(|(_, n)| *n as u64).sum::<u64>();
             // Which of the objects this level names git has, asked in one go.
-            let mut ask: Vec<Oid> = opened.iter().flat_map(|(_, _, cs)| cs).map(|c| c.entry.oid()).filter(|o| !self.db.asked(o)).collect();
+            let mut ask: Vec<Oid> = opened.iter().flat_map(|(cs, _)| cs).map(|c| c.entry.oid()).filter(|o| !self.db.asked(o)).collect();
             ask.sort_unstable();
             ask.dedup();
             self.db.look_up(&ask)?;
-            for (root, job, children) in opened {
+            let bodies = crate::par::map(&opened, |(children, _)| -> Result<(Oid, Vec<u8>)> {
                 let entries: Vec<GitEntry> = children
                     .iter()
                     .map(|c| {
@@ -630,20 +676,22 @@ impl Writer<'_> {
                     })
                     .collect::<Result<_>>()?;
                 let body = git::tree_body(&entries);
-                let oid = git::oid_of("tree", &body);
+                Ok((git::oid_of("tree", &body), body))
+            });
+            let bodies = bodies.into_iter().collect::<Result<Vec<_>>>()?;
+            for (((root, job), (children, _)), (oid, _)) in level.iter().zip(&opened).zip(&bodies) {
                 let size = children.iter().map(|c| c.entry.size).fold(0u64, u64::saturating_add);
                 if let Some((want_oid, want_size)) = job.expect
-                    && (want_oid != oid || want_size != size)
+                    && (want_oid != *oid || want_size != size)
                 {
                     bail!("tree block {}: does not match the git tree ID or size its parent names", job.cid);
                 }
                 if let Some(i) = root {
-                    root_oids[i] = oid;
+                    root_oids[*i] = *oid;
                 }
-                if !self.db.has(&oid)? {
-                    self.pack.add(ObjKind::Tree, &body)?;
-                    self.db.note(oid);
-                }
+            }
+            self.add(ObjKind::Tree, &bodies)?;
+            for (children, _) in opened {
                 for c in children {
                     let coid = c.entry.oid();
                     match c.entry.kind {

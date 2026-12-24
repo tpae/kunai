@@ -118,10 +118,13 @@ fn body(rx: mpsc::Receiver<Piece>) -> Body {
 /// Read blocks in parallel, in order, leaving out denied ones. A block no
 /// longer stored comes as `None`.
 fn read<'a>(s: &'a AppState, cids: &'a [Cid]) -> impl futures::Stream<Item = Result<(Cid, Option<Bytes>), String>> + 'a {
+    // A few small files are read at once; many, or of a store elsewhere, by
+    // several threads.
+    let here = s.store.is_here() && cids.len() <= READ_AHEAD;
     futures::stream::iter(cids.iter().copied())
         .map(move |c| async move {
-            let b = s.store.get_block(&c.to_string()).await.map_err(|e| e.to_string())?;
-            Ok((c, b))
+            let b = if here { s.store.block_here(&c) } else { s.store.get_block(&c.to_string()).await };
+            Ok((c, b.map_err(|e| e.to_string())?))
         })
         .buffered(READ_AHEAD)
 }
@@ -386,7 +389,11 @@ fn stream(s: &AppState, parts: Vec<Part>, depth: Depth, ip: &str) -> ApiResult<R
     let roots: Vec<Cid> = parts.iter().map(|p| p.version).collect();
     let (tx, rx) = mpsc::channel(8);
     let st = s.clone();
-    tokio::spawn(async move {
+    // A stream reads a store on this disk itself, so it may not hold up the
+    // threads that answer requests.
+    let run = tokio::runtime::Handle::current();
+    let here = s.store.is_here();
+    let work = async move {
         let mut sink = Sink { tx: tx.clone(), buf: car::header(&roots), idle: Duration::from_secs(st.cfg.stream_idle_secs) };
         let r = async {
             let (mut seen, mut near) = (HashSet::new(), Near::default());
@@ -414,7 +421,12 @@ fn stream(s: &AppState, parts: Vec<Part>, depth: Depth, ip: &str) -> ApiResult<R
         .await;
         let _ = tokio::time::timeout(sink.idle, tx.send(r.map(|()| vec![]))).await;
         drop(slot);
-    });
+    };
+    if here {
+        tokio::task::spawn_blocking(move || run.block_on(work));
+    } else {
+        tokio::spawn(work);
+    }
     let mut r = body(rx).into_response();
     r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/vnd.ipld.car; version=1; order=unk; dups=n"));
     Ok(r)

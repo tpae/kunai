@@ -1234,8 +1234,9 @@ fn requests(srv: &Srv, what: &str) -> usize {
     sent(srv).iter().filter(|l| l.contains(what)).count()
 }
 
-/// Clones and fetches use one stream per version, bring the objects that
-/// single block requests bring, and leave out what git has already.
+/// Clones and fetches use one stream, however many versions there are (D284),
+/// bring the objects that single block requests bring, and leave out what git
+/// has already.
 #[test]
 fn clone_and_fetch_by_stream() {
     let srv = start(true, |_| {});
@@ -1247,7 +1248,7 @@ fn clone_and_fetch_by_stream() {
         // The owner at the pin's address, and a reader with a share link.
         let (who, from) = if shared { (Who::reader(), remote(&share_all(&srv, &seed, &pin))) } else { (Who::owner(&seed), url(&srv, &pin)) };
         let (by_stream, by_block) = (who.clone().with("KUNAI_TRANSFER", "stream"), who.with("KUNAI_TRANSFER", "per-block"));
-        let count = || (requests(&srv, "GET /api/v1/car/"), requests(&srv, "GET /ipfs/"));
+        let count = || (requests(&srv, "GET /api/v1/car/") + requests(&srv, "POST /api/v1/car "), requests(&srv, "GET /ipfs/"));
         let c0 = count();
         let (_a, a) = clone_url(&from, &by_stream);
         let c1 = count();
@@ -1259,17 +1260,17 @@ fn clone_and_fetch_by_stream() {
         assert!(c2.1 - c1.1 > 18);
         assert_eq!(log(&a), log(&b));
 
-        // Two more versions, fetched together: two streams, each with what
-        // the version before it lacks.
+        // Two more versions, fetched together: one stream, of each what the
+        // version before it lacks.
         for i in 0..2 {
             files.insert(format!("d1/sub/f{i}.txt"), FileNode::File { data: format!("edit {i}\n").into_bytes(), exec: false });
             change(&inst, &seed, &pin, &format!("d1/sub/f{i}.txt"), format!("edit {i}\n").as_bytes());
         }
-        let (c3, h3) = (count(), requests(&srv, "?have="));
+        let c3 = count();
         git(&a, &by_stream, &["pull", "-q", "--ff-only"]);
         let c4 = count();
-        assert_eq!(c4.0 - c3.0, 2);
-        assert_eq!(requests(&srv, "?have=") - h3, 2);
+        assert_eq!(c4.0 - c3.0, 1);
+        assert!(c4.1 - c3.1 <= 8, "head and version records only: {}", c4.1 - c3.1);
         git(&b, &by_block, &["pull", "-q", "--ff-only"]);
         assert_eq!(log(&a), log(&b));
         for d in [&a, &b] {

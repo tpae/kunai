@@ -16,29 +16,34 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Versions read ahead at most.
-const AHEAD: usize = 256;
+/// Versions listed at once, and read ahead of a walk, at most.
+const WINDOW: usize = 256;
+const AHEAD: u64 = 2048;
 
 /// Versions come out newest first, each once, each after every version met
 /// that has it as a parent.
 pub struct Walk<'a> {
     blocks: &'a dyn Blocks,
     pin: PinId,
-    /// Whether the body of each version will be asked for too.
+    /// Whether it will be asked if the body of each version is there.
     bodies: bool,
     queue: BinaryHeap<(u64, Cid)>,
     seen: HashSet<Cid>,
     /// Records checked and not handed out yet.
     records: HashMap<Cid, VersionRecord>,
-    /// Blocks read ahead. `None`: the source does not have it.
-    ahead: HashMap<Cid, Option<Vec<u8>>>,
-    left: usize,
+    /// Bodies that came with what was read ahead, and the lowest number of a
+    /// version that has each: a merge often has the root of its parent.
+    there: HashMap<Cid, u64>,
+    /// Records read ahead since [`Walk::news`].
+    news: Vec<(Cid, VersionRecord)>,
+    steps: u64,
+    /// Every version from this number on was read ahead.
+    low: u64,
     window: usize,
 }
 
 impl<'a> Walk<'a> {
     pub fn new(blocks: &'a dyn Blocks, pin: PinId, bodies: bool) -> Self {
-        // A walk of a few versions reads none too many; then more and more.
         Walk {
             blocks,
             pin,
@@ -46,18 +51,19 @@ impl<'a> Walk<'a> {
             queue: Default::default(),
             seen: Default::default(),
             records: Default::default(),
-            ahead: Default::default(),
-            left: 2,
+            there: Default::default(),
+            news: vec![],
+            steps: 0,
+            low: u64::MAX,
             window: 8,
         }
     }
 
-    /// A block, from what was read ahead if it is there.
-    pub fn block(&mut self, cid: &Cid) -> Result<Option<Vec<u8>>> {
-        match self.ahead.remove(cid) {
-            Some(b) => Ok(b),
-            None => self.blocks.block(cid),
-        }
+    /// Whether the source has the body of a version: its root tree, or its
+    /// content.
+    pub fn body(&mut self, v: &VersionRecord) -> Result<bool> {
+        let cid = v.body_cid();
+        Ok(self.there.contains_key(&cid) || self.blocks.block(&cid)?.is_some())
     }
 
     /// The record of a version, checked.
@@ -65,7 +71,7 @@ impl<'a> Walk<'a> {
         if let Some(r) = self.records.get(cid) {
             return Ok(r.clone());
         }
-        let bytes = self.block(cid)?.ok_or_else(|| anyhow!("version {cid} is missing on {}", self.blocks.describe()))?;
+        let bytes = self.blocks.block(cid)?.ok_or_else(|| anyhow!("version {cid} is missing on {}", self.blocks.describe()))?;
         let rec = verify::verify_version(&self.pin, cid, &bytes)?;
         self.records.insert(*cid, rec.clone());
         Ok(rec)
@@ -85,6 +91,21 @@ impl<'a> Walk<'a> {
             .collect()
     }
 
+    /// Read these versions together, as far as they are not here. One that
+    /// cannot be read is asked for again when the walk needs it.
+    pub fn bring(&mut self, cids: &[Cid]) {
+        if cids.len() < 2 {
+            return;
+        }
+        let new: HashSet<Cid> = cids.iter().filter(|c| !self.records.contains_key(c)).copied().collect();
+        let bodies = std::mem::replace(&mut self.bodies, false);
+        let read = self.take(&new.into_iter().map(|c| [c, c]).collect::<Vec<_>>());
+        self.bodies = bodies;
+        if bodies {
+            self.take(&read.iter().map(|(c, r)| [*c, r.body_cid()]).collect::<Vec<_>>());
+        }
+    }
+
     /// Walk from this version too.
     pub fn from(&mut self, cid: Cid) -> Result<()> {
         if self.seen.insert(cid) {
@@ -94,35 +115,80 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
+    /// Records checked before the walk came to them, each handed out here
+    /// once: for work that is quicker on many at a time. Not all of them are
+    /// on the way.
+    pub fn news(&mut self) -> Vec<(Cid, VersionRecord)> {
+        std::mem::take(&mut self.news)
+    }
+
     /// The newest version that is left.
     pub fn step(&mut self) -> Result<Option<(Cid, VersionRecord)>> {
         let Some((n, cid)) = self.queue.pop() else { return Ok(None) };
         let rec = self.record(&cid)?;
         self.records.remove(&cid);
-        if self.left == 0 && self.window > 0 {
-            // What was read ahead and not used is not on the way.
-            self.ahead.clear();
-            (self.left, self.window) = if self.read_ahead(n, self.window) { (self.window, (self.window * 2).min(AHEAD)) } else { (0, 0) };
+        self.steps += 1;
+        // A walk of a few versions reads none too many; then as far ahead as
+        // it has come, so that a merge finds the older side there too.
+        if self.steps > 2 {
+            while self.window > 0 && self.low.min(n) > n.saturating_sub(self.steps.min(AHEAD)) {
+                self.read_ahead(n);
+            }
         }
-        self.left = self.left.saturating_sub(1);
         Ok(Some((cid, rec)))
     }
 
-    /// Read the versions before number `n` side by side: each names the ones
-    /// before it, so alone a walk waits a round trip for every version
-    /// (D259). What fails here is asked for again, and then says why.
-    fn read_ahead(&mut self, n: u64, limit: usize) -> bool {
-        let Some(list) = self.blocks.versions(&self.pin, n, limit) else { return false };
-        let take = if self.bodies { 2 } else { 1 };
-        let mut cids: HashSet<Cid> = list.iter().flat_map(|v| v.iter().take(take)).filter(|c| !self.records.contains_key(c)).copied().collect();
-        let any = !cids.is_empty();
-        // In one stream; what it leaves out, one by one.
-        if cids.len() > 8 {
-            self.ahead = self.blocks.records(&list, self.bodies).into_iter().map(|(c, b)| (c, Some(b))).collect();
-            cids.retain(|c| !self.ahead.contains_key(c));
+    /// Read and check these versions, given with their bodies. Returns those
+    /// that could be read.
+    fn take(&mut self, list: &[[Cid; 2]]) -> Vec<(Cid, VersionRecord)> {
+        let mut got = if list.len() > 4 { self.blocks.records(list, self.bodies) } else { HashMap::new() };
+        let missing: Vec<Cid> = list
+            .iter()
+            .flat_map(|v| &v[..if self.bodies { 2 } else { 1 }])
+            .filter(|c| !got.contains_key(c) && !self.records.contains_key(c))
+            .copied()
+            .collect();
+        got.extend(read_all(self.blocks, &missing).into_iter().filter_map(|(c, b)| Some((c, b?))));
+        let read = crate::par::map(list, |[cid, _]| match self.records.get(cid) {
+            Some(r) => Some(r.clone()),
+            None => verify::verify_version(&self.pin, cid, got.get(cid)?).ok(),
+        });
+        let mut out = vec![];
+        for ([cid, _], rec) in list.iter().zip(read) {
+            let Some(rec) = rec else { continue };
+            if got.contains_key(&rec.body_cid()) {
+                self.there.entry(rec.body_cid()).and_modify(|n| *n = rec.n.min(*n)).or_insert(rec.n);
+            }
+            if self.records.insert(*cid, rec.clone()).is_none() {
+                self.news.push((*cid, rec.clone()));
+            }
+            out.push((*cid, rec));
         }
-        self.ahead.extend(read_all(self.blocks, &cids.into_iter().collect::<Vec<_>>()));
-        any
+        out
+    }
+
+    /// Read the next versions side by side: each names the ones before it,
+    /// so alone a walk waits a round trip for every version (D259). What
+    /// fails here is asked for again, and then says why.
+    fn read_ahead(&mut self, n: u64) {
+        // No version left has a number above the one the walk is at.
+        self.records.retain(|_, r| r.n <= n);
+        self.there.retain(|_, m| *m <= n);
+        self.news.clear();
+        let before = self.low.min(n);
+        let window = std::mem::replace(&mut self.window, 0);
+        let Some(list) = self.blocks.versions(&self.pin, before, window) else { return };
+        for (_, rec) in self.take(&list).iter().filter(|(_, r)| r.n < before) {
+            self.low = self.low.min(rec.n);
+        }
+        // What a merge brings in may have begun long before: those are read
+        // together too, not each when the walk comes to its merge.
+        let far: Vec<Cid> = self.news.iter().flat_map(|(_, r)| r.all_parents()).copied().collect();
+        self.bring(&far);
+        // A list that leads nowhere is not asked for again.
+        if self.low < before && self.low > 1 {
+            self.window = (window * 2).min(WINDOW);
+        }
     }
 }
 

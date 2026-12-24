@@ -60,7 +60,7 @@ python3 - "$W" "${URL##*/}" <<'P'
 import glob, os, sqlite3, sys
 w, pin = sys.argv[1:]
 db = glob.glob(f"{w}/server/**/kunai.db", recursive=True)[0]
-c = sqlite3.connect(db)
+c = sqlite3.connect(db, timeout=30)
 n, size = c.execute("SELECT count(*), sum(size) FROM held WHERE pin = ?", [pin]).fetchone()
 git = sum(os.path.getsize(p) for p in glob.glob(f"{w}/bare/objects/pack/*.pack"))
 print(f"  stored: {size / 2**20:.1f} MiB in {n} blocks; git's pack: {git / 2**20:.1f} MiB ({size / git:.1f} times)")

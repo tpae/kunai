@@ -11,13 +11,14 @@
 //! again, and a retry starts after the last version that was published.
 //! Requests the instance rate-limits are paced and retried.
 
+use crate::pace::{self, Body, Patience};
+use crate::pieces::{self, Both, Pieces};
 use crate::remote_helper::Options;
 use crate::remote_helper::fetch::{Listed, Session, Version};
-use crate::remote_helper::gitdb::GitDb;
+use crate::remote_helper::gitdb::{Blob, GitDb, Spool};
 use crate::remote_helper::remote::{Blocks, InstanceBlocks, Once, Src};
-use anyhow::{Context, Result, anyhow, bail};
-use crate::pace::{self, Body, Patience};
 use crate::repo::Summary;
+use anyhow::{Context, Result, anyhow, bail};
 use kunai_core::build::{self, Prepared};
 use kunai_core::cids::Cid;
 use kunai_core::git::{self, Oid, hex};
@@ -153,18 +154,14 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
         if Some(cur) == remote_head || Some(cur) == main_commit {
             break;
         }
-        let (kind, body) = db.read(&cur)?.ok_or_else(|| {
-            anyhow!("commit {} is missing from this repository (a shallow clone cannot push past its boundary)", short(&cur))
-        })?;
+        let (kind, body) =
+            db.read(&cur)?.ok_or_else(|| anyhow!("commit {} is missing from this repository (a shallow clone cannot push past its boundary)", short(&cur)))?;
         if kind != "commit" {
             bail!("{src} is a {kind}, not a commit");
         }
         let c = git::parse_commit(&body).map_err(|e| anyhow!("commit {}: {e}", short(&cur)))?;
         if c.parents.len() > 1 {
-            bail!(
-                "commit {} is a merge: kunai versions form a line, so merge commits are refused (kunai rule: no merges; rebase instead)",
-                short(&cur)
-            );
+            bail!("commit {} is a merge: kunai versions form a line, so merge commits are refused (kunai rule: no merges; rebase instead)", short(&cur));
         }
         let parent = c.parents.first().copied();
         commits.push((cur, c));
@@ -221,6 +218,7 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
 
     // Build every version before sending anything.
     let mut blocks: HashMap<Cid, Vec<u8>> = HashMap::new();
+    let (mut large, mut spool) = (Pieces::new(), Spool::default());
     // The version to build from: the latest one, or the newest that
     // remains if git has its commit, or nothing.
     let from = match (&state, &main) {
@@ -255,7 +253,8 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
             None => kunai_core::fetch::Source::block(&isrc, cid),
         };
         let mut keys = PathKeys::new(&base).starting_at(floors.clone());
-        let mut found = Found { src: &mut src, keys: &mut keys, changes: &mut changes, blocks: &mut fresh, secrets: &mut secrets };
+        let mut found =
+            Found { src: &mut src, keys: &mut keys, changes: &mut changes, blocks: &mut fresh, pieces: &mut large, spool: &mut spool, secrets: &mut secrets };
         diff(&mut db, base_tree, c.tree, "", &mut found).map_err(|e| anyhow!("commit {}: {e:#}", short(oid)))?;
         let (root, new) = tree::apply_with(&mut src, &base, &floors, changes).map_err(|e| anyhow!("commit {}: {e}", short(oid)))?;
         blocks.extend(fresh);
@@ -284,22 +283,22 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
 
     // What the pin lacks, and the plan check, before sending anything.
     let poster = Poster::new(&s.base);
-    let candidates: Vec<Cid> = blocks.keys().copied().collect();
+    let stock = Both(&blocks, &large);
+    // Pieces in the order they lie on the disk.
+    let mut later: Vec<(&Cid, u64)> = large.iter().filter(|(c, _)| !blocks.contains_key(c)).map(|(c, p)| (c, p.at())).collect();
+    later.sort_by_key(|(_, at)| *at);
+    let candidates: Vec<Cid> = blocks.keys().chain(later.into_iter().map(|(c, _)| c)).copied().collect();
     let mut need = vec![];
     for chunk in candidates.chunks(MAX_HAVE) {
         let v = poster.ask("/api/v1/have", &mut || Ok(build::prepare_have(&seed, index, &s.base, chunk, crate::now())?.encode()))?;
-        let set: HashSet<String> = ["held", "staged"]
-            .iter()
-            .flat_map(|k| v[*k].as_array().cloned().unwrap_or_default())
-            .filter_map(|c| c.as_str().map(String::from))
-            .collect();
+        let set: HashSet<String> =
+            ["held", "staged"].iter().flat_map(|k| v[*k].as_array().cloned().unwrap_or_default()).filter_map(|c| c.as_str().map(String::from)).collect();
         need.extend(chunk.iter().filter(|c| !set.contains(&c.to_string())).copied());
     }
-    let adding: u64 = need.iter().map(|c| blocks[c].len() as u64).sum();
+    let adding = crate::repo::total(&need, &stock);
     let usage = poster.ask("/api/v1/usage", &mut || Ok(build::prepare_usage(&seed.pin_key(index), &s.base, crate::now())?.encode()))?;
     for d in &drafts {
-        crate::repo::precheck(&usage, &d.summary, adding)
-            .map_err(|e| anyhow!("commit {}: {e} (kunai rule: the instance's plan limits)", short(&d.commit)))?;
+        crate::repo::precheck(&usage, &d.summary, adding).map_err(|e| anyhow!("commit {}: {e} (kunai rule: the instance's plan limits)", short(&d.commit)))?;
     }
     if opts.dry_run {
         note(&format!("dry run: {} version(s), {} block(s) to send", drafts.len(), need.len()));
@@ -308,7 +307,13 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
 
     // Upload.
     note(&format!("{} version(s): sending {} block(s), {}", drafts.len(), need.len(), crate::repo::human(adding)));
-    crate::repo::stage_all(&poster, &seed, index, &need, &blocks, &usage, &|_, _, _, _| {})?;
+    let show: crate::repo::Progress = if progress { &crate::repo::show_progress } else { &|_, _, _, _| {} };
+    let version = drafts.iter().fold(Summary::default(), |a, d| Summary {
+        files: a.files.max(d.summary.files),
+        bytes: a.bytes.max(d.summary.bytes),
+        largest: a.largest.max(d.summary.largest),
+    });
+    crate::repo::stage_all(&crate::repo::Declaring { to: &poster, version }, &seed, index, &need, &stock, &usage, show)?;
 
     // Publish one version per commit, in order.
     let prepare = |i: usize, prev: Option<&PinState>| {
@@ -376,7 +381,7 @@ fn keep_rewritten(db: &mut GitDb, commits: &[(Oid, Vec<u8>)], head: Option<Oid>)
         crate::remote_helper::pack::add_shallow(&[*first])?;
     }
     eprintln!(
-        "kunai: the pin's latest version (commit {}) was removed by its author, so your {} commit(s) were published on top of it with \
+        "kunai: the pin's latest version (commit {}) was removed by its author or the instance, so your {} commit(s) were published on top of it with \
          new IDs, up to {}. Run `git reset --keep <remote>/main` to move your branch to them",
         short(&head),
         commits.len(),
@@ -479,6 +484,7 @@ fn publish_all(
     };
     let batch = usage["transfer"]["batch_versions"].as_u64().unwrap_or(1).max(1) as usize;
     let mut i = 0;
+    let mut last = Value::Null;
     while i < commits.len() {
         let mut count = (commits.len() - i).min(batch);
         if let (true, Some(state)) = (count > 1, &prev) {
@@ -488,7 +494,7 @@ fn publish_all(
                 count = count.div_ceil(2);
                 p = build::prepare_batch(state, count, &mut |k, at| prepare(i + k, Some(at)))?;
             }
-            poster.send("/api/v1/publish/batch", &mut || Ok(p.body.encode().into()))?.map_err(changed)?;
+            last = poster.send("/api/v1/publish/batch", &mut || Ok(p.body.encode().into()))?.map_err(changed)?;
             record(p.seq);
             for (k, (n, _)) in p.versions.iter().enumerate() {
                 published(*n, i + k);
@@ -498,7 +504,7 @@ fn publish_all(
             continue;
         }
         let p = prepare(i, prev.as_ref())?;
-        poster.send("/api/v1/publish", &mut || Ok(p.body.encode().into()))?.map_err(changed)?;
+        last = poster.send("/api/v1/publish", &mut || Ok(p.body.encode().into()))?.map_err(changed)?;
         record(p.seq);
         published(p.n, i);
         i += 1;
@@ -512,6 +518,7 @@ fn publish_all(
             prev = Some(st);
         }
     }
+    crate::say_unclaimed(&last, &format!("{}/p/{}", s.base, s.pin));
     Ok(())
 }
 
@@ -551,10 +558,10 @@ fn title_of(message: &[u8]) -> Option<String> {
 }
 
 /// One entry of a git tree object.
-struct TreeEntry {
-    mode: String,
-    name: Vec<u8>,
-    oid: Oid,
+pub struct TreeEntry {
+    pub mode: String,
+    pub name: Vec<u8>,
+    pub oid: Oid,
 }
 
 fn read_tree(db: &mut GitDb, oid: &Oid) -> Result<Vec<TreeEntry>> {
@@ -562,9 +569,15 @@ fn read_tree(db: &mut GitDb, oid: &Oid) -> Result<Vec<TreeEntry>> {
     if kind != "tree" {
         bail!("{} is a {kind}, not a tree", short(oid));
     }
-    let bad = || anyhow!("tree {} is malformed", short(oid));
+    parse_tree(&body).with_context(|| format!("tree {}", short(oid)))
+}
+
+/// The entries of a git tree object. The repository it is from may be a
+/// stranger's.
+pub fn parse_tree(body: &[u8]) -> Result<Vec<TreeEntry>> {
+    let bad = || anyhow!("it is malformed");
     let mut out = vec![];
-    let mut rest = &body[..];
+    let mut rest = body;
     while !rest.is_empty() {
         let sp = rest.iter().position(|&b| b == b' ').ok_or_else(bad)?;
         let nul = rest.iter().position(|&b| b == 0).ok_or_else(bad)?;
@@ -603,6 +616,13 @@ impl Secrets {
         }
     }
 
+    /// A file that is not in memory.
+    fn large(&mut self, path: &str, data: &pieces::Content, size: u64) -> Result<()> {
+        self.scan();
+        self.found.extend(build::findings(path, &data.reader(size).and_then(pieces::scan)?));
+        Ok(())
+    }
+
     fn scan(&mut self) {
         let files = std::mem::take(&mut self.waiting);
         self.bytes = 0;
@@ -624,7 +644,7 @@ impl Secrets {
 fn warn(found: &[Finding], name: &str, commit: &Oid) {
     for f in found {
         let path = if f.path.is_empty() { name } else { &f.path };
-        eprintln!("kunai: warning: {path}:{} looks like a {} (commit {})", f.line, f.kind, short(commit));
+        eprintln!("kunai: warning: {}:{} looks like a {} (commit {})", kunai_core::util::shown(path), f.line, f.kind, short(commit));
     }
     if !found.is_empty() {
         eprintln!("kunai: only you can open this pin, so it is published; `kunai share` will ask before making a link that reaches this");
@@ -638,6 +658,9 @@ struct Found<'a, 'b> {
     keys: &'a mut PathKeys,
     changes: &'a mut Vec<Change>,
     blocks: &'a mut HashMap<Cid, Vec<u8>>,
+    /// Blocks of large files, which wait in `spool`.
+    pieces: &'a mut Pieces,
+    spool: &'a mut Spool,
     secrets: &'a mut Secrets,
 }
 
@@ -660,9 +683,8 @@ fn diff(db: &mut GitDb, old: Option<Oid>, new: Oid, prefix: &str, out: &mut Foun
         }
     }
     for e in &new_entries {
-        let n = String::from_utf8(e.name.clone()).map_err(|_| {
-            anyhow!("the name {:?} in {prefix:?} is not UTF-8 (kunai rule: file names are UTF-8 in NFC)", String::from_utf8_lossy(&e.name))
-        })?;
+        let n = String::from_utf8(e.name.clone())
+            .map_err(|_| anyhow!("the name {:?} in {prefix:?} is not UTF-8 (kunai rule: file names are UTF-8 in NFC)", String::from_utf8_lossy(&e.name)))?;
         let path = format!("{prefix}{n}");
         let before = old_entries.get(&e.name);
         if before.is_some_and(|(m, o)| *m == e.mode && *o == e.oid) {
@@ -681,23 +703,31 @@ fn diff(db: &mut GitDb, old: Option<Oid>, new: Oid, prefix: &str, out: &mut Foun
                 diff(db, old_dir, e.oid, &format!("{path}/"), out)?;
             }
             "100644" | "100755" | "120000" => {
-                let (kind, data) = db.read(&e.oid)?.ok_or_else(|| anyhow!("blob {} of {path} is missing", short(&e.oid)))?;
-                if kind != "blob" {
-                    bail!("{path} is not a blob");
-                }
+                let blob = db.read_blob(&e.oid, &path, out.spool)?.ok_or_else(|| anyhow!("blob {} of {path} is missing", short(&e.oid)))?;
                 let key = out.keys.key(out.src, &path).map_err(|err| anyhow!("{path}: {err}"))?;
-                let (c, b) = if e.mode == "120000" {
-                    tree::build_symlink(&n, &data, &key)
-                } else {
-                    tree::build_file(&n, &data, e.mode == "100755", &key)
-                }
-                .map_err(|err| anyhow!("{path}: {err}"))?;
-                out.blocks.extend(b);
                 // Not a mode change of text that is published already.
                 let known = before.is_some_and(|(m, o)| m.starts_with("100") && *o == e.oid);
-                if e.mode.starts_with("100") && !known {
-                    out.secrets.file(&path, data);
-                }
+                let c = match blob {
+                    Blob::Here(data) => {
+                        let (c, b) =
+                            if e.mode == "120000" { tree::build_symlink(&n, &data, &key) } else { tree::build_file(&n, &data, e.mode == "100755", &key) }
+                                .map_err(|err| anyhow!("{path}: {err}"))?;
+                        out.blocks.extend(b);
+                        if e.mode.starts_with("100") && !known {
+                            out.secrets.file(&path, data);
+                        }
+                        c
+                    }
+                    Blob::Kept(..) if e.mode == "120000" => bail!("{path}: a symbolic link this long cannot be stored"),
+                    Blob::Kept(data, size) => {
+                        if !known {
+                            out.secrets.large(&path, &data, size)?;
+                        }
+                        let (c, p) = pieces::file(&n, data, size, e.mode == "100755", &key, out.blocks)?;
+                        out.pieces.extend(p);
+                        c
+                    }
+                };
                 out.changes.push(Change::Put(path, c));
             }
             "160000" => {
@@ -814,12 +844,9 @@ impl Poster {
     /// `Ok(Err(body))` for a 409 conflict.
     fn send(&self, path: &str, build: &mut dyn FnMut() -> Result<Body>) -> Result<std::result::Result<Value, Value>> {
         let url = format!("{}{path}", self.base);
-        let r = self
-            .patience
-            .send(&mut || Ok(build()?.on(self.http.post(&url))))
-            .with_context(|| format!("POST {path}"))?;
+        let r = self.patience.send(&mut || Ok(build()?.on(self.http.post(&url)))).with_context(|| format!("POST {path}"))?;
         let status = r.status().as_u16();
-        let v: Value = r.json().unwrap_or(Value::Null);
+        let v: Value = pace::json(r).unwrap_or(Value::Null);
         let text = match status {
             200..=299 => return Ok(Ok(v)),
             409 => return Ok(Err(v)),

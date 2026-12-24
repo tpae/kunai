@@ -29,6 +29,7 @@ impl Drop for Timed<'_> {
 }
 
 impl Kubo {
+    #[expect(clippy::expect_used, reason = "made once, before the server listens")]
     pub fn new(url: &str, offline: bool) -> Self {
         Kubo {
             url: url.trim_end_matches('/').to_string(),
@@ -80,43 +81,21 @@ impl Kubo {
         Ok(serde_json::from_str(&text).unwrap_or(serde_json::Value::Null))
     }
 
-    /// Pin blocks Kubo has already, directly. Direct, not recursive: a
-    /// recursive pin on a head record would also keep every version and
-    /// content block it links to, so unpinning one version could never
-    /// let go of its content.
+    /// Pin blocks Kubo has already, directly: Kubo keeps and announces these
+    /// blocks and not what they link to, which it does not have.
     pub async fn pin_direct(&self, cids: &[String]) -> Result<()> {
+        if cids.is_empty() {
+            return Ok(());
+        }
         // `offline`: fail at once on a block that is not there, rather than
         // look for it on the network.
-        let q = |cids: &[String]| -> Vec<(String, String)> {
-            [("recursive", "false"), ("offline", "true")]
-                .iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .chain(cids.iter().map(|c| ("arg".into(), c.clone())))
-                .collect()
-        };
-        for part in cids.chunks(64) {
-            let all = q(part);
-            let all: Vec<(&str, &str)> = all.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-            match self.call("pin/add", &all, None).await {
-                Ok(_) => continue,
-                Err(e) if !recursive_already(&e) => return Err(e),
-                Err(_) => {}
-            }
-            // One was pinned by kunai before direct pins (schema 0), and
-            // Kubo stops there; resync-kubo converts it.
-            for c in part {
-                match self.call("pin/add", &[("arg", c), ("recursive", "false"), ("offline", "true")], None).await {
-                    Err(e) if !recursive_already(&e) => return Err(e),
-                    _ => {}
-                }
-            }
-        }
-        Ok(())
+        let mut q = vec![("recursive", "false"), ("offline", "true")];
+        q.extend(cids.iter().map(|c| ("arg", c.as_str())));
+        self.call("pin/add", &q, None).await.map(|_| ())
     }
 
-    /// Put many blocks of one codec in one request, unpinned, and check
-    /// that Kubo computed the same CIDs. Repository blocks are kept by a
-    /// recursive pin on their version's root tree (`pin_root`).
+    /// Put blocks of one codec in one request, unpinned, and check that Kubo
+    /// computed the same CIDs.
     pub async fn put_blocks(&self, codec: &str, blocks: &[(String, &[u8])]) -> Result<()> {
         if blocks.is_empty() {
             return Ok(());
@@ -134,82 +113,25 @@ impl Kubo {
         Ok(())
     }
 
-    /// Pin a version's root tree recursively (its blocks are already in
-    /// Kubo). With the previous version's root, `pin/update` moves a copy
-    /// of that pin, walking only what differs; the previous pin stays.
-    /// The same root again is pinned already. If a block below the root is
-    /// missing, an offline node says so, but an online one looks for it on
-    /// the network until the call's time is up.
-    pub async fn pin_root(&self, root: &str, prev: Option<&str>) -> Result<()> {
-        if let Some(p) = prev
-            && self.pinned_as(p, "recursive").await?
-        {
-            if p != root {
-                return match self.call("pin/update", &[("arg", p), ("arg", root), ("unpin", "false")], None).await {
-                    // Another pin, or an earlier try of this publish, pinned it.
-                    Err(e) if e.to_string().contains("already recursively pinned") => Ok(()),
-                    r => r.map(|_| ()),
-                };
-            }
-            return Ok(());
-        }
-        self.call("pin/add", &[("arg", root), ("recursive", "true"), ("offline", "true")], None).await.map(|_| ())
-    }
-
-    /// Whether a CID has a pin of its own of this type (`direct` or
-    /// `recursive`). Unlike `pin_type` this never searches the trees of
-    /// other pins.
-    pub async fn pinned_as(&self, cid: &str, kind: &str) -> Result<bool> {
-        match self.call("pin/ls", &[("arg", cid), ("type", kind)], None).await {
-            Ok(_) => Ok(true),
-            Err(e) if e.to_string().contains("not pinned") => Ok(false),
-            Err(e) => Err(e),
-        }
-    }
-
-    /// Remove a CID's own pin, direct or recursive, if it has one. The
-    /// blocks stay until the next collection (`collect`).
-    pub async fn unpin(&self, cid: &str) -> Result<()> {
+    /// Remove a block and its pin, if they are there.
+    pub async fn remove(&self, cid: &str) -> Result<()> {
         match self.call("pin/rm", &[("arg", cid)], None).await {
-            Ok(_) => Ok(()),
-            Err(e) if e.to_string().contains("not pinned") => Ok(()),
-            Err(e) => Err(e),
+            Err(e) if !e.to_string().contains("not pinned") => return Err(e),
+            _ => {}
         }
-    }
-
-    /// Kubo's garbage collection: delete every block no pin keeps. Returns
-    /// how many went. Pins and unpins made meanwhile wait for it, but
-    /// `block/put` does not: a block put and not yet pinned can be lost.
-    pub async fn collect(&self) -> Result<u64> {
-        let mut n = 0;
-        let mut errors = vec![];
-        for v in lines(&self.send("repo/gc", &[("stream-errors", "true")], &[]).await?) {
-            match v["Error"].as_str().filter(|e| !e.is_empty()) {
-                Some(e) => errors.push(e.to_string()),
-                None => n += 1,
-            }
+        // `force`: a block that is not there is no error. One that something
+        // else pins is, inside an answer of 200.
+        let v = self.call("block/rm", &[("arg", cid), ("force", "true")], None).await?;
+        match v.get("Error").and_then(|e| e.as_str()).filter(|e| !e.is_empty()) {
+            Some(e) => bail!("kubo block/rm {cid}: {e}"),
+            None => Ok(()),
         }
-        if let Some(e) = errors.first() {
-            bail!("kubo repo/gc: {} error(s), the first: {e}", errors.len());
-        }
-        Ok(n)
-    }
-
-    /// Turn a recursive pin left by an older kunai into a direct one.
-    /// Returns whether there was one.
-    pub async fn make_direct(&self, cid: &str) -> Result<bool> {
-        if !self.pinned_as(cid, "recursive").await? {
-            return Ok(false);
-        }
-        self.call("pin/rm", &[("arg", cid)], None).await?;
-        self.call("pin/add", &[("arg", cid), ("recursive", "false")], None).await?;
-        Ok(true)
     }
 
     /// `direct`, `recursive`, `indirect`, or None when not pinned.
     pub async fn pin_type(&self, cid: &str) -> Result<Option<String>> {
         match self.call("pin/ls", &[("arg", cid)], None).await {
-            Ok(v) => Ok(v["Keys"][cid]["Type"].as_str().map(|t| t.split_whitespace().next().unwrap_or(t).to_string())),
+            Ok(v) => Ok(v.pointer(&format!("/Keys/{cid}/Type")).and_then(|t| t.as_str()).map(|t| t.split_whitespace().next().unwrap_or(t).to_string())),
             Err(e) if e.to_string().contains("not pinned") => Ok(None),
             Err(e) => Err(e),
         }
@@ -235,32 +157,29 @@ impl Kubo {
     /// network (kunai only serves what it pinned).
     pub async fn get_block(&self, cid: &str) -> Result<Vec<u8>> {
         let _t = Timed(self, "block/get", Instant::now());
-        let r = self
-            .http
-            .post(format!("{}/api/v0/block/get", self.url))
-            .query(&[("arg", cid), ("offline", "true")])
-            .timeout(self.timeout)
-            .send()
-            .await?;
+        let r = self.http.post(format!("{}/api/v0/block/get", self.url)).query(&[("arg", cid), ("offline", "true")]).timeout(self.timeout).send().await?;
         if !r.status().is_success() {
             bail!("kubo block/get {cid}: {}", r.status());
         }
         Ok(r.bytes().await?.to_vec())
     }
 
-    /// Pinned by kunai: directly, or recursively by an older kunai. A block
-    /// only reachable from another pin does not count.
     pub async fn is_pinned(&self, cid: &str) -> Result<bool> {
-        Ok(matches!(self.pin_type(cid).await?.as_deref(), Some("direct" | "recursive")))
+        Ok(self.pin_type(cid).await?.as_deref() == Some("direct"))
+    }
+
+    /// What the node says it is.
+    pub async fn version(&self) -> Result<String> {
+        let v = self.call("version", &[], None).await?;
+        match v.get("Version").and_then(|v| v.as_str()) {
+            Some(v) => Ok(v.to_string()),
+            None => bail!("the answer is not Kubo's"),
+        }
     }
 
     pub async fn healthy(&self) -> bool {
         self.within(Duration::from_secs(2)).call("version", &[], None).await.is_ok()
     }
-}
-
-fn recursive_already(e: &anyhow::Error) -> bool {
-    e.to_string().contains("already pinned recursively")
 }
 
 /// Streaming RPCs answer one JSON object a line.
@@ -271,7 +190,7 @@ fn lines(text: &str) -> Vec<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     /// Kubo reports an error in the middle of a stream in a trailer, after
-    /// a status of 200: a collection that broke off is not a finished one.
+    /// a status of 200: a put that broke off is not a finished one.
     #[tokio::test]
     async fn an_error_in_the_trailer_is_an_error() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -282,18 +201,13 @@ mod tests {
                 let (mut s, _) = l.accept().await.unwrap();
                 let mut b = [0; 4096];
                 let _ = s.read(&mut b).await.unwrap();
-                let line = "{\"Key\":{\"/\":\"bafy\"}}\n";
-                let r = format!(
-                    "HTTP/1.1 200 OK\r\nTrailer: X-Stream-Error\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{line}\r\n0\r\n{trailer}\r\n",
-                    line.len()
-                );
+                let line = "{\"Key\":\"bafy\"}\n";
+                let r =
+                    format!("HTTP/1.1 200 OK\r\nTrailer: X-Stream-Error\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{line}\r\n0\r\n{trailer}\r\n", line.len());
                 s.write_all(r.as_bytes()).await.unwrap();
             });
-            let r = super::Kubo::new(&url, true).collect().await;
+            let r = super::Kubo::new(&url, true).put_blocks("raw", &[("bafy".into(), b"x")]).await;
             assert_eq!(r.is_ok(), ok, "{r:?}");
-            if ok {
-                assert_eq!(r.unwrap(), 1);
-            }
         }
     }
 }

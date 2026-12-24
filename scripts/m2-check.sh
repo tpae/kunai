@@ -10,21 +10,22 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 cargo build -q -p kunai-tools --bin kunai-ipns-measure
 M=$ROOT/target/debug/kunai-ipns-measure
+export KUNAI_KUBO_API=http://127.0.0.1:${KUNAI_KUBO_RPC_PORT:-5001}
 WORK=$(mktemp -d)
 FAKE_PORT=${KUNAI_FAKE_GW_PORT:-8099}
 FAKE=
 cleanup() { [ -n "$FAKE" ] && kill "$FAKE" 2>/dev/null; "$ROOT/scripts/kubo-offline.sh" stop; rm -rf "$WORK"; }
 trap cleanup EXIT
 scripts/kubo-offline.sh start
-python3 -I tools/kunai-tools/tests/fake_gateway.py "$FAKE_PORT" http://127.0.0.1:8088 "$WORK/fake.log" & FAKE=$!
+python3 -I tools/kunai-tools/tests/fake_gateway.py "$FAKE_PORT" "http://127.0.0.1:${KUNAI_KUBO_GW_PORT:-8088}" "$WORK/fake.log" & FAKE=$!
 for _ in $(seq 50); do curl -sf -o /dev/null "http://127.0.0.1:$FAKE_PORT/health" && break; sleep 0.1; done
 curl -sf -o /dev/null "http://127.0.0.1:$FAKE_PORT/health" || { echo "fake gateway did not start"; exit 1; }
 G=http://127.0.0.1:$FAKE_PORT
 cd "$WORK"
-"$M" setup --pins 3 --offline
+"$M" setup --pins 3 --offline --kubo "$KUNAI_KUBO_API"
 # Two updates (at 12 s and 24 s), a republish every 7 s, a regular round every
 # 4 s, follow-ups every second for 10 s after each update.
-"$M" run --offline --duration 34 --interval 4 --update 12 --republish 7 --timeout 5 \
+"$M" run --offline --kubo "$KUNAI_KUBO_API" --duration 34 --interval 4 --update 12 --republish 7 --timeout 5 \
   --followups 1,2,3,4,5,6,7,8,9,10 \
   --gateway "$G/good" --gateway "$G/lag4" --gateway "$G/flaky" --gateway "$G/slow300" \
   --gateway "$G/corrupt" --delegated "$G/down" --delegated "$G/good" 2> >(tee run.err >&2)

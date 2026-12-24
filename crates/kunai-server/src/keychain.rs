@@ -26,20 +26,15 @@ fn header<'a>(h: &'a HeaderMap, k: &str) -> ApiResult<&'a str> {
 }
 
 fn row(s: &AppState, cred: &str) -> ApiResult<Option<(Vec<u8>, Vec<u8>, u64)>> {
-    Ok(s.db
-        .conn()
+    s.db.read()
         .query_row("SELECT auth_key, data, version FROM keychains WHERE credential = ?1", [cred], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .optional()
-        .map_err(ApiError::internal)?)
+        .map_err(ApiError::internal)
 }
 
 /// Headers: `Kunai-Credential` (base64url credential ID), `Kunai-Time`
 /// (Unix seconds), `Kunai-Signature` (base64url Ed25519 signature).
-pub async fn get(
-    State(s): State<AppState>,
-    headers: HeaderMap,
-    addr: Option<Extension<ConnectInfo<SocketAddr>>>,
-) -> ApiResult<Response> {
+pub async fn get(State(s): State<AppState>, headers: HeaderMap, addr: Option<Extension<ConnectInfo<SocketAddr>>>) -> ApiResult<Response> {
     let ip = client_ip(&s, &headers, addr.map(|a| (a.0).0));
     crate::api::limit_ip(&s, &ip)?;
     let cred_s = header(&headers, "kunai-credential")?;
@@ -62,12 +57,7 @@ pub async fn get(
 
 /// Body: a DAG-CBOR `KeychainPut`. Version 0 creates; otherwise the version
 /// must equal the stored one (compare-and-swap) and is incremented.
-pub async fn put(
-    State(s): State<AppState>,
-    headers: HeaderMap,
-    addr: Option<Extension<ConnectInfo<SocketAddr>>>,
-    body: Bytes,
-) -> ApiResult<Response> {
+pub async fn put(State(s): State<AppState>, headers: HeaderMap, addr: Option<Extension<ConnectInfo<SocketAddr>>>, body: Bytes) -> ApiResult<Response> {
     let ip = client_ip(&s, &headers, addr.map(|a| (a.0).0));
     crate::api::limit_ip(&s, &ip)?;
     let p = KeychainPut::decode_verified(&body, now()).map_err(|e| match e {
@@ -81,6 +71,8 @@ pub async fn put(
             if p.version != 0 {
                 return Err(ApiError::not_found("keychain"));
             }
+            // Each is kept for good, and a passkey can be made up.
+            s.limits.new_keychains.take(&ip).map_err(|w| ApiError::too_many("rate_limited", "too many new passkeys from this address today", w))?;
             s.db.conn()
                 .execute(
                     "INSERT INTO keychains (credential, auth_key, data, version, updated) VALUES (?1, ?2, ?3, 1, ?4)",
@@ -97,10 +89,7 @@ pub async fn put(
                 return Err(ApiError::conflict("the keychain changed; fetch it and retry", json!({ "version": version })));
             }
             s.db.conn()
-                .execute(
-                    "UPDATE keychains SET data = ?2, version = ?3, updated = ?4 WHERE credential = ?1",
-                    params![cred, p.data, version + 1, now()],
-                )
+                .execute("UPDATE keychains SET data = ?2, version = ?3, updated = ?4 WHERE credential = ?1", params![cred, p.data, version + 1, now()])
                 .map_err(ApiError::internal)?;
             Ok(Json(json!({ "version": version + 1 })).into_response())
         }

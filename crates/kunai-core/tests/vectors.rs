@@ -2,6 +2,7 @@
 //! `vectors/v2.json` come from an independent Python implementation
 //! (`vectors/gen_vectors.py`: PyNaCl, hmac, cbor2), not from this crate.
 
+use kunai_core::Error;
 use kunai_core::access::Access;
 use kunai_core::build::{Draft, findings, prepare_publish, prepare_publish_tree};
 use kunai_core::cids::{self, Cid};
@@ -17,7 +18,6 @@ use kunai_core::tree::{self, Child};
 use kunai_core::util::rfc3339;
 use kunai_core::verify;
 use kunai_core::wire::{CommandBody, PublishBody};
-use kunai_core::Error;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -376,8 +376,14 @@ fn link_forms() {
     }
     // Errors about a link never repeat it, since it may hold a token.
     let token = t.text();
-    for bad in [format!("https://kunai.io/s/{token}x"), format!("https://kunai.io/s/{}", &token[..42]), format!("https://kunai.io/z/{token}"),
-                format!("https://kunai.io/s/{token}/v/x"), format!("https://kunai.io/s/{token}/files/%zz"), format!("ftp:{token}")] {
+    for bad in [
+        format!("https://kunai.io/s/{token}x"),
+        format!("https://kunai.io/s/{}", &token[..42]),
+        format!("https://kunai.io/z/{token}"),
+        format!("https://kunai.io/s/{token}/v/x"),
+        format!("https://kunai.io/s/{token}/files/%zz"),
+        format!("ftp:{token}"),
+    ] {
         let e = links::parse(&bad).unwrap_err().to_string();
         assert!(!e.contains(&token[..20]), "{e}");
     }
@@ -415,7 +421,8 @@ fn rule_grants() {
     assert_eq!(rec.ends(Some(f.created + 5)), Some(f.created + 605));
 
     // The builder makes the same record but for its random nonces.
-    let terms = Terms { key: &lib, path: "src/lib", route: &a.route, version: None, label: Some(" for Sam "), expires: Some(f.created + 604_800), window: Some(600) };
+    let terms =
+        Terms { key: &lib, path: "src/lib", route: &a.route, version: None, label: Some(" for Sam "), expires: Some(f.created + 604_800), window: Some(600) };
     let made = prepare_grant(&f.seed, f.index, "https://kunai.example/x", &t, &terms, f.created).unwrap();
     assert_eq!(made.open(&t.wrap()).unwrap().path_name(), Some("lib"));
     assert_eq!(made.note(&f.seed.owner_key(f.index)).unwrap(), note);
@@ -470,7 +477,15 @@ fn instance_origins_are_canonical() {
     ] {
         assert_eq!(origin(url).unwrap(), want, "{url}");
     }
-    for bad in ["kunai.example", "ftp://kunai.example", "https://", "https://user@kunai.example", "https://kunai.example:x", "https://kunai.example:99999", "https://a:b:c"] {
+    for bad in [
+        "kunai.example",
+        "ftp://kunai.example",
+        "https://",
+        "https://user@kunai.example",
+        "https://kunai.example:x",
+        "https://kunai.example:99999",
+        "https://a:b:c",
+    ] {
         assert!(origin(bad).is_err(), "{bad}");
     }
     let seed = Seed::generate();
@@ -714,7 +729,14 @@ fn rule_git_ids() {
     let t: [u8; 20] = std::array::from_fn(|i| i as u8);
     assert_eq!(h(&git::commit_id(&t, &[[9; 20]], &syn.author, &syn.committer, &syn.headers, &syn.message)), s(&g["commit_parent"]));
     assert_eq!(
-        h(&git::commit_id(&t, &[], b"A U Thor <a@example.com> 1700000000 +0100", b"C O Mitter <c@example.com> 1700000001 -0500", b"encoding ISO-8859-1\n", b"subject\n\nbody\n")),
+        h(&git::commit_id(
+            &t,
+            &[],
+            b"A U Thor <a@example.com> 1700000000 +0100",
+            b"C O Mitter <c@example.com> 1700000001 -0500",
+            b"encoding ISO-8859-1\n",
+            b"subject\n\nbody\n"
+        )),
         s(&g["commit_given"])
     );
     // Frozen extension table.
@@ -777,4 +799,20 @@ fn rule_staging_and_claims() {
     assert!(forged.verify().is_err());
     let u = prepare_usage(&f.seed.profile_key(), origin, f.created).unwrap();
     assert_eq!(h(&u.encode()), s(&st["usage_body"]));
+}
+
+/// A file of more than one list of chunks (over 16 GiB) has sizes that do
+/// not fit in 32 bits, which is what a browser counts with: the arithmetic is
+/// in 64 bits.
+#[test]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn lists_of_a_very_large_file() {
+    let n = tree::FANOUT + 1;
+    let leaves = vec![cids::raw_cid(b"x"); n];
+    let size = (n as u64) * tree::CHUNK as u64 - 5;
+    let mut blocks = vec![];
+    let top = tree::chunk_lists(&leaves, size, tree::CHUNK, tree::FANOUT, &mut blocks);
+    let map: BTreeMap<String, Vec<u8>> = blocks.into_iter().map(|(c, b)| (c.to_string(), b)).collect();
+    let got = tree::chunk_leaves(&mut |c| Ok(map[&c.to_string()].clone()), &top, size, n - 1, n, tree::CHUNK, tree::FANOUT).unwrap();
+    assert_eq!(got.len(), 1);
 }

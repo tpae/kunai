@@ -52,7 +52,7 @@ async function person(browser) {
   cdp.on('Network.requestWillBeSent', (e) => { got.set(e.requestId, { path: new URL(e.request.url).pathname, bytes: 0 }); });
   cdp.on('Network.loadingFinished', (e) => { const g = got.get(e.requestId); if (g) g.bytes = e.encodedDataLength; });
   page.on('request', (r) => { if (r.method() === 'POST') sent.push({ path: new URL(r.url()).pathname, bytes: (r.postDataBuffer() || []).length }); });
-  return { ctx, page, cdp, sent, api: () => { const l = [...got.values()].filter((g) => g.path.startsWith('/api/')); return { requests: l.length, bytes: l.reduce((n, g) => n + g.bytes, 0) }; } };
+  return { ctx, page, cdp, sent, api: () => { const l = [...got.values()].filter((g) => /^\/(api|ipfs)\//.test(g.path)); return { requests: l.length, bytes: l.reduce((n, g) => n + g.bytes, 0) }; } };
 }
 
 /// Sign in with the key file: from the moment the file is chosen to rows in
@@ -79,7 +79,7 @@ async function memory(browser, p) {
   const heap = await p.cdp.send('Runtime.getHeapUsage');
   const b = await browser.newBrowserCDPSession();
   const { processInfo } = await b.send('SystemInfo.getProcessInfo');
-  const rss = Math.max(...processInfo.filter((x) => x.type === 'renderer').map((x) => Number(/VmRSS:\s+(\d+)/.exec(fs.readFileSync(`/proc/${x.id}/status`, 'latin1'))[1]) / 1024));
+  const rss = Math.max(...processInfo.filter((x) => x.type === 'renderer').map((x) => Number(require('child_process').execFileSync('ps', ['-o', 'rss=', '-p', String(x.id)], { encoding: 'utf8' })) / 1024));
   return { rss, heap: heap.usedSize / 1048576, nodes: await p.page.evaluate(() => document.querySelectorAll('*').length) };
 }
 
@@ -95,7 +95,7 @@ async function inBrowser(label, seed) {
     if (i < RUNS - 1) await b.close();
   }
   say(`${label}: browser, sign-in to a usable panel, fetching the account pin included`, mid(first), 'ms', 1000, `${r1(Math.min(...first))} to ${r1(Math.max(...first))}`);
-  say(`${label}: browser, downloaded to open the panel`, bytes.bytes / 1000, 'kB', undefined, `${bytes.requests} requests to the API`);
+  say(`${label}: browser, downloaded to open the panel`, bytes.bytes / 1000, 'kB', undefined, `${bytes.requests} requests for records and blocks`);
   const { b, p } = last;
   const { page } = p;
   say(`${label}: browser, memory of the page, first rows shown`, (await memory(b, p)).rss, 'MB');

@@ -69,11 +69,19 @@ One command puts `kunai` and `git-remote-kunai` (which git needs for
 `kunai://` links) on your path:
 
 ```bash
+curl -fsSL https://raw.githubusercontent.com/tpae/kunai/HEAD/scripts/install.sh | sh
+```
+
+It fetches the newest release for this machine (Linux or macOS, x86_64 or
+arm64), checks its SHA-256 and puts both into `~/.local/bin`; `scripts/install.sh`
+says what can be set. Built from source instead, with [Rust](https://rustup.rs):
+
+```bash
 cargo install --git https://github.com/tpae/kunai kunai-cli --locked
 ```
 
 From a checkout, `--path crates/kunai-cli` in place of `--git …` does the same.
-The app shows this command too; an instance that offers another way sets
+The app shows the first command too; an instance that offers another way sets
 `KUNAI_INSTALL_COMMAND`.
 
 ```bash
@@ -201,6 +209,8 @@ moves a few GiB and takes minutes. Run `scripts/scale-test.sh`; it writes
 `scripts/verify.sh s5` is the gate of session 5 (the web app).
 `scripts/verify.sh s6` is the gate of session 6 (every pin encrypted, share
 links).
+`scripts/verify.sh s8` is the gate of session 8 (one block store, big files); it needs
+Go for IPFS's conformance tests.
 `scripts/browser-test.sh` runs every browser test in about two minutes.
 `scripts/bench.sh <label> [small|medium|large]` measures kunai beside git on
 real repositories; the results are in [docs/performance.md](docs/performance.md).

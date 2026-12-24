@@ -48,7 +48,9 @@ fn a_staging_request_costs_the_same_whatever_is_staged() {
     let pin = seed.pin_key(0).pin_id().to_string();
     let mut have = 0;
     let mut serial = 0;
-    let mut medians = vec![];
+    // The time that a quarter of the requests beat: a disk that is busy with
+    // something else holds up some of them, a cost that grows holds up all.
+    let mut quarters = vec![];
     for n in [0, 10_000, 20_000, 40_000, 80_000] {
         rows(&state, &pin, have, n);
         have = n;
@@ -71,12 +73,12 @@ fn a_staging_request_costs_the_same_whatever_is_staged() {
         let used = state.db.staged_usage(&pin).unwrap();
         let count = count.elapsed().as_secs_f64() * 1e3;
         println!(
-            "{n:6} blocks staged before: {:.1} ms a request of 60 blocks ({:.1} to {:.1}); working out the staged total {count:.2} ms",
-            t[7], t[0], t[14]
+            "{n:6} blocks staged before: {:.1} ms a request of 60 blocks ({:.1} to {:.1}, a quarter under {:.1}); working out the staged total {count:.2} ms",
+            t[7], t[0], t[14], t[3]
         );
         assert_eq!(used.0 as usize, n + serial);
-        medians.push(t[7]);
+        quarters.push(t[3]);
     }
-    let (first, last) = (medians[0], medians[medians.len() - 1]);
+    let (first, last) = (quarters[0], quarters[quarters.len() - 1]);
     assert!(last < first * 2.0 + 5.0, "a request takes {last:.1} ms with 80,000 blocks staged, {first:.1} ms with none");
 }

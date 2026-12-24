@@ -12,19 +12,21 @@ use kunai_core::links::{self, Link, Target};
 use kunai_core::pinid::PinId;
 use kunai_core::records::{Finding, Meta};
 use kunai_core::verify::{self, PinState};
-use reqwest::blocking::Client as Http;
 use pace::Patience;
+use reqwest::blocking::Client as Http;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub mod account;
+pub mod blocks;
 pub mod car;
 pub mod dir;
 pub mod open;
 pub mod pace;
 pub mod par;
+pub mod pieces;
 pub mod rekey;
 pub mod remote_helper;
 pub mod repo;
@@ -122,10 +124,7 @@ impl LocalState {
 }
 
 pub(crate) fn local_state() -> LocalState {
-    std::fs::read_to_string(config_dir().join("state.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    std::fs::read_to_string(config_dir().join("state.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
 
 pub(crate) fn save_local_state(s: &LocalState) -> Result<()> {
@@ -297,6 +296,8 @@ pub fn index_of(seed: &Seed, pin: &PinId) -> Result<u64> {
 pub struct Instance {
     pub base: String,
     http: Http,
+    /// Where this instance's blocks are read.
+    pub blocks: blocks::BlockAddress,
     /// When set, every IPNS record read through this instance is checked
     /// against the remembered sequences, and every head this machine
     /// publishes through it is remembered.
@@ -312,7 +313,14 @@ pub enum PublishError {
 
 impl Instance {
     pub fn new(base: &str) -> Self {
-        Instance { base: base.trim_end_matches('/').to_string(), http: http(), fresh: None, patience: Patience::cli() }
+        let http = http();
+        Instance {
+            base: base.trim_end_matches('/').to_string(),
+            blocks: blocks::BlockAddress::new(base, http.clone()),
+            http,
+            fresh: None,
+            patience: Patience::cli(),
+        }
     }
 
     /// Check reads against, and record writes in, `fresh`.
@@ -347,12 +355,10 @@ impl Instance {
 
     fn post_body(&self, path: &str, build: &mut dyn FnMut() -> Result<pace::Body>) -> std::result::Result<Value, PublishError> {
         let url = format!("{}{path}", self.base);
-        let r = self
-            .patience
-            .send(&mut || Ok(build()?.on(self.http.post(&url))))
-            .map_err(PublishError::Other)?;
+        let r = self.patience.send(&mut || Ok(build()?.on(self.http.post(&url)))).map_err(PublishError::Other)?;
+        self.blocks.heard(&r);
         let status = r.status();
-        let v: Value = r.json().unwrap_or(Value::Null);
+        let v: Value = pace::json(r).unwrap_or(Value::Null);
         if status.as_u16() == 409 {
             return Err(PublishError::Conflict(v));
         }
@@ -392,7 +398,7 @@ impl Instance {
         if !r.status().is_success() {
             bail!("{}", r.status());
         }
-        Ok(r.json()?)
+        pace::json(r)
     }
 
     /// The signed grant behind a share link, asked for by the lookup ID
@@ -406,10 +412,10 @@ impl Instance {
             404 => bail!("{}", open::DEAD_LINK),
             _ => {
                 let status = r.status();
-                return Err(pace::refusal(status, &r.json().unwrap_or(Value::Null)).into());
+                return Err(pace::refusal(status, &pace::json(r).unwrap_or(Value::Null)));
             }
         }
-        let g = Grant::decode(&r.bytes()?)?;
+        let g = Grant::decode(&pace::read(r)?)?;
         if g.lookup != lookup {
             bail!("{} answered with another link's grant", self.base);
         }
@@ -418,7 +424,19 @@ impl Instance {
 
     pub(crate) fn get_paced(&self, path: &str) -> Result<reqwest::blocking::Response> {
         let url = format!("{}{path}", self.base);
-        self.patience.send(&mut || Ok(self.http.get(&url)))
+        let r = self.patience.send(&mut || Ok(self.http.get(&url)))?;
+        self.blocks.heard(&r);
+        Ok(r)
+    }
+
+    /// Fetches one block, for [`blocks::Ahead`].
+    pub fn getter(&self) -> blocks::Get {
+        let at = self.blocks.clone();
+        std::sync::Arc::new(move |c| match at.get(c)? {
+            blocks::Got::Bytes(b) => Ok(b),
+            blocks::Got::Missing => bail!("GET {}/ipfs/{c}: 404 Not Found (its author may have removed it)", at.at()),
+            blocks::Got::Gone => bail!("GET {}/ipfs/{c}: 410 Gone: removed by its author or the instance", at.at()),
+        })
     }
 
     fn get(&self, path: &str) -> kunai_core::Result<Vec<u8>> {
@@ -427,7 +445,7 @@ impl Instance {
         if !status.is_success() {
             return Err(kunai_core::Error::Invalid(format!("GET {path}: {status}")));
         }
-        r.bytes().map(|b| b.to_vec()).map_err(|e| kunai_core::Error::Invalid(e.to_string()))
+        pace::read(r).map_err(|e| kunai_core::Error::Invalid(e.to_string()))
     }
 }
 
@@ -449,10 +467,14 @@ impl Source for Instance {
         Ok(rec)
     }
     fn block(&self, cid: &Cid) -> kunai_core::Result<Vec<u8>> {
-        let b = self.get(&format!("/api/v1/blocks/{cid}"))?;
-        cids::check(cid, &b)?;
-        Ok(b)
+        self.getter()(cid).map_err(blocks::core)
     }
+}
+
+/// Print what went wrong, as `main` would, but nothing that a terminal obeys:
+/// an error may repeat a name or an instance's words.
+pub fn say_error(start: &str, e: &anyhow::Error) {
+    eprintln!("{start}{}", kunai_core::util::shown_lines(&format!("{e:?}")));
 }
 
 /// Any IPFS trustless gateway: no kunai server involved.
@@ -467,13 +489,11 @@ impl Gateway {
     }
     fn get(&self, path: &str, accept: &str) -> kunai_core::Result<Vec<u8>> {
         let url = format!("{}{path}", self.base);
-        let r = Patience::cli()
-            .send(&mut || Ok(self.http.get(&url).header("Accept", accept)))
-            .map_err(|e| kunai_core::Error::Invalid(e.to_string()))?;
+        let r = Patience::cli().send(&mut || Ok(self.http.get(&url).header("Accept", accept))).map_err(|e| kunai_core::Error::Invalid(e.to_string()))?;
         if !r.status().is_success() {
             return Err(kunai_core::Error::Invalid(format!("GET {path}: {}", r.status())));
         }
-        r.bytes().map(|b| b.to_vec()).map_err(|e| kunai_core::Error::Invalid(e.to_string()))
+        pace::read(r).map_err(|e| kunai_core::Error::Invalid(e.to_string()))
     }
 }
 
@@ -517,9 +537,27 @@ pub struct Published {
     pub address: String,
     /// This version's own address.
     pub permanent: String,
+    /// When the instance removes the pin if nobody opens it through a link:
+    /// it is linked to no account. Unix seconds.
+    pub removed_after: Option<u64>,
 }
 
-pub(crate) fn published(inst: &Instance, p: &Prepared) -> Published {
+/// What the owner of a pin without an account is told when it is published.
+pub fn say_unclaimed(answer: &Value, address: &str) {
+    say_kept(answer["unclaimed"]["removed_after"].as_u64(), address);
+}
+
+pub fn say_kept(removed_after: Option<u64>, address: &str) {
+    if let Some(t) = removed_after {
+        let day = kunai_core::util::rfc3339(t);
+        eprintln!(
+            "This pin is linked to no account: the instance removes it after {} unless somebody opens it through a share link. To keep it: kunai claim {address}",
+            day.get(..10).unwrap_or(&day)
+        );
+    }
+}
+
+pub(crate) fn published(inst: &Instance, p: &Prepared, answer: &Value) -> Published {
     Published {
         pin: p.pin.to_string(),
         n: p.n,
@@ -527,11 +565,18 @@ pub(crate) fn published(inst: &Instance, p: &Prepared) -> Published {
         content: p.content_cid.to_string(),
         address: links::format(&inst.base, &Target::Latest(p.pin)),
         permanent: links::format(&inst.base, &Target::Version(p.version_cid)),
+        removed_after: answer["unclaimed"]["removed_after"].as_u64(),
     }
 }
 
 /// Publish a new pin under the next free index of this seed.
 pub fn publish_new(inst: &Instance, seed: &Seed, text: &[u8], meta: Meta, findings: &[Finding]) -> Result<Published> {
+    publish_new_in(inst, seed, text, meta, findings, false)
+}
+
+/// The same; with `account`, the pin is linked to the seed's account first,
+/// so that it is never a pin without one.
+pub fn publish_new_in(inst: &Instance, seed: &Seed, text: &[u8], meta: Meta, findings: &[Finding], account: bool) -> Result<Published> {
     let mut st = local_state();
     for _ in 0..64 {
         let index = st.next_index;
@@ -542,11 +587,14 @@ pub fn publish_new(inst: &Instance, seed: &Seed, text: &[u8], meta: Meta, findin
             continue;
         }
         let p = prepare_publish(seed, index, None, &Draft { text, meta: meta.clone(), findings: findings.to_vec() }, now())?;
+        if account {
+            inst.claim(seed, index, "claim")?;
+        }
         match inst.publish(&p) {
-            Ok(_) => {
+            Ok(a) => {
                 save_local_state(&st)?;
                 inst.record_seq(&p.pin, p.seq);
-                return Ok(published(inst, &p));
+                return Ok(published(inst, &p, &a));
             }
             // Another device took this index between the probe and the publish.
             Err(PublishError::Conflict(_)) => continue,
@@ -573,9 +621,9 @@ pub fn update(inst: &Instance, seed: &Seed, pin: &PinId, text: &[u8], meta: Opti
         };
         let p = prepare_publish(seed, index, Some(&state), &Draft { text, meta, findings: findings.to_vec() }, now())?;
         match inst.publish(&p) {
-            Ok(_) => {
+            Ok(a) => {
                 inst.record_seq(pin, p.seq);
-                return Ok(published(inst, &p));
+                return Ok(published(inst, &p, &a));
             }
             // Someone published in between: fetch the new head and rebase.
             Err(PublishError::Conflict(_)) => continue,
@@ -637,6 +685,55 @@ pub fn get(src: &dyn Source, base: &str, r: &Reader) -> Result<Got> {
         permalink: links::format(base, &Target::Version(r.version_cid)),
         text: String::from_utf8(r.text).context("content is not UTF-8")?,
     })
+}
+
+/// Bytes `range` of the file at `path` (empty for a pin of one file), read
+/// from the blocks that hold them and nothing more. Every block is checked;
+/// the git ID of the file covers all of it and is not.
+pub fn read_range(inst: &Instance, r: &Reader, path: &str, range: std::ops::Range<u64>, out: &mut dyn std::io::Write) -> Result<()> {
+    read_part(inst, r, path, out, |_| Ok(range))
+}
+
+/// [`read_range`], with the range chosen when the file's size is known.
+pub fn read_part(
+    inst: &Instance,
+    r: &Reader,
+    path: &str,
+    out: &mut dyn std::io::Write,
+    choose: impl FnOnce(u64) -> Result<std::ops::Range<u64>>,
+) -> Result<()> {
+    let rv = dir::open_version(inst, r)?;
+    if !rv.record.is_tree() {
+        if !path.is_empty() {
+            bail!("version {} is a single file; it has no paths", rv.record.n);
+        }
+        let text = fetch::read(inst, &r.pin, r.which, &r.access, now())?.text;
+        let g = choose(text.len() as u64)?;
+        let end = g.end.min(text.len() as u64);
+        out.write_all(&text[g.start.min(end) as usize..end as usize])?;
+        return Ok(());
+    }
+    match dir::resolve(inst, &rv, path)? {
+        dir::At::File(c) => {
+            let g = choose(c.entry.size)?;
+            dir::read_file_to(inst, &c, Some(g), out)
+        }
+        dir::At::Dir(_) => bail!("a range is of one file; name the file"),
+    }
+}
+
+/// `<first>-<last>`, `<first>-` or `-<count>`, counted from 0 with the last
+/// byte included, as in HTTP: the bytes of a file of `size` it names.
+pub fn parse_range(spec: &str, size: u64) -> Result<std::ops::Range<u64>> {
+    let bad = || anyhow!("range {spec:?}: give <first>-<last>, <first>- or -<count>, counted from 0 (the file has {size} bytes)");
+    let (a, b) = spec.trim().split_once('-').ok_or_else(bad)?;
+    let num = |s: &str| s.parse::<u64>().map_err(|_| bad());
+    let r = match (a, b) {
+        ("", b) => size.saturating_sub(num(b)?)..size,
+        (a, "") => num(a)?..size,
+        (a, b) => num(a)?..num(b)?.saturating_add(1).min(size),
+    };
+    if r.is_empty() { Err(bad()) } else { Ok(r) }
 }
 
 #[derive(Debug, Clone, Serialize)]

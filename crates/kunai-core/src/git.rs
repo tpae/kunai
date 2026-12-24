@@ -229,9 +229,7 @@ pub fn synthesize(pin_id: &str, created: u64, title: Option<&str>) -> Fields {
 /// The commit fields of a version: from `meta.git`, or synthesized.
 pub fn fields(meta: &Meta, pin_id: &str, created: u64) -> Fields {
     match (&meta.git.author, &meta.git.committer, &meta.git.headers, &meta.git.message) {
-        (Some(a), Some(c), Some(h), Some(m)) => {
-            Fields { author: a.clone(), committer: c.clone(), headers: h.clone(), message: m.clone() }
-        }
+        (Some(a), Some(c), Some(h), Some(m)) => Fields { author: a.clone(), committer: c.clone(), headers: h.clone(), message: m.clone() },
         _ => synthesize(pin_id, created, meta.title.as_deref()),
     }
 }
@@ -285,11 +283,7 @@ pub fn single_file_tree(meta: &Meta, text: &[u8]) -> Oid {
 pub fn check_commit(meta: &Meta, pin_id: &str, created: u64, tree: &Oid, parent: Option<&Oid>) -> Result<()> {
     let want = version_commit(meta, pin_id, created, tree, parent);
     if meta.git.id20()? != want {
-        return Err(Error::Hash(format!(
-            "git.id {} does not match the commit computed from the version ({})",
-            hex(&meta.git.id),
-            hex(&want)
-        )));
+        return Err(Error::Hash(format!("git.id {} does not match the commit computed from the version ({})", hex(&meta.git.id), hex(&want))));
     }
     Ok(())
 }

@@ -5,6 +5,7 @@ use kunai_core::build::{findings, reached};
 use kunai_core::fetch::{Source, Which};
 use kunai_core::lang::{guess, meta_for};
 use kunai_core::records::Finding;
+use kunai_core::util::shown;
 use std::io::Read;
 
 #[derive(Parser)]
@@ -74,6 +75,11 @@ enum Cmd {
         /// (or one directory of it), a file otherwise.
         #[arg(short = 'o', long)]
         output: Option<std::path::PathBuf>,
+        /// Only these bytes of one file: <first>-<last> (counted from 0, the
+        /// last one included), <first>- or -<count>. Fetches only the blocks
+        /// that hold them.
+        #[arg(long, value_name = "FIRST-LAST", allow_hyphen_values = true)]
+        range: Option<String>,
         /// Accept a head older than one this machine verified before (after the
         /// instance was restored from a backup). Says which sequence is accepted
         /// and which is abandoned; later versions are lost on that instance.
@@ -139,7 +145,12 @@ enum Cmd {
     /// List the share links of one of your pins.
     Links { pin: String },
     /// Turn off a share link: give the link itself, or its ID from `kunai links`.
-    Unshare { pin: String, link: String },
+    Unshare {
+        pin: String,
+        // One in 64 of the short IDs starts with a "-".
+        #[arg(allow_hyphen_values = true)]
+        link: String,
+    },
     /// Lock out whoever kept a key of a pin you own, or of one file or
     /// folder in it: everything under the path is sealed again under new keys
     /// and uploaded, as a new version. Share links to it end; make new ones
@@ -247,6 +258,47 @@ fn print<T: serde::Serialize>(json: bool, v: &T, text: impl FnOnce(&T)) -> Resul
     Ok(())
 }
 
+/// Publish one text as a pin of its own.
+#[allow(clippy::too_many_arguments)]
+fn publish_text(
+    instance: &str,
+    json: bool,
+    file: &str,
+    title: Option<String>,
+    lang: Option<String>,
+    account: bool,
+    life: Option<Option<u64>>,
+    allow_secrets: bool,
+) -> Result<()> {
+    let text = read_input(file)?;
+    let found = scan_text(&text);
+    let lang = lang.unwrap_or_else(|| guess(&String::from_utf8_lossy(&text)).to_string());
+    let seed = load_seed(true)?;
+    let inst = Instance::new(instance).with_fresh(fresh(false));
+    let p = publish_new_in(&inst, &seed, &text, meta_for(&lang, title), &found, account)?;
+    let pin = kunai_core::pinid::PinId::parse(&p.pin)?;
+    account::pin_changed(&inst.base, &seed, &pin);
+    let link = life.map(|l| share_new(&inst, &seed, &p, l, allow_secrets)).transpose()?;
+    print_published(json, &p, &p.address, link)
+}
+
+/// Publish one text as the next version of a pin.
+fn update_text(instance: &str, json: bool, link: &str, file: &str, title: Option<String>, lang: Option<String>, accept_rollback: bool) -> Result<()> {
+    let text = read_input(file)?;
+    let (l, inst) = parse_link(link, instance)?;
+    let inst = inst.with_fresh(fresh(accept_rollback));
+    let seed = load_seed(false)?;
+    let pin = own_pin(&inst, &l)?;
+    account::not_account(&seed, &pin)?;
+    let found = scan_text(&text);
+    let meta = (title.is_some() || lang.is_some()).then(|| meta_for(lang.as_deref().unwrap_or_else(|| guess(&String::from_utf8_lossy(&text))), title));
+    let p = update(&inst, &seed, &pin, &text, meta, &found)?;
+    account::pin_changed(&inst.base, &seed, &pin);
+    print(json, &p, |p| println!("{}", p.permanent))?;
+    kunai_cli::say_kept(p.removed_after, &p.address);
+    Ok(())
+}
+
 /// Rollback memory for this machine (`seen.json`), accepting a rollback only when asked.
 fn fresh(accept: bool) -> Fresh {
     Fresh::new(SeenSeqs::default_store(), accept)
@@ -338,7 +390,10 @@ fn print_published<T: serde::Serialize>(json: bool, v: &T, address: &str, link: 
     if let Some(l) = &link {
         j["share"] = serde_json::to_value(l)?;
     }
-    print(json, &j, |_| println!("{}", link.as_ref().map_or(address, |l| &l.link)))
+    print(json, &j, |_| println!("{}", link.as_ref().map_or(address, |l| &l.link)))?;
+    let after = j["removed_after"].as_u64().or_else(|| j["published"]["removed_after"].as_u64());
+    kunai_cli::say_kept(after, address);
+    Ok(())
 }
 
 fn scan_text(text: &[u8]) -> Vec<Finding> {
@@ -347,21 +402,34 @@ fn scan_text(text: &[u8]) -> Vec<Finding> {
     f
 }
 
-fn scan_repo(files: &std::collections::BTreeMap<String, repo::FileNode>) -> Vec<Finding> {
-    let f: Vec<Finding> = dir::scan_files(files).into_iter().map(|(path, line, kind)| Finding { n: 0, path, line: line as u64, kind }).collect();
-    warn(&f, "");
-    f
+/// What `kunai publish` and `kunai update` make a folder of: a directory,
+/// or one file that cannot be a pin of one text.
+fn folder(file: &str, take: &Take) -> Result<Option<Files>> {
+    let path = std::path::Path::new(file);
+    if !path.is_dir() {
+        return if file == "-" { Ok(None) } else { dir::lone_file(path) };
+    }
+    let (files, notes) = dir::read_dir(path, take.keep())?;
+    for n in &notes {
+        eprintln!("{n}");
+    }
+    Ok(Some(files))
 }
 
-/// Upload progress on stderr, when it is a terminal.
-fn progress(blocks: usize, total: usize, bytes: u64, total_bytes: u64) {
-    use std::io::IsTerminal;
-    if std::io::stderr().is_terminal() && total > 0 {
-        eprint!("\ruploading {blocks}/{total} blocks, {} of {}   ", repo::human(bytes), repo::human(total_bytes));
-        if blocks == total {
-            eprintln!();
-        }
-    }
+type Files = std::collections::BTreeMap<String, repo::FileNode>;
+
+/// Whether the pin holds this one file and no other.
+fn holds_only(src: &mut kunai_core::tree::Fetch, root: Option<kunai_core::cids::Cid>, key: &kunai_core::keys::NodeKey, name: &str) -> Result<bool> {
+    let Some(root) = root else { return Ok(false) };
+    let node = kunai_core::tree::load_node(src, &root, key)?;
+    let kids = kunai_core::tree::list_dir(src, &node)?;
+    Ok(matches!(&kids[..], [c] if c.entry.name == name))
+}
+
+fn scan_repo(files: &Files) -> Result<Vec<Finding>> {
+    let f: Vec<Finding> = dir::scan_files(files)?.into_iter().map(|(path, line, kind)| Finding { n: 0, path, line: line as u64, kind }).collect();
+    warn(&f, "");
+    Ok(f)
 }
 
 fn report_upload(p: &repo::TreePublished) {
@@ -378,23 +446,34 @@ fn report_upload(p: &repo::TreePublished) {
 fn get_repo(json: bool, inst: &Instance, rv: &dir::RepoVersion, path: &str, output: Option<&std::path::Path>) -> Result<()> {
     if let Some(o) = output {
         if let dir::At::File(c) = dir::resolve(inst, rv, path)? {
-            let bytes = dir::read_file(inst, &c)?;
-            std::fs::write(o, &bytes)?;
-            let v = serde_json::json!({ "path": path, "bytes": bytes.len(), "version": rv.cid.to_string() });
-            return print(json, &v, |_| eprintln!("wrote {} ({} bytes, verified)", o.display(), bytes.len()));
+            dir::replace_file(o, |f| dir::read_file_to(inst, &c, None, f))?;
+            let v = serde_json::json!({ "path": path, "bytes": c.entry.size, "version": rv.cid.to_string() });
+            return print(json, &v, |_| eprintln!("wrote {} ({} bytes, verified)", o.display(), c.entry.size));
         }
-        let w = dir::write_tree(inst, Some(&inst.car()), rv, path, o)?;
+        let w = dir::write_tree(inst, Some(inst), rv, path, o)?;
         return print(json, &w, |w| {
-            eprintln!("wrote {}: {} files, {} directories, {} symlinks, {} (every block verified)", o.display(), w.files, w.dirs, w.symlinks, repo::human(w.bytes))
+            eprintln!(
+                "wrote {}: {} files, {} directories, {} symlinks, {} (every block verified)",
+                o.display(),
+                w.files,
+                w.dirs,
+                w.symlinks,
+                repo::human(w.bytes)
+            )
         });
     }
     match dir::resolve(inst, rv, path)? {
         dir::At::File(c) => {
-            let bytes = dir::read_file(inst, &c)?;
             if json {
-                let v = serde_json::json!({ "path": path, "kind": dir::kind_name(&c), "size": c.entry.size, "text": String::from_utf8(bytes).ok() });
+                // Text is a file of one block (`tree::is_text`).
+                let text = if c.entry.kind == kunai_core::tree::Kind::Chunked { None } else { String::from_utf8(dir::read_file(inst, &c)?).ok() };
+                let v = serde_json::json!({ "path": path, "kind": dir::kind_name(&c), "size": c.entry.size, "text": text });
                 return print(true, &v, |_| {});
             }
+            if c.entry.kind == kunai_core::tree::Kind::Chunked {
+                return dir::read_file_to(inst, &c, None, &mut std::io::stdout());
+            }
+            let bytes = dir::read_file(inst, &c)?;
             std::io::Write::write_all(&mut std::io::stdout(), &bytes)?;
             Ok(())
         }
@@ -407,7 +486,7 @@ fn get_repo(json: bool, inst: &Instance, rv: &dir::RepoVersion, path: &str, outp
             print(json, &v, |_| {
                 for c in &children {
                     let slash = if c.entry.kind == kunai_core::tree::Kind::Dir { "/" } else { "" };
-                    println!("{}\t{}\t{}{slash}", dir::kind_name(c), c.entry.size, c.entry.name);
+                    println!("{}\t{}\t{}{slash}", dir::kind_name(c), c.entry.size, shown(&c.entry.name));
                 }
             })
         }
@@ -477,7 +556,7 @@ fn diff_cmd(json: bool, inst: &Instance, r: &Reader, from: Option<u64>, to: Opti
     }
     print(json, &out, |out| {
         for v in out {
-            let (c, p) = (v["change"].as_str().unwrap_or("?"), v["path"].as_str().unwrap_or("?"));
+            let (c, p) = (v["change"].as_str().unwrap_or("?"), shown(v["path"].as_str().unwrap_or("?")));
             if name_only {
                 println!("{c}\t{p}");
                 continue;
@@ -524,7 +603,12 @@ fn print_usage(base: &str, u: &serde_json::Value) {
         println!("  list     kept in your account pin, {p}; `kunai pins` shows it");
     }
     if u["kind"] == "account" {
-        println!("  stored   {} in {} linked pins (limit {})", repo::human(u["usage"]["bytes"].as_u64().unwrap_or(0)), u["usage"]["pins"], lim("live_bytes_per_account", true));
+        println!(
+            "  stored   {} in {} linked pins (limit {})",
+            repo::human(u["usage"]["bytes"].as_u64().unwrap_or(0)),
+            u["usage"]["pins"],
+            lim("live_bytes_per_account", true)
+        );
     } else {
         println!("  stored   {} (limit {} per pin)", repo::human(u["usage"]["bytes"].as_u64().unwrap_or(0)), lim("live_bytes_per_pin", true));
     }
@@ -564,7 +648,7 @@ fn verify_report(src: &dyn Source, r: &Reader, source: String) -> Result<Report>
             dir::At::Dir(_) if rv.access.whole_pin() => "the root directory opens and matches the signed commit; files are checked when read",
             dir::At::Dir(_) => "a folder of the signed version, opened with the link's key; names above it were not checked",
             dir::At::File(c) => {
-                dir::read_file(src, &c)?;
+                kunai_core::tree::read_file_with(&mut |x| src.block(x), &c, &mut |_| Ok(()))?;
                 "a file of the signed version, read and checked with the link's key; names above it were not checked"
             }
         }
@@ -585,41 +669,40 @@ fn verify_report(src: &dyn Source, r: &Reader, source: String) -> Result<Report>
     })
 }
 
-fn main() -> Result<()> {
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            kunai_cli::say_error("Error: ", &e);
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<()> {
     let cli = Cli::parse();
     let json = cli.json;
     match cli.cmd {
-        Cmd::Publish { file, title, lang, account, share, allow_secrets, take } if std::path::Path::new(&file).is_dir() => {
-            let _ = lang;
+        Cmd::Publish { file, title, lang, account, share, allow_secrets, take } => {
             let life = share.as_deref().map(lifetime).transpose()?;
-            let (files, notes) = dir::read_dir(std::path::Path::new(&file), take.keep())?;
-            for n in &notes {
-                eprintln!("{n}");
-            }
-            let found = scan_repo(&files);
+            let Some(files) = folder(&file, &take)? else {
+                return publish_text(&cli.instance, json, &file, title, lang, account, life, allow_secrets);
+            };
+            let found = scan_repo(&files)?;
             let seed = load_seed(true)?;
             let inst = Instance::new(&cli.instance).with_fresh(fresh(false));
-            let p = repo::publish_tree_new(&inst, &seed, title, account, &|root| Ok(repo::TreeDraft { findings: found.clone(), ..repo::build_files(&files, root)? }), &progress)?;
+            let p = repo::publish_tree_new(
+                &inst,
+                &seed,
+                title,
+                account,
+                &|root| Ok(repo::TreeDraft { findings: found.clone(), ..repo::build_files(&files, root)? }),
+                &repo::show_progress,
+            )?;
             account::pin_changed(&inst.base, &seed, &kunai_core::pinid::PinId::parse(&p.published.pin)?);
             report_upload(&p);
             let link = life.map(|l| share_new(&inst, &seed, &p.published, l, allow_secrets)).transpose()?;
             print_published(json, &p, &p.published.address, link)
-        }
-        Cmd::Publish { file, title, lang, account, share, allow_secrets, .. } => {
-            let life = share.as_deref().map(lifetime).transpose()?;
-            let text = read_input(&file)?;
-            let found = scan_text(&text);
-            let lang = lang.unwrap_or_else(|| guess(&String::from_utf8_lossy(&text)).to_string());
-            let seed = load_seed(true)?;
-            let inst = Instance::new(&cli.instance).with_fresh(fresh(false));
-            let p = publish_new(&inst, &seed, &text, meta_for(&lang, title), &found)?;
-            if account {
-                let pin = kunai_core::pinid::PinId::parse(&p.pin)?;
-                repo::claim(&inst, &seed, &pin, "claim")?;
-            }
-            account::pin_changed(&inst.base, &seed, &kunai_core::pinid::PinId::parse(&p.pin)?);
-            let link = life.map(|l| share_new(&inst, &seed, &p, l, allow_secrets)).transpose()?;
-            print_published(json, &p, &p.address, link)
         }
         Cmd::Account => {
             let seed = load_seed(false)?;
@@ -638,7 +721,7 @@ fn main() -> Result<()> {
             let rows = account::list(&mut book, &inst.base, &search, favorites)?;
             print(json, &rows, |rows| {
                 for r in rows {
-                    let name = if r.name.is_empty() { "-" } else { &r.name };
+                    let name = if r.name.is_empty() { "-".into() } else { shown(&r.name) };
                     let star = if r.favorite { "\t*" } else { "" };
                     println!("{}\t{}\tv{}\t{}\t{}\t{name}{star}", r.pin, r.kind, r.n, repo::human(r.size), &kunai_core::util::rfc3339(r.updated)[..10]);
                 }
@@ -646,17 +729,18 @@ fn main() -> Result<()> {
         }
         Cmd::Claim { link } => claim_cmd(&cli.instance, json, &link, "claim"),
         Cmd::Unclaim { link } => claim_cmd(&cli.instance, json, &link, "unclaim"),
-        Cmd::Update { link, file, title, lang: _, accept_rollback, take } if std::path::Path::new(&file).is_dir() => {
-            let (files, notes) = dir::read_dir(std::path::Path::new(&file), take.keep())?;
-            for n in &notes {
-                eprintln!("{n}");
-            }
+        Cmd::Update { link, file, title, lang, accept_rollback, take } => {
+            let Some(files) = folder(&file, &take)? else {
+                return update_text(&cli.instance, json, &link, &file, title, lang, accept_rollback);
+            };
+            // One file goes over the same file, never over a folder.
+            let lone = if std::path::Path::new(&file).is_dir() { None } else { files.keys().next().cloned() };
             let (l, inst) = parse_link(&link, &cli.instance)?;
             let inst = inst.with_fresh(fresh(accept_rollback));
             let seed = load_seed(false)?;
             let pin = own_pin(&inst, &l)?;
             account::not_account(&seed, &pin)?;
-            let found = scan_repo(&files);
+            let found = scan_repo(&files)?;
             let p = repo::update_tree(
                 &inst,
                 &seed,
@@ -664,34 +748,40 @@ fn main() -> Result<()> {
                 title,
                 &|root, state| {
                     let mut src = |c: &kunai_core::cids::Cid| inst.block(c);
-                    Ok(repo::TreeDraft { findings: found.clone(), ..dir::build_update(&mut src, state.record.tree, &rekey::floors(&seed, &pin, state)?, &files, root)? })
+                    if let Some(name) = &lone
+                        && !holds_only(&mut src, state.record.tree, root, name)?
+                    {
+                        bail!(
+                            "{file} is large or not text, so it can only replace a pin that holds this one file, {name}: update the pin with a folder, or publish the file as a new pin"
+                        );
+                    }
+                    Ok(repo::TreeDraft {
+                        findings: found.clone(),
+                        ..dir::build_update(&mut src, state.record.tree, &rekey::floors(&seed, &pin, state)?, &files, root)?
+                    })
                 },
-                &progress,
+                &repo::show_progress,
             )?;
             account::pin_changed(&inst.base, &seed, &pin);
             report_upload(&p);
             print(json, &p, |p| println!("{}", p.published.permanent))
         }
-        Cmd::Update { link, file, title, lang, accept_rollback, .. } => {
-            let text = read_input(&file)?;
-            let (l, inst) = parse_link(&link, &cli.instance)?;
-            let inst = inst.with_fresh(fresh(accept_rollback));
-            let seed = load_seed(false)?;
-            let pin = own_pin(&inst, &l)?;
-            account::not_account(&seed, &pin)?;
-            let found = scan_text(&text);
-            let meta = (title.is_some() || lang.is_some()).then(|| meta_for(lang.as_deref().unwrap_or_else(|| guess(&String::from_utf8_lossy(&text))), title));
-            let p = update(&inst, &seed, &pin, &text, meta, &found)?;
-            account::pin_changed(&inst.base, &seed, &pin);
-            print(json, &p, |p| println!("{}", p.permanent))
-        }
-        Cmd::Get { link, output, accept_rollback } => {
+        Cmd::Get { link, output, range, accept_rollback } => {
             let (l, inst) = parse_link(&link, &cli.instance)?;
             let inst = inst.with_fresh(fresh(accept_rollback));
             let r = open(&inst, &l)?;
+            if let Some(spec) = range {
+                let part = |out: &mut dyn std::io::Write| read_part(&inst, &r, l.path.as_deref().unwrap_or(""), out, |size| parse_range(&spec, size));
+                return match output {
+                    Some(o) => dir::replace_file(&o, part),
+                    None => part(&mut std::io::stdout()),
+                };
+            }
             let rv = dir::open_version(&inst, &r)?;
             if !rv.access.whole_pin() {
-                eprintln!("this link covers one path of a pin: it is checked to belong to the signed version; names above it are not shown and were not checked");
+                eprintln!(
+                    "this link covers one path of a pin: it is checked to belong to the signed version; names above it are not shown and were not checked"
+                );
             }
             if rv.record.is_tree() {
                 return get_repo(json, &inst, &rv, l.path.as_deref().unwrap_or(""), output.as_deref());
@@ -740,7 +830,7 @@ fn main() -> Result<()> {
                         e.n,
                         e.version,
                         e.created,
-                        e.title.as_deref().unwrap_or("-"),
+                        shown(e.title.as_deref().unwrap_or("-")),
                         if e.available { "" } else { "\t(removed)" }
                     );
                 }
@@ -767,11 +857,11 @@ fn main() -> Result<()> {
                 }
                 let t = now();
                 for r in &rows {
-                    let what = if r.path.is_empty() { "whole pin" } else { &r.path };
+                    let what = if r.path.is_empty() { "whole pin".into() } else { shown(&r.path) };
                     let version = if r.version.is_some() { " (one version)" } else { "" };
                     let ends = r.ends.map_or("no end".into(), |e| format!("ends in {}", human_span(e.saturating_sub(t))));
                     let used = r.last_used.map_or("never used".into(), |u| format!("used {} ago", human_span(t.saturating_sub(u))));
-                    println!("{}\t{what}{version}\t{ends}\t{used}\t{}", r.short, r.label.as_deref().unwrap_or("-"));
+                    println!("{}\t{what}{version}\t{ends}\t{used}\t{}", r.short, shown(r.label.as_deref().unwrap_or("-")));
                 }
             })
         }
@@ -788,13 +878,9 @@ fn main() -> Result<()> {
             let inst = inst.with_fresh(fresh(accept_rollback));
             let seed = load_seed(false)?;
             let pin = own_pin(&inst, &l)?;
-            let r = rekey::rekey(&inst, &seed, &pin, &path.or(l.path).unwrap_or_default(), &progress)?;
+            let r = rekey::rekey(&inst, &seed, &pin, &path.or(l.path).unwrap_or_default(), &repo::show_progress)?;
             account::pin_changed(&inst.base, &seed, &pin);
-            eprintln!(
-                "version {} seals {} under new keys: a key kept from before opens nothing in it or after it",
-                r.published.n,
-                covers(&r.path)
-            );
+            eprintln!("version {} seals {} under new keys: a key kept from before opens nothing in it or after it", r.published.n, covers(&r.path));
             let old = r.published.n - 1;
             eprintln!(
                 "{} readable with the old key; `kunai unpin --version <n>` takes one off this instance",

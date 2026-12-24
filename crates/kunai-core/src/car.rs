@@ -58,6 +58,15 @@ pub fn put_block(out: &mut Vec<u8>, cid: &Cid, bytes: &[u8]) {
     out.extend_from_slice(bytes);
 }
 
+/// What [`put_block`] writes before the bytes of a block of `size` bytes:
+/// the number of bytes.
+pub fn framing(cid: &Cid, size: usize) -> usize {
+    let c = cid.to_bytes().len();
+    let mut n = vec![];
+    put_varint(&mut n, (c + size) as u64);
+    n.len() + c
+}
+
 /// Decodes a stream fed to it in pieces.
 pub struct Decoder {
     buf: Vec<u8>,

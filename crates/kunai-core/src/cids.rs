@@ -2,8 +2,8 @@
 //! `dag-cbor`.
 
 use crate::{Error, Result};
-pub use ipld_core::cid::Cid;
 use ipld_core::cid::multihash::Multihash;
+pub use ipld_core::cid::{Cid, Version};
 use sha2::{Digest, Sha256};
 
 pub const RAW: u64 = 0x55;
@@ -38,8 +38,16 @@ pub fn check(cid: &Cid, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Longest text of a CID that is looked at. Ours have 59 characters; the time
+/// to decode some other bases grows with the square of the length.
+pub const MAX_TEXT: usize = 128;
+
 pub fn parse(s: &str) -> Result<Cid> {
-    let c: Cid = s.trim().parse().map_err(|e| Error::Encoding(format!("cid: {e}")))?;
+    let s = s.trim();
+    if s.len() > MAX_TEXT {
+        return Err(Error::Encoding("too long for a CID".into()));
+    }
+    let c: Cid = s.parse().map_err(|e| Error::Encoding(format!("cid: {e}")))?;
     if c.version() != ipld_core::cid::Version::V1 || c.hash().code() != SHA2_256 {
         return Err(Error::Encoding("only CIDv1 sha2-256 is supported".into()));
     }

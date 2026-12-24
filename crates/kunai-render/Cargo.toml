@@ -2,6 +2,7 @@
 name = "kunai-render"
 version = "0.1.0"
 edition = "2024"
+publish = false
 description = "Renders pin text to sanitized HTML: Markdown, code, tables, plain text"
 
 [dependencies]
@@ -12,3 +13,6 @@ serde_json = "1"
 
 [dev-dependencies]
 regex-lite = "0.1"
+
+[lints]
+workspace = true

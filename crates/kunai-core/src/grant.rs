@@ -8,7 +8,7 @@
 use crate::access::{Access, Shared};
 use crate::cids::Cid;
 use crate::crypto::{AD_GRANT_BODY, AD_GRANT_OWN, ad_grant, open_padded, seal_padded};
-use crate::keys::{NodeKey, Seed, Tag, hkdf32, random_bytes};
+use crate::keys::{NodeKey, Secret, Seed, Tag, hkdf32, random_bytes};
 use crate::records::{DOMAIN_GRANT, Signed, from_cbor_strict, to_cbor};
 use crate::signed_record;
 use crate::util::{b64url, key_from_b64url};
@@ -26,7 +26,7 @@ pub const MAX_LABEL: usize = 200;
 
 /// The secret in a share link. Its `Debug` form does not show it.
 #[derive(Clone, PartialEq, Eq)]
-pub struct Token([u8; 32]);
+pub struct Token(Secret);
 
 impl std::fmt::Debug for Token {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -36,27 +36,27 @@ impl std::fmt::Debug for Token {
 
 impl Token {
     pub fn generate() -> Self {
-        Token(random_bytes())
+        Token(Secret(random_bytes()))
     }
     pub fn from_bytes(b: [u8; 32]) -> Self {
-        Token(b)
+        Token(Secret(b))
     }
     /// The error never repeats what was given.
     pub fn parse(s: &str) -> Result<Self> {
         let bad = || Error::Link("a share link ends in 43 letters, digits, - and _".into());
         let t = key_from_b64url(s).map_err(|_| bad())?;
         // One spelling per token: the last character has spare bits.
-        if b64url(&t) != s { Err(bad()) } else { Ok(Token(t)) }
+        if b64url(&t) != s { Err(bad()) } else { Ok(Token(Secret(t))) }
     }
     /// The form in a link: 43 characters of base64url.
     pub fn text(&self) -> String {
-        b64url(&self.0)
+        b64url(&self.0.0)
     }
     pub fn lookup(&self) -> [u8; 32] {
-        hkdf32(&self.0, INFO_LOOKUP)
+        hkdf32(&self.0.0, INFO_LOOKUP)
     }
     pub fn wrap(&self) -> [u8; 32] {
-        hkdf32(&self.0, INFO_WRAP)
+        hkdf32(&self.0.0, INFO_WRAP)
     }
 }
 

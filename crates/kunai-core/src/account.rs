@@ -218,15 +218,33 @@ fn parse_shard(c: Child) -> Result<Shard> {
 #[serde(tag = "op", rename_all = "lowercase")]
 pub enum Op {
     /// A pin was published, updated or renamed: this is its row now.
-    Put { row: Row },
+    Put {
+        row: Row,
+    },
     /// A pin was removed.
-    Gone { i: u64 },
-    Star { i: u64, on: bool, at: u64 },
+    Gone {
+        i: u64,
+    },
+    Star {
+        i: u64,
+        on: bool,
+        at: u64,
+    },
     /// Keep a share link, or give a kept one another name.
-    Save { link: String, name: String, at: u64 },
-    Forget { link: String, at: u64 },
+    Save {
+        link: String,
+        name: String,
+        at: u64,
+    },
+    Forget {
+        link: String,
+        at: u64,
+    },
     /// A kept link was opened and does not work any more.
-    Ended { link: String, at: u64 },
+    Ended {
+        link: String,
+        at: u64,
+    },
     /// The name and bio. `avatar`: absent keeps the picture, empty takes it
     /// away.
     Profile {
@@ -308,9 +326,7 @@ pub fn check(op: &Op) -> Result<()> {
             }
             match avatar {
                 Some(a) if a.len() > MAX_AVATAR => Err(Error::TooLarge("a picture is at most 256 kB".into())),
-                Some(a) if !a.is_empty() && avatar_name(a).is_none() => {
-                    Err(Error::Invalid("the picture has to be a PNG, JPEG, GIF or WebP image".into()))
-                }
+                Some(a) if !a.is_empty() && avatar_name(a).is_none() => Err(Error::Invalid("the picture has to be a PNG, JPEG, GIF or WebP image".into())),
                 _ => Ok(()),
             }
         }

@@ -152,11 +152,8 @@ impl Account {
     pub fn new(seed: &[u8], generation: u32, ipns: &[u8], head: &[u8], version: &[u8], now: f64) -> R<Account> {
         let seed = crate::seed(seed)?;
         let index = account::index(generation as u64).map_err(err)?;
-        let prev = if ipns.is_empty() {
-            None
-        } else {
-            Some(verify::verify_state(&seed.pin_key(index).pin_id(), ipns, head, version, now as u64).map_err(err)?.0)
-        };
+        let prev =
+            if ipns.is_empty() { None } else { Some(verify::verify_state(&seed.pin_key(index).pin_id(), ipns, head, version, now as u64).map_err(err)?.0) };
         let core = Core::new(&seed, generation as u64, prev).map_err(err)?;
         Ok(Account { out: Outbox::new(&seed, index), seed, core, blocks: Default::default(), made: Default::default(), sent: None })
     }
@@ -220,9 +217,8 @@ impl Account {
         };
         let (mut out, mut need) = (vec![], vec![]);
         for s in shards.iter().filter(|s| which.contains(&(s.shard as u32))) {
-            let rows = with_blocks(&self.blocks, |src| {
-                self.core.rows(src, s)?.into_iter().filter(|r| !r.gone).map(row_out).collect::<kunai_core::Result<Vec<_>>>()
-            })?;
+            let rows =
+                with_blocks(&self.blocks, |src| self.core.rows(src, s)?.into_iter().filter(|r| !r.gone).map(row_out).collect::<kunai_core::Result<Vec<_>>>())?;
             match rows {
                 Step::Need(n) => need.extend(n),
                 Step::Done(rows) => out.push(RowsOut { shard: s.shard, rows }),

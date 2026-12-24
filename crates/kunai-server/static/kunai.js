@@ -6,7 +6,11 @@ import init, * as K from './kunai_wasm.js';
 import * as book from './book.js';
 
 export { K };
-export const ready = init({ module_or_path: new URL('./kunai_wasm_bg.wasm', import.meta.url) });
+let loading = null;
+/// Await this before using `K`. The module is loaded when somebody first
+/// does: a page that only informs, read by somebody without a key, never
+/// needs it.
+export const ready = { then: (done, failed) => (loading ||= init({ module_or_path: new URL('./kunai_wasm_bg.wasm', import.meta.url) })).then(done, failed) };
 export const now = () => Math.floor(Date.now() / 1000);
 export const GAP_LIMIT = 20;
 
@@ -67,6 +71,10 @@ async function ok(r) {
   e.status = r.status;
   throw e;
 }
+
+/// Where blocks are read: the server, or the store's own public address. The
+/// page says which.
+const blocksAt = document.documentElement.dataset.blocks || '';
 
 export async function getBytes(path) {
   const r = await ok(await fetch(path, { cache: 'no-store' }));
@@ -194,12 +202,21 @@ export function setRollbackHandler(fn) { rollbackHandler = fn; }
 
 export async function fetchState(pin) {
   await ready;
-  const ipns = await getBytes(`/api/v1/ipns/${pin}`);
-  const info = K.verify_ipns(pin, ipns, now());
-  checkFresh(pin, Number(info.sequence));
-  const head = await getBytes(`/api/v1/blocks/${info.head}`);
+  let [ipns, info, head] = [];
+  // A publish deletes the head record of before: when the one that was named
+  // is not there, the newest IPNS record may name another.
+  for (let tries = 0, last = null; ; tries++) {
+    ipns = await getBytes(`/api/v1/ipns/${pin}`);
+    info = K.verify_ipns(pin, ipns, now());
+    checkFresh(pin, Number(info.sequence));
+    if (last && last.head === info.head) throw last.error;
+    try { head = await getBytes(`/ipfs/${info.head}`); break; } catch (error) {
+      if (error.status !== 404 || tries >= 3) throw error;
+      last = { head: info.head, error };
+    }
+  }
   const h = K.verify_head(pin, info.head, head);
-  const version = await getBytes(`/api/v1/blocks/${h.version}`);
+  const version = await getBytes(`/ipfs/${h.version}`);
   const v = K.verify_version(pin, h.version, version);
   return { ipns, head, version, info, h, v, headCid: info.head };
 }
@@ -217,7 +234,17 @@ export async function takeIndex() {
     book.found(seed, at).then((op) => op && book.change(op)).catch((e) => console.warn(e));
   }
   await kvSet(TAKEN, index + 1);
+  if (document.body.dataset.accounts !== 'optional') await claim(index);
   return { seed, index, pin: K.pin_id(seed, index) };
+}
+
+/// Link pin `index` to this key's account here, so that the instance keeps it.
+/// The account pin is linked to itself alone: it says nothing about the others.
+export async function claim(index) {
+  const seed = await ensureSeed();
+  const r = await postCBOR('/api/v1/claim', K.prepare_claim(seed, index, location.origin, now()));
+  await kvSet('usage', null);
+  return r;
 }
 
 /// Give back an index nothing was published at, if it was the last taken.
@@ -268,7 +295,7 @@ export async function publishNew(text, lang, title, { onRetry } = {}) {
 }
 
 export async function retryNew(p, { onRetry } = {}) {
-  await upload(p, { onRetry });
+  p.unclaimed = (await upload(p, { onRetry })).unclaimed;
   recordSeq(p.pin, p.seq);
   await remembered(p);
   return p;
@@ -299,9 +326,9 @@ export async function publishVersion(pin, text, lang, title, { onRetry } = {}) {
     const s = await fetchState(pin);
     const p = K.prepare_publish(seed, index, text, lang, title || undefined, s.ipns, s.head, s.version, now());
     try {
-      await upload(p, { onRetry });
+      const { unclaimed } = await upload(p, { onRetry });
       recordSeq(pin, p.seq);
-      const out = { ...p, index, title: title || null, kind: K.kind_of(title || '', lang), size: bytesIn(text) };
+      const out = { ...p, unclaimed, index, title: title || null, kind: K.kind_of(title || '', lang), size: bytesIn(text) };
       await remembered(out);
       return out;
     } catch (e) {
@@ -433,8 +460,8 @@ export async function rekey(index, path, progress) {
     const s = await fetchState(pin);
     const job = new K.Rekey(seed, index, s.ipns, s.head, s.version, path, now());
     try {
-      for (let want = job.want(8); want.length; want = job.want(8)) {
-        const got = await Promise.all(want.map(getBlock));
+      for (let want = job.want(PARALLEL); want.length; want = job.want(PARALLEL)) {
+        const got = await getBlocks(want);
         want.forEach((c, i) => job.put(c, got[i]));
         if (job.waiting() >= STREAM) await stage(job);
         if (progress) progress(...job.progress());
@@ -535,10 +562,66 @@ export const picker = () => lazily('kunai_pick_wasm');
 
 // --- Paths ------------------------------------------------------------------------------
 
-/// A block by CID. Blocks are immutable, so the browser's cache may keep them.
+/// How many blocks are fetched at a time, by all that a page reads: the list
+/// of pins is read beside what the page shows.
+const PARALLEL = 6;
+let fetching = 0;
+const waiting = [];
+
+/// Run `f` when fewer than `PARALLEL` others are running.
+async function inSix(f) {
+  if (fetching < PARALLEL) fetching++;
+  else await new Promise((go) => waiting.push(go)); // takes over a place
+  try {
+    return await f();
+  } finally {
+    const go = waiting.shift();
+    if (go) go(); else fetching--;
+  }
+}
+
+/// A block by CID, from the block address. Blocks are immutable, so the
+/// browser's cache may keep them. Whoever uses the bytes checks them against
+/// the CID: every call of kunai-core that takes a block does.
 export async function getBlock(cid) {
-  const r = await ok(await fetch(`/api/v1/blocks/${cid}`));
-  return new Uint8Array(await r.arrayBuffer());
+  const url = `${blocksAt}/ipfs/${cid}`;
+  for (let tries = 0; ; tries++) {
+    let r = null;
+    try {
+      const bytes = await inSix(async () => {
+        r = await fetch(url, { credentials: 'omit' });
+        return r.ok ? new Uint8Array(await r.arrayBuffer()) : null;
+      });
+      if (bytes) return bytes;
+    } catch (e) {
+      if (tries >= 3) throw new Error(`the block address ${blocksAt || location.origin} cannot be reached (${e.message})`);
+    }
+    if (r && !r.ok && ((r.status < 500 && r.status !== 429) || tries >= 3)) {
+      // A plain store cannot say why. The server can.
+      if (blocksAt && (r.status === 403 || r.status === 404)) await ok(await fetch(`/ipfs/${cid}`, { method: 'HEAD', cache: 'no-store' }));
+      await ok(r);
+    }
+    await new Promise((done) => setTimeout(done, 300 * 3 ** tries));
+  }
+}
+
+/// Several blocks, in the order asked.
+/// `each(i, bytes)` is called as they arrive.
+async function getBlocks(cids, each) {
+  const out = new Array(each ? 0 : cids.length);
+  let next = 0;
+  let failed = false;
+  const one = async () => {
+    while (next < cids.length && !failed) {
+      const i = next++;
+      try {
+        const b = await getBlock(cids[i]);
+        if (each) each(i, b); else out[i] = b;
+      } catch (e) { failed = true; throw e; }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(PARALLEL, cids.length) }, one));
+  return out;
 }
 
 /// Run a step of a version, or of the account pin, until it has every block it needs: each round
@@ -550,13 +633,11 @@ export async function untilDone(version, step, onFetch) {
     const r = step();
     if (!r || !r.need) return { result: r, fetched };
     const need = r.need;
-    for (let i = 0; i < need.length; i += 8) {
-      const batch = need.slice(i, i + 8);
-      const bytes = await Promise.all(batch.map(getBlock));
-      batch.forEach((c, j) => version.put(c, bytes[j]));
-      fetched += batch.length;
+    await getBlocks(need, (i, bytes) => {
+      version.put(need[i], bytes);
+      fetched++;
       if (onFetch) onFetch(fetched, need.length);
-    }
+    });
   }
 }
 
@@ -580,7 +661,7 @@ export async function walkHistory(pin, state, target, progress) {
   let count = 1;
   while (child.v.prev) {
     const cid = child.v.prev;
-    const bytes = await getBytes(`/api/v1/blocks/${cid}`);
+    const bytes = await getBytes(`/ipfs/${cid}`);
     const v = K.verify_version(pin, cid, bytes);
     K.verify_link(child.cid, child.bytes, cid, bytes);
     child = { cid, bytes, v };

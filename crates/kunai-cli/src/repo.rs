@@ -6,24 +6,27 @@
 //! next `have` reports them.
 
 use crate::car::{self, Transfer};
-use crate::pace::{Body, Refused};
+use crate::pace::{Body, Payload, Refused};
+use crate::pieces::{self, Both, Content, Pieces, Stock, Stream};
 use crate::{Instance, PublishError, Published, local_state, now, published, save_local_state};
 use anyhow::{Result, anyhow, bail};
 use kunai_core::build::{self, prepare_publish_tree};
 use kunai_core::cids::Cid;
 use kunai_core::fetch::{self, Source};
 use kunai_core::keys::{NodeKey, Seed};
+use kunai_core::pinid::PinId;
 use kunai_core::records::Finding;
 use kunai_core::rekey;
-use kunai_core::pinid::PinId;
 use kunai_core::tree::{Child, ChunkList, TreeBlock, decode_block};
 use kunai_core::verify::PinState;
 use kunai_core::wire::MAX_HAVE;
 use serde_json::Value;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 /// A built repository version: its root, every block of it the client
 /// has (all of them for a fresh build; for an update made with
@@ -31,9 +34,18 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 pub struct TreeDraft {
     pub root: Child,
     pub blocks: HashMap<Cid, Vec<u8>>,
+    /// Blocks that are not in memory: they are made when they are sent.
+    pub pieces: Pieces,
     pub summary: Summary,
     /// What the secret scan found, for the owner's note.
     pub findings: Vec<Finding>,
+}
+
+impl TreeDraft {
+    /// Its blocks, wherever they are.
+    pub fn stock(&self) -> Both<'_> {
+        Both(&self.blocks, &self.pieces)
+    }
 }
 
 /// Files, bytes and the largest file of a version, for the plan check.
@@ -44,8 +56,29 @@ pub struct Summary {
     pub largest: u64,
 }
 
+impl Summary {
+    pub(crate) fn add(&mut self, f: &FileNode) {
+        self.files += 1;
+        self.bytes += f.size();
+        if !matches!(f, FileNode::Symlink(_)) {
+            self.largest = self.largest.max(f.size());
+        }
+    }
+}
+
 /// Upload progress: blocks and bytes sent so far, of the totals.
 pub type Progress<'a> = &'a (dyn Fn(usize, usize, u64, u64) + Sync);
+
+/// Upload progress on stderr, when it is a terminal.
+pub fn show_progress(blocks: usize, total: usize, bytes: u64, total_bytes: u64) {
+    use std::io::IsTerminal;
+    if std::io::stderr().is_terminal() && total > 0 {
+        eprint!("\ruploading {blocks}/{total} blocks, {} of {}   ", human(bytes), human(total_bytes));
+        if blocks == total {
+            eprintln!();
+        }
+    }
+}
 
 /// What an upload sent.
 #[derive(Clone, Copy, Debug, Default, serde::Serialize)]
@@ -71,7 +104,7 @@ pub const PARALLEL: usize = 4;
 /// A staging batch closes at this many bytes (below the request cap).
 pub const BATCH_BYTES: usize = 15 << 20;
 /// An uploaded stream closes at this many bytes: what is sent again after
-/// a refusal, and what a client holds in memory for each one.
+/// a refusal, and at most what a client holds in memory for each one.
 pub const STREAM_BYTES: usize = 64 << 20;
 
 pub(crate) fn links_of(cid: &Cid, bytes: &[u8]) -> Vec<Cid> {
@@ -125,10 +158,31 @@ pub(crate) fn err(e: PublishError) -> anyhow::Error {
     }
 }
 
+/// Says with every staging request what the version adds up to, so that an
+/// instance can refuse it before it takes the bytes.
+pub(crate) struct Declaring<'a> {
+    pub to: &'a dyn Signed,
+    pub version: Summary,
+}
+
+impl Signed for Declaring<'_> {
+    fn base(&self) -> &str {
+        self.to.base()
+    }
+    fn post(&self, path: &str, build: &mut dyn FnMut() -> Result<Body>) -> Result<Value> {
+        let Summary { files, bytes, largest } = self.version;
+        self.to.post(path, &mut || {
+            let mut b = build()?;
+            b.headers.push((kunai_core::wire::UPLOAD_HEADER, format!("files={files}; bytes={bytes}; largest={largest}")));
+            Ok(b)
+        })
+    }
+}
+
 /// The blocks pin `index` lacks, found top-down: a held block's subtree
 /// is complete on the instance, so the walk stops there; a staged block's
 /// children are still asked about.
-pub fn missing(inst: &Instance, seed: &Seed, index: u64, root: &Cid, blocks: &HashMap<Cid, Vec<u8>>) -> Result<(Vec<Cid>, Sent)> {
+pub fn missing(inst: &Instance, seed: &Seed, index: u64, root: &Cid, blocks: &dyn Stock) -> Result<(Vec<Cid>, Sent)> {
     let mut sent = Sent::default();
     let mut need = vec![];
     let mut seen = HashSet::new();
@@ -144,13 +198,17 @@ pub fn missing(inst: &Instance, seed: &Seed, index: u64, root: &Cid, blocks: &Ha
                     sent.skipped += 1;
                     continue;
                 }
-                let bytes = blocks.get(c).ok_or_else(|| anyhow!("block {c} is neither on the instance nor built here"))?;
+                if blocks.size(c).is_none() {
+                    bail!("block {c} is neither on the instance nor built here");
+                }
                 if staged.contains(c) {
                     sent.skipped += 1;
                 } else {
                     need.push(*c);
                 }
-                next.extend(links_of(c, bytes));
+                if c.codec() == kunai_core::cids::DAG_CBOR {
+                    next.extend(links_of(c, &blocks.block(c)?));
+                }
             }
         }
         frontier = next;
@@ -163,28 +221,53 @@ pub fn stage_batch(to: &dyn Signed, seed: &Seed, index: u64, blocks: &[(Cid, Vec
     to.post("/api/v1/stage", &mut || Ok(build::prepare_stage(seed, index, to.base(), blocks, now())?.encode().into()))
 }
 
-/// Send blocks as one CAR stream. `Ok(false)`: the instance would not take
-/// a stream now, and single batches may still go through.
-fn stage_stream(to: &dyn Signed, seed: &Seed, index: u64, cids: &[Cid], blocks: &HashMap<Cid, Vec<u8>>) -> Result<bool> {
-    let body = bytes::Bytes::from(car::encode(cids, blocks)?);
+/// Send blocks as one CAR stream; `moved` holds the bytes of it that have
+/// gone. `Ok(false)`: the instance would not take a stream now, and single
+/// batches may still go through.
+fn stage_stream(to: &dyn Signed, seed: &Seed, index: u64, cids: &[Cid], blocks: &dyn Stock, moved: &Arc<AtomicU64>) -> Result<bool> {
+    // One buffer is sent faster than a stream; what is not in memory is
+    // never put there whole.
+    let whole = if cids.iter().any(|c| blocks.piece(c).is_some()) { None } else { Some(bytes::Bytes::from(car::encode(cids, blocks)?)) };
+    let stream = if whole.is_none() { Some(Stream::new(cids, blocks)?) } else { None };
     let r = to.post("/api/v1/stage/car", &mut || {
         let cmd = build::sign_command(&seed.pin_key(index), to.base(), "stage", Some(kunai_core::wire::batch_target(cids)), now())?;
-        let headers = vec![("Content-Type", kunai_core::car::MEDIA_TYPE.to_string()), (kunai_core::wire::COMMAND_HEADER, kunai_core::util::b64url(&kunai_core::records::to_cbor(&cmd)))];
-        Ok(Body { bytes: body.clone(), headers })
+        let headers = vec![
+            ("Content-Type", kunai_core::car::MEDIA_TYPE.to_string()),
+            (kunai_core::wire::COMMAND_HEADER, kunai_core::util::b64url(&kunai_core::records::to_cbor(&cmd))),
+        ];
+        moved.store(0, Ordering::Relaxed);
+        let payload = match (&whole, &stream) {
+            (Some(b), _) => Payload::Here(b.clone()),
+            (_, Some(s)) => {
+                if let Some(e) = s.failed.lock().unwrap().take() {
+                    return Err(e);
+                }
+                let moved = moved.clone();
+                Payload::Stream(
+                    Box::new(s.read(Arc::new(move |n| {
+                        moved.fetch_add(n, Ordering::Relaxed);
+                    }))),
+                    s.len,
+                )
+            }
+            _ => unreachable!("one of them was made"),
+        };
+        Ok(Body { payload, headers })
     });
     match r {
         Ok(_) => Ok(true),
         Err(e) if e.downcast_ref::<Refused>().is_some_and(|r| matches!(r.status, 404 | 405 | 415 | 503)) => Ok(false),
-        Err(e) => Err(e),
+        // What went wrong here says more than what became of the request.
+        Err(e) => Err(stream.and_then(|s| s.failed.lock().unwrap().take()).unwrap_or(e)),
     }
 }
 
 /// Split `need` into runs of at most `count` blocks and `size` bytes.
-fn runs(need: &[Cid], blocks: &HashMap<Cid, Vec<u8>>, count: usize, size: usize) -> Vec<Vec<Cid>> {
+fn runs(need: &[Cid], blocks: &dyn Stock, count: usize, size: usize) -> Vec<Vec<Cid>> {
     let mut out: Vec<Vec<Cid>> = vec![];
     let (mut cur, mut bytes) = (vec![], 0usize);
     for c in need {
-        let n = blocks[c].len();
+        let n = blocks.size(c).unwrap_or(0);
         if !cur.is_empty() && (cur.len() >= count || bytes + n > size) {
             out.push(std::mem::take(&mut cur));
             bytes = 0;
@@ -198,18 +281,15 @@ fn runs(need: &[Cid], blocks: &HashMap<Cid, Vec<u8>>, count: usize, size: usize)
     out
 }
 
+/// The bytes of these blocks.
+pub(crate) fn total(cids: &[Cid], blocks: &dyn Stock) -> u64 {
+    cids.iter().filter_map(|c| blocks.size(c)).map(|n| n as u64).sum()
+}
+
 /// Stage `need`, `PARALLEL` requests at a time: as CAR streams when the
 /// instance takes them (it says so in `usage`) and there is more than one
 /// batch to send, else in batches.
-pub fn stage_all(
-    to: &dyn Signed,
-    seed: &Seed,
-    index: u64,
-    need: &[Cid],
-    blocks: &HashMap<Cid, Vec<u8>>,
-    usage: &Value,
-    progress: Progress,
-) -> Result<(usize, u64)> {
+pub fn stage_all(to: &dyn Signed, seed: &Seed, index: u64, need: &[Cid], blocks: &dyn Stock, usage: &Value, progress: Progress) -> Result<(usize, u64)> {
     let mode = car::transfer()?;
     let batches = runs(need, blocks, kunai_core::wire::MAX_STAGE_BLOCKS, BATCH_BYTES);
     let takes = usage["transfer"]["stage_car_blocks"].as_u64().unwrap_or(0) as usize;
@@ -228,23 +308,28 @@ pub fn stage_all(
     } else {
         batches.into_iter().map(|r| (r, false)).collect()
     };
-    let total_blocks = need.len();
-    let total_bytes: u64 = need.iter().map(|c| blocks[c].len() as u64).sum();
+    let (total_blocks, total_bytes) = (need.len(), total(need, blocks));
     // Taken from the end.
     let queue = Mutex::new(queue.into_iter().rev().collect::<Vec<_>>());
     let (done_blocks, done_bytes) = (AtomicUsize::new(0), AtomicU64::new(0));
     let failed: Mutex<Option<anyhow::Error>> = Mutex::new(None);
+    // What the streams on their way have sent.
+    let moving: Vec<Arc<AtomicU64>> = (0..PARALLEL).map(|_| Default::default()).collect();
     progress(0, total_blocks, 0, total_bytes);
+    let (alive, over) = mpsc::channel::<()>();
     std::thread::scope(|sc| {
-        for _ in 0..PARALLEL {
-            sc.spawn(|| {
+        for moved in &moving {
+            let alive = alive.clone();
+            let (queue, failed, done_blocks, done_bytes) = (&queue, &failed, &done_blocks, &done_bytes);
+            sc.spawn(move || {
+                let _alive = alive;
                 loop {
                     if failed.lock().unwrap().is_some() {
                         return;
                     }
                     let Some((run, stream)) = queue.lock().unwrap().pop() else { return };
                     let r = if stream {
-                        stage_stream(to, seed, index, &run, blocks).and_then(|taken| {
+                        stage_stream(to, seed, index, &run, blocks, moved).and_then(|taken| {
                             if !taken {
                                 if mode == Transfer::Stream {
                                     bail!("KUNAI_TRANSFER=stream: {} refused a stream", to.base());
@@ -255,9 +340,13 @@ pub fn stage_all(
                             Ok(taken)
                         })
                     } else {
-                        let body: Vec<(Cid, Vec<u8>)> = run.iter().map(|c| (*c, blocks[c].clone())).collect();
-                        stage_batch(to, seed, index, &body).map(|_| true)
+                        run.iter()
+                            .map(|c| Ok((*c, blocks.block(c)?.into_owned())))
+                            .collect::<Result<Vec<_>>>()
+                            .and_then(|body| stage_batch(to, seed, index, &body))
+                            .map(|_| true)
                     };
+                    moved.store(0, Ordering::Relaxed);
                     match r {
                         Err(e) => {
                             failed.lock().unwrap().get_or_insert(e);
@@ -265,7 +354,7 @@ pub fn stage_all(
                         }
                         Ok(false) => {}
                         Ok(true) => {
-                            let bytes: u64 = run.iter().map(|c| blocks[c].len() as u64).sum();
+                            let bytes = total(&run, blocks);
                             let b = done_blocks.fetch_add(run.len(), Ordering::SeqCst) + run.len();
                             let y = done_bytes.fetch_add(bytes, Ordering::SeqCst) + bytes;
                             progress(b, total_blocks, y, total_bytes);
@@ -273,6 +362,15 @@ pub fn stage_all(
                     }
                 }
             });
+        }
+        drop(alive);
+        // Until every sender is gone, say how far they are.
+        while let Err(mpsc::RecvTimeoutError::Timeout) = over.recv_timeout(Duration::from_millis(500)) {
+            let bytes = done_bytes.load(Ordering::SeqCst) + moving.iter().map(|m| m.load(Ordering::Relaxed)).sum::<u64>();
+            let blocks = done_blocks.load(Ordering::SeqCst);
+            if blocks < total_blocks {
+                progress(blocks, total_blocks, bytes.min(total_bytes), total_bytes);
+            }
         }
     });
     if let Some(e) = failed.into_inner().unwrap() {
@@ -322,12 +420,15 @@ pub fn precheck(usage: &Value, s: &Summary, adding: u64) -> Result<()> {
 pub fn human(n: u64) -> String {
     const MIB: f64 = (1u64 << 20) as f64;
     const GIB: f64 = (1u64 << 30) as f64;
+    const TIB: f64 = (1u64 << 40) as f64;
     let x = n as f64;
     let t = |v: f64| {
         let s = format!("{v:.1}");
         s.strip_suffix(".0").map(str::to_string).unwrap_or(s)
     };
-    if x >= GIB {
+    if x >= TIB {
+        format!("{} TiB", t(x / TIB))
+    } else if x >= GIB {
         format!("{} GiB", t(x / GIB))
     } else if x >= MIB {
         format!("{} MiB", t(x / MIB))
@@ -349,11 +450,14 @@ pub struct TreePublished {
 
 /// Stage what pin `index` lacks of a version, after checking its plan.
 pub(crate) fn upload(inst: &Instance, seed: &Seed, index: u64, draft: &TreeDraft, progress: Progress) -> Result<Sent> {
-    let (need, mut sent) = missing(inst, seed, index, &draft.root.cid, &draft.blocks)?;
-    let adding: u64 = need.iter().map(|c| draft.blocks[c].len() as u64).sum();
+    // A version that cannot fit is refused before anything is asked or sent.
     let usage = inst.usage(seed, Some(index))?;
+    precheck(&usage, &draft.summary, 0)?;
+    let stock = draft.stock();
+    let (need, mut sent) = missing(inst, seed, index, &draft.root.cid, &stock)?;
+    let adding = total(&need, &stock);
     precheck(&usage, &draft.summary, adding)?;
-    let (n, bytes) = stage_all(inst, seed, index, &need, &draft.blocks, &usage, progress)?;
+    let (n, bytes) = stage_all(&Declaring { to: inst, version: draft.summary }, seed, index, &need, &stock, &usage, progress)?;
     sent.blocks = n;
     sent.bytes = bytes;
     Ok(sent)
@@ -368,12 +472,12 @@ fn send(
     draft: &TreeDraft,
     title: Option<String>,
     progress: Progress,
-) -> std::result::Result<(build::Prepared, Sent), PublishError> {
+) -> std::result::Result<(build::Prepared, Sent, Value), PublishError> {
     let o = |e: anyhow::Error| PublishError::Other(e);
     let sent = upload(inst, seed, index, draft, progress).map_err(o)?;
     let p = prepare_publish_tree(seed, index, prev, &draft.root, title, &draft.findings, now()).map_err(|e| o(e.into()))?;
-    inst.publish(&p)?;
-    Ok((p, sent))
+    let answer = inst.publish(&p)?;
+    Ok((p, sent, answer))
 }
 
 /// Publish a new repository pin under the next free index of this seed.
@@ -402,10 +506,10 @@ pub fn publish_tree_new(
             inst.claim(seed, index, "claim")?;
         }
         match send(inst, seed, index, None, &draft, title.clone(), progress) {
-            Ok((p, sent)) => {
+            Ok((p, sent, answer)) => {
                 save_local_state(&st)?;
                 inst.record_seq(&p.pin, p.seq);
-                return Ok(TreePublished { published: published(inst, &p), sent, summary: draft.summary });
+                return Ok(TreePublished { published: published(inst, &p, &answer), sent, summary: draft.summary });
             }
             Err(PublishError::Conflict(_)) => continue,
             Err(PublishError::Other(e)) => return Err(e),
@@ -434,9 +538,9 @@ pub fn update_tree(
             None => kunai_core::verify::open_meta(&state.record, &seed.root_key(index, state.record.enc.epoch))?.title,
         };
         match send(inst, seed, index, Some(&state), &draft, title, progress) {
-            Ok((p, sent)) => {
+            Ok((p, sent, answer)) => {
                 inst.record_seq(pin, p.seq);
-                return Ok(TreePublished { published: published(inst, &p), sent, summary: draft.summary });
+                return Ok(TreePublished { published: published(inst, &p, &answer), sent, summary: draft.summary });
             }
             Err(PublishError::Conflict(_)) => continue,
             Err(PublishError::Other(e)) => return Err(e),
@@ -460,8 +564,53 @@ pub fn claim(inst: &Instance, seed: &Seed, pin: &PinId, op: &str) -> Result<Valu
 /// symlink's target.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileNode {
-    File { data: Vec<u8>, exec: bool },
+    File {
+        data: Vec<u8>,
+        exec: bool,
+    },
+    /// A file that is not read into memory.
+    Disk {
+        path: PathBuf,
+        size: u64,
+        exec: bool,
+    },
     Symlink(Vec<u8>),
+}
+
+impl FileNode {
+    pub fn size(&self) -> u64 {
+        match self {
+            FileNode::File { data, .. } => data.len() as u64,
+            FileNode::Disk { size, .. } => *size,
+            FileNode::Symlink(t) => t.len() as u64,
+        }
+    }
+
+    /// Its entry and blocks. Pieces of a file on disk are made later.
+    pub fn build(&self, name: &str, key: &NodeKey) -> Result<Built> {
+        use kunai_core::tree;
+        let (c, b) = match self {
+            FileNode::File { data, exec } => tree::build_file(name, data, *exec, key)?,
+            FileNode::Symlink(t) => tree::build_symlink(name, t, key)?,
+            FileNode::Disk { path, size, exec } => {
+                let mut lists = HashMap::new();
+                let (c, pieces) = pieces::file(name, Content::Disk(path.clone()), *size, *exec, key, &mut lists)?;
+                return Ok((c, lists.into_iter().collect(), pieces));
+            }
+        };
+        Ok((c, b, Pieces::new()))
+    }
+}
+
+/// An entry, its blocks in memory, and those that are not.
+pub type Built = (Child, Vec<(Cid, Vec<u8>)>, Pieces);
+
+/// Build many files at once. Large ones, each of which is read and sealed
+/// on all processors, go one after the other.
+pub(crate) fn build_each<T: Sync>(list: &[T], node: impl Fn(&T) -> &FileNode + Sync, build: impl Fn(&T) -> Result<Built> + Sync) -> Vec<Result<Built>> {
+    let alone = |t: &T| matches!(node(t), FileNode::Disk { size, .. } if *size > kunai_core::tree::CHUNK as u64);
+    let built = crate::par::map(list, |t| if alone(t) { None } else { Some(build(t)) });
+    built.into_iter().zip(list).map(|(b, t)| b.unwrap_or_else(|| build(t))).collect()
 }
 
 /// Build a whole version from paths (`a/b/c.txt`, `/`-separated) to
@@ -475,33 +624,21 @@ pub fn build_files(files: &std::collections::BTreeMap<String, FileNode>, root_ke
         let segs = tree::segments(path)?;
         let last = segs.last().ok_or_else(|| anyhow!("empty path"))?;
         list.push((path.clone(), last.to_string(), node));
-        summary.files += 1;
-        match node {
-            FileNode::File { data, .. } => {
-                summary.largest = summary.largest.max(data.len() as u64);
-                summary.bytes += data.len() as u64;
-            }
-            FileNode::Symlink(t) => summary.bytes += t.len() as u64,
-        }
+        summary.add(node);
     }
-    let built = crate::par::map(&list, |(p, n, f)| {
-        let key = tree::path_key(root_key, p)?;
-        match f {
-            FileNode::File { data, exec } => tree::build_file(n, data, *exec, &key),
-            FileNode::Symlink(t) => tree::build_symlink(n, t, &key),
-        }
-    });
-    let mut blocks = HashMap::new();
+    let built = build_each(&list, |(_, _, f)| f, |(p, n, f)| f.build(n, &tree::path_key(root_key, p)?));
+    let (mut blocks, mut pieces) = (HashMap::new(), Pieces::new());
     let mut entries = vec![];
     for ((path, _, _), b) in list.into_iter().zip(built) {
-        let (c, bl) = b?;
+        let (c, bl, p) = b?;
         blocks.extend(bl);
+        pieces.extend(p);
         entries.push((path, c));
     }
     let root = tree::build_root(entries, root_key, &mut |(c, b)| {
         blocks.insert(c, b);
     })?;
-    Ok(TreeDraft { root, blocks, summary, findings: vec![] })
+    Ok(TreeDraft { root, blocks, pieces, summary, findings: vec![] })
 }
 
 /// The root directory of a version as a child entry, for `tree::apply`.
@@ -525,14 +662,12 @@ pub fn apply_changes(
     progress: Progress,
 ) -> Result<TreePublished> {
     use kunai_core::tree::{self, Change};
-    let findings: Vec<Finding> = changes
-        .iter()
-        .filter_map(|(p, f)| match f {
-            Some(FileNode::File { data, .. }) => Some(build::findings(p, &crate::dir::scan_file(data))),
-            _ => None,
-        })
-        .flatten()
-        .collect();
+    let mut findings: Vec<Finding> = vec![];
+    for (p, f) in changes {
+        if let Some(f) = f {
+            findings.extend(build::findings(p, &crate::dir::scan_node(f)?));
+        }
+    }
     let build = |root_key: &NodeKey, state: &PinState| -> Result<TreeDraft> {
         let root = state.record.tree.ok_or_else(|| anyhow!("the latest version is not a repository"))?;
         // Read once: for the keys, and again to rebuild.
@@ -544,30 +679,26 @@ pub fn apply_changes(
         let old = root_child(&mut src, &root, root_key)?;
         let floors = rekey::floors(seed, crate::index_of(seed, pin)?, Some(state));
         let mut keys = tree::PathKeys::new(&old).starting_at(floors.clone());
-        let mut blocks = HashMap::new();
+        let (mut blocks, mut pieces) = (HashMap::new(), Pieces::new());
         let mut list = vec![];
-        let mut largest = 0;
+        let mut adds = Summary::default();
         for (path, node) in changes {
             let name = tree::segments(path)?.last().copied().ok_or_else(|| anyhow!("empty path"))?.to_string();
             match node {
                 None => list.push(Change::Delete(path.clone())),
-                Some(FileNode::File { data, exec }) => {
-                    largest = largest.max(data.len() as u64);
-                    let (c, b) = tree::build_file(&name, data, *exec, &keys.key(&mut src, path)?)?;
+                Some(f) => {
+                    adds.add(f);
+                    let (c, b, p) = f.build(&name, &keys.key(&mut src, path)?)?;
                     blocks.extend(b);
-                    list.push(Change::Put(path.clone(), c));
-                }
-                Some(FileNode::Symlink(t)) => {
-                    let (c, b) = tree::build_symlink(&name, t, &keys.key(&mut src, path)?)?;
-                    blocks.extend(b);
+                    pieces.extend(p);
                     list.push(Change::Put(path.clone(), c));
                 }
             }
         }
         let (new_root, b) = tree::apply_with(&mut src, &old, &floors, list)?;
         blocks.extend(b);
-        let summary = Summary { files: 0, bytes: new_root.entry.size, largest };
-        Ok(TreeDraft { root: new_root, blocks, summary, findings: findings.clone() })
+        let summary = Summary { files: 0, bytes: new_root.entry.size, largest: adds.largest };
+        Ok(TreeDraft { root: new_root, blocks, pieces, summary, findings: findings.clone() })
     };
     update_tree(inst, seed, pin, title, &build, progress)
 }

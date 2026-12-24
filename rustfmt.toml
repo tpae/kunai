@@ -1,0 +1,3 @@
+# The code was written with long lines; this is the width that changes least of it.
+max_width = 160
+use_small_heuristics = "Max"

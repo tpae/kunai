@@ -9,6 +9,10 @@ import { showStar, star } from './panel.js';
 import { openSheet, openRail } from './shell.js';
 
 const SHOW_MAX = 25 * 1024 * 1024;
+/// A file above this is not read in the browser at all: its page has the
+/// command that fetches it.
+const READ_MAX = 100 * 1024 * 1024;
+const quoted = (t) => `'${t.replaceAll("'", "'\\''")}'`;
 const encodePath = (p) => p.split('/').filter(Boolean).map(encodeURIComponent).join('/');
 const join = (a, b) => (a ? `${a}/${b}` : b);
 const utc = (ts) => `${new Date(ts * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
@@ -59,11 +63,11 @@ export async function ownPage() {
     let list = info.versions;
     while (!n && list.length && list.every((v) => v.removed) && list[list.length - 1].n > 1) list = (await kunai.getJSON(`/api/v1/pins/${pin}?before=${list[list.length - 1].n}`)).versions;
     const shown = n ? list.find((v) => v.n === n) : list.find((v) => !v.removed);
-    if (info.removed || !shown || shown.removed || shown.denied) throw Object.assign(new Error('gone'), { status: 410 });
+    if (info.removed || !shown || shown.removed || shown.denied) throw Object.assign(new Error('gone'), { status: 410, instance: info.by_instance || !!shown?.by_instance || (!n && list.some((v) => v.by_instance)) });
     cid = shown.cid;
     n = shown.n;
   } catch (e) {
-    if (e.status === 404 || e.status === 410 || e.status === 451) notHere(e.status); else trouble(e);
+    if (e.status === 404 || e.status === 410 || e.status === 451) notHere(e.status, e.instance || e.status === 451); else trouble(e);
     if (e.status === 410) await unlist(index).catch((x) => console.warn(x));
     return;
   }
@@ -90,6 +94,15 @@ export async function ownPage() {
   await page({ owner: true, index, d: box.dataset, href: (p) => `${base}#/${encodePath(p)}`, open: async () => got, old });
 }
 
+/// The page of a pin that the instance removed, in its owner's browser.
+export async function offTheList() {
+  await kunai.ready;
+  const at = location.pathname.split('/').filter(Boolean);
+  if (at[0] !== 'p' || !(await kunai.getSeed())) return;
+  const index = await kunai.ownedIndex(at[1]);
+  if (index !== null) await unlist(index);
+}
+
 /// The list still has this pin, removed from somewhere that could not say
 /// so. Only a pin that is gone whole is taken off.
 async function unlist(index) {
@@ -98,13 +111,13 @@ async function unlist(index) {
   if (op?.op === 'gone') await book.change(op);
 }
 
-function notHere(status) {
+function notHere(status, instance) {
   const box = $('#private-pin');
   box.id = 'unavailable';
   box.dataset.status = status;
   $('.round', box).replaceChildren(icon('x', 30));
   $('h1', box).textContent = 'This pin is not available';
-  $('p', box).textContent = 'It may have been unpinned by its owner, or removed under our content policy.';
+  $('p', box).textContent = instance ? 'The instance removed it.' : 'It may have been unpinned by its owner, or removed under our content policy.';
   document.title = 'This pin is not available · kunai';
 }
 
@@ -141,7 +154,7 @@ function blanks({ pin, n, cid, v, name, old, info, latest, before, path }) {
   $('#history ol').replaceChildren(...info.versions.map((x) => {
     const gone = x.removed || x.denied;
     const current = x.n === n;
-    const inner = gone ? el('span', { class: 'ver gone' }, el('span', { class: 'dot' }), el('span', {}, el('b', {}, `v${x.n}`), el('span', { class: 'mono' }, x.removed ? 'removed by you' : 'not served here')))
+    const inner = gone ? el('span', { class: 'ver gone' }, el('span', { class: 'dot' }), el('span', {}, el('b', {}, `v${x.n}`), el('span', { class: 'mono' }, x.by_instance ? 'removed by the instance' : x.removed ? 'removed by you' : 'not served here')))
       : el('a', { class: 'ver', href: `${x.n === latest || (current && !old) ? `/p/${pin}` : `/p/${pin}/v/${x.n}`}${hash}`, 'aria-current': current ? 'true' : null }, el('span', { class: `dot${x.n === latest || (current && !old) ? ' full' : ''}` }),
         el('span', {}, el('span', {}, el('b', {}, `v${x.n}`), el('span', { class: 'mono diff' })), el('span', { class: 'mono' }, el('time', { datetime: utc(x.created), title: utc(x.created) }, day(x.created)))));
     return el('li', { 'data-n': x.n, 'data-cid': x.cid, 'data-content': x.content_cid }, inner);
@@ -318,7 +331,8 @@ async function page({ owner, index, d, href, open, old }) {
     const picture = fileIcon(name) === 'img';
     if (e.size > SHOW_MAX || (!owner && !picture && e.size > 1 << 20)) {
       step(`Entry ${e.name}: ${size(e.size)}, ${e.cid.slice(0, 16)}…; \`kunai get\` checks the whole file`);
-      if (owner) at.replaceChildren(noPreview(name, e.size, async () => (await kunai.readPath(got.version, path)).result.bytes));
+      if (owner && e.size > READ_MAX) at.replaceChildren(byCommand(name, e.size, path));
+      else if (owner) at.replaceChildren(noPreview(name, e.size, async () => (await kunai.readPath(got.version, path)).result.bytes));
       return;
     }
     const progress = el('p', { class: 'none', id: 'file-progress', role: 'status' }, 'Opening…');
@@ -380,6 +394,21 @@ async function page({ owner, index, d, href, open, old }) {
         b.disabled = false;
       } }, icon('dwn', 18), el('span', {}, `Download ${size(bytes)}`)));
   }
+
+  /// A file too large for a browser, as the server shows it at a link.
+  function byCommand(name, bytes, path) {
+    const address = `${location.origin}${d.base}${path ? `/files/${encodePath(path)}` : ''}`;
+    const line = `kunai get ${quoted(address)} -o ${quoted(name)}`;
+    return el('div', { class: 'nopreview', id: 'too-large' }, el('span', { class: 'round' }, icon('term', 24)),
+      el('strong', {}, name),
+      el('p', {}, `${size(bytes)}. This is too large for a browser. Fetch it in a terminal:`),
+      el('div', { class: 'clone' }, el('div', {}, el('span', { class: 'mono', id: 'get-line' }, line),
+        el('button', { type: 'button', id: 'copy-get', 'aria-label': 'Copy the command' }, el('span', {}, 'Copy')))));
+  }
+  document.addEventListener('click', async (ev) => {
+    const b = ev.target.closest('#copy-get');
+    if (b) flash($('span', b), (await copy($('#get-line').textContent)) ? 'Copied' : 'Copy failed');
+  });
 
   /// The owner's download buttons hand over bytes this browser opened.
   function downloads(f, name, whole) {

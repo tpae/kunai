@@ -41,6 +41,9 @@ pub const MAX_STAGE_BODY: usize = 16 * MAX_BLOCK + 64 * 1024;
 /// [`batch_target`] of that list, so it covers exactly those blocks and is
 /// checked before the first one is read.
 pub const COMMAND_HEADER: &str = "kunai-command";
+/// The header of a staging request that says what the version it is for adds
+/// up to: `files=<n>; bytes=<n>; largest=<n>`, each optional.
+pub const UPLOAD_HEADER: &str = "kunai-upload";
 /// Most blocks, and most bytes before compression, in one staged stream.
 pub const MAX_CAR_BLOCKS: usize = 10_000;
 pub const MAX_CAR_BYTES: usize = 128 << 20;

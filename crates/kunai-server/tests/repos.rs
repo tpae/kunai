@@ -4,11 +4,11 @@
 
 use kunai_cli::Instance;
 use kunai_cli::repo::{self, FileNode, TreeDraft};
+use kunai_core::access::Access;
 use kunai_core::cids::Cid;
 use kunai_core::fetch::{self, Source};
-use kunai_core::keys::Seed;
-use kunai_core::access::Access;
 use kunai_core::keys::NodeKey;
+use kunai_core::keys::Seed;
 use kunai_core::links;
 use kunai_core::pinid::PinId;
 use kunai_core::tree;
@@ -151,7 +151,7 @@ fn read(inst: &Instance, seed: &Seed, pin: &PinId, n: Option<u64>, path: &str) -
 }
 
 fn stored(srv: &Srv, cid: &str) -> bool {
-    std::path::Path::new(&srv.cfg.data).join("store/blocks").join(cid).exists()
+    rt().block_on(kunai_server::store::Store::open(&srv.cfg).unwrap().get_block(cid)).unwrap().is_some()
 }
 
 fn db(srv: &Srv) -> kunai_server::db::Db {
@@ -167,9 +167,9 @@ fn gc(srv: &Srv) {
     rt().block_on(async { while kunai_server::gc::run(&srv.state, 100_000).await.unwrap() {} });
 }
 
-/// Have Kubo told everything, and its garbage collected.
+/// Have Kubo told everything.
 fn collect(srv: &Srv) {
-    rt().block_on(kunai_server::admin::collect(srv.cfg.clone())).unwrap();
+    rt().block_on(kunai_server::kubo_queue::settle(&srv.state)).unwrap();
 }
 
 fn all_cids(d: &TreeDraft) -> HashSet<String> {
@@ -177,7 +177,7 @@ fn all_cids(d: &TreeDraft) -> HashSet<String> {
 }
 
 fn counters(srv: &Srv) -> (u64, u64, u64) {
-    srv.state.store.1.get()
+    srv.state.store.counters.get()
 }
 
 /// A new version uploads, writes and reads only the changed blocks and
@@ -263,7 +263,7 @@ fn versions_cost_what_changed() {
     if let Some(k) = kubo() {
         collect(&srv);
         rt().block_on(async {
-            assert_eq!(k.pin_type(&d3.root.cid.to_string()).await.unwrap().as_deref(), Some("recursive"));
+            assert_eq!(k.pin_type(&d3.root.cid.to_string()).await.unwrap().as_deref(), Some("direct"));
             assert_eq!(k.pin_type(&d2.root.cid.to_string()).await.unwrap(), None, "version 2's root is unpinned");
             for c in &only_v2 {
                 assert!(!k.has_block(c).await, "{c} removed from Kubo");
@@ -350,6 +350,87 @@ fn the_same_files_in_two_pins() {
     }
 }
 
+/// Once the unpin of a large pin has answered, the store holds none of its
+/// blocks: what a public address of the store serves has stopped (D225).
+#[test]
+fn a_large_pin_is_gone_when_its_unpin_answers() {
+    let srv = start(|_| {});
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let files: BTreeMap<String, FileNode> =
+        (0..7000).map(|i| (format!("f{i}.txt"), FileNode::File { data: format!("{i}\n").into_bytes(), exec: false })).collect();
+    let p = publish_new(&inst, &seed, &files, false).unwrap();
+    let held = || -> u64 { srv.state.db.conn().query_row("SELECT count(*) FROM held WHERE pin = ?1", [&p.published.pin], |r| r.get(0)).unwrap() };
+    assert!(held() > 7000);
+    kunai_cli::unpin(&inst, &seed, &PinId::parse(&p.published.pin).unwrap(), None).unwrap();
+    let waiting: u64 = srv.state.db.conn().query_row("SELECT count(*) FROM gc_blocks", [], |r| r.get(0)).unwrap();
+    assert_eq!((held(), waiting), (0, 0), "blocks still to be deleted after the answer");
+}
+
+/// An unpin does not answer for what others removed: it waited for every
+/// release in the queue, up to 20 seconds (D258).
+#[test]
+fn an_unpin_waits_for_its_own_blocks_alone() {
+    let srv = start(|_| {});
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let files = BTreeMap::from([("a.txt".to_string(), FileNode::File { data: b"mine".to_vec(), exec: false })]);
+    let p = publish_new(&inst, &seed, &files, false).unwrap();
+    let count = |sql: &str| -> u64 { srv.state.db.conn().query_row(sql, [], |r| r.get(0)).unwrap() };
+    {
+        let mut c = srv.state.db.conn();
+        let tx = c.transaction().unwrap();
+        for i in 0..5000 {
+            tx.execute("INSERT INTO gc_queue (pin, cid, op) VALUES ('another', ?1, 'dec')", [format!("c{i}")]).unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    let pin = PinId::parse(&p.published.pin).unwrap();
+    kunai_cli::unpin(&inst, &seed, &pin, None).unwrap();
+    assert_eq!((count("SELECT count(*) FROM held"), count("SELECT count(*) FROM gc_blocks")), (0, 0), "its own blocks have gone");
+    assert_eq!(count("SELECT count(*) FROM gc_queue"), 5000, "the others' releases were waited for");
+}
+
+/// Many unpins at once share the work of deleting. Each still answers only
+/// when its own blocks have left the store.
+#[test]
+fn unpins_at_once_each_wait_for_their_blocks() {
+    let srv = start(|_| {});
+    let seeds: Vec<Seed> = (0..24).map(|_| Seed::generate()).collect();
+    // Asked of the store itself, which may be a local one or an S3 one, on
+    // connections that no other runtime has made or uses.
+    let (asks, store) = (rt(), kunai_server::store::Store::open(&srv.state.cfg).unwrap());
+    let there = |cid: &str| asks.block_on(store.get_block(cid)).unwrap().is_some();
+    std::thread::scope(|t| {
+        for (i, seed) in seeds.iter().enumerate() {
+            let (srv, there) = (&srv, &there);
+            t.spawn(move || {
+                let inst = Instance::new(&srv.base);
+                for round in 0..4 {
+                    let files = BTreeMap::from([("a.txt".to_string(), FileNode::File { data: format!("{i} {round}").into_bytes(), exec: false })]);
+                    let p = publish_new(&inst, seed, &files, false).unwrap();
+                    let pin = PinId::parse(&p.published.pin).unwrap();
+                    let c = srv.state.db.read();
+                    let held: Vec<String> = c
+                        .prepare("SELECT cid FROM held WHERE pin = ?1")
+                        .unwrap()
+                        .query_map([pin.to_string()], |r| r.get(0))
+                        .unwrap()
+                        .map(|r| r.unwrap())
+                        .collect();
+                    drop(c);
+                    assert!(held.len() >= 3 && held.iter().all(|c| there(c)), "{held:?}");
+                    kunai_cli::unpin(&inst, seed, &pin, None).unwrap();
+                    let left: Vec<_> = held.iter().filter(|c| there(c)).collect();
+                    assert!(left.is_empty(), "the unpin answered and {left:?} are still in the store");
+                }
+            });
+        }
+    });
+    let count = |sql: &str| -> u64 { srv.state.db.read().query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!((count("SELECT count(*) FROM gc_queue"), count("SELECT count(*) FROM gc_blocks")), (0, 0));
+}
+
 fn plans_file(dir: &std::path::Path) -> String {
     let p = dir.join("plans.toml");
     std::fs::write(
@@ -387,16 +468,18 @@ fn plans_limits_and_downgrade() {
     let files = sample(2, 2, 20, "plan"); // 83 files
     let e = publish_new(&inst, &seed, &files, false).unwrap_err().to_string();
     assert!(e.contains("small plan's files_per_version limit") && e.contains("83 files") && e.contains("allows 60"), "{e}");
-    // The server refuses it too, if a client skips the check.
+    // The server refuses it too, if a client skips the check. (Without the
+    // large file, which would not even be staged: see below.)
     let idx = 900;
-    let d = draft(&files, &seed.root_key(idx, 0));
+    let many: BTreeMap<_, _> = files.iter().filter(|(p, _)| *p != "assets/big.bin").map(|(p, f)| (p.clone(), f.clone())).collect();
+    let d = draft(&many, &seed.root_key(idx, 0));
     let blocks: Vec<(Cid, Vec<u8>)> = d.blocks.iter().map(|(c, b)| (*c, b.clone())).collect();
     for chunk in blocks.chunks(32) {
         inst.stage(&seed, idx, chunk).unwrap();
     }
     let p = kunai_core::build::prepare_publish_tree(&seed, idx, None, &d.root, None, &[], kunai_cli::now()).unwrap();
     let e = format!("{:?}", inst.publish(&p).unwrap_err());
-    assert!(e.contains("403") && e.contains("83 files") && e.contains("small plan allows 60 files per version"), "{e}");
+    assert!(e.contains("403") && e.contains("82 files") && e.contains("small plan allows 60 files per version"), "{e}");
 
     // Linked to an account on the big plan, the same repository goes in.
     rt().block_on(kunai_server::admin::plan_set(srv.cfg.clone(), &account, "big")).unwrap();
@@ -421,7 +504,14 @@ fn plans_limits_and_downgrade() {
     let (st, _, _) = fetch::latest(&inst, &pin, kunai_cli::now()).unwrap();
     let i = kunai_cli::index_of(&seed, &pin).unwrap();
     let (need, _) = repo::missing(&inst, &seed, i, &d2.root.cid, &d2.blocks).unwrap();
-    repo::stage_all(&inst, &seed, i, &need, &d2.blocks, &inst.usage(&seed, Some(i)).unwrap(), &no_progress).unwrap();
+    let stage = || repo::stage_all(&inst, &seed, i, &need, &d2.blocks, &inst.usage(&seed, Some(i)).unwrap(), &no_progress);
+    let e = format!("{:#}", stage().unwrap_err());
+    assert!(e.contains("403") && e.contains("live_bytes_per_pin"), "not even staged: {e}");
+    // Blocks that were staged before the downgrade are refused at publish.
+    let plan = |p: &str| rt().block_on(kunai_server::admin::plan_set(srv.cfg.clone(), &account, p)).unwrap();
+    plan("big");
+    stage().unwrap();
+    plan("small");
     let p = kunai_core::build::prepare_publish_tree(&seed, i, Some(&st), &d2.root, None, &[], kunai_cli::now()).unwrap();
     let e = format!("{:?}", inst.publish(&p).unwrap_err());
     assert!(e.contains("read-only") && e.contains("reading, unpinning and unsharing still work"), "{e}");
@@ -589,10 +679,10 @@ fn reindex_backup_and_deny_handle_trees() {
     rt().block_on(kunai_server::admin::backup(srv.cfg.clone(), bk.path().to_str().unwrap())).unwrap();
     let d2 = tempfile::tempdir().unwrap();
     let mut cfg2 = srv.cfg.clone();
-    cfg2.data = d2.path().to_str().unwrap().to_string();
+    cfg2 = cfg2.at(d2.path().to_str().unwrap());
     rt().block_on(kunai_server::admin::restore(cfg2.clone(), bk.path().to_str().unwrap(), false, false)).unwrap();
     let c2 = cfg2.clone();
-    let srv2 = start(move |c| c.data = c2.data.clone());
+    let srv2 = start(move |c| *c = c.clone().at(&c2.data));
     let inst2 = Instance::new(&srv2.base);
     assert_eq!(read(&inst2, &seed, &pin, None, "d2/s2/f2.txt").unwrap(), b"three\n");
     assert_eq!(read(&inst2, &seed, &pin, Some(1), "assets/big.bin").unwrap().len(), 2 * (1 << 20) + 12345);
@@ -605,7 +695,7 @@ fn reindex_backup_and_deny_handle_trees() {
     assert!(inst.block(&d3.root.cid).is_err(), "the denied version's root is not served");
     let (three, _) = tree::build_file("f2.txt", b"three\n", false, &below(&k, "d2/s2/f2.txt")).unwrap();
     assert!(d3.blocks.contains_key(&three.cid));
-    let r = reqwest::blocking::Client::new().get(format!("{}/api/v1/blocks/{}", srv.base, three.cid)).send().unwrap();
+    let r = reqwest::blocking::Client::new().get(format!("{}/ipfs/{}", srv.base, three.cid)).send().unwrap();
     assert_eq!(r.status(), 451, "a file only the denied version uses is not served");
     // The pin's address stops with its latest version; version 1's record
     // and blocks are still served to who asks for them.
@@ -681,13 +771,16 @@ fn serving_repository_paths() {
     };
 
     // The root: a page for browsers, a plain-text index otherwise.
-    let r = get(&format!("{l}"), true, None);
+    let r = get(&l.to_string(), true, None);
     assert_eq!(r.status(), 200);
     assert_eq!(hd(&r, "vary"), "Accept");
     not_public(&r);
     let page = r.text().unwrap();
-    assert!(page.contains("id=\"listing\"") && page.contains(r#"data-kind="dir" data-name="d0""#) && page.contains(r#"data-kind="symlink" data-name="latest""#), "root listing");
-    let r = get(&format!("{l}"), false, None);
+    assert!(
+        page.contains("id=\"listing\"") && page.contains(r#"data-kind="dir" data-name="d0""#) && page.contains(r#"data-kind="symlink" data-name="latest""#),
+        "root listing"
+    );
+    let r = get(&l.to_string(), false, None);
     assert!(hd(&r, "content-type").starts_with("text/plain"));
     let idx = r.text().unwrap();
     assert!(idx.contains("dir\t") && idx.contains("\td0/\n") && idx.contains("symlink\t12\tlatest\n"), "{idx}");
@@ -711,7 +804,9 @@ fn serving_repository_paths() {
     assert_eq!(get(&format!("{l}/raw/{}", links::encode_path(&deep)), false, None).text().unwrap(), "deep\n");
 
     // User bytes are never served as something a browser renders or runs.
-    for (path, ctype) in [("web/page.html", "text/plain; charset=utf-8"), ("web/logo.svg", "text/plain; charset=utf-8"), ("web/blob.dat", "application/octet-stream")] {
+    for (path, ctype) in
+        [("web/page.html", "text/plain; charset=utf-8"), ("web/logo.svg", "text/plain; charset=utf-8"), ("web/blob.dat", "application/octet-stream")]
+    {
         for html in [false, true] {
             let r = get(&format!("{l}/raw/{path}"), html, None);
             assert_eq!(hd(&r, "content-type"), ctype, "{path}");
@@ -815,12 +910,7 @@ fn kunai_bin() -> std::path::PathBuf {
 
 /// Run the CLI with its own key file; Ok(stdout) or Err(stderr).
 fn cli(cfg: &std::path::Path, base: &str, args: &[&str]) -> Result<String, String> {
-    let out = std::process::Command::new(kunai_bin())
-        .args(["--instance", base])
-        .args(args)
-        .env("KUNAI_CONFIG_DIR", cfg)
-        .output()
-        .unwrap();
+    let out = std::process::Command::new(kunai_bin()).args(["--instance", base]).args(args).env("KUNAI_CONFIG_DIR", cfg).output().unwrap();
     let (o, e) = (String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string());
     if out.status.success() { Ok(o) } else { Err(e) }
 }
@@ -1221,7 +1311,7 @@ fn pending_deletes_survive_a_restart() {
         let mut st = c.prepare(q).unwrap();
         st.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
     };
-    let on_disk = |cid: &str| data.join("store/blocks").join(cid).exists();
+    let on_disk = |cid: &str| data.join("store/ipfs").join(cid).exists();
 
     let server = serve();
     let inst = Instance::new(&base);

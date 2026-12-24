@@ -1,4 +1,5 @@
-/target
+target/
 /data
+fuzz/target/
 node_modules/
 /deploy/.env

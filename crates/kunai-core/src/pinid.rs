@@ -44,6 +44,10 @@ impl PinId {
     pub fn parse(s: &str) -> Result<Self> {
         let s = s.trim();
         let rest = s.strip_prefix('k').ok_or_else(|| Error::Encoding("pin id must start with k".into()))?;
+        // Ours have 62 characters, and base36 takes the square of its length.
+        if rest.len() > 80 {
+            return Err(Error::Encoding("too long for a pin ID".into()));
+        }
         let b = base36_decode(rest)?;
         let prefix = [0x01, LIBP2P_KEY, 0x00, 36, 0x08, 0x01, 0x12, 0x20];
         if b.len() != 40 || b[..8] != prefix {

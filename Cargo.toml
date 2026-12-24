@@ -7,6 +7,14 @@ version = "0.1.0"
 edition = "2024"
 license = "UNLICENSED"
 
+# Warnings are errors in CI (scripts/verify.sh a). Allowed here is only what
+# asks for a matter of taste; every other exception is at its place, with a reason.
+[workspace.lints.clippy]
+# A tuple of a query's columns, read in the next line, needs no name.
+type_complexity = "allow"
+# These enums live in short lists for a moment; a Box would buy nothing.
+large_enum_variant = "allow"
+
 [workspace.dependencies]
 kunai-core = { path = "crates/kunai-core" }
 kunai-render = { path = "crates/kunai-render" }
@@ -22,6 +30,8 @@ sha2 = "0.11"
 base64 = "0.23"
 getrandom = "0.4"
 thiserror = "2"
+zeroize = "1"
+subtle = { version = "2", default-features = false }
 regex-lite = "0.1"
 similar = "3"
 anyhow = "1"
@@ -33,7 +43,7 @@ tokio = { version = "1", features = ["full"] }
 rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
 object_store = { version = "0.14", features = ["aws"] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 futures = "0.3"
 bytes = "1"
 tempfile = "3"
@@ -60,6 +70,24 @@ opt-level = 3
 [profile.dev.package.chacha20poly1305]
 opt-level = 3
 [profile.dev.package.flate2]
+opt-level = 3
+[profile.dev.package.zlib-rs]
+opt-level = 3
+[profile.dev.package."crypto-common@0.2.2"]
+opt-level = 3
+[profile.dev.package.hybrid-array]
+opt-level = 3
+[profile.dev.package.cipher]
+opt-level = 3
+[profile.dev.package.inout]
+opt-level = 3
+[profile.dev.package.aead]
+opt-level = 3
+[profile.dev.package.universal-hash]
+opt-level = 3
+[profile.dev.package.data-encoding]
+opt-level = 3
+[profile.dev.package.kunai-core]
 opt-level = 3
 
 # The browser module: smallest code over fastest code. scripts/build-web.sh.

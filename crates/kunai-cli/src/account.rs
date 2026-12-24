@@ -132,7 +132,7 @@ fn newest(inst: &Instance, seed: &Seed, generation: u64) -> Result<Newest> {
         200 => {}
         s => bail!("reading the list of your pins: the instance answered {s}"),
     }
-    if r.json::<serde_json::Value>()?["removed"] == true {
+    if crate::pace::json(r)?["removed"] == true {
         return Ok(Newest::Removed);
     }
     Ok(Newest::At(Box::new(fetch::latest(inst, &pin, now())?.0)))
@@ -148,7 +148,7 @@ fn describe(inst: &Instance, seed: &Seed, i: u64) -> Result<Option<Op>> {
         404 => return Ok(None),
         410 => return Ok(Some(Op::Gone { i })),
         451 => return Ok(Some(Op::Put { row: Row::new(seed, i, "", "text", 0, 1, 0, 0) })),
-        200 => r.json()?,
+        200 => crate::pace::json(r)?,
         s => bail!("looking for your pins: the instance answered {s}"),
     };
     if info["removed"] == true {
@@ -320,11 +320,22 @@ impl<'a> Book<'a> {
                     need.push(c);
                 }
             }
+            if self.core.prev.is_none()
+                && let Err(e) = inst.claim(seed, index, "claim")
+            {
+                // An instance from before does not know this. It removes nothing either.
+                eprintln!("the list of your pins could not be marked as kept: {e:#}");
+            }
             let limits = serde_json::json!({ "transfer": { "stage_car_blocks": 4096 } });
             repo::stage_all(inst, seed, index, &need, &self.made, &limits, &|_, _, _, _| {})?;
             let p = self.with(|c, src| c.prepare(src, now()))?;
             match inst.publish(&p) {
-                Ok(_) => inst.record_seq(&p.pin, p.seq),
+                Ok(a) => {
+                    inst.record_seq(&p.pin, p.seq);
+                    if !a["unclaimed"].is_null() {
+                        inst.claim(seed, index, "claim")?;
+                    }
+                }
                 Err(PublishError::Conflict(_)) => return Ok(false),
                 Err(PublishError::Other(e)) => return Err(e),
             }
@@ -468,7 +479,18 @@ pub fn list(b: &mut Book, base: &str, words: &str, favorites: bool) -> Result<Ve
         }
         let pin = r.pin_id()?;
         let address = kunai_core::links::format(base, &kunai_core::links::Target::Latest(pin));
-        out.push(Listed { pin: pin.to_string(), address, index: r.i, name: r.name, kind: r.kind, size: r.size, n: r.n, created: r.created, updated: r.updated, favorite });
+        out.push(Listed {
+            pin: pin.to_string(),
+            address,
+            index: r.i,
+            name: r.name,
+            kind: r.kind,
+            size: r.size,
+            n: r.n,
+            created: r.created,
+            updated: r.updated,
+            favorite,
+        });
     }
     Ok(out)
 }

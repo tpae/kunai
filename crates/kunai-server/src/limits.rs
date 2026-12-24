@@ -16,6 +16,11 @@ impl Bucket {
         Bucket { burst, per_sec: per_min / 60.0, map: Mutex::new(HashMap::new()) }
     }
 
+    /// `n` a day, all of which may come at once.
+    pub fn daily(n: u64) -> Self {
+        Self::new(n as f64, n as f64 / 1440.0)
+    }
+
     /// Take one token for `key`, or say how long until there is one.
     pub fn take(&self, key: &str) -> Result<(), Duration> {
         self.take_n(key, 1.0)
@@ -23,10 +28,16 @@ impl Bucket {
 
     /// Whether `key` has a token, without taking it.
     pub fn peek(&self, key: &str) -> Result<(), Duration> {
+        self.peek_n(key, 1.0)
+    }
+
+    /// Whether `key` has `n` tokens, or as many as the bucket holds.
+    pub fn peek_n(&self, key: &str, n: f64) -> Result<(), Duration> {
+        let n = n.min(self.burst);
         let m = self.map.lock().unwrap_or_else(|e| e.into_inner());
         let Some((t, at)) = m.get(key) else { return Ok(()) };
         let left = (t + at.elapsed().as_secs_f64() * self.per_sec).min(self.burst);
-        if left >= 1.0 { Ok(()) } else { Err(refill_time(left, 1.0, self.burst, self.per_sec)) }
+        if left >= n { Ok(()) } else { Err(refill_time(left, n, self.burst, self.per_sec)) }
     }
 
     /// Take `n` tokens for `key`, or none if fewer are left: then the
@@ -95,6 +106,8 @@ pub struct Limits {
     /// Staged bytes per client address.
     pub ip_upload: Bucket,
     pub ip: Bucket,
+    /// Keychains created, per client address.
+    pub new_keychains: Bucket,
     pub pin: Bucket,
     /// Requests to share links and for grants, per client address.
     pub link: Bucket,
@@ -102,6 +115,13 @@ pub struct Limits {
     pub link_miss: Bucket,
     pub ip_bytes: Bucket,
     pub pin_bytes: Bucket,
+    /// Per client address and day, for pins linked to no account (D247);
+    /// `None` where the instance sets no limit.
+    pub unclaimed_pins: Option<Bucket>,
+    pub unclaimed_bytes: Option<Bucket>,
+    pub new_accounts: Option<Bucket>,
+    /// Reports of share links, per client address.
+    pub reports: Bucket,
 }
 
 /// Percentage of the filesystem holding `path` that is in use, counting

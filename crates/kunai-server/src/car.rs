@@ -56,7 +56,11 @@ impl Streams {
         let mut m = self.running.lock().unwrap_or_else(|e| e.into_inner());
         let mine = m.get(ip).copied().unwrap_or(0);
         if m.values().sum::<usize>() >= self.max || mine >= self.max.div_ceil(4) {
-            let mut e = ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "busy", "too many streams are running; fetch or send the blocks one request at a time, or try again");
+            let mut e = ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "busy",
+                "too many streams are running; fetch or send the blocks one request at a time, or try again",
+            );
             e.retry_after = Some(5);
             return Err(e);
         }

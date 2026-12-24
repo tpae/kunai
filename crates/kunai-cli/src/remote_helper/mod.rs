@@ -30,9 +30,9 @@ impl Default for Options {
 /// Run the helper protocol over `input` and `output` for the remote `url`.
 pub fn run(url: &str, input: &mut dyn BufRead, output: &mut dyn Write) -> Result<()> {
     let u = remote::parse_url(url)?;
-    let blocks: Box<dyn remote::Blocks> = match std::env::var("KUNAI_GATEWAY") {
-        Ok(g) if !g.is_empty() => Box::new(remote::GatewayBlocks::new(&g)),
-        _ => Box::new(remote::InstanceBlocks::new(&u.base)),
+    let blocks: std::sync::Arc<dyn remote::Blocks> = match std::env::var("KUNAI_GATEWAY") {
+        Ok(g) if !g.is_empty() => std::sync::Arc::new(remote::GatewayBlocks::new(&g)),
+        _ => std::sync::Arc::new(remote::InstanceBlocks::new(&u.base)),
     };
     let mut s = fetch::Session::open(&u, blocks, Some(remote::fresh()))?;
     let mut opts = Options::default();

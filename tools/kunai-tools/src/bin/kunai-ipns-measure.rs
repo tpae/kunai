@@ -242,7 +242,10 @@ fn row(out: &mut impl Write, ts: u64, pin: &str, target: &str, kind: &str, ok: b
     writeln!(
         out,
         "{ts},{pin},{},{kind},{},{ms},{},{expected},{}",
-        csv_escape(target), ok as u8, seen.map(|s| s.to_string()).unwrap_or_default(), csv_escape(err)
+        csv_escape(target),
+        ok as u8,
+        seen.map(|s| s.to_string()).unwrap_or_default(),
+        csv_escape(err)
     )?;
     Ok(())
 }
@@ -250,13 +253,16 @@ fn row(out: &mut impl Write, ts: u64, pin: &str, target: &str, kind: &str, ok: b
 /// Probe every (pin, target) pair in parallel and write one row each.
 /// Returns the pairs (pin index, target index) whose probe saw `seq_expected`.
 fn probe_all(
-    out: &mut impl Write, http: &Client, st: &State, targets: &[Target], heads: &BTreeMap<String, u64>,
-    only: Option<&std::collections::BTreeSet<(usize, usize)>>, kind: &str,
+    out: &mut impl Write,
+    http: &Client,
+    st: &State,
+    targets: &[Target],
+    heads: &BTreeMap<String, u64>,
+    only: Option<&std::collections::BTreeSet<(usize, usize)>>,
+    kind: &str,
 ) -> Result<Vec<(usize, usize)>> {
-    let pairs: Vec<(usize, usize)> = (0..st.pins.len())
-        .flat_map(|p| (0..targets.len()).map(move |t| (p, t)))
-        .filter(|pt| only.is_none_or(|o| o.contains(pt)))
-        .collect();
+    let pairs: Vec<(usize, usize)> =
+        (0..st.pins.len()).flat_map(|p| (0..targets.len()).map(move |t| (p, t))).filter(|pt| only.is_none_or(|o| o.contains(pt))).collect();
     // Targets in parallel; within one target, pins one after another, so a
     // public gateway never sees a burst from us (a 429 would read as an IPNS
     // failure).
@@ -297,8 +303,19 @@ fn sleep_until_ms(t: u64) {
 
 #[allow(clippy::too_many_arguments)]
 fn run(
-    kubo: &str, state_path: &str, csv: &str, interval: u64, republish: u64, update: u64, duration: u64,
-    gateways: &[String], delegated: &[String], resolver: Option<&str>, timeout: u64, offline: bool, followups: &[u64],
+    kubo: &str,
+    state_path: &str,
+    csv: &str,
+    interval: u64,
+    republish: u64,
+    update: u64,
+    duration: u64,
+    gateways: &[String],
+    delegated: &[String],
+    resolver: Option<&str>,
+    timeout: u64,
+    offline: bool,
+    followups: &[u64],
 ) -> Result<()> {
     let k = Kubo::new(kubo);
     let mut st: State = serde_json::from_str(&std::fs::read_to_string(state_path).context("run setup first")?)?;
@@ -423,7 +440,17 @@ struct Summary {
     failed_republishes: usize,
 }
 
-struct Row { ts: u64, pin: String, target: String, kind: String, ok: bool, ms: u64, seen: Option<u64>, expected: u64, err: String }
+struct Row {
+    ts: u64,
+    pin: String,
+    target: String,
+    kind: String,
+    ok: bool,
+    ms: u64,
+    seen: Option<u64>,
+    expected: u64,
+    err: String,
+}
 
 fn summarize(csv: &str) -> Result<Summary> {
     let text = std::fs::read_to_string(csv)?;
@@ -431,13 +458,22 @@ fn summarize(csv: &str) -> Result<Summary> {
     if lines.next() != Some("ts_ms,pin,target,kind,ok,latency_ms,seq_seen,seq_expected,error") {
         bail!("{csv} is not a CSV written by this version of kunai-ipns-measure");
     }
-    let rows: Vec<Row> = lines.filter_map(|l| {
-        let f: Vec<&str> = l.splitn(9, ',').collect();
-        (f.len() == 9).then(|| Row {
-            ts: f[0].parse().unwrap_or(0), pin: f[1].into(), target: f[2].into(), kind: f[3].into(), ok: f[4] == "1",
-            ms: f[5].parse().unwrap_or(0), seen: f[6].parse().ok(), expected: f[7].parse().unwrap_or(0), err: f[8].into(),
+    let rows: Vec<Row> = lines
+        .filter_map(|l| {
+            let f: Vec<&str> = l.splitn(9, ',').collect();
+            (f.len() == 9).then(|| Row {
+                ts: f[0].parse().unwrap_or(0),
+                pin: f[1].into(),
+                target: f[2].into(),
+                kind: f[3].into(),
+                ok: f[4] == "1",
+                ms: f[5].parse().unwrap_or(0),
+                seen: f[6].parse().ok(),
+                expected: f[7].parse().unwrap_or(0),
+                err: f[8].into(),
+            })
         })
-    }).collect();
+        .collect();
     if rows.is_empty() {
         bail!("no rows in {csv}");
     }
@@ -513,8 +549,13 @@ fn summary(csv: &str, json: bool) -> Result<()> {
     for t in &s.targets {
         println!(
             "{:<48} updates {:>4}  seen {:>4}  never {:>4}  p50 {:>8.1}s  p90 {:>8.1}s  max {:>8.1}s",
-            t.target, t.updates, t.updates_seen, t.updates_never_seen,
-            t.propagation_p50_ms as f64 / 1000.0, t.propagation_p90_ms as f64 / 1000.0, t.propagation_max_ms as f64 / 1000.0
+            t.target,
+            t.updates,
+            t.updates_seen,
+            t.updates_never_seen,
+            t.propagation_p50_ms as f64 / 1000.0,
+            t.propagation_p90_ms as f64 / 1000.0,
+            t.propagation_max_ms as f64 / 1000.0
         );
     }
     println!("\nerrors (regular probes)");
@@ -535,7 +576,16 @@ fn main() -> Result<()> {
             let mut st = State { seed: seed.to_text(), pins: vec![] };
             for index in 0..pins {
                 let pin = seed.pin_key(index).pin_id().to_string();
-                let mut e = PinEntry { index, pin, seq: 0, latest_n: 0, version: String::new(), head_record: String::new(), ipns_hex: String::new(), version_hex: String::new() };
+                let mut e = PinEntry {
+                    index,
+                    pin,
+                    seq: 0,
+                    latest_n: 0,
+                    version: String::new(),
+                    head_record: String::new(),
+                    ipns_hex: String::new(),
+                    version_hex: String::new(),
+                };
                 publish_version(&k, &seed, &mut e, offline)?;
                 println!("published {}", e.pin);
                 st.pins.push(e);
@@ -544,9 +594,9 @@ fn main() -> Result<()> {
             println!("state written to {state} (contains a throwaway seed)");
             Ok(())
         }
-        Cmd::Run { kubo, state, csv, interval, republish, update, duration, gateways, delegated, resolver_kubo, timeout, offline, followups } => run(
-            &kubo, &state, &csv, interval, republish, update, duration, &gateways, &delegated, resolver_kubo.as_deref(), timeout, offline, &followups,
-        ),
+        Cmd::Run { kubo, state, csv, interval, republish, update, duration, gateways, delegated, resolver_kubo, timeout, offline, followups } => {
+            run(&kubo, &state, &csv, interval, republish, update, duration, &gateways, &delegated, resolver_kubo.as_deref(), timeout, offline, &followups)
+        }
         Cmd::Summary { csv, json } => summary(&csv, json),
     }
 }

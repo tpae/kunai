@@ -6,14 +6,31 @@
 //! keys and no tokens. Titles, file names and git IDs are sealed inside the
 //! records and blocks, and the index has no column for any of them.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 #[derive(Clone)]
-pub struct Db(Arc<Mutex<Connection>>);
+pub struct Db(Arc<Conns>);
 
-/// The schema of protocol 2.
+/// One connection writes. Reads have connections of their own, which the
+/// write-ahead log lets work beside it and beside each other (D257). A read
+/// that starts after a write was committed sees it.
+struct Conns {
+    write: Mutex<Connection>,
+    read: Vec<Mutex<Connection>>,
+    turn: std::sync::atomic::AtomicUsize,
+}
+
+/// KiB of the database each connection keeps in memory. SQLite's own 2 MiB
+/// is not enough to walk down an index of tens of millions of rows.
+const CACHE_KIB: i64 = 16 << 10;
+/// Statements each connection keeps ready.
+const STATEMENTS: usize = 128;
+
+/// The schema of protocol 2, as version 6 had it. It does not change any
+/// more: what came later is in `MIGRATIONS`, which a new index goes through
+/// as an old one does.
 ///
 /// `held` has one row per block a pin keeps, with a count of what keeps it
 /// inside that pin: the versions naming it as their content or root tree,
@@ -30,8 +47,7 @@ pub struct Db(Arc<Mutex<Connection>>);
 /// `kubo_queue` holds what Kubo has still to be told, written in the same
 /// transaction as the change it follows from (D122); see `kubo_queue` (the
 /// module) for the operations. `next` is when a failed one is tried again,
-/// in milliseconds. `kubo_withheld` names repository roots kunai does not
-/// pin in Kubo because a denied block is somewhere below them (D125).
+/// in milliseconds.
 ///
 /// `staged_usage` is the count and size of each pin's staged blocks, kept
 /// by triggers so that no code path can forget it: adding them up anew for
@@ -157,21 +173,12 @@ CREATE TABLE IF NOT EXISTS kubo_queue (
     cid      TEXT NOT NULL DEFAULT '',
     first    INTEGER NOT NULL DEFAULT 0,
     last     INTEGER NOT NULL DEFAULT -1,
-    blocks   BLOB,
-    whole    INTEGER NOT NULL DEFAULT 0,
     created  INTEGER NOT NULL,
     attempts INTEGER NOT NULL DEFAULT 0,
     next     INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS kubo_queue_pin ON kubo_queue(pin, id) WHERE op != 'ipns';
 CREATE INDEX IF NOT EXISTS kubo_queue_ipns ON kubo_queue(pin, id) WHERE op = 'ipns';
-CREATE INDEX IF NOT EXISTS kubo_queue_removals ON kubo_queue(created) WHERE op IN ('unpin', 'drop');
-CREATE TABLE IF NOT EXISTS kubo_withheld (
-    root   TEXT NOT NULL,
-    target TEXT NOT NULL,
-    PRIMARY KEY (root, target)
-);
-CREATE INDEX IF NOT EXISTS kubo_withheld_target ON kubo_withheld(target);
 CREATE TABLE IF NOT EXISTS staged_usage (
     pin    TEXT PRIMARY KEY,
     blocks INTEGER NOT NULL,
@@ -220,7 +227,80 @@ pub fn staged_size(c: &Connection, pin: &str, cid: &str) -> rusqlite::Result<Opt
     c.prepare_cached("SELECT size FROM staged WHERE pin = ?1 AND cid = ?2")?.query_row(params![pin, cid], |r| r.get(0)).optional()
 }
 
-pub const SCHEMA_VERSION: i64 = 5;
+/// The oldest index that is brought up to date. Every one after it is.
+const OLDEST: i64 = 6;
+
+/// What each version after `OLDEST` changed, in order. Each runs in one
+/// transaction with the new version number: an interrupted one never was.
+/// Never edit one that has been released; add another.
+const MIGRATIONS: &[&str] = &[
+    // 7: purges that wait for the CDN (D230). `next` in milliseconds.
+    "CREATE TABLE purge_queue (
+        id       INTEGER PRIMARY KEY AUTOINCREMENT,
+        target   TEXT NOT NULL,
+        url      TEXT NOT NULL,
+        created  INTEGER NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next     INTEGER NOT NULL DEFAULT 0,
+        UNIQUE (target, url)
+    );",
+    // 8: claims accepted in the last hour, by the hash of what was signed (D242).
+    "CREATE TABLE claims_seen (id TEXT PRIMARY KEY, at INTEGER NOT NULL);
+     CREATE INDEX claims_seen_at ON claims_seen(at);",
+    // 9: what an operator needs against abuse (D247 to D250). `removed` in
+    // `pins` and `versions` is 2 where the instance removed it, not its owner.
+    // `opened` is the first use of any share link of the pin. `unclaimed` has
+    // one row, what pins without an account store, kept by triggers.
+    "ALTER TABLE pins ADD COLUMN opened INTEGER;
+     UPDATE pins SET opened = (SELECT min(first_used) FROM grants WHERE grants.pin = pins.id);
+     CREATE INDEX pins_unopened ON pins(updated) WHERE removed = 0 AND opened IS NULL;
+     INSERT OR REPLACE INTO meta (key, value) VALUES ('unclaimed_since', CAST(strftime('%s', 'now') AS TEXT));
+     CREATE TABLE removals (
+        id      INTEGER PRIMARY KEY AUTOINCREMENT,
+        at      INTEGER NOT NULL,
+        pin     TEXT NOT NULL,
+        version TEXT,
+        by      TEXT NOT NULL,
+        reason  TEXT NOT NULL,
+        account TEXT
+     );
+     CREATE TRIGGER removals_stay AFTER DELETE ON removals BEGIN SELECT RAISE(ABORT, 'the log of removals only grows'); END;
+     CREATE TRIGGER removals_say_the_same AFTER UPDATE ON removals BEGIN SELECT RAISE(ABORT, 'the log of removals only grows'); END;
+     CREATE TABLE blocked (id TEXT PRIMARY KEY, reason TEXT NOT NULL, created INTEGER NOT NULL);
+     CREATE TABLE reports (
+        id      INTEGER PRIMARY KEY AUTOINCREMENT,
+        link    TEXT NOT NULL,
+        lookup  BLOB NOT NULL,
+        pin     TEXT NOT NULL,
+        reason  TEXT NOT NULL,
+        created INTEGER NOT NULL
+     );
+     CREATE INDEX reports_lookup ON reports(lookup);
+     CREATE TABLE links_removed (lookup BLOB PRIMARY KEY, at INTEGER NOT NULL);
+     CREATE TABLE unclaimed (one INTEGER PRIMARY KEY CHECK (one = 1), pins INTEGER NOT NULL, bytes INTEGER NOT NULL);
+     INSERT INTO unclaimed SELECT 1, count(*), coalesce(sum(bytes), 0) FROM usage WHERE pin NOT IN (SELECT pin FROM claims);
+     CREATE TRIGGER unclaimed_new AFTER INSERT ON usage WHEN NOT EXISTS (SELECT 1 FROM claims WHERE pin = new.pin) BEGIN
+        UPDATE unclaimed SET pins = pins + 1, bytes = bytes + new.bytes;
+     END;
+     CREATE TRIGGER unclaimed_change AFTER UPDATE OF bytes ON usage WHEN NOT EXISTS (SELECT 1 FROM claims WHERE pin = new.pin) BEGIN
+        UPDATE unclaimed SET bytes = bytes + new.bytes - old.bytes;
+     END;
+     CREATE TRIGGER unclaimed_gone AFTER DELETE ON usage WHEN NOT EXISTS (SELECT 1 FROM claims WHERE pin = old.pin) BEGIN
+        UPDATE unclaimed SET pins = pins - 1, bytes = bytes - old.bytes;
+     END;
+     CREATE TRIGGER unclaimed_claimed AFTER INSERT ON claims BEGIN
+        UPDATE unclaimed SET pins = pins - (SELECT count(*) FROM usage WHERE pin = new.pin),
+            bytes = bytes - coalesce((SELECT bytes FROM usage WHERE pin = new.pin), 0);
+     END;
+     CREATE TRIGGER unclaimed_let_go AFTER DELETE ON claims BEGIN
+        UPDATE unclaimed SET pins = pins + (SELECT count(*) FROM usage WHERE pin = old.pin),
+            bytes = bytes + coalesce((SELECT bytes FROM usage WHERE pin = old.pin), 0);
+     END;",
+    // 10: a removal looks for its own pin's releases in a long queue (D258).
+    "CREATE INDEX gc_queue_pin ON gc_queue(pin, id);",
+];
+
+pub const SCHEMA_VERSION: i64 = OLDEST + MIGRATIONS.len() as i64;
 
 /// The multihash of a CID, as stored in `held.mh` and `staged.mh`.
 pub fn mh(cid: &str) -> String {
@@ -231,32 +311,74 @@ pub fn mh(cid: &str) -> String {
 }
 
 pub fn mh_of(c: &kunai_core::cids::Cid) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    c.hash().digest().iter().flat_map(|b| [HEX[(b >> 4) as usize] as char, HEX[(b & 15) as usize] as char]).collect()
+    let hex = |n: u8| char::from(if n < 10 { b'0' + n } else { b'a' + n - 10 });
+    c.hash().digest().iter().flat_map(|b| [hex(b >> 4), hex(b & 15)]).collect()
 }
 
-/// Refuse an index this server cannot read, before touching it. Versions 1
-/// to 4 (and 0, which only the first milestones wrote) index protocol 1
-/// pins, some of them public plaintext: they are never migrated or guessed at.
 /// Whether the index at `path` is one this server reads, without opening it
 /// for writing.
 pub fn check_file(path: &std::path::Path) -> Result<()> {
     check_version(&Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?)
 }
 
+/// The schema version of the index at `path`, which this server can read.
+pub fn version_of(path: &std::path::Path) -> Result<i64> {
+    let c = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    check_version(&c)?;
+    Ok(c.query_row("PRAGMA user_version", [], |r| r.get(0))?)
+}
+
+/// Refuse an index this server cannot read, before touching it. Versions 1
+/// to 4 (and 0, which only the first milestones wrote) index protocol 1
+/// pins, some of them public plaintext: they are never migrated or guessed at.
+/// Version 5 belongs to a store with blocks under `blocks/` and a Kubo that
+/// holds content (before session 8).
 fn check_version(c: &Connection) -> Result<()> {
     let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     let pins: bool = c.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pins'")?.exists([])?;
     if v > SCHEMA_VERSION {
         anyhow::bail!("the index database is schema version {v}; this kunai-server knows up to {SCHEMA_VERSION}");
     }
-    if pins && v < SCHEMA_VERSION {
+    if pins && v == 5 {
+        anyhow::bail!(
+            "the index database is schema version 5, made by an older kunai whose block store is laid out differently (blocks/ and not \
+             ipfs/). This kunai-server does not convert it: start with an empty KUNAI_DATA directory and an empty block store, and publish again"
+        );
+    }
+    if pins && v < OLDEST {
         anyhow::bail!(
             "the index database holds protocol 1 pins (schema version {v}), made by an older kunai. This kunai-server reads protocol 2 only \
              and does not convert them: start with an empty KUNAI_DATA directory and an empty block store, and publish again"
         );
     }
     Ok(())
+}
+
+/// Bring an index up to `SCHEMA_VERSION`, one version at a time.
+fn migrate(c: &mut Connection) -> Result<()> {
+    loop {
+        // Looked at inside the write lock: another process may be at it too.
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let v: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if v >= SCHEMA_VERSION {
+            return Ok(());
+        }
+        let to = if v < OLDEST {
+            tx.execute_batch(SCHEMA)?;
+            OLDEST
+        } else {
+            let step = usize::try_from(v - OLDEST).ok().and_then(|i| MIGRATIONS.get(i));
+            tx.execute_batch(step.with_context(|| format!("no migration from schema version {v}"))?)?;
+            v + 1
+        };
+        crate::grants::step(&format!("migrate.index.{to}"));
+        tx.pragma_update(None, "user_version", to)?;
+        tx.commit()?;
+        crate::grants::step(&format!("migrated.index.{to}"));
+        if v >= OLDEST {
+            tracing::info!("the index database is now schema version {to}");
+        }
+    }
 }
 
 /// Add `n` to a pin's count on a block, creating the row (and counting
@@ -267,8 +389,14 @@ pub fn hold(c: &Connection, pin: &str, cid: &str, size: Option<u64>, data: bool,
     if up == 1 {
         return Ok(false);
     }
-    c.prepare_cached("INSERT INTO held (pin, cid, mh, size, count, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?
-        .execute(params![pin, cid, mh(cid), size, n, data])?;
+    c.prepare_cached("INSERT INTO held (pin, cid, mh, size, count, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?.execute(params![
+        pin,
+        cid,
+        mh(cid),
+        size,
+        n,
+        data
+    ])?;
     add_usage(c, pin, 1, size.unwrap_or(0) as i64)?;
     Ok(true)
 }
@@ -289,7 +417,6 @@ pub fn enqueue(c: &Connection, pin: &str, cid: &str, op: &str) -> rusqlite::Resu
     Ok(())
 }
 
-
 #[derive(Debug, Clone)]
 pub struct PinRow {
     pub id: String,
@@ -301,7 +428,13 @@ pub struct PinRow {
     pub created: u64,
     pub updated: u64,
     pub removed: bool,
+    /// Removed by the instance, not by its owner.
+    pub by_instance: bool,
 }
+
+/// `removed` in `pins` and `versions`: by the owner, or by the instance.
+pub const BY_OWNER: i64 = 1;
+pub const BY_INSTANCE: i64 = 2;
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct VersionRow {
@@ -310,6 +443,9 @@ pub struct VersionRow {
     pub content_cid: String,
     pub created: u64,
     pub removed: bool,
+    /// Removed by the instance, not by its owner.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub by_instance: bool,
     #[serde(skip)]
     pub pin: String,
     /// Whether the version is a repository (`content_cid` is its root tree).
@@ -329,7 +465,8 @@ fn pin_row(r: &rusqlite::Row) -> rusqlite::Result<PinRow> {
         ipns: r.get(5)?,
         created: r.get(6)?,
         updated: r.get(7)?,
-        removed: r.get(8)?,
+        removed: r.get::<_, i64>(8)? != 0,
+        by_instance: r.get::<_, i64>(8)? == BY_INSTANCE,
     })
 }
 
@@ -342,7 +479,8 @@ fn version_row(r: &rusqlite::Row) -> rusqlite::Result<VersionRow> {
         cid: r.get(1)?,
         content_cid: r.get(2)?,
         created: r.get(3)?,
-        removed: r.get(4)?,
+        removed: r.get::<_, i64>(4)? != 0,
+        by_instance: r.get::<_, i64>(4)? == BY_INSTANCE,
         pin: r.get(5)?,
         tree: r.get(6)?,
         files: r.get(7)?,
@@ -352,16 +490,40 @@ fn version_row(r: &rusqlite::Row) -> rusqlite::Result<VersionRow> {
 
 impl Db {
     pub fn open(path: &str) -> Result<Self> {
-        let c = Connection::open(path)?;
+        let mut c = Connection::open(path)?;
         check_version(&c)?;
         // Deleted rows are overwritten: a revoked grant leaves no bytes.
         c.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
-        c.execute_batch(&format!("BEGIN IMMEDIATE; {SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"))?;
-        Ok(Db(Arc::new(Mutex::new(c))))
+        migrate(&mut c)?;
+        c.execute_batch(&format!("PRAGMA cache_size = -{CACHE_KIB};"))?;
+        c.set_prepared_statement_cache_capacity(STATEMENTS);
+        let readers = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(4, 16);
+        let read = (0..readers)
+            .map(|_| {
+                let r = Connection::open(path)?;
+                r.execute_batch(&format!("PRAGMA query_only = ON; PRAGMA cache_size = -{CACHE_KIB};"))?;
+                r.set_prepared_statement_cache_capacity(STATEMENTS);
+                Ok(Mutex::new(r))
+            })
+            .collect::<Result<_>>()?;
+        Ok(Db(Arc::new(Conns { write: Mutex::new(c), read, turn: Default::default() })))
     }
 
+    /// The connection that writes.
     pub fn conn(&self) -> MutexGuard<'_, Connection> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.0.write.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A connection for reading alone.
+    pub fn read(&self) -> MutexGuard<'_, Connection> {
+        let at = self.0.turn.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let n = self.0.read.len().max(1);
+        let one = |i: usize| self.0.read.get((at.wrapping_add(i)) % n);
+        // A free one, or the next in turn.
+        match (0..n).filter_map(one).find_map(|c| c.try_lock().ok()) {
+            Some(c) => c,
+            None => one(0).unwrap_or(&self.0.write).lock().unwrap_or_else(|e| e.into_inner()),
+        }
     }
 
     /// Whether the index takes writes now: a write that is rolled back.
@@ -376,27 +538,27 @@ impl Db {
     }
 
     pub fn pin(&self, id: &str) -> Result<Option<PinRow>> {
-        Ok(self.conn().query_row(&format!("SELECT {PIN_COLS} FROM pins WHERE id = ?1"), [id], pin_row).optional()?)
+        Ok(self.read().prepare_cached(&format!("SELECT {PIN_COLS} FROM pins WHERE id = ?1"))?.query_row([id], pin_row).optional()?)
     }
 
     pub fn live_pins(&self) -> Result<Vec<PinRow>> {
-        let c = self.conn();
-        let mut st = c.prepare(&format!("SELECT {PIN_COLS} FROM pins WHERE removed = 0"))?;
+        let c = self.read();
+        let mut st = c.prepare_cached(&format!("SELECT {PIN_COLS} FROM pins WHERE removed = 0"))?;
         let rows = st.query_map([], pin_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
 
     pub fn versions(&self, pin: &str) -> Result<Vec<VersionRow>> {
-        let c = self.conn();
-        let mut st = c.prepare(&format!("SELECT {VERSION_COLS} FROM versions WHERE pin = ?1 ORDER BY n DESC"))?;
+        let c = self.read();
+        let mut st = c.prepare_cached(&format!("SELECT {VERSION_COLS} FROM versions WHERE pin = ?1 ORDER BY n DESC"))?;
         let rows = st.query_map([pin], version_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
 
     /// Up to `limit` versions with n below `before` (all if None), newest first.
     pub fn versions_page(&self, pin: &str, before: Option<u64>, limit: u64) -> Result<Vec<VersionRow>> {
-        let c = self.conn();
-        let mut st = c.prepare(&format!("SELECT {VERSION_COLS} FROM versions WHERE pin = ?1 AND n < ?2 ORDER BY n DESC LIMIT ?3"))?;
+        let c = self.read();
+        let mut st = c.prepare_cached(&format!("SELECT {VERSION_COLS} FROM versions WHERE pin = ?1 AND n < ?2 ORDER BY n DESC LIMIT ?3"))?;
         let rows = st.query_map(params![pin, before.unwrap_or(u64::MAX >> 1), limit], version_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
@@ -404,70 +566,67 @@ impl Db {
     /// The newest version below `n` that its author has not removed.
     pub fn newest_remaining(&self, pin: &str, below: u64) -> Result<Option<VersionRow>> {
         Ok(self
-            .conn()
-            .query_row(
-                &format!("SELECT {VERSION_COLS} FROM versions WHERE pin = ?1 AND n < ?2 AND removed = 0 ORDER BY n DESC LIMIT 1"),
-                params![pin, below],
-                version_row,
-            )
+            .read()
+            .prepare_cached(&format!("SELECT {VERSION_COLS} FROM versions WHERE pin = ?1 AND n < ?2 AND removed = 0 ORDER BY n DESC LIMIT 1"))?
+            .query_row(params![pin, below], version_row)
             .optional()?)
     }
 
     pub fn version_count(&self, pin: &str) -> Result<u64> {
-        Ok(self.conn().query_row("SELECT count(*) FROM versions WHERE pin = ?1", [pin], |r| r.get(0))?)
+        Ok(self.read().prepare_cached("SELECT count(*) FROM versions WHERE pin = ?1")?.query_row([pin], |r| r.get(0))?)
     }
 
     pub fn version_by_n(&self, pin: &str, n: u64) -> Result<Option<VersionRow>> {
         Ok(self
-            .conn()
-            .query_row(&format!("SELECT {VERSION_COLS} FROM versions WHERE pin = ?1 AND n = ?2"), params![pin, n], version_row)
+            .read()
+            .prepare_cached(&format!("SELECT {VERSION_COLS} FROM versions WHERE pin = ?1 AND n = ?2"))?
+            .query_row(params![pin, n], version_row)
             .optional()?)
     }
 
     pub fn version_by_cid(&self, cid: &str) -> Result<Option<VersionRow>> {
-        Ok(self
-            .conn()
-            .query_row(&format!("SELECT {VERSION_COLS} FROM versions WHERE cid = ?1"), [cid], version_row)
-            .optional()?)
+        Ok(self.read().prepare_cached(&format!("SELECT {VERSION_COLS} FROM versions WHERE cid = ?1"))?.query_row([cid], version_row).optional()?)
     }
 
     /// The pins that hold a block.
     pub fn holders(&self, cid: &str) -> Result<Vec<String>> {
-        let c = self.conn();
-        let mut st = c.prepare("SELECT pin FROM held WHERE cid = ?1")?;
+        self.holders_in(&self.read(), cid)
+    }
+
+    pub fn holders_in(&self, c: &Connection, cid: &str) -> Result<Vec<String>> {
+        let mut st = c.prepare_cached("SELECT pin FROM held WHERE cid = ?1")?;
         let rows = st.query_map([cid], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
 
     pub fn holds(&self, pin: &str, cid: &str) -> Result<bool> {
-        Ok(self.conn().prepare_cached("SELECT 1 FROM held WHERE pin = ?1 AND cid = ?2")?.exists(params![pin, cid])?)
+        Ok(self.read().prepare_cached("SELECT 1 FROM held WHERE pin = ?1 AND cid = ?2")?.exists(params![pin, cid])?)
     }
 
     pub fn staged_by(&self, pin: &str, cid: &str) -> Result<bool> {
-        Ok(self.conn().prepare_cached("SELECT 1 FROM staged WHERE pin = ?1 AND cid = ?2")?.exists(params![pin, cid])?)
+        Ok(self.read().prepare_cached("SELECT 1 FROM staged WHERE pin = ?1 AND cid = ?2")?.exists(params![pin, cid])?)
     }
 
     /// The distinct CIDs a pin holds.
     pub fn cids_of(&self, pin: &str) -> Result<Vec<String>> {
-        let c = self.conn();
-        let mut st = c.prepare("SELECT cid FROM held WHERE pin = ?1")?;
+        let c = self.read();
+        let mut st = c.prepare_cached("SELECT cid FROM held WHERE pin = ?1")?;
         let rows = st.query_map([pin], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
 
     /// Every CID some pin holds.
     pub fn live_cids(&self) -> Result<Vec<String>> {
-        let c = self.conn();
-        let mut st = c.prepare("SELECT DISTINCT cid FROM held ORDER BY cid")?;
+        let c = self.read();
+        let mut st = c.prepare_cached("SELECT DISTINCT cid FROM held ORDER BY cid")?;
         let rows = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
 
     /// Whether nothing holds or stages a block: it may be deleted.
     pub fn unused(&self, cid: &str) -> Result<bool> {
-        let c = self.conn();
-        Ok(!c.prepare_cached("SELECT 1 FROM held WHERE cid = ?1")?.exists([cid])?
-            && !c.prepare_cached("SELECT 1 FROM staged WHERE cid = ?1")?.exists([cid])?)
+        let c = self.read();
+        Ok(!c.prepare_cached("SELECT 1 FROM held WHERE cid = ?1")?.exists([cid])? && !c.prepare_cached("SELECT 1 FROM staged WHERE cid = ?1")?.exists([cid])?)
     }
 
     /// Whether a block may be served: some pin holds it, its CID is not
@@ -487,7 +646,7 @@ impl Db {
                 continue;
             }
             let roots: Vec<String> = {
-                let c = self.conn();
+                let c = self.read();
                 let mut st = c.prepare_cached("SELECT cid FROM versions WHERE pin = ?1 AND content_cid = ?2 AND removed = 0")?;
                 st.query_map(params![p, cid], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?
             };
@@ -499,8 +658,8 @@ impl Db {
     }
 
     pub fn denied(&self, targets: &[&str]) -> Result<bool> {
-        let c = self.conn();
-        let mut st = c.prepare("SELECT 1 FROM denylist WHERE target = ?1")?;
+        let c = self.read();
+        let mut st = c.prepare_cached("SELECT 1 FROM denylist WHERE target = ?1")?;
         for t in targets {
             if st.exists([t])? {
                 return Ok(true);
@@ -509,9 +668,19 @@ impl Db {
         Ok(false)
     }
 
+    /// `denied` for each of several things that have two names.
+    pub fn denied_pairs(&self, pairs: &[[&str; 2]]) -> Result<Vec<bool>> {
+        let c = self.read();
+        if !c.prepare_cached("SELECT 1 FROM denylist LIMIT 1")?.exists([])? {
+            return Ok(vec![false; pairs.len()]);
+        }
+        let mut st = c.prepare_cached("SELECT 1 FROM denylist WHERE target IN (?1, ?2)")?;
+        pairs.iter().map(|[a, b]| Ok(st.exists([a, b])?)).collect()
+    }
+
     /// Which of `cids` are on the denylist.
     pub fn denied_among(&self, cids: &[kunai_core::cids::Cid]) -> Result<std::collections::HashSet<kunai_core::cids::Cid>> {
-        let c = self.conn();
+        let c = self.read();
         let mut out = std::collections::HashSet::new();
         // Usually there is nothing to look for.
         if !c.prepare_cached("SELECT 1 FROM denylist LIMIT 1")?.exists([])? {
@@ -527,13 +696,12 @@ impl Db {
     }
 
     /// Live pins to republish, stalest first: never put, then by the time
-    /// of the last successful put.
-    pub fn pins_to_republish(&self) -> Result<Vec<PinRow>> {
-        let c = self.conn();
-        let mut st = c.prepare(&format!(
-            "SELECT {PIN_COLS} FROM pins WHERE removed = 0 ORDER BY ipns_put IS NOT NULL, ipns_put, updated, id"
-        ))?;
-        let rows = st.query_map([], pin_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    /// of the last successful put. The names alone: a cycle takes hours, and
+    /// each record is read when its turn comes.
+    pub fn pins_to_republish(&self) -> Result<Vec<String>> {
+        let c = self.read();
+        let mut st = c.prepare_cached("SELECT id FROM pins WHERE removed = 0 ORDER BY ipns_put IS NOT NULL, ipns_put, updated, id")?;
+        let rows = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
 
@@ -547,9 +715,16 @@ impl Db {
     /// Seconds since the stalest live record was last put (or, never put,
     /// since it was received), and how many were never put.
     pub fn ipns_staleness(&self, now: u64) -> Result<(Option<u64>, u64)> {
-        let c = self.conn();
-        let oldest: Option<i64> = c.query_row("SELECT min(coalesce(ipns_put, updated)) FROM pins WHERE removed = 0", [], |r| r.get(0))?;
-        let never: u64 = c.query_row("SELECT count(*) FROM pins WHERE removed = 0 AND ipns_put IS NULL", [], |r| r.get(0))?;
+        let c = self.read();
+        // Through the index on (removed, ipns_put): of the pins that were put,
+        // only the first is read.
+        let oldest: Option<i64> = c
+            .prepare_cached(
+                "SELECT min(t) FROM (SELECT min(ipns_put) AS t FROM pins WHERE removed = 0 AND ipns_put IS NOT NULL
+                 UNION ALL SELECT min(updated) FROM pins WHERE removed = 0 AND ipns_put IS NULL)",
+            )?
+            .query_row([], |r| r.get(0))?;
+        let never: u64 = c.prepare_cached("SELECT count(*) FROM pins WHERE removed = 0 AND ipns_put IS NULL")?.query_row([], |r| r.get(0))?;
         Ok((oldest.map(|t| now.saturating_sub(t.max(0) as u64)), never))
     }
 
@@ -559,24 +734,25 @@ impl Db {
     }
 
     pub fn meta(&self, key: &str) -> Result<Option<String>> {
-        Ok(self.conn().query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0)).optional()?)
+        Ok(self.read().prepare_cached("SELECT value FROM meta WHERE key = ?1")?.query_row([key], |r| r.get(0)).optional()?)
     }
 
     /// The account a pin is linked to.
     pub fn claim_of(&self, pin: &str) -> Result<Option<String>> {
-        Ok(self.conn().query_row("SELECT account FROM claims WHERE pin = ?1", [pin], |r| r.get(0)).optional()?)
+        Ok(self.read().prepare_cached("SELECT account FROM claims WHERE pin = ?1")?.query_row([pin], |r| r.get(0)).optional()?)
     }
 
     /// The plan an operator set for an account.
     pub fn account_plan(&self, account: &str) -> Result<Option<String>> {
-        Ok(self.conn().query_row("SELECT plan FROM accounts WHERE id = ?1", [account], |r| r.get(0)).optional()?)
+        Ok(self.read().prepare_cached("SELECT plan FROM accounts WHERE id = ?1")?.query_row([account], |r| r.get(0)).optional()?)
     }
 
     /// (blocks, bytes) a pin stores.
     pub fn usage(&self, pin: &str) -> Result<(u64, u64)> {
         Ok(self
-            .conn()
-            .query_row("SELECT blocks, bytes FROM usage WHERE pin = ?1", [pin], |r| Ok((r.get::<_, i64>(0)?.max(0) as u64, r.get::<_, i64>(1)?.max(0) as u64)))
+            .read()
+            .prepare_cached("SELECT blocks, bytes FROM usage WHERE pin = ?1")?
+            .query_row([pin], |r| Ok((r.get::<_, i64>(0)?.max(0) as u64, r.get::<_, i64>(1)?.max(0) as u64)))
             .optional()?
             .unwrap_or((0, 0)))
     }
@@ -590,14 +766,15 @@ impl Db {
 
     /// `account_usage` leaving out one pin (the one a claim would move).
     pub fn account_usage_except(&self, account: &str, pin: &str) -> Result<(u64, u64)> {
-        Ok(self.conn().query_row(
-            "SELECT count(p.id), coalesce(sum(u.bytes), 0) FROM claims c
+        Ok(self
+            .read()
+            .prepare_cached(
+                "SELECT count(p.id), coalesce(sum(u.bytes), 0) FROM claims c
              LEFT JOIN pins p ON p.id = c.pin AND p.removed = 0
              LEFT JOIN usage u ON u.pin = c.pin
              WHERE c.account = ?1 AND c.pin != ?2",
-            params![account, pin],
-            |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)?.max(0) as u64)),
-        )?)
+            )?
+            .query_row(params![account, pin], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)?.max(0) as u64)))?)
     }
 
     /// The largest file, most files and most bytes of any live version of
@@ -605,42 +782,39 @@ impl Db {
     /// repository version whose counts were not kept (rebuilt by
     /// `reindex`, D87) adds nothing here.
     pub fn version_maxima(&self, pin: &str) -> Result<(u64, u64, u64)> {
-        Ok(self.conn().query_row(
-            "SELECT coalesce(max(CASE WHEN v.tree THEN ts.largest ELSE v.bytes END), 0),
+        Ok(self
+            .read()
+            .prepare_cached(
+                "SELECT coalesce(max(CASE WHEN v.tree THEN ts.largest ELSE v.bytes END), 0),
                     coalesce(max(v.files), 0), coalesce(max(v.bytes), 0)
              FROM versions v
              LEFT JOIN tree_stats ts ON ts.cid = v.content_cid
              WHERE v.pin = ?1 AND v.removed = 0",
-            [pin],
-            |r| Ok((r.get::<_, i64>(0)?.max(0) as u64, r.get::<_, i64>(1)?.max(0) as u64, r.get::<_, i64>(2)?.max(0) as u64)),
-        )?)
+            )?
+            .query_row([pin], |r| Ok((r.get::<_, i64>(0)?.max(0) as u64, r.get::<_, i64>(1)?.max(0) as u64, r.get::<_, i64>(2)?.max(0) as u64)))?)
     }
 
     /// (blocks, bytes) a pin has staged and not yet published.
     pub fn staged_usage(&self, pin: &str) -> Result<(u64, u64)> {
         Ok(self
-            .conn()
+            .read()
             .prepare_cached("SELECT blocks, bytes FROM staged_usage WHERE pin = ?1")?
             .query_row([pin], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)))
             .optional()?
             .unwrap_or((0, 0)))
     }
 
-    /// Whether kunai wants `cid` pinned in Kubo on its own account: the
-    /// record of a live pin, or the content or root tree of a live version;
-    /// still served, and not withheld. Blocks inside a repository are kept
-    /// by the recursive pin on their root and are not wanted themselves.
+    /// Whether kunai wants `cid` in Kubo: a record of a live pin, or the
+    /// root tree of a live version, and still served. Content never is.
     pub fn wanted_in_kubo(&self, cid: &str) -> Result<bool> {
         let named = {
-            let c = self.conn();
-            c.prepare_cached("SELECT 1 FROM held h JOIN pins p ON p.id = h.pin WHERE h.cid = ?1 AND h.data = 0 AND p.removed = 0")?
+            let c = self.read();
+            c.prepare_cached("SELECT 1 FROM held h JOIN pins p ON p.id = h.pin WHERE h.cid = ?1 AND h.data = 0 AND p.removed = 0")?.exists([cid])?
+                || c.prepare_cached(
+                    "SELECT 1 FROM versions v JOIN pins p ON p.id = v.pin
+                     WHERE v.content_cid = ?1 AND v.tree = 1 AND v.removed = 0 AND p.removed = 0",
+                )?
                 .exists([cid])?
-                || (c
-                    .prepare_cached(
-                        "SELECT 1 FROM versions v JOIN pins p ON p.id = v.pin WHERE v.content_cid = ?1 AND v.removed = 0 AND p.removed = 0",
-                    )?
-                    .exists([cid])?
-                    && !c.prepare_cached("SELECT 1 FROM kubo_withheld WHERE root = ?1")?.exists([cid])?)
         };
         Ok(named && self.block_servable(cid)? == Some(true))
     }
@@ -655,7 +829,7 @@ mod tests {
     #[test]
     fn an_old_index_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        for v in [0, 1, 4] {
+        for v in [0, 1, 4, 5] {
             let path = dir.path().join(format!("{v}.db"));
             let path = path.to_str().unwrap();
             {
@@ -667,7 +841,7 @@ mod tests {
             }
             let before = std::fs::read(path).unwrap();
             let e = Db::open(path).err().expect("refused").to_string();
-            assert!(e.contains("protocol 1") && e.contains("older kunai") && e.contains("empty KUNAI_DATA"), "{e}");
+            assert!((e.contains("protocol 1") || v == 5) && e.contains("older kunai") && e.contains("empty KUNAI_DATA"), "{e}");
             assert_eq!(std::fs::read(path).unwrap(), before);
         }
         let path = dir.path().join("new.db");

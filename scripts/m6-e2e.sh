@@ -41,7 +41,7 @@ SECRET=$WORK/secret.env; printf 'export AWS_ACCESS_KEY_ID=%s\nANTHROPIC_API_KEY=
 # --- Key file: new files carry the prefix; a bare base64url file still loads ----------------
 $BIN/kunai key init >/dev/null 2>&1
 grep -q '^kunai-seed-v1:' "$KUNAI_CONFIG_DIR/seed" && pass "new key file is kunai-seed-v1:<b64url>" || fail "key file format"
-[ "$(stat -c %a "$KUNAI_CONFIG_DIR/seed")" = 600 ] && pass "only its owner can read it" || fail "key file mode"
+[ "$(stat -c %a "$KUNAI_CONFIG_DIR/seed" 2>/dev/null || stat -f %Lp "$KUNAI_CONFIG_DIR/seed")" = 600 ] && pass "only its owner can read it" || fail "key file mode"
 [ "$($BIN/kunai key export)" = "$(cat "$KUNAI_CONFIG_DIR/seed")" ] && pass "key export prints the same text" || fail export
 
 # --- Secrets: a publish warns and goes on; a share link that reaches one is refused ----------
@@ -87,7 +87,9 @@ share "$REPO" docs || fail "share docs: $(cat "$WORK/err")"
 pass "a link to a folder is refused only when that folder has the finding"
 DOCS=$LINK
 [ "$(curl -s "$DOCS")" = "$(printf 'file\t10\ta.md')" ] && [ "$(curl -s "$DOCS/raw/a.md")" = '# Read me' ] && curl -s "$DOCS/ls" | grep -q '"name":"a.md"' \
-  && [ "$(curl -s "$DOCS/bundle" | tar -xO --wildcards '*/a.md')" = '# Read me' ] && pass "a folder's link: index, raw, ls and bundle" || fail "below $DOCS"
+  && [ "$(curl -s "$DOCS/bundle" | python3 -Ic 'import sys, tarfile
+for m in (t := tarfile.open(fileobj=sys.stdin.buffer, mode="r|*")):
+    if m.name.endswith("/a.md"): sys.stdout.buffer.write(t.extractfile(m).read())')" = '# Read me' ] && pass "a folder's link: index, raw, ls and bundle" || fail "below $DOCS"
 for p in raw/conf/keys.txt files/conf/keys.txt ls/conf raw/../conf/keys.txt raw/docs/a.md; do
   [ "$(status --path-as-is "$DOCS/$p")" != 200 ] || fail "the link to docs answers $p"
 done

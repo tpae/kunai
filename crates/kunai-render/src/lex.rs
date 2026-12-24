@@ -309,7 +309,10 @@ mod tests {
     fn marks_what_the_canvas_marks() {
         assert_eq!(show("let key = seed.derive(\"a \\\" b\"); // note", "rust"), "[k let] key = seed.derive([s \"a \\\" b\"]); [c // note]");
         assert_eq!(show("/* a\nb */ fn x<'a>() {}", "rust"), "[c /* a]\n[c b */] [k fn] x<'a>() {}");
-        assert_eq!(show("def f():\n  \"\"\"doc\n  more\"\"\"\n  return x # y", "python"), "[k def] f():\n  [s \"\"\"doc]\n[s   more\"\"\"]\n  [k return] x [c # y]");
+        assert_eq!(
+            show("def f():\n  \"\"\"doc\n  more\"\"\"\n  return x # y", "python"),
+            "[k def] f():\n  [s \"\"\"doc]\n[s   more\"\"\"]\n  [k return] x [c # y]"
+        );
         assert_eq!(show("SELECT a from t -- all", "sql"), "[k SELECT] a [k from] t [c -- all]");
         assert_eq!(show("<!doctype html>\n<p id=\"n\">0</p>", "html"), "[k <!doctype html>]\n[k <p] id=[s \"n\"][k >]0[k </p>]");
         assert_eq!(show("+a\n-b\n c", "diff"), "[k +a]\n[c -b]\n c");

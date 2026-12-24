@@ -2,31 +2,64 @@
 //! link's address holds its token, so the log has the route's pattern and
 //! never a request's path (tested in tests/links.rs).
 
-use axum::extract::{MatchedPath, Request};
+use axum::extract::{MatchedPath, Request, State};
 use axum::http::{HeaderName, HeaderValue, header};
 use axum::middleware::Next;
 use axum::response::Response;
+use std::sync::Arc;
 use std::time::Instant;
 
 pub const CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; \
 img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
+/// What every answer says about where blocks are.
+pub struct Addresses {
+    /// `Kunai-Blocks`: where clients read blocks from.
+    blocks: HeaderValue,
+    /// The pages' policy: [`CSP`], and leave to connect to the block address
+    /// where that is not this server.
+    csp: HeaderValue,
+    /// The log is read by a program: a request is fields and not a sentence.
+    fields: bool,
+}
+
+impl Addresses {
+    pub fn new(s: &crate::AppState) -> Self {
+        let base = s.block_base();
+        let csp = match &s.cfg.block_url {
+            Some(_) if base != s.cfg.public_url.trim_end_matches('/') => CSP.replace("connect-src 'self'", &format!("connect-src 'self' {base}")),
+            _ => CSP.into(),
+        };
+        let value = |v: &str| HeaderValue::from_str(v).unwrap_or_else(|_| HeaderValue::from_static(""));
+        Addresses { blocks: value(base), csp: value(&csp), fields: s.cfg.log_format == crate::config::LogFormat::Json }
+    }
+}
+
 /// What the log calls a request: its route's pattern, never its path. A
 /// share link's address holds its token, and a token pasted into any other
 /// address would be there too. One that matches no route has no pattern.
-fn log_name(route: Option<&str>) -> &str {
+pub fn log_name(route: Option<&str>) -> &str {
     route.unwrap_or("(no route)")
 }
 
-pub async fn security(req: Request, next: Next) -> Response {
-    let method = req.method().clone();
+pub async fn security(State(at): State<Arc<Addresses>>, req: Request, next: Next) -> Response {
+    let method = crate::stats::method(req.method());
     let had_query = req.uri().query().is_some();
     let name = log_name(req.extensions().get::<MatchedPath>().map(|m| m.as_str())).to_string();
     // Only the canonical spelling of a URL may be cached publicly: purges
     // name that spelling only (DECISIONS D62). Handlers reject non-canonical
-    // IDs; this covers the rest: any query string, and percent-encoded
-    // paths (decoded before routing).
-    let canonical = !had_query && !req.uri().path().contains('%');
+    // IDs; this covers the rest: any query string but the one IPFS clients
+    // send, and percent-encoded paths (decoded before routing).
+    let path = req.uri().path();
+    let gateway = path.starts_with("/ipfs/") || path.starts_with("/ipns/");
+    let query_ok = match req.uri().query() {
+        None => true,
+        Some("format=raw") => path.starts_with("/ipfs/"),
+        Some("format=ipns-record") => path.starts_with("/ipns/"),
+        Some(_) => false,
+    };
+    let canonical = query_ok && !path.contains('%');
+    let api = path.starts_with("/api/");
     // Share links are for the people they were given to, not for search.
     let link = ["/s/", "/api/v1/grants"].iter().any(|p| req.uri().path().starts_with(p));
     let started = Instant::now();
@@ -37,7 +70,14 @@ pub async fn security(req: Request, next: Next) -> Response {
     };
     set(h, header::X_CONTENT_TYPE_OPTIONS, "nosniff");
     set(h, header::REFERRER_POLICY, "no-referrer");
-    set(h, header::CONTENT_SECURITY_POLICY, CSP);
+    h.insert(header::CONTENT_SECURITY_POLICY, at.csp.clone());
+    if api {
+        h.insert(HeaderName::from_static("kunai-blocks"), at.blocks.clone());
+    }
+    if gateway {
+        // Ciphertext and signed records, the same for everybody.
+        set(h, header::ACCESS_CONTROL_ALLOW_ORIGIN, "*");
+    }
     set(h, header::X_FRAME_OPTIONS, "DENY");
     set(h, HeaderName::from_static("cross-origin-opener-policy"), "same-origin");
     if link {
@@ -48,7 +88,18 @@ pub async fn security(req: Request, next: Next) -> Response {
     if !h.contains_key(header::CACHE_CONTROL) || (public && !canonical) {
         set(h, header::CACHE_CONTROL, "no-store");
     }
-    // Query strings are never logged.
-    tracing::info!("{method} {name}{} {} {}ms", if had_query { "?…" } else { "" }, res.status().as_u16(), started.elapsed().as_millis());
+    // Neither a query string nor an address is ever logged.
+    let (status, ms) = (res.status().as_u16(), started.elapsed().as_millis() as u64);
+    if at.fields {
+        tracing::info!(method, route = name, query = had_query, status, ms, "request");
+    } else {
+        tracing::info!("{method} {name}{} {status} {ms}ms", if had_query { "?…" } else { "" });
+    }
     res
+}
+
+/// A header value from text the server made: digits, CIDs, pin IDs. Empty
+/// if it held a character no header may.
+pub fn plain(v: &str) -> axum::http::HeaderValue {
+    axum::http::HeaderValue::from_str(v).unwrap_or(axum::http::HeaderValue::from_static(""))
 }

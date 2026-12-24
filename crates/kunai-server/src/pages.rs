@@ -47,10 +47,22 @@ fn assets() -> &'static (HashMap<&'static str, Asset>, String) {
             ("kunai_render_wasm_bg.wasm", Asset { bytes: include_bytes!("../static/kunai_render_wasm_bg.wasm"), ctype: "application/wasm" }),
             ("kunai_pick_wasm_bg.wasm", Asset { bytes: include_bytes!("../static/kunai_pick_wasm_bg.wasm"), ctype: "application/wasm" }),
             ("style.css", Asset { bytes: include_bytes!("../static/style.css"), ctype: "text/css; charset=utf-8" }),
-            ("space-grotesk-latin-wght-normal.woff2", Asset { bytes: include_bytes!("../static/fonts/space-grotesk-latin-wght-normal.woff2"), ctype: "font/woff2" }),
-            ("space-grotesk-latin-ext-wght-normal.woff2", Asset { bytes: include_bytes!("../static/fonts/space-grotesk-latin-ext-wght-normal.woff2"), ctype: "font/woff2" }),
-            ("jetbrains-mono-latin-wght-normal.woff2", Asset { bytes: include_bytes!("../static/fonts/jetbrains-mono-latin-wght-normal.woff2"), ctype: "font/woff2" }),
-            ("jetbrains-mono-latin-ext-wght-normal.woff2", Asset { bytes: include_bytes!("../static/fonts/jetbrains-mono-latin-ext-wght-normal.woff2"), ctype: "font/woff2" }),
+            (
+                "space-grotesk-latin-wght-normal.woff2",
+                Asset { bytes: include_bytes!("../static/fonts/space-grotesk-latin-wght-normal.woff2"), ctype: "font/woff2" },
+            ),
+            (
+                "space-grotesk-latin-ext-wght-normal.woff2",
+                Asset { bytes: include_bytes!("../static/fonts/space-grotesk-latin-ext-wght-normal.woff2"), ctype: "font/woff2" },
+            ),
+            (
+                "jetbrains-mono-latin-wght-normal.woff2",
+                Asset { bytes: include_bytes!("../static/fonts/jetbrains-mono-latin-wght-normal.woff2"), ctype: "font/woff2" },
+            ),
+            (
+                "jetbrains-mono-latin-ext-wght-normal.woff2",
+                Asset { bytes: include_bytes!("../static/fonts/jetbrains-mono-latin-ext-wght-normal.woff2"), ctype: "font/woff2" },
+            ),
             ("fonts.licenses.txt", Asset { bytes: include_bytes!("../static/fonts/licenses.txt"), ctype: "text/plain; charset=utf-8" }),
         ];
         let mut h = Sha256::new();
@@ -60,7 +72,7 @@ fn assets() -> &'static (HashMap<&'static str, Asset>, String) {
             h.update((a.bytes.len() as u64).to_be_bytes());
             h.update(a.bytes);
         }
-        let build = h.finalize()[..8].iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let build = h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect::<String>();
         (list.into_iter().collect(), build)
     })
 }
@@ -101,7 +113,8 @@ pub async fn asset_unversioned(Path(name): Path<String>) -> Response {
 const SPRITE: &str = include_str!("../static/icons.svg");
 
 /// What the app says about who can read a pin, word for word.
-pub const PROMISE: &str = "Your pins are encrypted with a key only you hold. We can read one only while a share link for it exists, and only when that link is used.";
+pub const PROMISE: &str =
+    "Your pins are encrypted with a key only you hold. We can read one only while a share link for it exists, and only when that link is used.";
 
 pub const SOURCE_URL: &str = "https://github.com/tpae/kunai";
 
@@ -126,7 +139,10 @@ fn kind_icon(kind: &str) -> &'static str {
 
 /// `k51q…9fq2`.
 pub fn short_key(k: &str) -> String {
-    if k.len() <= 9 { k.into() } else { format!("{}…{}", &k[..4], &k[k.len() - 4..]) }
+    match (k.get(..4), k.get(k.len().saturating_sub(4)..)) {
+        (Some(a), Some(b)) if k.len() > 9 => format!("{a}…{b}"),
+        _ => k.into(),
+    }
 }
 
 /// One page of the app: the side panel, the phone's top bar and `main`.
@@ -136,7 +152,7 @@ pub fn shell(s: &AppState, title: &str, page: &str, main: Markup) -> Markup {
     let (plan, limits) = s.plans.resolve(None);
     html! {
         (DOCTYPE)
-        html lang="en" data-theme="auto" {
+        html lang="en" data-theme="auto" data-blocks=[s.cfg.block_url.as_deref().map(|u| u.trim_end_matches('/'))] {
             head {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
@@ -150,7 +166,7 @@ pub fn shell(s: &AppState, title: &str, page: &str, main: Markup) -> Markup {
                 link rel="stylesheet" href=(asset_url("style.css"));
                 script type="module" src=(asset_url("app.js")) {}
             }
-            body data-page=(page) data-plan=(plan) data-limits=(crate::plans::limits_json(&limits).to_string()) data-install=(s.cfg.install_command) {
+            body data-page=(page) data-plan=(plan) data-accounts=(if s.plans.accounts == crate::plans::Accounts::Optional { "optional" } else { "required" }) data-limits=(crate::plans::limits_json(&limits).to_string()) data-install=(s.cfg.install_command) {
                 (Markup::from_already_escaped(SPRITE.into()))
                 a.skip href="#main" { "Skip to the content" }
                 (side(s, page))
@@ -334,6 +350,53 @@ fn make_your_own() -> Markup {
     html! { a.big href="/" { "Make a pin of your own" } }
 }
 
+fn say(s: &AppState, status: StatusCode, title: &str, id: &str, body: Markup) -> Response {
+    let main = html! { main.pane #main tabindex="-1" { div.scroll.center id=(id) data-status=(status.as_u16()) { (body) } } };
+    let mut r = page(shell(s, &format!("{title} · kunai"), "notice", main));
+    *r.status_mut() = status;
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+/// `/report`: the form, with what was wrong with the last try.
+pub fn report(s: &AppState, status: StatusCode, wrong: Option<&str>, link: &str, reason: &str) -> Response {
+    let words =
+        html! { "Tell the operator of this instance about a share link. They will see the link, what it opens and what you write here, but not who you are." };
+    say(
+        s,
+        status,
+        "Report a link",
+        "report",
+        notice(
+            "alert",
+            30,
+            "Report a link",
+            words,
+            html! {
+                form.report method="post" action="/report" {
+                    @if let Some(w) = wrong { p.wrong role="alert" { (w) } }
+                    label for="report-link" { "The link" }
+                    input.mono #report-link name="link" type="url" required maxlength="4096" value=(link) placeholder=(format!("{}/s/…", s.cfg.public_url.trim_end_matches('/'))) autocomplete="off";
+                    label for="report-reason" { "What is wrong with it" }
+                    textarea #report-reason name="reason" required maxlength=(crate::reports::MAX_REASON) rows="4" { (reason) }
+                    button.big type="submit" { "Send the report" }
+                }
+            },
+        ),
+    )
+}
+
+pub fn reported(s: &AppState) -> Response {
+    let body = notice("check", 30, "Thank you", html! { "The operator will look at it. There is nothing more you need to do." }, html! {});
+    say(s, StatusCode::ACCEPTED, "Reported", "reported", body)
+}
+
+/// What stood at this address was removed by the instance.
+pub fn removed(s: &AppState, what: &str) -> Response {
+    let words = html! { "This " (what) " was here, and the instance removed it. Its owner is told the same." };
+    say(s, StatusCode::GONE, "Removed by the instance", "removed", notice("x", 30, "Removed by the instance", words, make_your_own()))
+}
+
 /// `/signin`.
 pub async fn signin(State(s): State<AppState>) -> Response {
     let main = html! {
@@ -473,7 +536,13 @@ pub fn error_page(s: &AppState, status: StatusCode) -> Response {
             "Something went wrong",
         ),
         _ => (
-            notice("x", 30, "This pin is not available", html! { "It may have been unpinned by its owner, or removed under our content policy." }, make_your_own()),
+            notice(
+                "x",
+                30,
+                "This pin is not available",
+                html! { "It may have been unpinned by its owner, or removed under our content policy." },
+                make_your_own(),
+            ),
             "This pin is not available",
         ),
     };
@@ -507,10 +576,9 @@ pub fn utc(ts: u64) -> String {
     format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", secs / 3600, secs / 60 % 60)
 }
 
-
 /// The day of a time, `2026-12-21`.
 pub fn day(ts: u64) -> String {
-    utc(ts)[..10].to_string()
+    utc(ts).chars().take_while(|c| *c != ' ').collect()
 }
 
 /// Sizes as the app shows them: `612 B`, `4.2 kB`, `84 MB`.
@@ -609,7 +677,8 @@ struct Frame<'a> {
     name: &'a str,
     kind: &'static str,
     size: Option<u64>,
-    download: String,
+    /// Where it is read whole, unless it is too large for that.
+    download: Option<String>,
     /// `/files/<path>` in a folder, to stay on it across versions.
     at: String,
     fixed: bool,
@@ -639,7 +708,7 @@ impl Frame<'_> {
                         a.ib #raw-link hidden href="#" aria-label="Download" title="Download" { (icon("down", 18)) }
                     } @else {
                         button.copylink.js #copy-link type="button" { (icon("link", 16)) span { "Copy link" } }
-                        a.ib #raw-link href=(self.download) download aria-label="Download" title="Download" { (icon("down", 18)) }
+                        @if let Some(d) = &self.download { a.ib #raw-link href=(d) download aria-label="Download" title="Download" { (icon("down", 18)) } }
                     }
                     button.showdetails.js #details-toggle type="button" data-do="rail" aria-controls="details" aria-expanded="false" title="Versions, link and unpin" { (icon("panel", 18)) span { "Details" } }
                 }
@@ -680,7 +749,7 @@ impl Frame<'_> {
     /// wide screen, a sheet from the bottom on a phone.
     fn rail(&self) -> Markup {
         let mut history: Vec<&VersionRow> = self.versions.iter().collect();
-        history.sort_by(|a, b| b.n.cmp(&a.n));
+        history.sort_by_key(|v| std::cmp::Reverse(v.n));
         html! {
             button.scrim.js type="button" data-do="sheet-close" aria-label="Close" {}
             aside.rail #details aria-label="Details" hidden[self.owner] {
@@ -692,7 +761,7 @@ impl Frame<'_> {
                         @for x in &history {
                             li data-n=(x.n) data-cid=(x.cid) data-content=(x.content_cid) {
                                 @if x.removed {
-                                    span.ver.gone { span.dot {} span { b { "v" (x.n) } span.mono { "removed by its author" } } }
+                                    span.ver.gone { span.dot {} span { b { "v" (x.n) } span.mono { @if x.by_instance { "removed by the instance" } @else { "removed by its author" } } } }
                                 } @else {
                                     @let href = if x.n == self.latest || self.fixed { format!("{}{}", self.link, self.at) } else { format!("{}/v/{}{}", self.link, x.n, self.at) };
                                     a.ver href=(href) aria-current=[(x.n == self.n).then_some("true")] {
@@ -722,6 +791,7 @@ impl Frame<'_> {
                             @if self.fixed { "This link shows version " (self.n) " only." } @else { "This link shows the latest version." }
                             " " @if let Some(e) = self.ends { "It ends on " time datetime=(utc(e)) { (utc(e)) } "." } @else { "It works until its owner turns it off." }
                         }
+                        p.small { a #report href="/report" { "Report this link" } }
                     }
                 }
                 span.fingerprint #permalink title="This version's signed record" { (icon_labelled("shield", 16, "Signed")) span { (short_key(self.version)) } }
@@ -772,7 +842,7 @@ pub fn link_page(s: &AppState, c: LinkPage) -> Response {
         name,
         kind,
         size: Some(c.top.entry.size),
-        download: if folder { format!("{}/bundle", c.base) } else { format!("{}/raw", c.base) },
+        download: (c.top.entry.size <= s.cfg.link_max_bytes).then(|| format!("{}/{}", c.base, if folder { "bundle" } else { "raw" })),
         at: if c.path.is_empty() { String::new() } else { format!("/files/{}", encode_path(c.path)) },
         fixed: c.fixed,
         ends: c.ends,
@@ -789,7 +859,7 @@ pub fn link_page(s: &AppState, c: LinkPage) -> Response {
                 @match (&whole, file) {
                     (Some(view), _) => div #rendered { (Markup::from_already_escaped(view.html.clone())) },
                     (None, Some((ch, Some(t)))) if ch.entry.kind == Kind::Symlink => p.none #symlink { "A symbolic link to " code { (t) } },
-                    (None, Some((ch, _))) => (no_preview(&raw_url(""), name, ch.entry.size)),
+                    (None, Some((ch, _))) => (no_preview(s, c.base, "", name, ch.entry.size)),
                     _ => {},
                 }
             } @else {
@@ -804,12 +874,12 @@ pub fn link_page(s: &AppState, c: LinkPage) -> Response {
                         a #root-crumb href=(file_url("")) aria-current=[segs.is_empty().then_some("page")] { (name) }
                         @for (i, s) in segs.iter().enumerate() {
                             (icon("chev", 14))
-                            @if i + 1 == segs.len() { span aria-current="page" { (s) } } @else { a href=(file_url(&segs[..=i].join("/"))) { (s) } }
+                            @if i + 1 == segs.len() { span aria-current="page" { (s) } } @else { a href=(file_url(&segs.iter().take(i + 1).copied().collect::<Vec<_>>().join("/"))) { (s) } }
                         }
                         span.filemeta #file-meta { @if let Some((child, text)) = file {
                             @if let (Some(t), true) = (text, child.entry.kind != Kind::Symlink) { (kunai_render::line_count(t)) " lines · " } (size(child.entry.size))
                         } }
-                        @if file.is_some() { a.ib #download href=(raw_url(c.path)) download=(segs.last().copied().unwrap_or_default()) aria-label="Download this file" title="Download this file" { (icon("dwn", 18)) } }
+                        @if file.is_some_and(|(ch, _)| ch.entry.size <= s.cfg.link_max_bytes) { a.ib #download href=(raw_url(c.path)) download=(segs.last().copied().unwrap_or_default()) aria-label="Download this file" title="Download this file" { (icon("dwn", 18)) } }
                     }
                     div #at-path {
                         @match &c.view {
@@ -822,7 +892,7 @@ pub fn link_page(s: &AppState, c: LinkPage) -> Response {
                                     (Kind::Symlink, Some(t)) => p.none #symlink { "A symbolic link to " code { (t) } },
                                     (Kind::Gitlink, _) => p.none { "A submodule. Its content is not part of this pin." },
                                     (_, Some(t)) => div #rendered { (Markup::from_already_escaped(shown(child, t).html)) },
-                                    (_, None) => (no_preview(&raw_url(c.path), &child.entry.name, child.entry.size)),
+                                    (_, None) => (no_preview(s, c.base, c.path, &child.entry.name, child.entry.size)),
                                 }
                             },
                         }
@@ -855,7 +925,23 @@ pub fn dead_link(s: &AppState) -> Response {
     r
 }
 
-fn no_preview(href: &str, name: &str, bytes: u64) -> Markup {
+/// A file whose bytes are not shown: a download, or above
+/// `KUNAI_LINK_MAX_BYTES` the command that fetches it.
+fn no_preview(s: &AppState, base: &str, path: &str, name: &str, bytes: u64) -> Markup {
+    if bytes > s.cfg.link_max_bytes {
+        return html! {
+            div.nopreview #too-large {
+                span.round { (icon("term", 24)) }
+                strong { (name) }
+                p { (size(bytes)) ". This is too large for a browser. Fetch it in a terminal:" }
+                div.clone { div {
+                    span.mono #get-line { (crate::link::get_command(s, base, path)) }
+                    button.js #copy-get type="button" aria-label="Copy the command" { span { "Copy" } }
+                } }
+            }
+        };
+    }
+    let href = if path.is_empty() { format!("{base}/raw") } else { format!("{base}/raw/{}", encode_path(path)) };
     html! {
         div.nopreview #binary {
             span.round { (icon("doc", 24)) }

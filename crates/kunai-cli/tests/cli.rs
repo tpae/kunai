@@ -56,7 +56,8 @@ fn a_link_is_made_listed_and_revoked() {
     let r = &rows["links"][0];
     assert_eq!((r["label"].as_str(), r["path"].as_str()), (Some("for Ana"), Some("")), "{rows}");
     let left = r["ends"].as_u64().unwrap() - r["created"].as_u64().unwrap();
-    assert_eq!(left, 7 * 86400);
+    // The CLI reads its clock for the end, then for the rest of the record.
+    assert!((7 * 86400 - 5..=7 * 86400).contains(&left), "{left}");
     assert!(r["last_used"].is_u64(), "{rows}");
     let text = m.ok(&["links", &pin]);
     let short = r["short"].as_str().unwrap();
@@ -172,9 +173,19 @@ fn a_folder_leaves_out_what_is_not_source() {
     let m = Machine::new(&s);
     let dir = m.dir.path().join("src");
     let all = [
-        (".env", "A=1\n"), ("sub/.env.local", "A=1\n"), (".env.example", "A=\n"), ("deploy.pem", "x\n"), (".DS_Store", "x\n"),
-        ("node_modules/x/index.js", "x\n"), ("web/node_modules/y/index.js", "x\n"), ("target/debug/app", "x\n"), ("src/main.rs", "fn main() {}\n"),
-        (".gitignore", "*.log\n"), ("a.log", "x\n"), (".git/config", "x\n"), (".github/ci.yml", "x\n"),
+        (".env", "A=1\n"),
+        ("sub/.env.local", "A=1\n"),
+        (".env.example", "A=\n"),
+        ("deploy.pem", "x\n"),
+        (".DS_Store", "x\n"),
+        ("node_modules/x/index.js", "x\n"),
+        ("web/node_modules/y/index.js", "x\n"),
+        ("target/debug/app", "x\n"),
+        ("src/main.rs", "fn main() {}\n"),
+        (".gitignore", "*.log\n"),
+        ("a.log", "x\n"),
+        (".git/config", "x\n"),
+        (".github/ci.yml", "x\n"),
     ];
     write(&dir, &all);
     let d = dir.to_str().unwrap();
@@ -238,7 +249,8 @@ fn a_rekey_says_what_it_does_and_does_not() {
     let o = m.run(&["rekey", &pin, "docs"]);
     assert!(o.ok, "{}", o.err);
     assert!(o.out.starts_with(&format!("{}/v/bafy", s.base)), "{}", o.out);
-    for w in ["version 2 seals docs under new keys", "version 1 stays readable with the old key", "1 share link to it ended", "to the whole pin still opens it"] {
+    for w in ["version 2 seals docs under new keys", "version 1 stays readable with the old key", "1 share link to it ended", "to the whole pin still opens it"]
+    {
         assert!(o.err.contains(w), "{w}: {}", o.err);
     }
     assert!(other.err(&["get", &docs]).contains("this link does not work"));

@@ -151,7 +151,10 @@ fn json(text: &str) -> Option<Table> {
         Some(v @ (Value::Bool(_) | Value::Number(_))) => Some(v.to_string()),
         Some(_) => None,
     };
-    let rows = items.iter().map(|i| columns.iter().map(|c| cell(i.0.iter().find(|(k, _)| k == c).map(|(_, v)| v))).collect::<Option<Vec<_>>>()).collect::<Option<Vec<_>>>()?;
+    let rows = items
+        .iter()
+        .map(|i| columns.iter().map(|c| cell(i.0.iter().find(|(k, _)| k == c).map(|(_, v)| v))).collect::<Option<Vec<_>>>())
+        .collect::<Option<Vec<_>>>()?;
     Some(Table { columns, rows })
 }
 
@@ -167,7 +170,10 @@ mod tests {
         assert!(!t.numeric(0) && t.numeric(1));
         assert_eq!(parse("b.tsv", "text", "a\tb\n1\t2").unwrap().rows, [["1", "2"]]);
         let j = parse("x", "json", r#"[{"z": 1, "a": "x"}, {"a": null, "b": true}]"#).unwrap();
-        assert_eq!((j.columns, j.rows), (vec!["z".into(), "a".into(), "b".into()], vec![vec!["1".to_string(), "x".into(), "".into()], vec!["".into(), "".into(), "true".into()]]));
+        assert_eq!(
+            (j.columns, j.rows),
+            (vec!["z".into(), "a".into(), "b".into()], vec![vec!["1".to_string(), "x".into(), "".into()], vec!["".into(), "".into(), "true".into()]])
+        );
     }
 
     #[test]

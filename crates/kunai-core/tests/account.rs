@@ -113,7 +113,8 @@ fn two_devices_writing_at_once_lose_nothing() {
     let (s, mut w) = (seed(), World::default());
     w.write(&s, &[put(0, "a", 1, T), put(1, "b", 1, T), put(2, "c", 1, T)]);
     let one = [Op::Gone { i: 1 }, put(0, "a, by one", 2, T + 5), Op::Star { i: 2, on: true, at: T + 5 }];
-    let two = [put(1, "b, updated", 2, T + 9), put(0, "a, by two", 2, T + 6), put(3, "d", 1, T + 6), Op::Save { link: link(1), name: "theirs".into(), at: T + 6 }];
+    let two =
+        [put(1, "b, updated", 2, T + 9), put(0, "a, by two", 2, T + 6), put(3, "d", 1, T + 6), Op::Save { link: link(1), name: "theirs".into(), at: T + 6 }];
     let merged = |first: &[Op], second: &[Op]| {
         let mut w = World { blocks: w.blocks.clone(), state: w.state.clone() };
         let (mut a, mut b) = (w.open(&s), w.open(&s));
@@ -164,7 +165,10 @@ fn favorites_carry_what_a_list_shows_and_follow_the_pin() {
 #[test]
 fn saved_links_keep_a_name_an_end_and_no_link_once_removed() {
     let (s, mut w) = (seed(), World::default());
-    w.write(&s, &[Op::Save { link: format!("{}/files/a.md", link(1)), name: " Plans ".into(), at: T }, Op::Save { link: link(2), name: "Two".into(), at: T + 1 }]);
+    w.write(
+        &s,
+        &[Op::Save { link: format!("{}/files/a.md", link(1)), name: " Plans ".into(), at: T }, Op::Save { link: link(2), name: "Two".into(), at: T + 1 }],
+    );
     let saved = |w: &World| w.open(&s).saved(&mut w.src()).unwrap();
     let l = saved(&w);
     assert_eq!(l.iter().map(|x| (x.name.as_str(), x.link.clone())).collect::<Vec<_>>(), [("Two", link(2)), ("Plans", link(1))]);
@@ -194,11 +198,14 @@ fn saved_links_keep_a_name_an_end_and_no_link_once_removed() {
 #[test]
 fn only_the_profile_can_be_shared() {
     let (s, mut w) = (seed(), World::default());
-    w.write(&s, &[
-        put(0, "secret name", 1, T),
-        Op::Star { i: 0, on: true, at: T },
-        Op::Profile { name: "Ana".into(), bio: "Hi.".into(), avatar: Some(PNG.to_vec().into()), at: T },
-    ]);
+    w.write(
+        &s,
+        &[
+            put(0, "secret name", 1, T),
+            Op::Star { i: 0, on: true, at: T },
+            Op::Profile { name: "Ana".into(), bio: "Hi.".into(), avatar: Some(PNG.to_vec().into()), at: T },
+        ],
+    );
     let v = w.state.as_ref().unwrap().record.clone();
     let i = w.open(&s).index();
     let owner = Access::Owner { seed: s.clone(), index: i };
@@ -238,7 +245,8 @@ fn only_the_profile_can_be_shared() {
 #[test]
 fn a_profile_has_a_name_a_bio_and_a_small_picture() {
     let (s, mut w) = (seed(), World::default());
-    let set = |name: &str, bio: &str, avatar: Option<&[u8]>, at| Op::Profile { name: name.into(), bio: bio.into(), avatar: avatar.map(|a| a.to_vec().into()), at };
+    let set =
+        |name: &str, bio: &str, avatar: Option<&[u8]>, at| Op::Profile { name: name.into(), bio: bio.into(), avatar: avatar.map(|a| a.to_vec().into()), at };
     w.write(&s, &[set("Ana", "Hi.", Some(PNG), T)]);
     w.write(&s, &[set("Ana B", "Hi.", None, T + 1)]);
     let (p, a) = (w.open(&s).profile(&mut w.src()).unwrap().unwrap(), w.open(&s).avatar(&mut w.src()).unwrap());
@@ -267,12 +275,20 @@ fn a_profile_has_a_name_a_bio_and_a_small_picture() {
 #[test]
 fn a_broken_index_is_rebuilt_and_a_newer_one_is_not() {
     let (s, mut w) = (seed(), World::default());
-    w.write(&s, &[
-        put(0, "a", 1, T), put(1, "b", 1, T), put(2, "c", 1, T), put(100, "far", 1, T),
-        Op::Gone { i: 1 }, Op::Star { i: 2, on: true, at: T },
-        Op::Save { link: link(1), name: "theirs".into(), at: T }, Op::Ended { link: link(1), at: T + 1 },
-        Op::Profile { name: "Ana".into(), bio: String::new(), avatar: Some(PNG.to_vec().into()), at: T },
-    ]);
+    w.write(
+        &s,
+        &[
+            put(0, "a", 1, T),
+            put(1, "b", 1, T),
+            put(2, "c", 1, T),
+            put(100, "far", 1, T),
+            Op::Gone { i: 1 },
+            Op::Star { i: 2, on: true, at: T },
+            Op::Save { link: link(1), name: "theirs".into(), at: T },
+            Op::Ended { link: link(1), at: T + 1 },
+            Op::Profile { name: "Ana".into(), bio: String::new(), avatar: Some(PNG.to_vec().into()), at: T },
+        ],
+    );
     // One file of the index holds rubbish.
     let spoil = |w: &World, path: &str, data: &[u8]| {
         let mut n = World { blocks: w.blocks.clone(), state: w.state.clone() };
@@ -316,7 +332,15 @@ fn a_broken_index_is_rebuilt_and_a_newer_one_is_not() {
 #[test]
 fn it_moves_to_the_next_generation_whole() {
     let (s, mut w) = (seed(), World::default());
-    w.write(&s, &[put(0, "a", 1, T), put(90, "b", 3, T), Op::Star { i: 90, on: true, at: T }, Op::Profile { name: "Ana".into(), bio: String::new(), avatar: Some(PNG.to_vec().into()), at: T }]);
+    w.write(
+        &s,
+        &[
+            put(0, "a", 1, T),
+            put(90, "b", 3, T),
+            Op::Star { i: 90, on: true, at: T },
+            Op::Profile { name: "Ana".into(), bio: String::new(), avatar: Some(PNG.to_vec().into()), at: T },
+        ],
+    );
     let a = w.open(&s);
     let (b, blocks) = a.moved(&mut w.src(), None).unwrap();
     assert_eq!((b.index(), b.pin()), (u32::MAX as u64 - 1, s.pin_key(u32::MAX as u64 - 1).pin_id()));
@@ -361,7 +385,12 @@ fn a_queue_goes_on_past_what_does_not_fit() {
     let mut ops: Vec<Op> = (0..full + 2).map(|i| put(i, &format!("p{i}"), 1, T)).collect();
     ops.extend((0..full).map(|i| Op::Star { i, on: true, at: T }));
     w.write(&s, &ops);
-    let queue = [Op::Star { i: full, on: true, at: T + 1 }, put(full + 1, "renamed", 2, T + 2), Op::Star { i: 0, on: false, at: T + 3 }, Op::Star { i: full + 1, on: true, at: T + 4 }];
+    let queue = [
+        Op::Star { i: full, on: true, at: T + 1 },
+        put(full + 1, "renamed", 2, T + 2),
+        Op::Star { i: 0, on: false, at: T + 3 },
+        Op::Star { i: full + 1, on: true, at: T + 4 },
+    ];
     let mut a = w.open(&s);
     assert!(a.apply(&mut w.src(), &queue[..1]).is_err());
     let mut a2 = w.open(&s);
@@ -405,7 +434,16 @@ fn no_secret_is_in_it() {
     words.push(s.to_text().trim().as_bytes().to_vec());
     let found = |bio: &str| {
         let mut w = World::default();
-        w.write(&s, &[put(0, "a", 1, T), put(1, "b", 1, T), put(2, "c", 1, T), Op::Star { i: 0, on: true, at: T }, Op::Save { link: link(9), name: "theirs".into(), at: T }]);
+        w.write(
+            &s,
+            &[
+                put(0, "a", 1, T),
+                put(1, "b", 1, T),
+                put(2, "c", 1, T),
+                Op::Star { i: 0, on: true, at: T },
+                Op::Save { link: link(9), name: "theirs".into(), at: T },
+            ],
+        );
         w.write(&s, &[Op::Gone { i: 1 }, Op::Profile { name: "Ana".into(), bio: bio.into(), avatar: Some(PNG.to_vec().into()), at: T }]);
         let files = opened(&w, &s);
         assert_eq!(files.len(), 5, "favorites, saved, one file of pins, the profile and its picture");

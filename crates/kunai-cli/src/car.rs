@@ -9,14 +9,15 @@
 //! that offers no streams, or one that breaks off, costs time and nothing
 //! else.
 
-use anyhow::{Context, Result, anyhow, bail};
+use crate::pieces::Stock;
+use anyhow::{Result, anyhow, bail};
 use kunai_core::car::{self, Decoder};
 use kunai_core::cids::Cid;
 use reqwest::blocking::{Client, Response};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::Read;
-use std::os::unix::fs::{FileExt, OpenOptionsExt};
+use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
@@ -155,16 +156,7 @@ impl Spool {
     /// Start fetching `jobs`, keeping blocks in a file in `dir`. With
     /// `must`, a stream that fails or is not offered is an error.
     pub fn start(src: &CarSource, jobs: Vec<Job>, dir: &Path, must: bool) -> Result<Self> {
-        let path = dir.join(format!("tmp-kunai-{}-{}.blocks", std::process::id(), kunai_core::util::b64url(&kunai_core::keys::random_bytes::<9>())));
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-            .with_context(|| format!("creating {}", path.display()))?;
-        // Unnamed from here on: nothing is left behind however this ends.
-        std::fs::remove_file(&path)?;
+        let file = crate::pieces::unnamed(dir)?;
         let workers = PARALLEL.min(jobs.len());
         let shared = Arc::new(Shared { file, state: Mutex::new(State { jobs: jobs.into(), open: workers, ..Default::default() }), arrived: Condvar::new() });
         for _ in 0..workers {
@@ -314,13 +306,13 @@ fn receive(shared: &Shared, job: &Job, r: Response, gateway: bool) -> Result<()>
 
 /// A CAR stream of `cids` for `POST /api/v1/stage/car`, whose header names
 /// every block in it, in order: what the signed command covers.
-pub fn encode(cids: &[Cid], blocks: &HashMap<Cid, Vec<u8>>) -> Result<Vec<u8>> {
+pub fn encode(cids: &[Cid], blocks: &dyn Stock) -> Result<Vec<u8>> {
     let head = car::header(cids);
-    let size: usize = cids.iter().filter_map(|c| blocks.get(c)).map(|b| b.len() + 40).sum::<usize>() + head.len();
+    let size: usize = cids.iter().filter_map(|c| blocks.size(c)).map(|n| n + 40).sum::<usize>() + head.len();
     let mut out = Vec::with_capacity(size);
     out.extend_from_slice(&head);
     for c in cids {
-        car::put_block(&mut out, c, blocks.get(c).ok_or_else(|| anyhow!("block {c} is not here"))?);
+        car::put_block(&mut out, c, &blocks.block(c)?);
     }
     Ok(out)
 }

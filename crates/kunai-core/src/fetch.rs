@@ -16,11 +16,27 @@ pub trait Source {
     fn block(&self, cid: &Cid) -> Result<Vec<u8>>;
 }
 
-/// The verified latest state of a pin.
+/// The verified latest state of a pin. A publish deletes the head record of
+/// before, so a head that is not there is asked for again under the name the
+/// newest IPNS record gives, if that is another one.
 pub fn latest<S: Source + ?Sized>(src: &S, pin: &PinId, now: u64) -> Result<(PinState, HeadRecord, VersionRecord)> {
-    let ipns = src.ipns(pin)?;
-    let info = verify::verify_ipns(pin, &ipns, now)?;
-    let head_bytes = src.block(&info.head)?;
+    let mut ipns = src.ipns(pin)?;
+    let mut info = verify::verify_ipns(pin, &ipns, now)?;
+    let mut tries = 0;
+    let head_bytes = loop {
+        match src.block(&info.head) {
+            Ok(b) => break b,
+            Err(e) => {
+                let newer = src.ipns(pin)?;
+                let next = verify::verify_ipns(pin, &newer, now)?;
+                if next.head == info.head || tries == 3 {
+                    return Err(e);
+                }
+                (ipns, info) = (newer, next);
+                tries += 1;
+            }
+        }
+    };
     let head = verify::verify_head(pin, &info.head, &head_bytes)?;
     let vbytes = src.block(&head.head)?;
     verify::verify_state(pin, &ipns, &head_bytes, &vbytes, now)
@@ -28,12 +44,7 @@ pub fn latest<S: Source + ?Sized>(src: &S, pin: &PinId, now: u64) -> Result<(Pin
 
 /// Walk `prev` from `start`, verifying every record and every link.
 /// Returns newest first. Stops early once version `stop_at` is reached.
-pub fn walk<S: Source + ?Sized>(
-    src: &S,
-    pin: &PinId,
-    start: (Cid, VersionRecord),
-    stop_at: Option<u64>,
-) -> Result<Vec<(Cid, VersionRecord)>> {
+pub fn walk<S: Source + ?Sized>(src: &S, pin: &PinId, start: (Cid, VersionRecord), stop_at: Option<u64>) -> Result<Vec<(Cid, VersionRecord)>> {
     let mut out = vec![start];
     loop {
         let (_, cur) = out.last().unwrap();
@@ -124,14 +135,5 @@ pub fn read<S: Source + ?Sized>(src: &S, pin: &PinId, which: Which, access: &Acc
     if let Some(parent) = parent_commit(src, pin, &version, access)? {
         verify::check_single_file_git(&version, &opened.meta, &opened.text, parent.as_ref())?;
     }
-    Ok(Read {
-        pin: *pin,
-        n: version.n,
-        latest_n: a.state.latest_n,
-        version_cid: a.cid,
-        version,
-        head: a.head,
-        text: opened.text,
-        meta: opened.meta,
-    })
+    Ok(Read { pin: *pin, n: version.n, latest_n: a.state.latest_n, version_cid: a.cid, version, head: a.head, text: opened.text, meta: opened.meta })
 }

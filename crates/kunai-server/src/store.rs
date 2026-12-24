@@ -1,26 +1,82 @@
-//! The block store: R2 (or any S3-compatible store) or local disk, through
-//! `object_store`. Blocks live under `blocks/<cid>`; the latest signed IPNS
-//! record of each pin under `ipns/<pin id>`, so the index can be rebuilt.
+//! The block store, the only copy of content: R2 (or any S3-compatible
+//! store) or local disk, through `object_store`. An object's name is the path
+//! an IPFS client asks a gateway for, `ipfs/<cid>` or `ipns/<pin id>`, and it
+//! carries the headers of the answer, so that a CDN or the store's own public
+//! address can serve it with no kunai server in the path (D200). Tombstones
+//! under `removed/` are for `reindex` and are not public.
 
 use crate::config::Config;
 use anyhow::{Context, Result, bail};
 use bytes::Bytes;
-use futures::TryStreamExt;
+use futures::{StreamExt, TryStreamExt};
 use object_store::path::Path;
-use object_store::{ObjectStore, ObjectStoreExt, PutPayload};
+use object_store::{Attribute, Attributes, ObjectStore, ObjectStoreExt, PutOptions, PutPayload};
 use std::sync::Arc;
 
+pub const RAW: &str = "application/vnd.ipld.raw";
+pub const IPNS_RECORD: &str = "application/vnd.ipfs.ipns-record";
+/// A block never changes.
+pub const IMMUTABLE: &str = "public, max-age=31536000, immutable";
+/// The CID of nothing: the hash is the content itself. IPFS clients ask an
+/// address for it to see whether a gateway answers there.
+pub const PROBE: &str = "bafkqaaa";
+
+/// How long a pin's record may be cached: the time it gives itself.
+pub fn record_cache(record: &[u8]) -> String {
+    let ttl = kunai_core::ipns::IpnsRecord::decode(record).ok().and_then(|r| r.signed_ttl()).unwrap_or(60);
+    format!("public, max-age={}", ttl.min(86_400))
+}
+
+/// Where the store says how it is laid out, and what this kunai writes.
+/// 1: `ipfs/`, `ipns/` and `removed/<pin>/<n>`. 2: a pin that was removed as a
+/// whole has `removed/<pin>/all`, and a tombstone says whether the instance
+/// removed it (see `layout`).
+pub const LAYOUT_AT: &str = "meta/layout";
+pub const LAYOUT: u32 = 2;
+
+/// A removal, as the store remembers it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Tombstone {
+    pub pin: String,
+    /// `None`: the whole pin.
+    pub n: Option<u64>,
+    pub by_instance: bool,
+}
+
+impl Tombstone {
+    pub fn path(&self) -> String {
+        format!("removed/{}/{}", self.pin, self.n.map_or("all".into(), |n| n.to_string()))
+    }
+    pub fn parse(path: &str, size: u64) -> Option<Self> {
+        let mut p = path.rsplit('/');
+        let (n, pin) = (p.next()?, p.next()?);
+        let n = if n == "all" { None } else { Some(n.parse().ok()?) };
+        Some(Tombstone { pin: pin.to_string(), n, by_instance: size > 0 })
+    }
+}
+
 #[derive(Clone)]
-pub struct Store(Arc<dyn ObjectStore>, pub Arc<Counters>);
+pub struct Store {
+    objects: Arc<dyn ObjectStore>,
+    pub counters: Arc<Counters>,
+    /// The store keeps response headers with an object. (Local disk has
+    /// nowhere to put them; there the server is the only way in.)
+    headers: bool,
+}
 
 /// Block reads, writes and deletes since start, for tests that check an
 /// operation's cost follows the change and not the repository.
-#[derive(Default, Debug)]
+#[derive(Default)]
 pub struct Counters {
     pub reads: std::sync::atomic::AtomicU64,
     pub writes: std::sync::atomic::AtomicU64,
     pub deletes: std::sync::atomic::AtomicU64,
+    /// Operations the store failed, by kind.
+    pub errors: crate::stats::Named,
 }
+
+/// The kinds of `Counters::errors`.
+pub const OPERATIONS: [&str; 4] = ["read", "write", "delete", "list"];
 
 impl Counters {
     /// (reads, writes, deletes)
@@ -40,45 +96,132 @@ impl Store {
             "local" => {
                 let dir = std::path::Path::new(&cfg.data).join("store");
                 std::fs::create_dir_all(&dir)?;
-                Arc::new(object_store::local::LocalFileSystem::new_with_prefix(dir)?)
+                // The index is written through to the disk; a block it names
+                // must not be behind it when the power goes (D252).
+                Arc::new(object_store::local::LocalFileSystem::new_with_prefix(dir)?.with_fsync(cfg.store_fsync))
             }
             "s3" => {
-                let mut b = object_store::aws::AmazonS3Builder::from_env()
-                    .with_bucket_name(cfg.s3_bucket.clone().context("KUNAI_S3_BUCKET is required for s3")?);
+                let mut b =
+                    object_store::aws::AmazonS3Builder::from_env().with_bucket_name(cfg.s3_bucket.clone().context("KUNAI_S3_BUCKET is required for s3")?);
                 if let Some(e) = &cfg.s3_endpoint {
-                    b = b.with_endpoint(e);
+                    // A store on the same machine or network has no TLS.
+                    b = b.with_endpoint(e).with_allow_http(e.starts_with("http://"));
                 }
                 Arc::new(b.build()?)
             }
             other => bail!("unknown block store {other}"),
         };
-        Ok(Store(s, Default::default()))
+        Ok(Store { objects: s, counters: Default::default(), headers: cfg.blockstore == "s3" })
+    }
+
+    /// Count an operation that failed. Not finding something is no failure.
+    fn seen<T>(&self, op: &'static str, r: object_store::Result<T>) -> object_store::Result<T> {
+        if let Err(e) = &r
+            && !matches!(e, object_store::Error::NotFound { .. })
+        {
+            self.counters.errors.add(op);
+        }
+        r
     }
 
     fn block_path(cid: &str) -> Path {
-        Path::from(format!("blocks/{cid}"))
+        Path::from(format!("ipfs/{cid}"))
     }
     fn ipns_path(pin: &str) -> Path {
         Path::from(format!("ipns/{pin}"))
     }
 
+    fn options(&self, kind: &'static str, cache: String, file: String) -> PutOptions {
+        if !self.headers {
+            return PutOptions::default();
+        }
+        let a: [(Attribute, object_store::AttributeValue); 3] = [
+            (Attribute::ContentType, kind.into()),
+            (Attribute::CacheControl, cache.into()),
+            (Attribute::ContentDisposition, format!("attachment; filename=\"{file}\"").into()),
+        ];
+        PutOptions { attributes: Attributes::from_iter(a), ..Default::default() }
+    }
+
+    /// The version of the store's layout: `meta/layout` says it. A store from
+    /// before there was such an object is version 1, and an empty one has the
+    /// newest. Refuses, by name, a store that this kunai cannot read.
+    pub async fn layout(&self) -> Result<u32> {
+        match self.objects.get(&Path::from(LAYOUT_AT)).await {
+            Ok(r) => {
+                let b = r.bytes().await?;
+                let v = std::str::from_utf8(&b).ok().and_then(|t| t.trim().parse().ok());
+                let v: u32 = v.with_context(|| format!("the block store's {LAYOUT_AT} does not hold a number"))?;
+                if v > LAYOUT {
+                    bail!("the block store has layout {v}, made by a newer kunai; this kunai-server knows up to {LAYOUT}");
+                }
+                return Ok(v);
+            }
+            Err(object_store::Error::NotFound { .. }) => {}
+            Err(e) => return Err(e.into()),
+        }
+        if self.objects.list(Some(&Path::from("blocks"))).try_next().await?.is_some() {
+            bail!(
+                "the block store has objects under blocks/, made by an older kunai. This one keeps blocks under ipfs/ and does not \
+                 convert a store: start with an empty store and an empty KUNAI_DATA directory, and publish again"
+            );
+        }
+        let any = self.objects.list(None).try_next().await?.is_some();
+        Ok(if any { 1 } else { 0 })
+    }
+
+    /// Say which layout the store has now.
+    pub async fn set_layout(&self, v: u32) -> Result<()> {
+        self.objects.put(&Path::from(LAYOUT_AT), PutPayload::from(format!("{v}\n").into_bytes())).await?;
+        Ok(())
+    }
+
+    /// Put the probe object. Called when the store is new.
+    pub async fn put_probe(&self) -> Result<()> {
+        let probe = Self::block_path(PROBE);
+        if let Err(object_store::Error::NotFound { .. }) = self.objects.head(&probe).await {
+            self.objects.put_opts(&probe, PutPayload::new(), self.options(RAW, IMMUTABLE.into(), format!("{PROBE}.bin"))).await?;
+        }
+        Ok(())
+    }
+
+    /// Write, read and delete an object, for `check`.
+    pub async fn probe(&self) -> Result<()> {
+        let at = Path::from("meta/check");
+        let said = format!("kunai-server check, process {}\n", std::process::id()).into_bytes();
+        self.objects.put(&at, PutPayload::from(said.clone())).await.context("cannot write")?;
+        let back = self.objects.get(&at).await.context("cannot read")?.bytes().await.context("cannot read")?;
+        self.objects.delete(&at).await.context("cannot delete")?;
+        if back != said {
+            bail!("does not give back what was written");
+        }
+        self.objects.list(Some(&Path::from("ipns"))).try_next().await.context("cannot list")?;
+        Ok(())
+    }
+
+    #[doc(hidden)]
+    pub async fn put_raw_for_tests(&self, name: &str, bytes: impl Into<Bytes>) -> Result<()> {
+        self.objects.put(&Path::from(name), PutPayload::from_bytes(bytes.into())).await?;
+        Ok(())
+    }
+
     pub async fn put_block(&self, cid: &str, bytes: &[u8]) -> Result<()> {
-        bump(&self.1.writes);
-        self.0.put(&Self::block_path(cid), PutPayload::from(Bytes::copy_from_slice(bytes))).await?;
+        self.put(cid, Bytes::copy_from_slice(bytes)).await
+    }
+
+    async fn put(&self, cid: &str, bytes: Bytes) -> Result<()> {
+        bump(&self.counters.writes);
+        let o = self.options(RAW, IMMUTABLE.into(), format!("{cid}.bin"));
+        self.seen("write", self.objects.put_opts(&Self::block_path(cid), PutPayload::from(bytes), o).await)?;
         Ok(())
     }
 
     /// Several blocks, a few at a time.
     pub async fn put_blocks(&self, blocks: Vec<(kunai_core::cids::Cid, Bytes)>) -> Result<()> {
-        use futures::StreamExt;
         futures::stream::iter(blocks)
             .map(|(c, b)| {
                 let s = self.clone();
-                async move {
-                    bump(&s.1.writes);
-                    s.0.put(&Self::block_path(&c.to_string()), PutPayload::from(b)).await?;
-                    Ok(())
-                }
+                async move { s.put(&c.to_string(), b).await }
             })
             .buffer_unordered(16)
             .try_collect()
@@ -86,29 +229,77 @@ impl Store {
     }
 
     pub async fn get_block(&self, cid: &str) -> Result<Option<Bytes>> {
-        bump(&self.1.reads);
-        match self.0.get(&Self::block_path(cid)).await {
-            Ok(r) => Ok(Some(r.bytes().await?)),
+        bump(&self.counters.reads);
+        match self.seen("read", self.objects.get(&Self::block_path(cid)).await) {
+            Ok(r) => Ok(Some(self.seen("read", r.bytes().await)?)),
+            Err(object_store::Error::NotFound { .. }) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// A block's size, without reading it.
+    pub async fn block_size(&self, cid: &str) -> Result<Option<u64>> {
+        match self.seen("read", self.objects.head(&Self::block_path(cid)).await) {
+            Ok(m) => Ok(Some(m.size)),
             Err(object_store::Error::NotFound { .. }) => Ok(None),
             Err(e) => Err(e.into()),
         }
     }
 
     pub async fn delete_block(&self, cid: &str) -> Result<()> {
-        bump(&self.1.deletes);
-        match self.0.delete(&Self::block_path(cid)).await {
-            Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
+        match self.delete_blocks(&[cid.to_string()]).await.pop() {
+            Some((_, e)) => Err(e),
+            None => Ok(()),
+        }
+    }
+
+    /// Delete blocks, many in one request where the store can (S3 takes a
+    /// thousand). A block that was not there counts as deleted. Returns
+    /// those that could not be, each with the reason.
+    pub async fn delete_blocks(&self, cids: &[String]) -> Vec<(String, anyhow::Error)> {
+        self.counters.deletes.fetch_add(cids.len() as u64, std::sync::atomic::Ordering::SeqCst);
+        let paths: Vec<_> = cids.iter().map(|c| Ok(Self::block_path(c))).collect();
+        // Results come in the order of the paths.
+        let r: Vec<_> = self.objects.delete_stream(futures::stream::iter(paths).boxed()).collect().await;
+        let mut failed: Vec<(String, anyhow::Error)> = vec![];
+        let mut answered = 0;
+        for (cid, r) in cids.iter().zip(r) {
+            answered += 1;
+            match r {
+                Ok(_) | Err(object_store::Error::NotFound { .. }) => {}
+                Err(e) => failed.push((cid.clone(), e.into())),
+            }
+        }
+        // A request that failed as a whole ends the stream early.
+        for _ in &failed {
+            self.counters.errors.add("delete");
+        }
+        failed.extend(cids.iter().skip(answered).map(|c| (c.clone(), anyhow::anyhow!("the store did not answer for it"))));
+        failed
+    }
+
+    pub async fn put_ipns(&self, pin: &str, record: &[u8]) -> Result<()> {
+        let o = self.options(IPNS_RECORD, record_cache(record), format!("{pin}.ipns-record"));
+        self.seen("write", self.objects.put_opts(&Self::ipns_path(pin), PutPayload::from(Bytes::copy_from_slice(record)), o).await)?;
+        Ok(())
+    }
+
+    pub async fn get_ipns(&self, pin: &str) -> Result<Option<Bytes>> {
+        match self.seen("read", self.objects.get(&Self::ipns_path(pin)).await) {
+            Ok(r) => Ok(Some(self.seen("read", r.bytes().await)?)),
+            Err(object_store::Error::NotFound { .. }) => Ok(None),
             Err(e) => Err(e.into()),
         }
     }
 
-    pub async fn put_ipns(&self, pin: &str, record: &[u8]) -> Result<()> {
-        self.0.put(&Self::ipns_path(pin), PutPayload::from(Bytes::copy_from_slice(record))).await?;
-        Ok(())
+    /// The pins that have an IPNS record.
+    pub async fn list_ipns_names(&self) -> Result<Vec<String>> {
+        let at = Path::from("ipns");
+        self.objects.list(Some(&at)).map(|m| Ok(m?.location.filename().unwrap_or_default().to_string())).try_collect().await
     }
 
     pub async fn delete_ipns(&self, pin: &str) -> Result<()> {
-        match self.0.delete(&Self::ipns_path(pin)).await {
+        match self.seen("delete", self.objects.delete(&Self::ipns_path(pin)).await) {
             Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
             Err(e) => Err(e.into()),
         }
@@ -116,40 +307,46 @@ impl Store {
 
     /// Every stored IPNS record, for rebuilding the index.
     pub async fn list_ipns(&self) -> Result<Vec<(String, Bytes)>> {
-        let metas: Vec<_> = self.0.list(Some(&Path::from("ipns"))).try_collect().await?;
+        let metas: Vec<_> = self.objects.list(Some(&Path::from("ipns"))).try_collect().await?;
         let mut out = Vec::new();
         for m in metas {
             let name = m.location.filename().unwrap_or_default().to_string();
-            out.push((name, self.0.get(&m.location).await?.bytes().await?));
+            out.push((name, self.objects.get(&m.location).await?.bytes().await?));
         }
         Ok(out)
     }
 
-    /// A marker that version `n` of `pin` was unpinned by its author. The
-    /// block store is the source `reindex` rebuilds from, and a removed
-    /// version's content can still be present when another version or pin
-    /// shares it, so the removal itself is recorded.
-    pub async fn put_tombstone(&self, pin: &str, n: u64) -> Result<()> {
-        self.0.put(&Path::from(format!("removed/{pin}/{n}")), PutPayload::from(Bytes::new())).await?;
+    /// A marker that a version of `pin` was removed, or the whole pin (`n` is
+    /// `None`), and by whom. The block store is the source `reindex` rebuilds
+    /// from, and a removed version's content can still be present when another
+    /// version or pin shares it, so the removal itself is recorded.
+    pub async fn put_tombstone(&self, t: &Tombstone) -> Result<()> {
+        let bytes: &'static [u8] = if t.by_instance { b"instance" } else { b"" };
+        self.seen("write", self.objects.put(&Path::from(t.path()), PutPayload::from_static(bytes)).await)?;
         Ok(())
     }
 
-    /// Every tombstone, as (pin, n).
-    pub async fn list_tombstones(&self) -> Result<Vec<(String, u64)>> {
-        let metas: Vec<_> = self.0.list(Some(&Path::from("removed"))).try_collect().await?;
-        let mut out = Vec::new();
-        for m in metas {
-            let parts: Vec<_> = m.location.parts().map(|p| p.as_ref().to_string()).collect();
-            if let [_, pin, n] = parts.as_slice() {
-                if let Ok(n) = n.parse() {
-                    out.push((pin.clone(), n));
-                }
-            }
-        }
-        Ok(out)
+    /// Every tombstone.
+    pub async fn list_tombstones(&self) -> Result<Vec<Tombstone>> {
+        let metas: Vec<_> = self.objects.list(Some(&Path::from("removed"))).try_collect().await?;
+        Ok(metas.iter().filter_map(|m| Tombstone::parse(m.location.as_ref(), m.size)).collect())
+    }
+
+    /// Every block in the store with its size and when it was written (Unix
+    /// seconds), a few thousand at a time. In no order.
+    pub fn list_blocks(&self) -> impl futures::Stream<Item = Result<Vec<(String, u64, i64)>>> + '_ {
+        self.objects.list(Some(&Path::from("ipfs"))).chunks(4096).map(|part| {
+            part.into_iter()
+                .map(|m| {
+                    let m = m?;
+                    Ok((m.location.filename().unwrap_or_default().to_string(), m.size, m.last_modified.timestamp()))
+                })
+                .filter(|r: &Result<(String, _, _)>| !matches!(r, Ok((c, ..)) if c == PROBE))
+                .collect()
+        })
     }
 
     pub async fn healthy(&self) -> bool {
-        self.0.list(Some(&Path::from("ipns"))).try_next().await.is_ok()
+        self.seen("list", self.objects.list(Some(&Path::from("ipns"))).try_next().await).is_ok()
     }
 }

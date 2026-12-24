@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 # Milestone gates. Each gate must pass before work on the next milestone
-# starts. Usage: scripts/verify.sh 1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|all
+# starts. Usage: scripts/verify.sh lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|all
 # Requires Docker (offline Kubo), the wasm32 target, wasm-bindgen-cli, Node
 # with Playwright, and the Python venv for the reference vectors
 # (KUNAI_VECTOR_PYTHON, see crates/kunai-core/vectors/gen_vectors.py).
 # KUNAI_KUBO_CONTAINER, KUNAI_KUBO_RPC_PORT and KUNAI_KUBO_GW_PORT move the
-# offline Kubo, for a machine where the default ports are taken. (Gate 2 and
-# scripts/scale-test.sh always use the default ports.)
+# offline Kubo, for a machine where the default ports are taken.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 step() { echo; echo "=== $*"; }
@@ -21,10 +20,11 @@ t() {
   while [ $# -gt 0 ] && [ "$1" != -- ]; do args+=("$1"); shift; done
   [ $# -eq 0 ] || shift
   filters=("$@")
-  if ! cargo test "${args[@]}" -- "${filters[@]}" > "$log" 2>&1; then cat "$log"; return 1; fi
+  # ${x[@]+...}: an empty array is an unset variable to the bash of macOS.
+  if ! cargo test "${args[@]}" -- ${filters[@]+"${filters[@]}"} > "$log" 2>&1; then cat "$log"; return 1; fi
   # "test name ... ok"; a test that prints to stdout itself may split the line.
   sed -nE 's/^test (.*[^ ]) +\.\.\. ok$/\1/p' "$log" > "$log.ran"
-  for f in "${filters[@]}"; do
+  for f in ${filters[@]+"${filters[@]}"}; do
     grep -qF -- "$f" "$log.ran" || { echo "FAIL no test that ran matches \"$f\": cargo test ${args[*]} -- ${filters[*]}" >&2; return 1; }
   done
   n=$(wc -l < "$log.ran")
@@ -36,6 +36,37 @@ t() {
 # (scripts/kubo-offline.sh must be running.)
 k() {
   KUNAI_TEST_KUBO=http://127.0.0.1:${KUNAI_KUBO_RPC_PORT:-5001} KUNAI_TEST_GATEWAY=http://127.0.0.1:${KUNAI_KUBO_GW_PORT:-8088} t "$@"
+}
+
+# Session 9: what CI runs first (.github/workflows/ci.yml).
+lint() {
+  step "Formatting, and clippy with warnings as errors"
+  cargo fmt --all -- --check
+  cargo fmt --manifest-path fuzz/Cargo.toml -- --check
+  cargo clippy --quiet --workspace --all-targets --all-features -- -D warnings
+  for f in scripts/*.sh; do bash -n "$f"; done
+  echo "ok   formatted, no warnings"
+}
+deps() {
+  step "Dependencies: advisories, licences, sources (docs/dependencies.md)"
+  command -v cargo-audit >/dev/null && command -v cargo-deny >/dev/null || cargo install --quiet --locked cargo-audit cargo-deny
+  cargo audit --quiet
+  cargo deny --log-level error check
+}
+debug() {
+  step "Every test of every crate, in debug"
+  t --workspace
+}
+release() {
+  step "Every test of every crate, in release (tests of the kill points are ignored, by name)"
+  t --release --workspace
+  grep -E "^test .* ignored" "$TMP/cargo-test"
+}
+web() {
+  step "The WebAssembly modules build, and are the bytes that are committed"
+  assets_reproducible
+  step "The reference vectors under wasm32"
+  t -p kunai-core --target wasm32-unknown-unknown --test vectors
 }
 
 m1() {
@@ -140,7 +171,7 @@ fixes() {
   step "Fixes: must 1, shared blocks: reference counts, deny, codecs in Kubo, direct pins, reindex, backup; two pins share none"
   scripts/kubo-offline.sh start
   k -p kunai-server --test e2e -- \
-    the_same_text_in_two_pins copied_ciphertext repeated_text same_bytes deny_spares shared_blocks_survive unpinned_version_leaves \
+    the_same_text_in_two_pins copied_ciphertext repeated_text same_bytes deny_spares shared_blocks_survive \
     reindex_rebuilds
   scripts/kubo-offline.sh stop
   step "Fixes: an index, a backup or a record made by a protocol 1 kunai is refused by name and left as it was"
@@ -180,7 +211,7 @@ i2m0() {
 # Iteration 2, milestone B: staged uploads, held counts, GC, plans and accounts.
 i2b() {
   step "I2 B: staged uploads, tree checks, held counts that follow links, unpin and GC, plans, claims, deny/reindex/backup with trees"
-  step "    (against offline Kubo: batched puts, recursive root pins, removal of unused blocks)"
+  step "    (against offline Kubo: records and roots pinned, removal of unused blocks)"
   t -p kunai-server --lib -- plans
   scripts/kubo-offline.sh start
   k -p kunai-server --test repos -- \
@@ -239,8 +270,8 @@ s3() {
 # Session 4: Kubo off the request path, collections, constant staging cost,
 # secrets in pushes.
 s4() {
-  step "S4 1+2: writes answer with Kubo down, paused and slow; a kill at every step; publishes racing collections;"
-  step "    the ceiling, a forced collection, denied blocks inside repositories; the index of the version before"
+  step "S4 1+2: writes answer with Kubo down, paused and slow; a kill at every step; Kubo holds no content"
+  step "    a foreign collection is repaired; a denied block leaves Kubo"
   scripts/kubo-offline.sh start
   k -p kunai-server --test kubo_queue
   t -p kunai-server --lib
@@ -306,12 +337,72 @@ s7() {
   scripts/many-pins.sh
 }
 
+# Session 8: one block store.
+s8() {
+  step "S8 A: blocks by hash as an IPFS gateway serves them, removed from the store before the purge, a check of the public address"
+  t -p kunai-server --test gateway
+  step "S8 A: the server and CLI suites with their blocks in an S3 store (MinIO)"
+  scripts/minio.sh start
+  s3store -p kunai-server
+  s3store -p kunai-cli
+  step "S8 A: IPFS's gateway conformance tests, against the server and against the store's own address"
+  (eval "$(scripts/minio.sh env)"; scripts/gateway-conformance.sh)
+  scripts/minio.sh stop
+  step "S8 B: a stock Kubo told only a pin's name fetches every block from the block address; kunai's Kubo sends and keeps none"
+  scripts/stranger.sh
+  step "S8 C: the CLI and git read blocks from the block address, ranges read only their blocks, a wrong block is refused, large files behind a link"
+  t -p kunai-cli --lib --test direct
+  step "S8 C: browser: blocks from another origin, six at a time; a wrong block; files too large for a page"
+  scripts/browser-test.sh tests/browser/s8-blocks.cjs
+  step "S8 D: a file of 192 MiB is never held whole by publish, get, update, rekey, git push or clone; a killed upload goes on; 64 GiB"
+  t -p kunai-cli --test big
+  step "S8 E: sizes over the plan are refused before the bytes, and as they arrive; the example plans; memory shared by uploads"
+  t -p kunai-server --lib --test transfer
+  step "S8 F: 1 GiB through MinIO: upload, cut and resumed; what the server sends, holds and keeps; ranges; a removed pin is not served"
+  scripts/big-load.sh 1 s3 > /dev/null
+}
+# Session 9: production hardening.
+s9() {
+  step "S9 0: the memory of a child is its own; a wait for a rate limit is announced and ends; purges survive a CDN that is away;"
+  step "    /healthz tells the public two things; the server's kill points are not in a release"
+  t -p kunai-cli --test big -- the_measurement
+  t -p kunai-cli --test waiting
+  t -p kunai-server --test operator
+  step "S9 B: hostile clients, records, blocks and links; the fuzz corpus on the stable compiler"
+  t -p kunai-core --test hostile
+  t -p kunai-server --test hostile
+  t -p kunai-cli --test hostile
+  corpus
+  step "S9 C: limits for pins without an account, the lifetime, accounts required, reports, removal, blocking, and nothing readable"
+  t -p kunai-server --test abuse
+  scripts/browser-test.sh tests/browser/s9-abuse.cjs
+  step "S9 D: old layouts migrated, backup and restore, fsck, a clean stop; with local blocks and with blocks in S3"
+  t -p kunai-server --test data
+  scripts/minio.sh start
+  s3store -p kunai-server --test data
+  scripts/minio.sh stop
+  step "S9 E: an unpin waits for its own blocks; a long history is read ahead; what the editor costs before any pin; a page left while it writes"
+  t -p kunai-server --test repos -- an_unpin_waits unpins_at_once
+  t -p kunai-cli --test git -- a_long_history
+  scripts/browser-test.sh tests/browser/s9-memory.cjs tests/browser/s9-left-page.cjs
+  step "S9 F: check names every mistake; every route asked, and nothing secret in the log; metrics; the documents name what exists"
+  t -p kunai-server --test check --test operator
+  scripts/docs-test.sh
+}
+# Every input the fuzzers kept (docs/fuzzing.md).
+corpus() { (cd fuzz && t --no-default-features --test corpus); }
+# A short run of each target. Needs a nightly compiler and cargo-fuzz.
+fuzz() { step "Fuzzing: 30 seconds for each target"; KUNAI_FUZZ_NEW=$(mktemp -d) scripts/fuzz.sh "${KUNAI_FUZZ_SECS:-30}"; }
+# The same with the blocks in the S3 store that scripts/minio.sh started.
+s3store() { (eval "$(scripts/minio.sh env)"; t "$@"); }
+
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"; scripts/kubo-offline.sh stop >/dev/null 2>&1 || true' EXIT
+trap 'rm -rf "$TMP"; scripts/minio.sh stop; scripts/kubo-offline.sh stop >/dev/null 2>&1 || true' EXIT
 case "${1:-all}" in
-  i2m0) i2m0 ;; i2b) i2b ;; i2c) i2c ;; s2) s2 ;; s3) s3 ;; s4) s4 ;; s5) s5 ;; s6) s6 ;; s7) s7 ;;
+  i2m0) i2m0 ;; i2b) i2b ;; i2c) i2c ;; s2) s2 ;; s3) s3 ;; s4) s4 ;; s5) s5 ;; s6) s6 ;; s7) s7 ;; s8) s8 ;; s9) s9 ;;
+  fuzz) fuzz ;; lint) lint ;; deps) deps ;; debug) debug ;; release) release ;; web) web ;;
   1) m1 ;; 2) m2 ;; 3) m3 ;; 4) m4 ;; 5) m5 ;; 6) m6 ;; 7) m7 ;; fixes) fixes ;;
-  all) m1; m2; m3; m4; m5; m6; m7; fixes; i2m0; i2b; i2c; s2; s3; s4; s5; s6; s7 ;;
-  *) echo "usage: $0 1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|all" >&2; exit 2 ;;
+  all) lint; deps; debug; release; web; fuzz; m1; m2; m3; m4; m5; m6; m7; fixes; i2m0; i2b; i2c; s2; s3; s4; s5; s6; s7; s8; s9 ;;
+  *) echo "usage: $0 lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|all" >&2; exit 2 ;;
 esac
 echo; echo "verify ${1:-all}: passed"

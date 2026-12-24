@@ -129,12 +129,7 @@ pub fn rfc3339(secs: u64) -> String {
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
     let (y, mo, d) = civil_from_days(days);
-    format!(
-        "{y:04}-{mo:02}-{d:02}T{:02}:{:02}:{:02}.000000000Z",
-        rem / 3600,
-        (rem % 3600) / 60,
-        rem % 60
-    )
+    format!("{y:04}-{mo:02}-{d:02}T{:02}:{:02}:{:02}.000000000Z", rem / 3600, (rem % 3600) / 60, rem % 60)
 }
 
 /// Parse an RFC 3339 timestamp to Unix seconds (fraction ignored).
@@ -144,9 +139,7 @@ pub fn parse_rfc3339(s: &str) -> Result<u64> {
     if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || (b[10] != b'T' && b[10] != b't') {
         return Err(bad());
     }
-    let num = |r: std::ops::Range<usize>| -> Result<i64> {
-        s.get(r).and_then(|x| x.parse::<i64>().ok()).ok_or_else(bad)
-    };
+    let num = |r: std::ops::Range<usize>| -> Result<i64> { s.get(r).and_then(|x| x.parse::<i64>().ok()).ok_or_else(bad) };
     let (y, mo, d) = (num(0..4)?, num(5..7)? as u32, num(8..10)? as u32);
     let (h, mi, se) = (num(11..13)?, num(14..16)?, num(17..19)?);
     let mut i = 19;
@@ -168,41 +161,6 @@ pub fn parse_rfc3339(s: &str) -> Result<u64> {
     };
     let t = days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + se - offset;
     u64::try_from(t).map_err(|_| bad())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn base36_roundtrip() {
-        for v in [vec![], vec![0], vec![0, 0, 1], vec![1, 2, 3, 255], (0..=255).collect()] {
-            assert_eq!(base36_decode(&base36_encode(&v)).unwrap(), v);
-        }
-        assert_eq!(base36_encode(&[35]), "z");
-        assert_eq!(base36_encode(&[36]), "10");
-    }
-
-    #[test]
-    fn time_roundtrip() {
-        assert_eq!(rfc3339(0), "1970-01-01T00:00:00.000000000Z");
-        assert_eq!(rfc3339(1_798_761_600), "2027-01-01T00:00:00.000000000Z");
-        for t in [0u64, 951_782_400, 1_798_761_600, 4_954_435_200] {
-            assert_eq!(parse_rfc3339(&rfc3339(t)).unwrap(), t);
-        }
-        assert_eq!(parse_rfc3339("2026-12-20T10:00:00+01:00").unwrap(), parse_rfc3339("2026-12-20T09:00:00Z").unwrap());
-    }
-
-    #[test]
-    fn varint_roundtrip() {
-        for v in [0u64, 1, 127, 128, 300, u64::MAX] {
-            let mut b = vec![];
-            put_varint(&mut b, v);
-            let mut p = 0;
-            assert_eq!(get_varint(&b, &mut p).unwrap(), v);
-            assert_eq!(p, b.len());
-        }
-    }
 }
 
 /// The origin of an http(s) URL in canonical form: lower-case scheme and
@@ -238,5 +196,69 @@ pub fn origin(url: &str) -> Result<String> {
         Some(p) if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) || p.parse::<u16>().is_err() => Err(bad()),
         Some(p) if p.trim_start_matches('0') == default => Ok(format!("{scheme}://{host}")),
         Some(p) => Ok(format!("{scheme}://{host}:{}", p.parse::<u16>().unwrap())),
+    }
+}
+
+/// `s` for a terminal, on one line: what a terminal obeys or reorders
+/// (control characters and the marks that turn text around) is written out.
+/// Names, titles and labels come from strangers.
+pub fn shown(s: &str) -> String {
+    shown_with(s, false)
+}
+
+/// [`shown`] for a message of several lines.
+pub fn shown_lines(s: &str) -> String {
+    shown_with(s, true)
+}
+
+fn shown_with(s: &str, lines: bool) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\n' | '\t' if lines => out.push(c),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push_str(&format!("\\x{:02x}", c as u32)),
+            '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}' => {
+                out.push_str(&format!("\\u{{{:x}}}", c as u32))
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base36_roundtrip() {
+        for v in [vec![], vec![0], vec![0, 0, 1], vec![1, 2, 3, 255], (0..=255).collect()] {
+            assert_eq!(base36_decode(&base36_encode(&v)).unwrap(), v);
+        }
+        assert_eq!(base36_encode(&[35]), "z");
+        assert_eq!(base36_encode(&[36]), "10");
+    }
+
+    #[test]
+    fn time_roundtrip() {
+        assert_eq!(rfc3339(0), "1970-01-01T00:00:00.000000000Z");
+        assert_eq!(rfc3339(1_798_761_600), "2027-01-01T00:00:00.000000000Z");
+        for t in [0u64, 951_782_400, 1_798_761_600, 4_954_435_200] {
+            assert_eq!(parse_rfc3339(&rfc3339(t)).unwrap(), t);
+        }
+        assert_eq!(parse_rfc3339("2026-12-20T10:00:00+01:00").unwrap(), parse_rfc3339("2026-12-20T09:00:00Z").unwrap());
+    }
+
+    #[test]
+    fn varint_roundtrip() {
+        for v in [0u64, 1, 127, 128, 300, u64::MAX] {
+            let mut b = vec![];
+            put_varint(&mut b, v);
+            let mut p = 0;
+            assert_eq!(get_varint(&b, &mut p).unwrap(), v);
+            assert_eq!(p, b.len());
+        }
     }
 }

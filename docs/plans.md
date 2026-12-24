@@ -41,7 +41,32 @@ limits and what your linked pins store. `kunai-server plan usage <id>`
 shows the same for any pin or account; `kunai-server plan list` lists the
 plans and the accounts with an assigned plan.
 
+## A tier for large files
+
+[`deploy/plans.example.toml`](../deploy/plans.example.toml) writes out the two
+plans above and adds a third, `large`, for files such as model weights: 64 GiB a
+file, 256 GiB a version and a pin, 1 TiB an account. **These numbers are
+placeholders** for the operator to set. To offer it:
+
+1. Copy the file, change the numbers, and point `KUNAI_PLANS` at it.
+2. Raise the upload budget per address, which applies to every plan:
+   `KUNAI_RATE_IP_UPLOAD_BURST` (default 2 GiB) and
+   `KUNAI_RATE_IP_UPLOAD_PER_HOUR` (default 1 GiB). Left as they are, one address
+   needs days for a 64 GiB file.
+3. Raise `KUNAI_STAGED_TTL_SECS` (default a day) if an upload may take longer
+   than that. A 64 GiB file takes 15 hours at 10 Mbit/s.
+4. Assign the plan: `kunai-server plan set <account> large`.
+
 ## What happens at a limit
+
+- An upload is refused **before its bytes are taken** if what it says about itself
+  is over a limit: the length of the request, and the `Kunai-Upload` header, in
+  which the CLI, git and the app name the files, bytes and largest file of the
+  version. `403 plan_limit`, as below.
+- The limits are checked **again as the bytes arrive**, for every group of blocks:
+  a pin never has more waiting for a publish than fits one version, and never more
+  than fits beside what the pin and its account store. The header may be missing or
+  untrue; then the publish finds the real sizes and refuses the version.
 
 - A publish that would go over a limit is refused with `403 plan_limit`.
   The message names the limit, the plan, what is allowed and what the
@@ -89,3 +114,46 @@ cap, request rates per address and pin key, the per-address upload
 budget (`KUNAI_RATE_IP_UPLOAD_BURST`, `KUNAI_RATE_IP_UPLOAD_PER_HOUR`),
 how long staged blocks wait for their publish (`KUNAI_STAGED_TTL_SECS`),
 and the disk high-water mark that stops new pins.
+
+## Pins without an account
+
+Anyone can publish without an account, and a key costs nothing. What a stranger can
+store is held by these limits, in the same file:
+
+```toml
+accounts = "optional"
+
+[unclaimed]
+pins_per_address_per_day = 100
+bytes_per_address_per_day = "1 GiB"
+total_bytes = "50 GiB"
+unopened_days = 90
+accounts_per_address_per_day = 20
+```
+
+| Limit | Default | At the limit |
+| --- | --- | --- |
+| `pins_per_address_per_day`: new pins from one address (a /64 for IPv6) | 100 | `429 unclaimed_limit` |
+| `bytes_per_address_per_day`: bytes of blocks from one address | 1 GiB | `429 unclaimed_limit`, before they are read where the request says its size |
+| `total_bytes`: what all pins without an account store together | 50 GiB | `507 unclaimed_full` |
+| `unopened_days`: how long a pin stays that nobody ever opened through a share link | 90 | The instance removes it |
+| `accounts_per_address_per_day`: accounts seen for the first time from one address | 20 | `429 new_accounts`. Without it, claiming each pin for a new key would pass by the others |
+
+- Each is a number or `"unlimited"`. One left out has the default.
+- The two limits per address fill up evenly over the day, and are kept in memory: a
+  restart starts them again.
+- **The lifetime** counts from the pin's last version, or from the day the instance
+  first ran with this limit if that is later. One use of a share link by anybody
+  ends it for good. The app and the CLI say the date when a pin is published, and
+  `kunai claim <link>` or the app's button keeps the pin.
+- A pin's own page is only for its owner and does not count as opening it.
+- A client links the pin that holds the list of its owner's pins to itself, so that
+  it stays (see SPEC.md, The account pin).
+
+`accounts` says who may publish at all:
+
+- `"optional"`: anyone.
+- `"required"`: only pins linked to an account. The app links each pin before it
+  publishes; with the CLI, `kunai publish --account`. An account is still only a key, so this
+  names who published what, and keeps nobody out.
+- `"listed"`: only accounts the operator gave a plan with `kunai-server plan set`.

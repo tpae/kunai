@@ -2471,3 +2471,485 @@ are the choices behind it.
   Going from one pin to the next moved everything. All pages now have 796 px,
   and code has the box that HTML has. Notices and sign-in stay centred, and the
   phone is as it was.
+
+## Session 8: one block store
+
+Numbers start at D200: D193 and D194 were taken by the branch
+`claude/local-ui-and-setup`, which was merged after session 9.
+
+### D200. The store's object names are the gateway's paths
+- Blocks are `ipfs/<cid>` and IPNS records `ipns/<pin id>`, with the content
+  type, caching and disposition stored on each object. A CDN or the store's own
+  address then answers what an IPFS client asks, with no rewriting. The probe
+  block `ipfs/bafkqaaa` is stored as an empty object, because
+  a store does not know that an identity CID needs none.
+- A plain store cannot tell staged blocks from published ones, so a staged
+  block can be read from a public store address by someone who knows its CID,
+  until its publish or its expiry (a day). It is ciphertext, uploaded under the
+  same limits. The server's own address still refuses it.
+
+### D201. Kubo announces; it speaks no Bitswap
+- What was found, and what was ruled out, is in SPEC.md, "Finding a pin on the
+  IPFS network". The version record, head record and root tree are the three
+  blocks Kubo keeps per version.
+- With Bitswap on, a client that is already connected to kunai's node asks it
+  over Bitswap and never tries the block address (seen with Kubo 0.43.2). So
+  both `Bitswap.ServerEnabled` and `Bitswap.Libp2pEnabled` are off.
+
+### D202. Tests on a nearly full disk
+- `Config::for_tests` had the high-water mark at 90%, so every test that makes a
+  pin fails on a developer's machine that is fuller. It now takes
+  `KUNAI_DISK_HIGH_WATER_PCT`, as the server does. The default did not change.
+- Portability fixes for scripts and one test on macOS come unchanged from
+  `claude/local-ui-and-setup`.
+
+### D203: `/ipns/` may be cached for the record's own TTL
+
+The gateway specification derives `Cache-Control` from the TTL inside the
+record, and the conformance suite checks it. kunai's records say 5 minutes, so
+`/ipns/<pin>` and the store's object do too. Clients of kunai do not use it to
+find the newest version: they ask `/api/v1/ipns/<pin>` (5 seconds), and a
+publish purges both.
+
+### D204: a takedown always deletes, and says so if it could not
+
+`KUNAI_DENY_PURGE` is gone. A store with a public address knows no denylist, so
+a denied block that stays in it stays readable. `deny` deletes the blocks no
+other pin uses and exits 1 if the store failed to. `allow` cannot bring them
+back. `reindex` used to give up on the first missing record; it now keeps what
+is newer than the missing record, and every other pin.
+
+### D205: a freed block stays queued until the store has deleted it
+
+Before, a failed delete was logged and forgotten: harmless while the server
+refused the block. Now the row stays and the deletion is tried again.
+
+### D206: conformance tests run on a real server with foreign blocks put in by hand
+
+The suite's fixtures are UnixFS blocks and other people's records. The server
+does not accept such a publish, and it should not learn to for a test. An
+example program puts them into the store and the index and then runs the
+ordinary router.
+
+### D207: Kubo holds records and root trees; the machinery for content is gone
+
+Removed, because nothing is left for it to do: recursive pins and moving them
+with `pin/update`, garbage collections with their gap and ceiling,
+`kunai-server collect`, `restore-store` (Kubo was the second copy; a backup is
+now the only one), `kubo_withheld` (a denied block no longer has to break a
+recursive pin), and `kubo_gc` in `/healthz`. The queue stays: a write must not
+wait for Kubo, and it carries records, roots and IPNS puts. A removal is
+`pin/rm` and `block/rm` of the few blocks concerned.
+
+### D208: the empty block `bafkqaaa` is in every store
+
+IPFS nodes ask an HTTPS address for it before they use the address. The S3
+store had it as an object; the local store did not, and a web server in front of
+the directory was then ignored by both Kubo versions (found by
+`scripts/stranger.sh`). Now both have it.
+
+### D209: a provider with Bitswap turned off
+
+Kubo's node announces an HTTPS address it does not serve itself, and speaks no
+Bitswap. This is stock configuration, not a patch. See SPEC.md for what was
+tried and what fails with Bitswap on.
+
+### D210: which bytes the server still sends
+
+The CLI and the app read the IPNS, head and version records, lists and grants
+at the server; every encrypted block comes from the block address. The records
+could come from there too. They stay at the server because they are small and it
+gives them fresh, while a CDN may keep the older ones for a while.
+
+### D211: reading ahead with a window
+
+A file is fetched 16 blocks at a time, at most 48 MiB ahead of the reader, in
+the order it is written. The window is what bounds the memory of `kunai get`,
+`verify` and `git clone`, whatever the size of the file.
+
+### D212: no second source for a bad block
+
+A block that does not match its hash ends the read with an error that names the
+address and the block. Asking the server for the same block would hide a store or a
+CDN that is broken, and its operator is the one who has to know.
+
+### D213: above KUNAI_LINK_MAX_BYTES, 413 and the command
+
+The limit is there because one `curl` of a large link costs the server the
+whole file in traffic and decryption. 413 has a plain-text body on every form
+of the address, the bundle of a folder included. A `Range` request for such a
+file is refused as well: otherwise the limit is one header away from nothing.
+`kunai get --range` is the way to read a part.
+
+### D214: the page names the block address
+
+The app reads the account pin before the first answer of the API, so the
+`Kunai-Blocks` header came too late for it. The page has the address in
+`data-blocks`; the content policy of the same page allows exactly that origin.
+
+### D215: a reader that meets a publish asks again
+
+A publish replaces the head record and the old one is deleted. A reader that had
+the older IPNS record then got a 404, and with two machines writing the account
+pin at once one of them gave up (seen once in 20 runs with the S3 store, on the
+code of session 7 too). `fetch::latest` and the app now ask for the IPNS record
+again and go on only if it names another head; a head that is really missing is
+still an error.
+
+### D216: chunks are sealed twice, not kept
+
+Sealing is deterministic, so the bytes of a chunk need not be kept between
+computing its CID and sending it: the file is read again. The CID of the second
+sealing is compared with the first, and a difference means that the file changed;
+the upload stops and nothing is published. The alternatives were a copy of the
+sealed file on disk, or sending chunks before the root is known, which would
+send what the pin has already.
+
+### D217: git blobs are spooled
+
+`git cat-file` streams a blob, but only from its start and once, and four uploads
+read four places at a time. A push therefore copies blobs over 256 KiB to one
+unnamed file under `.git/objects`. It needs free disk space for the large files of
+the push, and leaves nothing behind when it is killed.
+
+### D218: re-keying reads a large file twice
+
+The alternative was a temporary copy on disk. A re-key of a large path already
+sends it whole; reading it twice costs time and needs no space.
+
+### D219: one large or binary file is a folder pin
+
+A text pin holds one block. A larger or binary file given to `kunai publish` was
+refused; now it is a folder with one file, which every reader can open already.
+`kunai update` with such a file replaces only a pin that holds just that file, so
+that nobody replaces a folder with one file by mistake.
+
+### D220: the server checks the exact shape of chunk lists
+
+The shape follows from the size alone (`tree::chunk_span`, frozen since session 2).
+The server accepts that one shape and no other, so a list that readers would refuse
+is never published, and a size cannot be made up to pass a plan's limit.
+
+### D221: crypto crates are optimised in test builds
+
+The large-file tests took 108 s in a debug build, nearly all of it in
+unoptimised cipher code. With `opt-level = 3` for those crates and `kunai-core` they
+take 13 s. Checks for overflow and `debug_assert` stay on.
+
+### D222: the declared size is a header, and not signed
+
+`Kunai-Upload` saves everybody the bytes of an upload that cannot be published. It
+gives no right: what it says can only get an upload refused. So it needs no
+signature and no new record. What is really there is checked as it arrives and at
+the publish. The chunks of a file are ciphertext, so only the publish, which reads
+the chunk lists, can tell how large one file is; until then an untrue header costs
+the instance at most one version's worth of storage for a day.
+
+### D223: staged bytes count against what the pin may store
+
+Staging was held to `bytes_per_version` only, so a full pin could keep another
+version's bytes on the instance for a day, again and again. They now count
+together with what the pin and its account store.
+
+### D224: uploads share a fixed amount of memory
+
+64 streams with 16 MiB each made 1 GiB. They now take their share from one pool of
+192 MiB. A stream that finds it empty stores what it has gathered, gives its share
+back and only then waits, so no stream waits while holding memory another needs.
+
+### D225: an unpin deletes before it answers, for up to 20 seconds
+
+It used to do 2,000 steps and leave the rest to the background. The server refuses such
+blocks at once, but the store's own public address serves them until they are deleted. In the first
+5 GiB run the answer came after 0.06 s and the last of 5,125 blocks went within 1.5 s. Now the
+answer waits for the deletion. The limit keeps a request from running into its timeout when the store is slow.
+
+### D226: `/api/v1/stats` counts bytes
+
+The measurements of session 8 need what the server sends and receives. A body is wrapped only when
+`KUNAI_STATS` is on, and keeps its length.
+
+## Session 9
+
+### D227: a child's peak memory is measured by a process that has none of its own
+
+On Linux `ru_maxrss` of a child starts at the peak of the process that started
+it: `exec` notes the memory of the image it replaces.
+`crates/kunai-cli/tests/big.rs` therefore starts itself again as a small process
+that starts the command and waits for it. The limit (160 MiB) is as it was. A
+test of the measurement checks both directions, and making the CLI read a file
+whole made the test fail (237 MiB).
+
+### D228: tests that need the server's kill points are ignored, by name and with the reason, in a release build
+
+The alternative, kill points in release builds, would put a way to end the
+server into what operators run.
+
+### D229: every wait for a 429 is announced, with the reason, its length and the time after which the client gives up
+
+Waits of requests sent side by side are announced once. The limit stays per
+request (`KUNAI_WAIT`, `KUNAI_PUSH_WAIT`, 900 s): a long push is paced on
+purpose and must be able to take longer than any single wait. The error now says
+"gave up after waiting".
+
+### D230: CDN purges are rows in the index, one per URL and receiver, written with the change and deleted when the receiver has said yes
+
+Failures back off to 5 minutes for the whole receiver; a request the receiver
+refuses (a 4xx) is sent in halves, so that one bad URL is alone in failing. Rows
+for blocks are written when the blocks leave the store; an unpin's other rows
+are held for 45 seconds or until its blocks are gone, whichever is first, so
+that a CDN in front of the store cannot fetch a block back. Rows for a receiver
+that is no longer configured are dropped at start, with a log line.
+
+### D231: the operator has a listen address of its own (`KUNAI_OPERATOR_BIND`), with no password, and no token on the public address
+
+A token would be one more secret to leak and to compare, and would put an
+operator's endpoint on the internet. The public `/healthz` says `up` and
+`accepting_pins`, and its answer is kept for a second, because it costs a write
+lock and a request to the store.
+
+### D232: the index is migrated, one version at a time, each in one transaction with its version number
+
+The schema of version 6 is frozen as the base; a new index goes through every
+migration, so a new and an old one cannot differ. Versions before 6 are still
+refused by name (D225 and the sessions before).
+
+
+### D233: the committed WebAssembly is the same bytes on every machine
+
+It was reproducible only where it had been built: panic messages held the home
+directory of that machine, which was also published with every page.
+`scripts/build-web.sh` now builds through a wrapper around rustc that rewrites the
+cargo, Rust and repository directories. A wrapper and not `RUSTFLAGS`, in a target
+directory of its own, because cargo does not see the change. `wasm-opt`, used if
+it happened to be installed, is gone: it was not used for what was committed. Two
+builds in different directories with different cargo homes gave the same bytes.
+Another Rust version gives other bytes, so CI pins one.
+
+### D234: CI runs the gates of `scripts/verify.sh`, one job each
+
+A gate that fails in CI is then run by hand with the same words. `lint`, `deps`
+and `debug` start at once; the release tests and every older gate wait for `lint`.
+Every gate is a job of its own, so they build more than once but answer side by
+side. Only GitHub's own actions are used.
+
+### D235: an advisory is an error, also for an unmaintained crate; exceptions have a reason and a date
+
+The policy is docs/dependencies.md. The one exception is `chrono`, which
+`object_store` uses. `ammonia`, the HTML sanitizer, was upgraded for
+RUSTSEC-2026-0716 (a `set` tag that gets through). kunai was not open to it as far
+as its settings go, SVG is not allowed, and it was upgraded all the same.
+
+### D236: rustfmt with lines of 160, and two clippy lints off
+
+The code was written with long lines, and 160 changes least of it. `type_complexity`
+and `large_enum_variant` are off for the workspace: they ask for names and boxes
+that would help nobody here. Everything else is an error.
+
+### D237: a tree may be 512 folders deep, and a folder's parts nest 16 levels
+
+Reading recursed as deep as the data said, so a stranger's tree overflowed the stack
+of whoever opened it, the server included. 512 is more than any path of 4,096 bytes
+with useful names. A node key counts how often `child` led to it, which costs nothing
+in the format; the server, which sees no names, walks iteratively and caps the number of
+links one version may have.
+
+### D238: a forwarding header is believed from a trusted proxy only, and none is trusted by default
+
+`KUNAI_TRUSTED_PROXIES` lists them. `X-Forwarded-For` is read from its end, since a client
+writes its beginning. Naming a header without a proxy stops the start: until now that
+setting alone let every client choose its own address, and ignoring it would silently put
+all clients of a proxy under one limit. `KUNAI_TRUST_CLOUDFLARE` stays, and now checks that
+the peer is Cloudflare. The list of Cloudflare's networks is in the source and can grow old;
+an operator can list networks instead.
+
+### D239: what a request may cost is decided before its body is read
+
+The address's rate limit is looked at first, and bodies share a budget of memory of which
+one address gets a quarter. Refused with 429, not 503: the CLI waits for a 429. The rest of a
+refused body is read and dropped in the background, within limits, because a client that is
+still writing when the connection closes sees a broken pipe and never the reason.
+
+### D240: HTTP/1.1 only, a quarter of the connections for one address, and streams that stand still end
+
+HTTP/2 to the server was on by accident of a feature flag, with its own set of attacks and
+no user: a proxy speaks 1.1 to it. A connection that moves less than 16 KiB in
+`KUNAI_STREAM_IDLE_SECS` ends, in both directions. Answers to share links count as streams,
+of which one address gets a quarter.
+
+### D241: the operator's address answers no request whose host is a name with a dot
+
+It has no password (D231). A web page in the operator's browser could reach it by a name
+that resolves to 127.0.0.1; now it cannot. A panic anywhere is answered with 500 and logged as
+a place in the source, without its message, which can hold what the request sent.
+
+### D242: a claim works once
+
+A claim sent again within five minutes undid an unclaim. Claims seen are kept in the index
+until they are too old to be accepted. Other commands need no such list: repeating them
+changes nothing.
+
+### D243: the server does not compile with a panic in it
+
+`unwrap`, `expect`, `panic!`, indexing and slicing are errors in `kunai-server`; the few
+exceptions carry their reason. Arithmetic is not covered by the lint, 90 places of which
+nearly all add up what the server itself counted: numbers from a stranger are held to
+63 bits when they come in, and the fuzz targets run with overflow checks. `kunai-core` keeps
+its indexing, under the fuzz targets, since its loops over blocks would not read better.
+
+### D244: readers check a sealed block's nonce
+
+XChaCha20-Poly1305 does not commit to its key. An owner who knows two keys can make one block
+that opens to two texts, so two share links could have shown different contents under one
+signed version, although kunai says a version cannot change. The nonce is already an HMAC of
+key and text by the format; a reader now computes it again and refuses any other. No block
+that kunai ever wrote is affected, and no format changes. It costs one HMAC-SHA256 over what is
+read: opening 1 KiB went from 3.1 to 4.5 µs, 64 KiB from 71 to 157, 1 MiB from 1.6 to 2.5 ms.
+
+### D245: names from a pin are written out for a terminal, not sent to it
+
+A file name, title, label or an instance's message can hold escape sequences and marks that
+reverse text. The CLI and the git helper print them escaped. `--json` and files are exact.
+
+### D246: fuzzing with libFuzzer, behind the signatures, with the corpus in the repository
+
+A target signs and seals its own input where the format is signed or sealed, otherwise the
+fuzzer would only test that a bad signature is refused. `fuzz/` is a workspace of its own,
+because it needs a nightly compiler; its targets are functions of a library, so a test on the
+stable compiler replays the whole corpus.
+
+### D247: a pin without an account has limits by address and a lifetime, and the account pin claims itself
+
+A new key costs nothing, so no limit can be tied to it: the limits are by address, in memory,
+and one total. Claiming each pin for a fresh account would pass by all of them, so new accounts
+per address have a limit too. The lifetime counts from the last version, and for pins from before
+from the day the instance got the limit. The first use of a share link ends it; the owner's own
+reading does not, since the server cannot tell an owner from a stranger who knows a pin ID. The
+account pin is never opened through a link and was never claimed, so every list of pins would have
+been removed after 90 days. Claiming it for the account would tell the instance whose it is.
+It is claimed for itself, within the present format: the instance learns that it is an account
+pin and not whose, which its place in the traffic already told.
+
+### D248: removals are logged in a table that refuses changes, and say who
+
+An unpin, a removal by the operator, a denial and the end of a lifetime each write one row in
+the same transaction as the removal. Triggers refuse to change or delete a row; an operator with a
+shell can still drop the triggers, so this guards against mistakes and not against them. What the
+instance removed answers 410 and says so, at the pin's address, a version's and a link's; what an owner
+removed answers as before, as if it had never been. That a denied pin's links said nothing
+was a choice of session 4; the tests for it are changed.
+
+### D249: a report keeps the token of the link until it is closed
+
+The operator has to see what is reported, and the server cannot open a pin. So the queue holds the
+link, as asked, and is the one place on the server where a token rests. Closing a report erases it
+(`secure_delete`, and the write-ahead log is emptied); backups leave the queue out. No address of
+who reported is kept. A report has to name a link that works, so the queue cannot be filled with
+nonsense, and holds 20 reports a link and 10,000 in all.
+
+### D250: a blocked key keeps what it has
+
+Blocking stops new versions, new links and claims. Taking down what is there is a decision of its
+own, pin by pin, with a reason in the log. The owner can still unpin and turn off links.
+
+### D251: stored data is migrated, by one process, and the store has a version
+
+The index had numbered migrations since milestone 0. The block store now says its layout in
+`meta/layout`; a store without it that is not empty is version 1, the one of the start of session 9.
+Version 2 adds a marker for a pin that was removed as a whole, and who removed it: `reindex`
+forgot both. A step writes nothing that doing it again would not write the same, and the number
+changes last, so a cut is harmless. Data is migrated under the lock that a serving process holds:
+a command of a new release beside the old server says to stop it. Layouts from before are
+refused as they were. The fixture (`scripts/make-layout-fixture.sh`) was written by the
+binaries of 6dd90df.
+
+### D252: a write that has begun ends, whoever hangs up
+
+A request that was dropped, by its client or by the time limit, was dropped wherever it stood: with
+the store changed and the index not. Commits, unpins and stage batches now run in a task of
+their own, which the request only waits for. A server that stops waits for these. The local store
+now waits for the disk before a block counts as written (`KUNAI_STORE_FSYNC`), since the index,
+which names it, was already durable. The order "store, then index" stays: a crash between them leaves a block
+or a record too many, never one too few, and `fsck` finds it.
+
+### D253: a backup is one unit, and its index goes last on both ways
+
+Blocks first, the snapshot of the index last; restoring in the same order. Older snapshots are
+kept with the blocks they name, 7 by default: without them a mistake is backed up over the only good copy,
+and without an end to them removed content would stay for ever. Reports are cut out of the snapshot
+since they hold tokens. When the store survived, `restore` prefers what it knows over the backup, because
+a signed newer version is proof of itself, and a removal must not be undone. When it did not,
+removals since the backup are undone, and nobody but the owner and the operator's own notes can say so;
+the documentation does.
+
+### D254: fsck repairs what follows from something else, and nothing more
+
+Counts and sums follow from the versions; a block without a name follows from there being none; a
+signed record in the store that the index does not have belongs to a publish that was never confirmed. A
+missing block, a version chain that does not fit and a half-done removal are reported and left. It repairs
+only with the server stopped, and looks beside a running one.
+
+### D255: the Compose stack restarts kunai after Kubo, in order
+
+kunai lives in Kubo's network namespace. `docker compose restart` stopped both at once; as long as
+kunai ignored the signal and took 10 seconds to be killed, Kubo was back first. Now that it stops in
+milliseconds it came back to a namespace that was gone, and stayed down. `depends_on: restart: true`
+puts them in order.
+
+### D256: load is measured by a tool that signs, at many clients at once, on the real binary
+
+`kunai-load` prepares signed requests before it starts the clock, so that the client's own signing does
+not hide the server's ceiling, and drives them at 1 to 256 clients. `kunai-synth` writes indexes with
+millions of held blocks straight into SQLite: publishing them would take days and end in the same rows. What that
+does not show is a store with as many objects. Client and server share the machine; the numbers are a floor.
+
+### D257: one connection writes, several read
+
+Every request took the one lock of the one connection, so a reader waited for a writer's `fsync`. SQLite in
+WAL mode lets readers go on during a write. There are now one writing connection and 4 to 16
+read-only ones, and statements are kept prepared. A log of 4,000 pages, not SQLite's
+1,000, gave an eighth more publishes and grew the server's disk by 1.3% of a file of 1 GiB, over the 1% that
+docs/performance.md promises; it was taken back. One
+writer remains: that is SQLite, and it is the ceiling of this design (docs/scaling.md).
+
+### D258: an unpin waits for its own blocks and for nobody else's
+
+An unpin answers when its blocks are gone from the store (session 8). It got there by working through the
+shared queue from the front, so with one large removal ahead every small one waited for it: 3.5 seconds at 256
+clients. It now takes the entries of its own pin (migration 10 adds the index) and the background takes the rest.
+That alone did not help a busy server: each unpin still held one lock through about seven turns at the writer. Releases
+now need only the pin's lock, and the deletion is one pass for everybody who waits: whoever gets the lock next deletes for all,
+and a ticket tells the others that a pass which began after theirs has ended.
+
+### D259: a long history is read ahead
+
+The git helper read one version after another, each a round trip. The list of versions that the
+server gives without a proof is now a hint of what to fetch next, 8 and then 64 versions, 16 at a time. Nothing
+is trusted: each version is still checked against the hash in the one after it. A wrong hint costs a fetch. No
+shallow clone: a full one is linear, and 5,000 commits take 11 seconds plus the network.
+
+### D260: the page starts without WebAssembly
+
+The module is loaded when something first needs it. That is the only part of the page's memory that is
+kunai's and not needed at once; the rest is Chromium's (docs/scaling.md). The editor needs it at once and gains nothing.
+
+### D261: metrics have route patterns for labels, and the log has a JSON form
+
+`/metrics` is at the operator's address, written by hand: it is text, and a library would bring its own server and
+registry. No label comes from a request: a made-up method counts as `other`. Removals are counted from the log of
+removals, not since the start. The log is text or JSON by setting; both say the same and neither has an
+address. There is no setting to log addresses: an operator who must have them has a proxy.
+
+### D262: `check` names everything at once, and `serve` refuses the same settings
+
+A wrong setting is a line that starts with FAIL and the setting's name. What works and is seldom meant (no trusted
+proxy, no purge, no operator address) is a note. `serve` refuses the wrong settings but does not wait for the store
+or Kubo, since a restart after a power cut must not depend on what comes up first.
+
+### D263: releases are static binaries, installed by a script that only checks for accidents
+
+musl and zig give one file for every Linux and let one runner build both architectures. macOS needs a Mac. The
+installer asks for no root, runs nothing until all of it has arrived, and compares a SHA-256 that comes from the
+same place as the archive: it finds a broken download, not a taken-over repository. Signed releases need a key that somebody
+keeps; that is the owner's to decide. The app's command is the script's address on the default branch, so it exists before the first
+release does, and then names the way to build from source.

@@ -76,7 +76,10 @@ pub struct View {
 pub fn view(name: &str, lang: &str, text: &str) -> View {
     if let Some(t) = table::parse(name, lang, text) {
         let source = code_lines(text, lang);
-        let html = format!("<div class=\"seg view-as\" role=\"group\" aria-label=\"View\"><button type=\"button\" data-show=\"table\" aria-pressed=\"true\">Table</button><button type=\"button\" data-show=\"source\" aria-pressed=\"false\">Source</button></div><div class=\"as-table\">{}</div><div class=\"as-source\" hidden>{source}</div>", table_html(&t));
+        let html = format!(
+            "<div class=\"seg view-as\" role=\"group\" aria-label=\"View\"><button type=\"button\" data-show=\"table\" aria-pressed=\"true\">Table</button><button type=\"button\" data-show=\"source\" aria-pressed=\"false\">Source</button></div><div class=\"as-table\">{}</div><div class=\"as-source\" hidden>{source}</div>",
+            table_html(&t)
+        );
         return View { kind: Kind::Data, html };
     }
     let kind = kind_of(name, lang);
@@ -176,9 +179,7 @@ fn markdown(text: &str) -> String {
             }
             Event::Text(t) if in_code.is_some() => buf.push_str(&t),
             // Never load images from elsewhere: show them as links.
-            Event::Start(Tag::Image { link_type, dest_url, title, id }) => {
-                out.push(Event::Start(Tag::Link { link_type, dest_url, title, id }))
-            }
+            Event::Start(Tag::Image { link_type, dest_url, title, id }) => out.push(Event::Start(Tag::Link { link_type, dest_url, title, id })),
             Event::End(TagEnd::Image) => out.push(Event::End(TagEnd::Link)),
             e => out.push(e),
         }

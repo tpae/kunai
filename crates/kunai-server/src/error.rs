@@ -2,6 +2,10 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
+/// The code of the error an answer reports, for `stats`.
+#[derive(Clone, Copy)]
+pub struct Code(pub &'static str);
+
 /// An API error. Always `no-store`; JSON for API routes, plain text otherwise.
 #[derive(Debug)]
 pub struct ApiError {
@@ -40,8 +44,17 @@ impl ApiError {
     pub fn gone(message: impl Into<String>) -> Self {
         Self::new(StatusCode::GONE, "removed", message)
     }
+    /// On the operator's denylist.
     pub fn denied() -> Self {
-        Self::new(StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS, "denied", "this content is not available on this instance")
+        Self::new(StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS, "denied", "this was removed by the instance: it is not available here")
+    }
+    /// A pin, version or link that is gone, and who removed it.
+    pub fn removed(what: &str, by_instance: bool) -> Self {
+        let mut e = Self::gone(format!("this {what} was removed by {}", if by_instance { "the instance" } else { "its author" }));
+        if by_instance {
+            e.code = "removed_by_instance";
+        }
+        e
     }
     pub fn internal(e: impl std::fmt::Display) -> Self {
         tracing::error!("internal error: {e}");
@@ -81,16 +94,18 @@ impl From<rusqlite::Error> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        let code = Code(self.code);
         let mut r = if self.plain {
             (self.status, format!("{}\n", self.message)).into_response()
         } else {
             let mut body = json!({ "error": self.code, "message": self.message });
-            if let Some(x) = self.extra {
-                body["current"] = x;
+            if let (Some(x), Some(o)) = (self.extra, body.as_object_mut()) {
+                o.insert("current".into(), x);
             }
             (self.status, axum::Json(body)).into_response()
         };
         r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        r.extensions_mut().insert(code);
         if let Some(s) = self.retry_after {
             r.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(s));
         }

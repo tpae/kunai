@@ -152,6 +152,12 @@ pub fn prepare_unpin(s: &[u8], index: u32, origin: &str, target: Option<String>,
 
 /// A signed question for the plan, limits and usage of the seed's account
 /// (`index` undefined) or of one of its pins, on the instance at `origin`.
+/// A claim that links pin `index` to this seed's account.
+#[wasm_bindgen]
+pub fn prepare_claim(s: &[u8], index: u32, origin: &str, now: f64) -> R<Vec<u8>> {
+    Ok(build::prepare_claim(&seed(s)?, index as u64, origin, "claim", now as u64).map_err(err)?.encode())
+}
+
 #[wasm_bindgen]
 pub fn prepare_usage(s: &[u8], index: Option<u32>, origin: &str, now: f64) -> R<Vec<u8>> {
     let sd = seed(s)?;

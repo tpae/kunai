@@ -54,7 +54,7 @@ Kunai is one Rust binary next to one Kubo node on a single box, with Cloudflare 
 
 *Diagram: One box runs the server and Kubo, with Cloudflare in front (architecture · 2 clients, 1 box, 2 backing services)*
 
-Clients only speak HTTPS to Cloudflare. Kubo is the only part that talks to the IPFS network, and anyone can fetch the same ciphertext from that network without kunai.
+Clients only speak HTTPS to Cloudflare: to the server for records and links, to the block address for blocks. Kubo is the only part that talks to the IPFS network. It holds no content; it tells that network where the ciphertext is.
 
 This replaces the earlier Worker plus queue plus sidecar idea. Kubo needs a box anyway, so the server runs beside it and talks to Kubo over localhost. That removes two moving parts and makes self-hosting a single Compose file.
 
@@ -96,8 +96,8 @@ One `kunai-core` is used by the server, the CLI, and the browser. Hash and signa
 **Deployment**
 
 - **Box:** 2 vCPU, 2 GB RAM, small SSD. Runs `kunai-server` and Kubo 0.39 or newer.
-- **Kubo:** `server` profile, swarm port 4001 open on TCP and UDP, RPC and gateway bound to localhost.
-- **R2:** primary block store. Kubo’s local datastore is the second copy, moments behind it (see Kubo follows).
+- **Kubo:** `server` profile, swarm port 4001 open on TCP and UDP, RPC and gateway bound to localhost, Bitswap off, the block address announced.
+- **R2:** the block store, and the only copy of content. A public address with the CDN in front serves blocks (see [The block address](#the-block-address)).
 - **Cloudflare:** proxies HTTP to the box and caches ciphertext blocks, scripts and styles. It never caches an answer to a share link. It never sees libp2p traffic.
 
 A single box is a single point of failure for writes. The owner's reads survive an outage through IPFS; share links do not, because grants live on the box.
@@ -257,7 +257,7 @@ Everything is sealed with XChaCha20-Poly1305; a sealed value is a 24-byte nonce,
 | `enc.own` | the owner's key | `kunai/v2/own` ‖ pin ‖ `n` (u64 BE) | random |
 | A grant's `body` and `own` | see [Share links](#share-links) | | random |
 
-The deterministic nonce is the first 24 bytes of HMAC-SHA256(nonce key, AD ‖ plaintext), where the nonce key is HMAC-SHA256(sealing key, `kunai/v2/nonce-key`). Equal plaintexts at one path under one epoch therefore have equal blocks; nothing else repeats a nonce. The associated data holds no version number, so an unchanged file keeps its block; hash links from the signed record fix where each block sits.
+The deterministic nonce is the first 24 bytes of HMAC-SHA256(nonce key, AD ‖ plaintext), where the nonce key is HMAC-SHA256(sealing key, `kunai/v2/nonce-key`). Equal plaintexts at one path under one epoch therefore have equal blocks; nothing else repeats a nonce. A reader computes the nonce again from what it opened and refuses a block that has another: the cipher does not commit to its key, and without this check an owner could make one block that opens to different texts under two keys. The associated data holds no version number, so an unchanged file keeps its block; hash links from the signed record fix where each block sits.
 
 **What ciphertext shows.** Anyone who can fetch a pin's blocks sees the shape of its tree: how many entries each directory has, the sealed sizes, and, from links and tags, which entries stayed the same from one version to the next. It shows no name, git ID, mode, title or byte of content.
 
@@ -316,7 +316,7 @@ A repository version is uploaded in two steps, so no request carries more than a
 1. **Ask.** `POST /api/v1/have` with a signed command (op `have`, `target` = the dag-cbor CID of the list of CIDs asked) and up to 10,000 CIDs. The answer lists which of them the pin holds (`held`, as part of a published version) and which it has staged (`staged`). It says nothing about other pins. A client asks top-down: the root first, then the links of every block that is not held. A held block's whole subtree is on the instance; a staged block's may not be, so the walk continues below it. The questions follow the changed paths, not the size of the repository.
 2. **Stage.** `POST /api/v1/stage` with a signed command (op `stage`, `target` = the CID of the list of CIDs in the request), the CIDs, and the blocks in the same order: at most 64 blocks and 16 MiB + 64 KiB per request. Each block must hash to its CID (raw or dag-cbor, SHA-256) and be at most 1 MiB. Staged bytes count against the pin's upload budget (its plan) and the client address's. A staged block waits for its publish for a day (`KUNAI_STAGED_TTL_SECS`) and is then deleted unless something holds it. A pin may have at most its plan's `bytes_per_version` staged at once, and at most four blocks for every file its plan allows, plus one per MiB, plus 1,024.
 
-   Many blocks go in one request with `POST /api/v1/stage/car`: the same signed command, in base64url, in the `kunai-command` header, and a CARv1 stream as the body. It is ciphertext, so no `Content-Encoding` is taken (415). The stream's header (`roots`) lists the CID of every block in it, in order, and the command's `target` is the CID of that list, so the signature is checked before any block is read. At most 10,000 blocks and 128 MiB. Each block must be the next one of the list and hash to its CID. Budgets and caps are those of `stage`. Blocks are stored in groups of up to 512 (or 16 MiB), so a stream that breaks off keeps the groups it finished and the next `have` reports them. The answer of `usage` offers it: `transfer: {stage_car_blocks, stage_car_bytes, batch_versions}`.
+   Many blocks go in one request with `POST /api/v1/stage/car`: the same signed command, in base64url, in the `kunai-command` header, and a CARv1 stream as the body. It is ciphertext, so no `Content-Encoding` is taken (415). The stream's header (`roots`) lists the CID of every block in it, in order, and the command's `target` is the CID of that list, so the signature is checked before any block is read. At most 10,000 blocks and 128 MiB. Each block must be the next one of the list and hash to its CID. Budgets and caps are those of `stage`. Blocks are stored in groups of up to 512 (or 16 MiB), so a stream that breaks off keeps the groups it finished and the next `have` reports them. The request must have a `Content-Length` (411 without). The server holds it, and the version's totals in the optional header `Kunai-Upload: files=<n>; bytes=<n>; largest=<n>`, against the plan before it reads the body; it checks the bytes again as they arrive, group by group. Blocks waiting for a publish may not exceed what one version may hold, nor what is left of the pin's and the account's stored bytes. All streams share one amount of memory (`KUNAI_UPLOAD_BUFFER_MIB`). The answer of `usage` offers it: `transfer: {stage_car_blocks, stage_car_bytes, batch_versions}`.
 3. **Publish.** `POST /api/v1/publish` with the version record (whose `tree` is the root), the head record and the IPNS record, and no content. Several versions of one pin go in one request: see Batch publish.
 
 Every command is a `Command` record (schema, op, origin, pin, target, ts, sig), signed by the pin key with the same domain, bound to the instance origin and accepted within five minutes of the server's clock. Encodings: `StageBody {schema, command, cids, blocks}` and `HaveBody {schema, command, cids}`, strict DAG-CBOR; see the `staging` test vectors.
@@ -325,10 +325,10 @@ Every command is a `Command` record (schema, op, origin, pin, target, ts, sig), 
 
 - Every block reached must be held by the pin or staged by it. Anything else is refused as `missing_block`, worded the same whether or not another pin has the block.
 - Every new block is well formed: a tree block or a chunk list, canonical, within the block cap.
-- The server cannot open a tree block, so it checks what it can see: a tree block has one tag per link; a chunk list's chunks are full blocks but the last and add up to its `size`. Files are counted as file blocks and chunk lists under tree blocks; bytes are the text's own, which is a sealed block's size less its 40 bytes of nonce and tag. Names, git IDs and the version's commit are the readers' to check, and every client does (see [Verifying a path](#verifying-a-path)).
+- The server cannot open a tree block, so it checks what it can see: a tree block has one tag per link; the chunks of a file are full blocks but the last and add up to the `size` of its list. Files are counted as file blocks and chunk lists under tree blocks; bytes are the text's own, which is a sealed block's size less its 40 bytes of nonce and tag. Names, git IDs and the version's commit are the readers' to check, and every client does (see [Verifying a path](#verifying-a-path)).
 - The version's files, bytes and largest file, and the pin's stored bytes after it, are checked against the plan.
 
-For each checked block the server records what it adds up to (kind; files, bytes and largest file below it), so a later version is checked without reading its unchanged parts. The server takes chunk lists of one level (files up to 16 GiB).
+For each checked block the server records what it adds up to (kind; files, bytes and largest file below it), so a later version is checked without reading its unchanged parts. A chunk list must have the one shape its `size` allows (see Chunks): the right number of links, all to chunks or all to lists, each list below of the size its place gives it. So a file of any size is checked from its lists and the sizes of its blocks, and no chunk is read.
 
 ### Storing a repository
 
@@ -338,9 +338,9 @@ The index keeps one row per block per pin (`held`) with a count of what keeps th
 - one for each link to it from another block the pin holds (a tree block's links, a chunk list's chunks), counted with repeats;
 - one for a version record (kept until the whole pin is unpinned, so the history stays walkable) or the current head record.
 
-Publishing a version adds rows for its new blocks, one count on each link of a new block, and one on the root: the writes follow the change. Unpinning a version takes one count off its root; a block whose count reaches zero takes one off each of its links, and so on down. A block is deleted from the block store once no pin holds or stages it; Kubo deletes its copy in its next collection (see Kubo follows). This release work is queued in the index and runs in bounded steps, part of it before the unpin answers and the rest in the background, so it survives a restart. A block shared by two pins, or by two versions of one pin, stays while either uses it. The head record a publish replaces is refused as soon as the publish answers and deleted in the background, within a minute.
+Publishing a version adds rows for its new blocks, one count on each link of a new block, and one on the root: the writes follow the change. Unpinning a version takes one count off its root; a block whose count reaches zero takes one off each of its links, and so on down. A block is deleted from the block store once no pin holds or stages it; Kubo never has one, but for records and root trees (see Kubo follows). This release work is queued in the index and runs in bounded steps, for up to 20 seconds before the unpin answers and any rest in the background, so it survives a restart. A block shared by two pins, or by two versions of one pin, stays while either uses it. The head record a publish replaces is refused as soon as the publish answers and deleted in the background, within a minute.
 
-After the publish has answered, Kubo gets the version's new blocks in batches (one `block/put` per codec and up to 256 blocks), then a recursive pin on the root, moved from the previous version's root with `pin/update` when there is one. Records are pinned directly, as are single-file contents. When a version is unpinned and no other live version has the same root, its recursive pin goes. A version that holds a denied block has no pin in Kubo, because Kubo pins a tree whole or not at all; kunai still serves its other files.
+After the publish has answered, Kubo gets the version's records and its root tree, each pinned directly. It gets no other block of the repository. When a version is unpinned and no other live version has the same root, the root leaves Kubo.
 
 ## The git bridge
 
@@ -373,7 +373,7 @@ After the publish has answered, Kubo gets the version's new blocks in batches (o
 
 **Verification before writing.** The head is read and checked as everywhere else: the IPNS record's signature, the head record and the version record's pin signature, the link of every `prev`, and the rollback check against the sequences this machine has seen (`KUNAI_ACCEPT_ROLLBACK=1` accepts a rollback). Every block's hash is checked against the CID that named it. Every tree object is computed from the verified entries and must match the git ID and size the parent entry claims; every commit is computed and must match `meta.git.id`; every file must hash to its entry's blob ID. A single-file version's text is checked against its commit as the CLI checks it. A fetch writes nothing unless every check passes: the objects go into one temporary pack, which is indexed (one `git index-pack`) only after the whole fetch verified.
 
-**Fetching.** The helper walks back from `main` to the first version whose commit git already has (or to version 1, or to a removed version). Tree blocks are fetched a level at a time, 16 requests in parallel, for all those versions together; a directory whose tree object git already has is skipped with everything under it, and so is a file git has. Small files are fetched in parallel batches, large files 16 chunks at a time and streamed into the pack. With an instance, or a gateway that serves CAR, the blocks come on one stream per version (see One-stream fetch), four at a time, each leaving out what the version before it holds; the steps above are the same, reading blocks from the streams as they arrive, and any block a stream did not bring is requested on its own. Existence checks go through one `git cat-file --batch-command` process (git 2.36 or later).
+**Fetching.** The helper walks back from `main` to the first version whose commit git already has (or to version 1, or to a removed version). Tree blocks are fetched a level at a time, 16 requests in parallel, for all those versions together; a directory whose tree object git already has is skipped with everything under it, and so is a file git has. Small files are fetched in parallel batches, large files 16 chunks at a time and streamed into the pack. Blocks come from the block address (see Direct reads). Where that is the instance itself, or a gateway that serves CAR, the blocks come on one stream per version (see One-stream fetch), four at a time, each leaving out what the version before it holds; the steps above are the same, reading blocks from the streams as they arrive, and any block a stream did not bring is requested on its own. Existence checks go through one `git cat-file --batch-command` process (git 2.36 or later).
 
 **Pushing.** A push needs the pin's key (the seed). Each pushed commit becomes one version, published in order; the commit's author, committer, extra headers (such as `gpgsig`) and message are stored as raw bytes in `meta.git`, so the version's commit ID is the pushed commit's ID and a clone gets the same commits back. The version's title is the commit's subject line (at most 200 characters; none if empty); `created` is the time of the publish.
 
@@ -457,7 +457,7 @@ It is pin number `4294967295 - g` of the seed, with `g` its generation, 0 for a 
 - The account pin is the first generation that the instance does not answer with 410 (removed). A client remembers which one it found.
 - A client starts a new generation when the history has 4,000 versions, because every version leaves a signed record behind: it publishes the newest contents as generation `g + 1`, then unpins generation `g` whole. If it stops in between, `g` is still the account pin and the next attempt publishes on top of `g + 1`. Share links to the profile end with a generation.
 
-**It is not the account key.** Claims and usage are signed by the profile key, which is what an instance knows an account by. The account pin has a key of its own, and clients never claim it. If the two were one key, a claimed pin's account would be the ID of a pin, and the instance could read off whose account pin it is. As it is, the instance holds one more folder pin with sealed names, no claim and no mark.
+**It is not the account key.** Claims and usage are signed by the profile key, which is what an instance knows an account by. The account pin has a key of its own, and clients never claim it for the account. If the two were one key, a claimed pin's account would be the ID of a pin, and the instance could read off whose account pin it is. Clients claim the account pin **for itself**: its claim names its own pin key as the account. That keeps it where an instance removes pins without an account, or takes none ([docs/plans.md](docs/plans.md)). The instance learns that this pin is somebody's account pin, and not whose.
 
 ### What is in it
 
@@ -637,15 +637,17 @@ Writes are authenticated by the signed records themselves, so the API has no ses
 | `POST /api/v1/stage` | Stage a batch of blocks for a pin's next repository version |
 | `POST /api/v1/stage/car` | Stage many blocks from one CAR stream |
 | `POST /api/v1/claim` | Link a pin to an account, or unlink it |
+| `POST /api/v1/reports` | Report a share link: JSON `{link, reason}`. `/report` is the same as a form |
 | `POST /api/v1/usage` | A pin's or account's plan, limits and usage |
 | `GET /s/<token>` and below | Read through a share link (see [Share links](#share-links)) |
 | `GET /p/<pin id>`, `/v/<version CID>` and below | That the pin is private; the owner's page in a browser |
 | `GET /api/v1/car/<version CID>` | One version's record, trees and blocks as a CAR stream of ciphertext (see One-stream fetch) |
 | `GET /api/v1/pins/<pin id>` | JSON: head and version list |
-| `GET /api/v1/blocks/<cid>` | Raw block bytes, ciphertext or signed records |
-| `GET /api/v1/ipns/<pin id>` | The signed IPNS record |
+| `GET /ipfs/<cid>` | Raw block bytes, ciphertext or signed records (see [The block address](#the-block-address)) |
+| `GET /ipns/<pin id>` | The signed IPNS record |
+| `GET /api/v1/ipns/<pin id>` | The same, never from a cache |
 | `GET` and `PUT /api/v1/keychain` | Fetch or store the passkey-encrypted keychain |
-| `GET /healthz` | Liveness, plus Kubo and block store status, the queue of work Kubo still has to do (`kubo_queue`: `depth`, `ipns`, `oldest_secs`) and its collections (`kubo_gc`: `last_finished`, `last_secs`, `last_removed_blocks`, `oldest_removal_secs`, `ceiling_secs`). 200 while kunai can serve and accept writes, 503 when the block store does not answer or the index takes no writes. `status` is `ok`, `degraded` or `down`; `degraded` lists what is not right but stops nothing: `kubo` (Kubo does not answer) and `disk` (over the high-water mark: new pins are refused) |
+| `GET /healthz` | `{"up": …, "accepting_pins": …}` and nothing more. 200 while kunai can serve and accept writes, 503 when the block store does not answer or the index takes no writes. The operator's address (`KUNAI_OPERATOR_BIND`) answers the same path in detail: see docs/self-hosting.md |
 
 **Publish**
 
@@ -656,7 +658,7 @@ The body carries the signed version record, the signed head record, the signed I
 3. Checks that `n` is the current head plus one and that `prev` is the current head.
 4. Applies the size cap, rate limits, and denylist.
 5. Checks a repository's tree from its root (only blocks the pin does not hold yet), then the plan's limits.
-6. Writes the blocks to the block store and, in one index transaction, records the version and queues what Kubo has to do: import and pin the blocks, unpin the old head, put the IPNS record. No request waits for Kubo.
+6. Writes the blocks to the block store and, in one index transaction, records the version and queues what Kubo has to do: put and pin the records and the root tree, drop the old head, put the IPNS record. No request waits for Kubo.
 7. Updates the index and returns the pin ID and version CID.
 
 Posting the same records twice is a no-op. A stale `prev` returns a conflict with the current head, so the client can rebase.
@@ -686,7 +688,7 @@ The body is the exact content bytes. Provenance goes in headers, so nothing is m
 
 **Caching and privacy rules**
 
-- A block (`/api/v1/blocks/<cid>`) never changes and is ciphertext: it is served as immutable, and purged from the edge when removed.
+- A block (`/ipfs/<cid>`) never changes and is ciphertext: it is served as immutable, and purged from the edge when removed.
 - An answer that holds decrypted content is `no-store`, everywhere. So is every answer to a link request or a grant request, whatever its status.
 - The access log has, for each request, the method, the route's pattern, the status and the time. Never the path, on any route: a link pasted into the wrong address would be in it. A request that matches no route is logged as `(no route)`. Query strings are never logged. Libraries log at `info` at most, whatever `RUST_LOG` says, because below that they write out what they parse. Every response sends `Referrer-Policy: no-referrer`.
 - A reverse proxy in front has its own log. [docs/self-hosting.md](docs/self-hosting.md) says how to keep `/s/` paths out of it. The shipped Compose file has no proxy.
@@ -716,29 +718,100 @@ This is what [Reading through the server](#reading-through-the-server) serves. A
 
 **Ranges.** Raw files take one `Range: bytes=` range (`a-b`, `a-`, `-n`) and answer 206 with `Content-Range`, or 416 with `bytes */<size>` when it cannot be satisfied. Several ranges or another unit get the whole file. A range of a large file reads only the chunks it covers; one answer holds at most 16 MiB, and a longer range gets its first 16 MiB (a shorter 206 is allowed; clients ask again). A file of one block is read and checked whole.
 
+**Too large for a link.** A file or a folder's bundle of more than `KUNAI_LINK_MAX_BYTES` (default 1 GiB) is not read out: 413, plain text, with the `kunai get` command that reads it. The page of such a file shows its name, its size and that command, and no download.
+
 **Large files.** A raw file of more than one block is streamed one chunk at a time; every chunk is hash-checked and the whole file against its git blob ID. A mismatch ends the stream with an error, so a client never sees a clean end.
 
 **Takedowns.** A denied block is refused on every path (451), so denying one file of a repository holds whatever path names it. Since blocks are sealed per path, denying a block does not touch the same bytes at another path or in another pin.
 
 ## Storage and IPFS
 
-R2 serves reads, and Kubo makes the same blocks available to the rest of the IPFS network. Either one can rebuild the other.
+One store holds the content. It is object storage: R2, any S3-compatible store, or a directory of a small instance. Every block is served from it over HTTPS by its hash. Kubo holds no content: it announces where the content is, and publishes IPNS records.
 
-**Blocks**
+### The block store
 
-- **R2:** every block is stored under `blocks/<cid>`. The `object_store` crate also supports local disk, which is the self-host default.
-- **Kubo:** after a publish, the server puts each block with `block/put`, using the same codec and hash so the CIDs match. Records and single-file contents are pinned directly; a repository version's blocks are put in batches and its root tree is pinned recursively (see Storing a repository).
-- **Only what kunai pinned is served.** The server never fetches unknown CIDs from the network on demand.
+| Object | What it is | Reachable from outside |
+| --- | --- | --- |
+| `ipfs/<cid>` | One block: ciphertext, or a signed record. `<cid>` is the canonical CIDv1 in base32 | Yes |
+| `ipfs/bafkqaaa` | The empty identity block, which IPFS clients ask for to see if an address is a gateway | Yes |
+| `ipns/<pin id>` | The pin's latest signed IPNS record | Yes |
+| `removed/<pin id>/<n>`, `removed/<pin id>/all` | A marker that version n, or the whole pin, was removed, for `reindex` and `restore`; empty if the owner did it, `instance` if the instance did | **No** |
+| `meta/layout` | The version of this layout (2) | **No** |
 
-**Kubo follows**
+The names are the paths of IPFS's [trustless gateway specification](https://specs.ipfs.tech/http-gateways/trustless-gateway/), so a CDN or the store's own public address answers the same requests as the server, with no server in the path. Each object carries its `Content-Type` (`application/vnd.ipld.raw`, `application/vnd.ipfs.ipns-record`), its `Cache-Control` and, for a block, `Content-Disposition: attachment; filename="<cid>.bin"`.
+
+The index, grants, keychains and denylist are never in the store. A store with objects under `blocks/` was made by a kunai before this layout and is refused by name.
+
+### The block address
+
+`KUNAI_BLOCK_URL` is the address blocks are read from. Unset, it is the server itself (`KUNAI_PUBLIC_URL`). Set, it is a public address of the store, with a CDN in front.
+
+| Request | Answer |
+| --- | --- |
+| `GET`, `HEAD /ipfs/<cid>?format=raw`, or `Accept: application/vnd.ipld.raw` | The block. `Content-Type: application/vnd.ipld.raw`, `Content-Disposition`, `Etag: "<cid>.raw"`, `Cache-Control: public, max-age=31536000, immutable`, `X-Content-Type-Options: nosniff`, `X-Ipfs-Roots`, byte ranges |
+| `GET`, `HEAD /ipfs/<cid>?format=car` with `dag-scope=block` or `entity` | A CAR of that one block (server only). `dag-scope=all` is refused: a version record links to the whole history. `GET /api/v1/car/<version CID>` streams one version |
+| `GET`, `HEAD /ipns/<pin id>?format=ipns-record` | The signed IPNS record, cacheable for the TTL it gives itself (5 minutes) |
+
+The server adds what a plain store cannot: 410 for a removed block and 451 for a denied one, instead of 404. Without `format` and `Accept` it answers with the raw block, as a store does. Paths below a CID and other formats are 400.
+
+**What may be cached.** Everything under `/ipfs/`, for ever, whatever the query string says. A removed block is deleted from the store first and then purged from the CDN: from Cloudflare (`KUNAI_CF_ZONE`, `KUNAI_CF_TOKEN`) or by a hook (`KUNAI_PURGE_HOOK`, an address that gets `POST {"urls": [...]}`).
+
+**What must not be reachable.** Only `/ipfs/` and `/ipns/`. An S3 bucket policy can say so; a public address of an R2 bucket serves every object by name, so it needs the CDN rule in [docs/self-hosting.md](docs/self-hosting.md). `kunai-server check-block-url` tests the address from outside.
+
+**Clients learn it** from the header `Kunai-Blocks` on every answer of the API; a page of the app has it as `data-blocks`. The CLI uses it only if it is `https`, or if the instance itself is plain `http`. It need not be trusted: every block is checked against its hash by whoever fetches it.
+
+### Direct reads
+
+- `kunai get`, `kunai verify`, `git clone` and `fetch`, and the app ask the server for the signed IPNS record, the version list and a link's grant. Everything else is a block, fetched from the block address, a bounded number at a time (16; 6 in a browser), checked and decrypted on the device.
+- Where the block address is the server itself, the CLI may take a whole version as [one stream](#one-stream-fetch) instead. Where it is not, it never does.
+- A block that does not match its hash is an error. It is not asked for elsewhere.
+- The app reads files of up to 100 MiB. For its owner a larger one is a name, a size and the `kunai get` command, as at a link.
+- A block that the address does not have (404, or the 403 of a store that lists nothing) is asked for once at the server with `HEAD`, only for the reason: removed, denied, or lost.
+- **A range** of a file needs the trees on the way to it, the file's chunk lists that cover the range, and the chunks in it: `kunai get --range <first>-<last>`, and `read_range` in the library.
+- **Through a share link's address** (`curl`) the server decrypts and streams, with `Range`. It holds one chunk at a time. Above `KUNAI_LINK_MAX_BYTES` (default 1 GiB) a file or a bundle is answered with 413 and plain text: the `kunai get` command that reads it.
+
+### Big files
+
+- The tree format carries a file of 64 GiB unchanged: 65,539 chunks in five chunk lists under one, each at most 672 KiB.
+- **Upload.** The CLI reads a file of more than one chunk twice, and never holds it. The first pass computes the CIDs and the git ID; the second reads each missing chunk again, seals it again (sealing the same bytes at the same path gives the same block) and sends it. A chunk that changed in between is an error. Four streams of up to 64 MiB run in parallel, and each has one chunk in memory. The program stays under 160 MiB whatever the size of the file.
+- `kunai publish <file>` of a file that is over one block, or is not text, makes a folder with that one file. `kunai update <pin> <file>` replaces it, if the pin holds that file and nothing else.
+- **git push** reads a blob over 256 KiB from git once, into an unnamed file in the repository's folder, since git hands out a blob only from its start. From there it goes the same way. **Re-keying** seals a chunk again as it comes in; beyond the first 16 MiB it keeps only the new CID, and reads the chunk again when it is sent.
+- **Resume.** Before sending, the client asks which blocks the pin already has or has staged (`have`). After a kill, the same command sends the rest.
+- Uploads pass through the server, which checks every block and passes it to the store. The server never holds more than a few groups of blocks per stream.
+
+### Finding a pin on the IPFS network
+
+**The question.** How does an operator make blocks that sit behind an HTTPS address findable on the public IPFS network today, without a node that stores them? Researched on Dec 22, 2026.
+
+**What stock clients can do.** Kubo fetches blocks over HTTPS from providers that announce an address such as `/dns/blocks.example/tcp/443/https`. This was opt-in in [Kubo 0.35](https://github.com/ipfs/kubo/blob/master/docs/changelogs/v0.35.md) and is on by default [since 0.36](https://github.com/ipfs/kubo/blob/master/docs/changelogs/v0.36.md) ([`HTTPRetrieval`](https://github.com/ipfs/kubo/blob/master/docs/config.md#httpretrieval)). It wants TLS and HTTP/2, follows no redirect, takes blocks of up to 2 MiB, asks for `/ipfs/bafkqaaa?format=raw` first, and then for `/ipfs/<cid>?format=raw`. ([boxo `httpnet`](https://github.com/ipfs/boxo/tree/main/bitswap/network/httpnet))
+
+| Route | Today | Verdict |
+| --- | --- | --- |
+| **IPNI** (`cid.contact`), an index of providers that stock clients ask through [delegated routing](https://specs.ipfs.tech/routing/http-routing-v1/) | The operator runs a [publisher](https://github.com/ipni/index-provider): a chain of signed advertisements that the indexer comes to fetch. No released Kubo makes one | Works, but not with stock software on the operator's side, and it depends on one service |
+| **Delegated routing, `PUT /routing/v1/providers`** | Kubo can send its announcements to a router that takes them ([IPIP-526](https://github.com/ipfs/specs/pull/526)). We found no public router that stock clients ask and that accepts them from everybody | Not today |
+| **A provider record on the DHT by a pure HTTP server** | A record can only come from a libp2p peer about itself (`handleAddProvider` in [go-libp2p-kad-dht](https://github.com/libp2p/go-libp2p-kad-dht)). Work in progress: [ipfs/specs#496](https://github.com/ipfs/specs/issues/496) | Not today |
+| **Kubo announces on kunai's behalf** | `Addresses.AppendAnnounce` adds the block address to the addresses Kubo announces for itself. `ipfs provide` and `ipfs routing provide` refuse a CID that is not in the local store, so Kubo can announce only what it holds | **Works, with released Kubo on both sides. Built** |
+
+**Why roots and records are enough.** A client walks from the block it asked for. Once it is connected to the provider of that block, it asks the same address for the blocks beneath. So kunai's Kubo holds, pins directly and announces three small blocks of a version: the version record, the head record and the root tree. The file blocks, chunk lists and lower trees are in the store only. (A single-file version's content block is reached from its record.)
+
+**What we tested** with stock nodes on a closed Docker network with its own DHT: node A pins one DAG-CBOR block that links to four raw blocks A does not have and announces `/dns/…/tcp/443/https`; node B, which knows nothing, runs `ipfs refs -r <root>`. With Kubo 0.41.0 and 0.43.2 on either side, B found A in the DHT, got all five blocks over HTTPS, and A sent none.
+
+**Bitswap has to be off on kunai's Kubo.** With Bitswap on, a 0.43.2 client that was already connected to A got the root from it over Bitswap, then asked A for the other blocks over Bitswap too, and never tried HTTPS. It got none of the four. The same happened with only `Bitswap.ServerEnabled` off. With `Bitswap.Libp2pEnabled` off as well, all eight combinations of versions and connections worked. So kunai's Kubo speaks no Bitswap at all.
+
+**What a stranger's node can and cannot do**
+
+- It can resolve a pin ID through IPNS, find and fetch the head record, the version records and everything beneath them. Kubo 0.36 or newer, defaults unchanged, if the block address has a certificate it trusts and speaks HTTP/2.
+- It can fetch any block by its CID over plain HTTPS from the block address, and check it, with any HTTP client.
+- It cannot find a lone inner block (one file's CID) through the DHT: only the announced blocks can be found.
+- A client that speaks only Bitswap (Kubo before 0.36, or `HTTPRetrieval` turned off) finds the provider and gets nothing.
+- Without `KUNAI_BLOCK_URL` set to an `https` address (or an `https` public URL of the server), there is no address to announce, and only IPNS works.
+- Everything it gets is ciphertext and signatures.
+
+### Kubo follows
 
 - Publish, update, unpin and deny answer from kunai's own store and index and never wait for Kubo. What Kubo has to be told is written to a queue in the index, in the same transaction as the change. The queue survives a restart or a crash at any point, is applied in order per pin, and is retried until it succeeds.
-- An unpin or a replaced record only removes the pin in Kubo. Its garbage collection deletes the blocks. kunai starts one after a removal, at least a minimum gap (default 10 minutes) after the last one and no later than a ceiling (default one hour) after the removal. An operator can run one at once with `kunai-server collect`. No collection runs while an import is half done.
-- **What removal promises.** Removed content is gone from the instance at once: its links and its blocks are refused as soon as the request has answered. It is gone from the instance's IPFS node within the ceiling, as long as that node is up and answering. Copies that others have already fetched, and the provider records on the IPFS network that say where the content was, are outside kunai's control.
-
-**Announcing to the network**
-
-Kubo announces pinned CIDs to the DHT. Kubo 0.39 made the sweep provider the default, which removes the old bottleneck of announcing one CID at a time. The provide strategy is `pinned`: every block under a pinned root is announced, so each file of a repository can be found by its CID. An instance with very large repositories can switch to `roots` (DECISIONS D81). Source: [Kubo releases](https://github.com/ipfs/kubo/releases).
+- For a new version Kubo gets the records and the root tree (`block/put`, then a direct pin). For a removal it loses the pin and the block (`pin/rm`, `block/rm`). There is nothing left for a garbage collection to find, so kunai starts none.
+- **What removal promises.** Removed content is gone from the instance at once: its links are refused as soon as the request has answered, and its blocks are deleted from the store, which is what the block address serves. (An unpin deletes for up to 20 seconds before it answers; only what is left after that is deleted in the background.) Then the CDN is purged. Copies that others have already fetched, and the provider records on the IPFS network, are outside kunai's control.
 
 **IPNS**
 
@@ -755,11 +828,11 @@ IPNS over the DHT can be slow and occasionally fails to resolve. Kunai does not 
 
 | Lost | Rebuilt from |
 | --- | --- |
-| Index database | Version and IPNS records in the block store |
-| R2 bucket | Kubo’s pinned blocks |
-| Kubo datastore | Re-put every block from R2 |
+| Index database | A backup; or, without grants, keychains and claims, the records in the block store (`reindex`) |
+| The block store | A backup. There is no second copy: Kubo holds none |
+| Kubo datastore | `resync-kubo`: records and root trees from the block store |
 | Grants | Nothing. Owners make new links |
-| The whole instance | Any IPFS node that still has the blocks, and the owner's seed |
+| The whole instance | A backup, or any IPFS node that fetched the blocks, and the owner's seed |
 
 ## Web client
 
@@ -780,7 +853,7 @@ Server-rendered pages, then plain ES modules on top. No framework, no bundler, n
 
 **Without scripts** a share link shows its content, versions, clone line and downloads. Controls that need a script are not shown.
 
-**Content-Security-Policy** of every page: `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`. No inline script or style. Images in a pin are shown from a `blob:` of bytes the browser fetched as ciphertext, checked and opened; no element is pointed at a URL that serves user bytes.
+**Content-Security-Policy** of every page: `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' <the block address, if it is another>; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`. No inline script or style. Images in a pin are shown from a `blob:` of bytes the browser fetched as ciphertext, checked and opened; no element is pointed at a URL that serves user bytes.
 
 **The token** of a share link is read from the page's own address and stays in the page. No request but those to the link's own address carries it: the page's verification asks for the grant by its lookup ID.
 
@@ -871,6 +944,7 @@ kunai update <pin> notes.md        a new version; for a folder, uploads only wha
 kunai get <pin or link>            fetches, verifies signatures and hashes, decrypts locally
 kunai get <link> -o ./copy         writes a verified copy of a folder
 kunai get <link>/files/src/a.rs    prints one file; a directory prints its listing
+kunai get <link>/files/model.bin --range 0-1023   these bytes, fetching only the blocks that hold them
 kunai history <pin or link> [--path src]
 kunai diff <pin or link> [--from N] [--to M] [--path P] [--name-only]
 kunai verify <pin or link> [--gateway <url>]
@@ -883,9 +957,10 @@ kunai account | claim | unclaim    your account's plan and usage; link pins to i
 
 - **`<pin>`** is a pin ID or its address, with `/v/<n>` or `/files/<path>` after it. The owner's seed opens it. Without the seed the CLI says that the pin is private and that its owner can create a share link.
 - **`<link>`** is a share link. The CLI sends only its lookup ID and never the token.
-- `get` never trusts the server. It fetches raw blocks, checks them with `kunai-core`, and decrypts on the machine. For a link that covers one path it checks the route and says that names above it were not checked.
+- `get` never trusts the server or the block address. It fetches raw blocks, sixteen at a time, checks them with `kunai-core`, and decrypts on the machine. A file goes to standard output or into `-o` as it arrives and is never held whole: `-o` names it only once all of it was checked, and standard output that ends in an error is not a whole file. For a link that covers one path it checks the route and says that names above it were not checked.
 - `verify --gateway` reads blocks and IPNS records from any public IPFS gateway. For a share link the grant still comes from the instance; the owner needs no instance at all.
 - **Directories.** `publish` and `update` take a directory. `.git` is always skipped. Left out by default, with a line that says what and how many: what `.gitignore` files name (in any directory, with git's rules; global excludes and `.git/info/exclude` are not read), system files, files that may hold secrets such as `.env`, dependencies and build output. The list is `kunai-core::pick`, the same as the browser's folder chooser. `--include-all` keeps all of them; `--no-ignore` keeps only what `.gitignore` names. `update` uses the same rules, so a pin made with `--include-all` is updated with it. Names are normalized to NFC and must be valid names; non-UTF-8 names are refused. Symlinks are stored as symlinks, never followed; other special files are skipped with a note. Empty directories are left out, as in git.
+- **Files over 256 KiB** stay on the disk until they are sent (see [Big files](#big-files)).
 - **Uploads** go as in Uploading a repository: `have` from the root down, then four parallel staging requests of up to 64 blocks and 15 MiB, or, when there is more than one, CAR streams of up to 10,000 blocks and 64 MiB each. Progress is shown on a terminal. An interrupted upload resumes when the same command runs again: staged blocks are kept for a day and are not sent twice. Before uploading, the CLI asks the instance for the pin's plan and usage and refuses early what the plan would refuse.
 - **Updates** compare the directory with the current version by git IDs: a file or directory whose git ID, size and mode match keeps its entry and blocks unread, so an update reads, builds and uploads in proportion to what changed.
 - **`get -o <dir>`** writes into a new directory next to `<dir>` and renames it into place only after every block, directory git ID, file git blob ID and the commit have been checked. It refuses an existing directory.
@@ -913,7 +988,7 @@ With no accounts, limits and removal have to work from day one. Moderation acts 
 
 **Removal**
 
-- **Unpin by the author:** deletes the pin's share links and removes blocks for one version or the whole pin, except blocks another version or pin still uses: from the instance at once, and from its IPFS node within the collection ceiling (see Kubo follows). The version number stays in history as “removed”.
+- **Unpin by the author:** deletes the pin's share links and removes blocks for one version or the whole pin, except blocks another version or pin still uses: from the block store at once (see Kubo follows). The version number stays in history as “removed”.
 - **Denylist by the operator:** blocks a CID or a pin from being served or re-published. Used for takedowns and malware. Denying a repository version also denies the blocks of its tree that no other live version uses.
 - **Honest limit:** removal stops kunai from hosting content. Copies that other IPFS nodes already fetched are outside kunai’s control. They are ciphertext.
 

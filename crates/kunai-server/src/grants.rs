@@ -62,9 +62,7 @@ fn delete(c: &Connection, which: &str, p: &[&dyn rusqlite::ToSql]) -> rusqlite::
     let t = now();
     c.execute("DELETE FROM grants_gone WHERE until < ?1", [t])?;
     c.execute(
-        &format!(
-            "INSERT OR REPLACE INTO grants_gone (lookup, until) SELECT lookup, created + {SKEW} FROM grants WHERE created + {SKEW} >= {t} AND {which}"
-        ),
+        &format!("INSERT OR REPLACE INTO grants_gone (lookup, until) SELECT lookup, created + {SKEW} FROM grants WHERE created + {SKEW} >= {t} AND {which}"),
         p,
     )?;
     c.execute(&format!("DELETE FROM grants WHERE {which}"), p)
@@ -134,39 +132,61 @@ pub fn missed(s: &AppState, ip: &str) {
 /// use is on disk when this returns, and with it when the window ends.
 pub fn find(s: &AppState, lookup: &[u8; 32]) -> ApiResult<Option<Grant>> {
     let t = now();
-    let c = s.db.conn();
-    let row: Option<(Vec<u8>, Option<u64>, Option<u64>, Option<u64>)> = c
-        .prepare_cached("SELECT record, first_used, last_used, ends FROM grants WHERE lookup = ?1")?
-        .query_row([&lookup[..]], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
-        .optional()?;
-    let Some((record, first, last, ends)) = row else { return Ok(None) };
-    if ends.is_some_and(|e| e <= t) {
-        delete(&c, "lookup = ?1", &[&&lookup[..]])?;
+    let minute = t - t % 60;
+    type Row = (Vec<u8>, Option<u64>, Option<u64>, Option<u64>);
+    let look = |c: &Connection| -> rusqlite::Result<Option<Row>> {
+        c.prepare_cached("SELECT record, first_used, last_used, ends FROM grants WHERE lookup = ?1")?
+            .query_row([&lookup[..]], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .optional()
+    };
+    let open = |record: &[u8]| Grant::decode(record).map_err(|_| ApiError::internal("a stored grant does not verify"));
+    let ended = |ends: Option<u64>| ends.is_some_and(|e| e <= t);
+    let Some((record, first, last, ends)) = look(&s.db.read())? else { return Ok(None) };
+    step("grant.use.found");
+    if !ended(ends) && first.is_some() && last == Some(minute) {
+        return Ok(Some(open(&record)?));
+    }
+    // Something to write. It is looked at again, as only one can write: of
+    // two first uses at once, the first starts the window.
+    let mut c = s.db.conn();
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let Some((record, first, last, ends)) = look(&tx)? else { return Ok(None) };
+    if ended(ends) {
+        delete(&tx, "lookup = ?1", &[&&lookup[..]])?;
+        tx.commit()?;
         erase(&c);
         return Ok(None);
     }
-    let g = Grant::decode(&record).map_err(|_| ApiError::internal("a stored grant does not verify"))?;
-    step("grant.use.found");
-    let minute = t - t % 60;
+    let g = open(&record)?;
     if first.is_none() || last != Some(minute) {
         let first = first.unwrap_or(t);
-        let tx = rusqlite::Transaction::new_unchecked(&c, TransactionBehavior::Immediate)?;
-        let n = tx
-            .prepare_cached("UPDATE grants SET first_used = ?2, last_used = ?3, ends = ?4 WHERE lookup = ?1")?
-            .execute(params![&lookup[..], first, minute, g.ends(Some(first))])?;
+        tx.prepare_cached("UPDATE grants SET first_used = ?2, last_used = ?3, ends = ?4 WHERE lookup = ?1")?.execute(params![
+            &lookup[..],
+            first,
+            minute,
+            g.ends(Some(first))
+        ])?;
+        // Once opened, a pin has no end of its own (`policy`).
+        tx.prepare_cached("UPDATE pins SET opened = ?2 WHERE id = ?1 AND opened IS NULL")?.execute(params![g.pin_id()?.to_string(), t])?;
         step("grant.use.written");
-        tx.commit()?;
-        step("grant.use.committed");
-        if n == 0 {
-            return Ok(None); // deleted by another process since it was read
-        }
     }
+    tx.commit()?;
+    step("grant.use.committed");
     Ok(Some(g))
+}
+
+/// What a link that is not there is answered with: the instance says so if it
+/// removed what the link was for, and nothing otherwise.
+pub fn gone(s: &AppState, lookup: &[u8; 32]) -> ApiError {
+    match crate::removal::took_link(s, lookup) {
+        Ok(true) => ApiError::removed("pin", true),
+        _ => dead(),
+    }
 }
 
 /// Whether a link of this pin would work now. Does not count as a use.
 pub fn is_live(s: &AppState, lookup: &[u8; 32], pin: &str) -> bool {
-    let c = s.db.conn();
+    let c = s.db.read();
     let r = c.prepare_cached("SELECT 1 FROM grants WHERE lookup = ?1 AND pin = ?2 AND (ends IS NULL OR ends > ?3)");
     r.and_then(|mut q| q.exists(params![&lookup[..], pin, now()])).unwrap_or(false)
 }
@@ -189,6 +209,9 @@ pub async fn create(State(s): State<AppState>, headers: HeaderMap, addr: Addr, b
         return Err(ApiError::bad("the grant's time must be within five minutes of the server's clock"));
     }
     let ends = g.ends(None);
+    if ends.is_some_and(|e| !crate::api::fits(e)) {
+        return Err(ApiError::bad("the link's end is out of range"));
+    }
     if ends.is_some_and(|e| e <= t) {
         return Err(ApiError::bad("this link would have ended already"));
     }
@@ -196,6 +219,7 @@ pub async fn create(State(s): State<AppState>, headers: HeaderMap, addr: Addr, b
     let id = cids::cbor_cid(&body.grant).to_string();
     let answer = |code: StatusCode| no_store((code, Json(json!({ "id": id, "pin": pin, "ends": ends }))));
     let plan = plan_of(&s, &pin)?;
+    crate::policy::blocked(&s, &pin, plan.account.as_deref())?;
     let mut c = s.db.conn();
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let there: Option<Vec<u8>> = tx.query_row("SELECT record FROM grants WHERE lookup = ?1", [&g.lookup], |r| r.get(0)).optional()?;
@@ -209,8 +233,10 @@ pub async fn create(State(s): State<AppState>, headers: HeaderMap, addr: Addr, b
     if denied(&pin)? {
         return Err(ApiError::denied());
     }
-    if !tx.prepare("SELECT 1 FROM pins WHERE id = ?1 AND removed = 0")?.exists([&pin])? {
-        return Err(ApiError::not_found("pin"));
+    match tx.query_row("SELECT removed FROM pins WHERE id = ?1", [&pin], |r| r.get::<_, i64>(0)).optional()? {
+        Some(0) => {}
+        Some(crate::db::BY_INSTANCE) => return Err(ApiError::removed("pin", true)),
+        _ => return Err(ApiError::not_found("pin")),
     }
     let version = g.version.map(|v| v.to_string());
     if let Some(v) = &version {
@@ -294,13 +320,11 @@ pub async fn revoke(State(s): State<AppState>, headers: HeaderMap, addr: Addr, b
 pub async fn lookup(State(s): State<AppState>, headers: HeaderMap, addr: Addr, Path(id): Path<String>) -> ApiResult<Response> {
     let ip = client_ip(&s, &headers, addr.map(|a| (a.0).0));
     gate(&s, &ip)?;
-    let g = match kunai_core::util::key_from_b64url(&id) {
-        Ok(l) if b64url(&l) == id => find(&s, &l)?,
-        _ => None,
-    };
+    let asked = kunai_core::util::key_from_b64url(&id).ok().filter(|l| b64url(l) == id);
+    let g = asked.map(|l| find(&s, &l)).transpose()?.flatten();
     let Some(g) = g else {
         missed(&s, &ip);
-        return Err(dead());
+        return Err(asked.map_or_else(dead, |l| gone(&s, &l)));
     };
     let mut r = no_store(g.encode());
     r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/cbor"));

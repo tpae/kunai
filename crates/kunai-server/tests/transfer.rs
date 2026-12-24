@@ -7,11 +7,11 @@ use kunai_cli::Instance;
 use kunai_cli::car::{self as ccar, CarSource, Job, Spool};
 use kunai_cli::pace::Body;
 use kunai_cli::repo::{self, FileNode, Signed, TreeDraft};
+use kunai_core::access::Access;
 use kunai_core::build;
 use kunai_core::car::{self, Decoder};
 use kunai_core::cids::{self, Cid};
 use kunai_core::fetch::{self, Source};
-use kunai_core::access::Access;
 use kunai_core::keys::{NodeKey, Seed};
 use kunai_core::pinid::PinId;
 use kunai_core::tree;
@@ -37,7 +37,7 @@ fn start(tweak: impl FnOnce(&mut Config)) -> Srv {
     unsafe { std::env::set_var("KUNAI_CONFIG_DIR", d.path()) };
     let _ = tracing_subscriber::fmt().with_test_writer().with_max_level(tracing::Level::WARN).try_init();
     let dir = tempfile::tempdir().unwrap();
-    let mut cfg = Config::for_tests(dir.path().to_str().unwrap(), std::env::var("KUNAI_TEST_KUBO").ok());
+    let mut cfg = Config::for_tests(dir.path().to_str().unwrap(), std::env::var("KUNAI_TEST_KUBO").ok()).with_operator();
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     l.set_nonblocking(true).unwrap();
     let base = format!("http://{}", l.local_addr().unwrap());
@@ -58,11 +58,16 @@ fn start(tweak: impl FnOnce(&mut Config)) -> Srv {
     Srv { base, cfg, state, _dir: dir }
 }
 
+/// The operator's `/healthz`.
+fn operator(cfg: &Config) -> String {
+    format!("http://{}/healthz", cfg.operator_bind.as_ref().unwrap())
+}
+
 /// Wait until nothing is queued for Kubo (D122).
-fn kubo_done(base: &str) {
+fn kubo_done(cfg: &Config) {
     let c = reqwest::blocking::Client::new();
     for _ in 0..1200 {
-        let h: serde_json::Value = c.get(format!("{base}/healthz")).send().unwrap().json().unwrap();
+        let h: serde_json::Value = c.get(operator(cfg)).send().unwrap().json().unwrap();
         if h["kubo_queue"]["depth"] == 0 {
             return;
         }
@@ -212,13 +217,13 @@ fn a_version_is_one_stream() {
     assert_eq!(set(&decode(&r.bytes().unwrap()).1), want);
 
     // Only what version 1 lacks, and the reads follow the difference.
-    let before = srv.state.store.1.get().0;
+    let before = srv.state.store.counters.get().0;
     let r = get(&format!("{}/api/v1/car/{v2}?have={v1}", srv.base), "");
     assert_eq!(r.headers()["cache-control"], "no-store");
     let (_, diff) = decode(&r.bytes().unwrap());
     let new: HashSet<Cid> = d2.blocks.keys().filter(|c| !d1.blocks.contains_key(c)).copied().chain([v2]).collect();
     assert_eq!(set(&diff), new);
-    let reads = srv.state.store.1.get().0 - before;
+    let reads = srv.state.store.counters.get().0 - before;
     assert!(reads <= 2 * new.len() as u64 + 4, "{reads} reads for {} blocks", new.len());
     // Backwards works as well, and a version against itself is its record.
     let back: HashSet<Cid> = d1.blocks.keys().filter(|c| !d2.blocks.contains_key(c)).copied().chain([v1]).collect();
@@ -234,10 +239,14 @@ fn a_version_is_one_stream() {
     let (v3, _) = version(&inst, &pin, 3);
     let (_, diff) = decode(&get(&format!("{}/api/v1/car/{v3}?have={v2}", srv.base), "").bytes().unwrap());
     let d3 = draft(&files, &k);
-    let lists: Vec<Vec<Cid>> = d3.blocks.iter().filter_map(|(c, b)| match car::links(c, b).unwrap() {
-        car::Links::Chunks(l) => Some(l),
-        _ => None,
-    }).collect();
+    let lists: Vec<Vec<Cid>> = d3
+        .blocks
+        .iter()
+        .filter_map(|(c, b)| match car::links(c, b).unwrap() {
+            car::Links::Chunks(l) => Some(l),
+            _ => None,
+        })
+        .collect();
     assert_eq!((lists.len(), lists[0].len()), (1, 3));
     assert!(lists[0].iter().all(|c| set(&diff).contains(c)));
 }
@@ -260,7 +269,7 @@ fn streams_follow_the_rules_of_other_routes() {
 
     // Other spellings are answered as on the block route.
     for id in [v2.to_string().to_uppercase(), format!("{v2}%20"), "nonsense".into()] {
-        assert_eq!(status(format!("api/v1/car/{id}")), status(format!("api/v1/blocks/{id}")), "{id}");
+        assert_eq!(status(format!("api/v1/car/{id}")), status(format!("ipfs/{id}")), "{id}");
         assert_ne!(status(format!("api/v1/car/{id}")), 200);
         assert!((400..500).contains(&status(format!("api/v1/car/{v2}?have={id}"))), "{id}");
     }
@@ -275,7 +284,7 @@ fn streams_follow_the_rules_of_other_routes() {
     assert!(want.remove(&bad.cid));
     assert_eq!(set(&blocks), want);
     // And the client is told why when it asks for it alone.
-    assert_eq!(status(format!("api/v1/blocks/{}", bad.cid)), 451);
+    assert_eq!(status(format!("ipfs/{}", bad.cid)), 451);
 
     // A removed version has no stream, and as `have` it leaves nothing out.
     kunai_cli::unpin(&inst, &seed, &pin, Some(1)).unwrap();
@@ -430,6 +439,22 @@ fn a_bad_stream_brings_nothing_bad() {
     assert!(got.is_none() && r.is_none());
 }
 
+/// Give a node every block an instance has: some other IPFS node that has
+/// fetched the pins, and whose gateway a reader may use. (The instance's own
+/// node holds no content.)
+fn fetched_by(kubo: &str, cfg: &Config) {
+    let db = kunai_server::db::Db::open(&format!("{}/kunai.db", cfg.data)).unwrap();
+    let store = kunai_server::store::Store::open(cfg).unwrap();
+    let k = kunai_server::kubo::Kubo::new(kubo, true);
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        for cid in db.live_cids().unwrap() {
+            let b = store.get_block(&cid).await.unwrap().unwrap();
+            let codec = if cid.starts_with("bafk") { "raw" } else { "dag-cbor" };
+            k.put_blocks(codec, &[(cid, &b[..])]).await.unwrap();
+        }
+    });
+}
+
 /// Any IPFS gateway that serves CAR is a source of streams: Kubo's.
 #[test]
 fn kubo_gateway_streams() {
@@ -444,7 +469,8 @@ fn kubo_gateway_streams() {
     let pin = publish(&inst, &seed, &files);
     files.insert("new.txt".into(), file("new\n"));
     update(&inst, &seed, &pin, &files);
-    kubo_done(&srv.base);
+    kubo_done(&srv.cfg);
+    fetched_by(&std::env::var("KUNAI_TEST_KUBO").unwrap(), &srv.cfg);
     let (v, root) = version(&inst, &pin, 2);
     let want = set(&decode(&get(&format!("{}/api/v1/car/{v}", srv.base), "").bytes().unwrap()).1);
     let dir = tempfile::tempdir().unwrap();
@@ -483,7 +509,7 @@ fn get_is_the_same_by_stream_and_by_block() {
                 .unwrap();
             assert!(o.status.success(), "{mode}: {}", String::from_utf8_lossy(&o.stderr));
             let mut m = BTreeMap::new();
-            for (path, _) in &files {
+            for path in files.keys() {
                 m.insert(path.clone(), std::fs::read(dest.join(path)).unwrap());
             }
             out.push(m);
@@ -609,7 +635,11 @@ impl Signed for Count<'_> {
 fn staged_streams_are_checked() {
     let pdir = tempfile::tempdir().unwrap();
     let p = pdir.path().join("plans.toml");
-    std::fs::write(&p, "default = \"tight\"\n[plans.tight]\nfiles_per_version = 1000\nbytes_per_version = \"64 MiB\"\nupload_burst = \"3 MiB\"\nupload_per_hour = \"1 KiB\"\n").unwrap();
+    std::fs::write(
+        &p,
+        "default = \"tight\"\n[plans.tight]\nfiles_per_version = 1000\nbytes_per_version = \"64 MiB\"\nupload_burst = \"3 MiB\"\nupload_per_hour = \"1 KiB\"\n",
+    )
+    .unwrap();
     let plans = p.to_str().unwrap().to_string();
     let srv = start(|c| c.plans = Some(plans));
     let inst = Instance::new(&srv.base);
@@ -675,7 +705,8 @@ fn batch(inst: &Instance, seed: &Seed, index: u64, st: &PinState, drafts: &[Tree
         let (need, _) = repo::missing(inst, seed, index, &d.root.cid, &d.blocks).unwrap();
         repo::stage_all(inst, seed, index, &need, &d.blocks, &usage, &no_progress).unwrap();
     }
-    build::prepare_batch(st, drafts.len(), &mut |i, prev| build::prepare_publish_tree(seed, index, Some(prev), &drafts[i].root, None, &[], kunai_cli::now())).unwrap()
+    build::prepare_batch(st, drafts.len(), &mut |i, prev| build::prepare_publish_tree(seed, index, Some(prev), &drafts[i].root, None, &[], kunai_cli::now()))
+        .unwrap()
 }
 
 fn post_batch(srv: &Srv, b: &wire::BatchBody) -> (u16, String) {
@@ -754,7 +785,9 @@ fn versions_are_published_as_a_batch() {
     let (v5, _) = version(&inst, &pin, 5);
     assert_eq!(decode(&get(&format!("{}/api/v1/car/{v5}", srv.base), "").bytes().unwrap()).1.len(), drafts[3].blocks.len() + 1);
     // Made on a head that has moved: a conflict.
-    let old = build::prepare_batch(&st, 2, &mut |i, prev| build::prepare_publish_tree(&seed, index, Some(prev), &drafts[1 + i].root, None, &[], kunai_cli::now())).unwrap();
+    let old =
+        build::prepare_batch(&st, 2, &mut |i, prev| build::prepare_publish_tree(&seed, index, Some(prev), &drafts[1 + i].root, None, &[], kunai_cli::now()))
+            .unwrap();
     assert_eq!(post_batch(&srv, &old.body).0, 409);
 
     // The cap, and no import: a batch cannot start a pin.
@@ -773,4 +806,146 @@ fn versions_are_published_as_a_batch() {
     };
     assert_eq!(post_batch(&srv, &body).0, 400);
     assert!(!inst.pin_exists(&first.pin).unwrap());
+}
+
+// ------------------------------------------------------------ limits on declared sizes
+
+/// A plan of 1 MiB a file, 8 MiB a version and 12 MiB a pin.
+fn tight(c: &mut Config) {
+    let p = std::path::Path::new(&c.data).join("plans.toml");
+    std::fs::write(&p, "default = \"tight\"\n[plans.tight]\nfile_size = \"1 MiB\"\nbytes_per_version = \"8 MiB\"\nlive_bytes_per_pin = \"12 MiB\"\n").unwrap();
+    c.plans = Some(p.to_str().unwrap().into());
+}
+
+fn mib(n: usize, tag: u32) -> BTreeMap<String, FileNode> {
+    (0..n * 2)
+        .map(|f| {
+            (
+                format!("{tag}-{f}.bin"),
+                file((0..500_000u32).map(|i| (i.wrapping_add(f as u32 * 7919 + tag * 104_729).wrapping_mul(2654435761) >> 11) as u8).collect::<Vec<u8>>()),
+            )
+        })
+        .collect()
+}
+
+/// Send the head of a stream upload and no body; what the server says.
+fn head_only(srv: &Srv, seed: &Seed, extra: &str) -> (u16, String) {
+    let cmd = build::sign_command(&seed.pin_key(0), &srv.base, "stage", Some(wire::batch_target(&[])), kunai_cli::now()).unwrap();
+    let mut s = std::net::TcpStream::connect(srv.base.trim_start_matches("http://")).unwrap();
+    s.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+    let cmd = kunai_core::util::b64url(&kunai_core::records::to_cbor(&cmd));
+    write!(s, "POST /api/v1/stage/car HTTP/1.1\r\nHost: x\r\nContent-Type: {}\r\n{}: {cmd}\r\n{extra}\r\n", car::MEDIA_TYPE, wire::COMMAND_HEADER).unwrap();
+    let mut got = vec![0; 4096];
+    let n = s.read(&mut got).expect("an answer before any of the body");
+    let t = String::from_utf8_lossy(&got[..n]).to_string();
+    (t.split(' ').nth(1).unwrap().parse().unwrap(), t)
+}
+
+fn staged_bytes(srv: &Srv, seed: &Seed, index: u64) -> u64 {
+    Instance::new(&srv.base).usage(seed, Some(index)).unwrap()["usage"]["staged_bytes"].as_u64().unwrap()
+}
+
+/// What an upload says about itself is held against the plan before any of
+/// its bytes are taken.
+#[test]
+fn a_declared_size_over_the_plan_is_refused_before_the_bytes() {
+    let srv = start(tight);
+    let seed = Seed::generate();
+    let long = |n: usize| format!("Content-Length: {n}\r\n");
+    let (st, t) = head_only(&srv, &seed, &long(40 << 20));
+    assert!(st == 403 && t.contains("bytes_per_version") && t.contains("8 MiB"), "{t}");
+    let (st, t) = head_only(&srv, &seed, &format!("{}Kunai-Upload: files=1; bytes=2000000; largest=2000000\r\n", long(1 << 20)));
+    assert!(st == 403 && t.contains("file_size") && t.contains("1 MiB"), "{t}");
+    let (st, t) = head_only(&srv, &seed, &format!("{}Kunai-Upload: files=99; bytes=90000000; largest=9\r\n", long(1 << 20)));
+    assert!(st == 403 && t.contains("bytes_per_version"), "{t}");
+    let (st, t) = head_only(&srv, &seed, &format!("{}Kunai-Upload: files=many\r\n", long(1 << 20)));
+    assert_eq!(st, 400, "{t}");
+    let (st, t) = head_only(&srv, &seed, "Transfer-Encoding: chunked\r\n");
+    assert_eq!(st, 411, "{t}");
+    let (st, t) = head_only(&srv, &seed, &long(1 << 30));
+    assert_eq!(st, 413, "{t}");
+    assert_eq!(staged_bytes(&srv, &seed, 0), 0);
+}
+
+/// Bytes that no publish could keep are not taken in the first place.
+#[test]
+fn what_a_pin_has_no_room_for_is_not_staged() {
+    let srv = start(tight);
+    let (inst, seed) = (Instance::new(&srv.base), Seed::generate());
+    let first = mib(7, 1);
+    let pin = publish(&inst, &seed, &first);
+    let index = kunai_cli::index_of(&seed, &pin).unwrap();
+    // 7 MB are stored and 7 more are to come: over 12 MiB. The client is
+    // told nothing of its plan and sends them.
+    let d = draft(&mib(7, 2), &key(&seed, &pin));
+    let (need, _) = repo::missing(&inst, &seed, index, &d.root.cid, &d.blocks).unwrap();
+    for how in [serde_json::json!({}), serde_json::json!({ "transfer": { "stage_car_blocks": 10_000 } })] {
+        let e = repo::stage_all(&inst, &seed, index, &need, &d.blocks, &how, &no_progress).unwrap_err();
+        assert!(format!("{e:#}").contains("live_bytes_per_pin"), "{e:#}");
+    }
+    let left = staged_bytes(&srv, &seed, index);
+    assert!(left <= 12 * (1 << 20) - 7_000_000, "{left} bytes staged");
+    // A claim to be small gets a large file no further than the publish.
+    let one: BTreeMap<_, _> = [("large.bin".to_string(), file(vec![3u8; 1_200_000]))].into();
+    let e = repo::update_tree(
+        &inst,
+        &seed,
+        &pin,
+        None,
+        &|k, _| {
+            let mut d = draft(&one, k);
+            d.summary = Default::default();
+            Ok(d)
+        },
+        &no_progress,
+    )
+    .unwrap_err();
+    assert!(format!("{e:#}").contains("a file of 1.1 MiB is over the tight plan's file size limit"), "{e:#}");
+}
+
+/// Uploads share one amount of memory. With next to none they take turns.
+#[test]
+fn uploads_finish_with_little_memory() {
+    let srv = start(|c| c.upload_buffer_mib = 1);
+    let base = srv.base.clone();
+    let least = std::sync::atomic::AtomicUsize::new(1024);
+    let running = std::sync::atomic::AtomicUsize::new(4);
+    use std::sync::atomic::Ordering::SeqCst;
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            while running.load(SeqCst) > 0 {
+                least.fetch_min(srv.state.upload_room.available_permits(), SeqCst);
+                std::thread::sleep(std::time::Duration::from_micros(200));
+            }
+        });
+        for i in 0..4 {
+            let (base, running) = (&base, &running);
+            s.spawn(move || {
+                let (inst, seed) = (Instance::new(base), Seed::generate());
+                let d = draft(&mib(20, 10 + i), &seed.root_key(0, 0));
+                let (need, _) = repo::missing(&inst, &seed, 0, &d.root.cid, &d.blocks).unwrap();
+                repo::stage_all(&inst, &seed, 0, &need, &d.blocks, &inst.usage(&seed, Some(0)).unwrap(), &no_progress).unwrap();
+                assert!(repo::missing(&inst, &seed, 0, &d.root.cid, &d.blocks).unwrap().0.is_empty());
+                running.fetch_sub(1, SeqCst);
+            });
+        }
+    });
+    assert!(least.load(SeqCst) < 100, "they shared it: {} KiB were free at least", least.load(SeqCst));
+    assert_eq!(srv.state.upload_room.available_permits(), 1024, "all of it was given back");
+}
+
+/// The plans file that is shipped as an example: `free` and `pro` as they
+/// are built in, and a tier for large files.
+#[test]
+fn the_example_plans_file() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../deploy/plans.example.toml");
+    let (file, built_in) = (kunai_server::plans::Plans::load(Some(path)).unwrap(), kunai_server::plans::Plans::default());
+    assert_eq!(file.default, built_in.default);
+    for name in ["free", "pro"] {
+        assert_eq!(file.get(name), built_in.get(name), "{name}");
+    }
+    let l = file.get("large").unwrap();
+    let gib = 1u64 << 30;
+    assert_eq!((l.file_size, l.live_bytes_per_pin, l.live_bytes_per_account), (Some(64 * gib), Some(256 * gib), Some(1024 * gib)));
+    assert!(l.bytes_per_version >= l.file_size && l.upload_burst >= l.file_size);
 }

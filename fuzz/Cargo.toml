@@ -1,0 +1,145 @@
+# Fuzz targets for every parser of data that can come from a stranger.
+# A workspace of its own: libFuzzer needs a nightly compiler. The corpus is
+# also replayed by an ordinary test on stable. docs/fuzzing.md
+[package]
+name = "kunai-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "UNLICENSED"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["."]
+
+[features]
+fuzzer = ["dep:libfuzzer-sys"]
+default = ["fuzzer"]
+
+[dependencies]
+libfuzzer-sys = { version = "0.4", optional = true }
+kunai-core = { path = "../crates/kunai-core" }
+kunai-render = { path = "../crates/kunai-render" }
+kunai-server = { path = "../crates/kunai-server" }
+kunai-cli = { path = "../crates/kunai-cli" }
+serde = { version = "1", features = ["derive"] }
+serde_bytes = "0.11"
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+tower = { version = "0.5", features = ["util"] }
+tempfile = "3"
+
+# Hashing dominates otherwise, in the replay test too.
+[profile.dev]
+opt-level = 2
+
+[[bin]]
+name = "seeds"
+path = "src/seeds.rs"
+test = false
+
+[[bin]]
+name = "records"
+path = "fuzz_targets/records.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzer"]
+
+[[bin]]
+name = "signed"
+path = "fuzz_targets/signed.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzer"]
+
+[[bin]]
+name = "heads"
+path = "fuzz_targets/heads.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzer"]
+
+[[bin]]
+name = "tree"
+path = "fuzz_targets/tree.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzer"]
+
+[[bin]]
+name = "chunk_lists"
+path = "fuzz_targets/chunk_lists.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzer"]
+
+[[bin]]
+name = "grants"
+path = "fuzz_targets/grants.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzer"]
+
+[[bin]]
+name = "keychain"
+path = "fuzz_targets/keychain.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzer"]
+
+[[bin]]
+name = "car"
+path = "fuzz_targets/car.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzer"]
+
+[[bin]]
+name = "git"
+path = "fuzz_targets/git.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzer"]
+
+[[bin]]
+name = "links"
+path = "fuzz_targets/links.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzer"]
+
+[[bin]]
+name = "ipns"
+path = "fuzz_targets/ipns.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzer"]
+
+[[bin]]
+name = "render"
+path = "fuzz_targets/render.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzer"]
+
+[[bin]]
+name = "http"
+path = "fuzz_targets/http.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzer"]

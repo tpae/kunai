@@ -1,3 +1,348 @@
+# Kunai iteration 2, session 9: production hardening
+
+kunai can now be put in front of strangers to try, and nobody has done so yet. This session added no feature for a reader or a
+writer. It added limits, tools for the operator, migrations, backup and restore, measurements, and a list of what is left.
+**Start with [docs/production-readiness.md](docs/production-readiness.md):** every known gap with its status, and the ten
+things most likely to hurt in the first month. Branch `claude/vibrant-goldberg-u165s5`, from the end of session 8. No protocol or
+record format changed. Choices are D227 to D263 in [DECISIONS.md](DECISIONS.md).
+
+## How to check it
+
+```bash
+scripts/setup.sh
+```
+
+```bash
+eval "$(scripts/setup.sh --env)"
+```
+
+```bash
+scripts/verify.sh all
+```
+
+`scripts/verify.sh s9` runs only this session's gate. `verify.sh` needs Docker, Node, Playwright and Go.
+
+**Result:** `verify all: passed`, on commit `e666e6f`, the last one with code (Linux, 70 minutes, 529 checks, none
+skipped). Seven earlier runs of it did not get there. I stopped three to fix something that CI had found; four
+stopped at a failure: a full disk of this machine, two tests that failed now and then, and a defect of the app (a second click
+that was forgotten). Three
+things were particular to this machine: the server under test took pins until its disk was 99% full, not 90%; MinIO was a binary
+and not the Docker image; `big.localhost` was in `/etc/hosts`.
+
+**CI:** no run was green from end to end, and **CI does not run now.** GitHub refuses to start jobs until the account's payment or
+spending limit is settled. I used about 3,100 minutes this session, 300 for each full run. The last run that started (`0c56f1d`)
+passed 24 of 25 jobs, and the 25th, the release tests, had passed on the four runs before it. The commits since then
+passed on Linux here and not in CI.
+
+## What the numbers say
+
+One server with 4 cores, which also ran the clients, on loopback, local blocks, offline Kubo. All tables: [docs/scaling.md](docs/scaling.md).
+
+- **The first thing to give out is the one writer of the database:** about 780 publishes a second (620 before). Link reads reach 5,400 a second (2,600 before).
+- **50 million held blocks** make a 24 GiB index. Reads do not feel it, writes halve.
+- **Kubo takes about 300 versions a second.** A million versions took 58 minutes, and Kubo then used 2.4 GiB of memory.
+- **Republishing 100,000 IPNS records** takes 28 s offline. On the public DHT it may be the first real limit; nobody has measured it.
+- **5,000 commits** clone in 10.8 s and push at the same rate, all linear. A shallow clone is not needed.
+- **An unpin is slow on a saturated server:** half take over 0.9 s with 256 clients at once. Up to 64 clients, 95 of 100 take under 0.11 s.
+- **The app's 120 MB are Chromium's:** an empty page takes 90 MB. `/pins` and `/about` went down by 5 to 7 MB, the editor by nothing.
+
+## Each requirement, and what shows it
+
+`abuse`, `hostile`, `data`, `operator`, `check`, `repos` are test files of `kunai-server`; `big`, `waiting`, `git` and `cli-hostile` (its `hostile`) of `kunai-cli`.
+
+| Requirement | Shown by |
+| --- | --- |
+| **0** Memory of the CLI is measured on Linux, and still catches a regression | `big`: `the_measurement_sees_the_child_and_not_the_test`, and the two tests that failed. With a CLI made to hold the file whole they fail |
+| Kill-point tests are skipped by name in release | `verify.sh release`: ignored, with the reason (D228) |
+| The CLI says that it waits, and gives up | `waiting` |
+| Failed purges are retried from a durable queue; `/healthz` shows them | `operator`: `a_failed_purge_is_kept_and_sent_later`, `a_refused_url_does_not_hold_up_the_rest` |
+| `/healthz` tells the public two things | `operator`: `healthz_tells_the_public_two_things` |
+| **A** CI, split into fast and slow | `.github/workflows/ci.yml`: one job for each gate of `verify.sh` |
+| `cargo audit`, `cargo deny`, clippy, fmt | `verify.sh deps`, `verify.sh lint`; the policy is [docs/dependencies.md](docs/dependencies.md) |
+| **B** Threat model, reviewer's brief, SECURITY.md | [threat-model](docs/threat-model.md), [crypto-review-brief](docs/crypto-review-brief.md) (its vectors are run by the tests), [SECURITY.md](SECURITY.md) |
+| Every route: who may call, replay, skew, sizes, time, slow senders | `hostile` (16 tests) |
+| Names and words from a server or a pin | `cli-hostile` (3 tests) |
+| Forwarding headers | `hostile`: `a_forged_forwarding_header_does_nothing` and the three after it |
+| Fuzzing: 13 targets, 11 minutes each, corpus kept, a short run in CI | [docs/fuzzing.md](docs/fuzzing.md), `verify.sh fuzz` |
+| No panic on untrusted input | The server does not compile with `unwrap`, `expect`, `panic!` or indexing outside tests (D243) |
+| **C** Limits for pins without an account, the lifetime, accounts required, reports, operator tools, removals | `abuse` (17 tests); that none lets the server read a pin: `none_of_this_lets_the_server_read_a_pin` |
+| **D** Migrations, safe to interrupt | `data`: `data_from_the_start_of_this_session_is_brought_up_to_date`, `a_migration_can_be_cut_short_anywhere` |
+| Backup, restore, the drill | `data`: `a_restore_drill_with_everything_lost`, `…_with_the_store_left`, `a_backup_in_a_bucket`; `m7-compose.sh`. What is lost and what a client is told: [self-hosting](docs/self-hosting.md#restoring) |
+| fsck | `data`: `fsck_finds_damage_and_repairs_what_it_can` |
+| Shutdown | `data`: `a_server_that_is_stopped_leaves_nothing_half_written`, `a_slow_client_does_not_hold_up_a_stop` |
+| **E** Load tool, ceilings, scaling | `tools/kunai-tools` (`kunai-load`, `kunai-synth`), [docs/scaling.md](docs/scaling.md), samples in `docs/bench/one-server` |
+| Cheap fixes | `repos`: `an_unpin_waits_for_its_own_blocks_alone`, `unpins_at_once_each_wait_for_their_blocks`; `git`: `a_long_history_is_read_ahead` |
+| The page's memory | `tests/browser/s9-memory.cjs` |
+| **F** Metrics | `operator`: `metrics_count_what_happens` |
+| Logs hold no secret | `check`: `the_log_holds_no_secret_whatever_is_asked`. With the real path logged on purpose it fails |
+| `kunai-server check` | `check` (4 tests), `m7-compose.sh` |
+| Releases and the installer | `scripts/install-test.sh`; Linux binaries built and started here |
+| Runbooks, and documents that match the code | `scripts/docs-test.sh` |
+| **G** Readiness report | [docs/production-readiness.md](docs/production-readiness.md); `docs-test.sh` checks that each test it names exists |
+
+## What did not work as the instructions assumed
+
+- **The install command cannot work for a stranger yet.** The repository is private and has no release. The README and the app name
+  the real command; it works once you make the repository public, merge to the default branch and push a tag.
+- **The release workflow has never run,** because that needs a tag. The Linux part ran here by hand. No Mac binary was ever built.
+- **A client's peak memory cannot be read from its parent on Linux** as the test did it: the kernel counts the parent's memory at the fork (D227).
+- **"Removed after a lifetime if never opened through a link"** needs the server to remember that a link was used. It keeps the minute of the last use, which it had already.
+- **A report has to hold the link's token,** or the operator could not open it. It is the one place where the server keeps one, until the report is closed (D249).
+- **50 million blocks were 50 million rows,** without 50 million files beneath them.
+- **A longer write-ahead log is not free.** It gave an eighth more publishes and broke a disk target of session 8. The gate caught it, and it was taken back.
+- **The purge of an unpin stays the slowest path under load.** The first fix, each unpin for itself, was measured and did not help a mixed load. The second shares the deletion (D258).
+
+## Bugs found on the way
+
+- A tree nested without end stopped the server; sums of declared sizes overflowed; numbers too large for the index were not refused.
+- A signed claim could be sent again and undo what came after it.
+- One sealed block could open as two texts under two keys. Readers now refuse it, with no change of format (D244). It costs up to 57% more time to open 1 MiB (1.6 to 2.5 ms).
+- File names could send commands to a terminal.
+- Reads waited for writes on one database connection.
+- The public address answered before the operator's address was there. CI found it.
+- Compose restarted kunai before Kubo (D255).
+- Removing a saved link asks for a second click, and forgot that it had asked when the list was drawn again in between (`s7-panel.cjs`).
+- A page could read more than six blocks at once when the list of pins was read beside it. CI found it, on a slow machine (`s8-blocks.cjs`).
+
+## Checks that were changed, and why
+
+- `big.rs`: how memory is measured. The limit is the same.
+- The kill-point tests are ignored in release builds, by name. They run in debug, which CI and `verify.sh` also run.
+- Tests and scripts that read detail from `/healthz` ask the operator's address.
+- Links and addresses of a removed or denied pin answer 410 where the tests expected 404.
+- `m7-compose.sh`: expects the operator's port on 127.0.0.1, restores with `restore.sh`, runs `check`, reads JSON logs.
+- The client-address test in `e2e.rs` names a trusted proxy, since none is trusted by default.
+- `direct.rs`: 17 requests at once are allowed, not 16: sixteen ahead of the reader and the one it waits for. `check-block-url` also tries `meta/layout`.
+- `kubo_queue.rs`: the stand-in Kubo stops counting a put that kunai has given up on.
+- `m0-rollback.sh` restores with `--exact`, because a plain restore now moves versions on so that clients do not see a rollback (D253).
+- `bench.py`, `big_load.py`, `many-pins.sh`: they lift the limits for pins without an account. `big-load.sh` says so when `big.localhost` does not resolve, as in this container, where I added it to `/etc/hosts`.
+- Browser tests (`lib.cjs`) accept a refused publish (409) if a later one was taken. Two pages that write the account's list at once
+  meet like this by design, and the browser prints it as an error. `s9-left-page.cjs` makes it happen, and shows that any other 409 still fails.
+- `cli.rs`: the length of a link's life may be up to 5 s short of 7 days, since the CLI reads its clock twice. It failed when a second passed in between.
+- `staging.rs` compares the time that a quarter of the requests beat, not the median, with the same limit. A busy disk failed it in CI.
+  With the disk kept busy it passed 15 of 15 times; with the fault it is there for put back, it failed 5 of 5 (90 ms against 5).
+- Tests of the server take the operator's port from outside the range that the system gives to connections; another one had taken it.
+- `install-test.sh`: tests two ways to install, and bad downloads. `stranger.sh` uses python3 in place of `sqlite3`. `s2-git.cjs` tries its cleanup again.
+
+## Verified only offline
+
+- No CDN, R2, public DHT, Safari, Firefox or phone. Cloudflare was a stand-in, R2 was MinIO.
+- Power loss was a killed process. The alert rules were not run in a Prometheus. The runbooks for a leaked key and a compromise were written, not practised.
+- All speeds are loopback speeds.
+
+## What you need to do by hand
+
+1. Settle GitHub's billing or spending limit, or make the repository public, where CI costs nothing. Then run the workflow once on this
+   branch. If 300 minutes a push are too many, let the slow jobs run for pull requests only; I kept every push, as you asked.
+2. Put an address in `SECURITY.md` in place of `[CONTACT EMAIL]`.
+3. Make the repository public and push a tag, or the install command stays wrong. Watch the first release run, above all the Mac one.
+4. Get the cryptography reviewed. The brief is ready; its eight questions are the ones I could not answer.
+5. Ask a lawyer what your country asks of a host, before the first report comes.
+6. Set the numbers in the plans file. The defaults are guesses.
+7. On the first real server do steps 5 and 6 of [the deploy runbook](docs/runbook-deploy.md): the cache rules and the client addresses.
+
+# Kunai iteration 2, session 8: one block store
+
+kunai's own block store is now the only copy of content, small or large. Every block has an
+HTTPS address made from its hash, on the server or on a public address of the store itself, and
+everyone who holds a key reads blocks there and decrypts at home. Kubo keeps no content: it
+announces where it is. Files of 64 GiB fit, are never held whole, and an upload that was cut goes on where
+it stopped. Milestones A to F are built, on branch `claude/one-block-store-v2`. No record format
+changed. The store's object names did: a store or an index made by an earlier kunai is refused by name.
+Choices are D200 to D226 in [DECISIONS.md](DECISIONS.md); the design and the research are in
+[SPEC.md](SPEC.md) under "The block store" to "Kubo follows".
+
+## How to check it
+
+```bash
+scripts/setup.sh
+```
+
+```bash
+eval "$(scripts/setup.sh --env)"
+```
+
+```bash
+scripts/verify.sh all
+```
+
+`scripts/verify.sh s8` runs only this session's gate. It needs Docker, and Go for IPFS's conformance tests.
+On a machine where kunai already runs, set `KUNAI_IMAGE` to another name first, so that the Compose test
+does not replace your `kunai:local` image, and `KUNAI_KUBO_CONTAINER`, `KUNAI_KUBO_RPC_PORT` and
+`KUNAI_KUBO_GW_PORT` for the test Kubo.
+
+**Result:** `verify all: passed`, on commit `b68a435`, the last one with code (17 minutes, 478 checks, none
+skipped), on a Mac. Three earlier runs stopped at a failure, and the later gates, run one by one, showed more. Three were this
+session's: a gate that named a test milestone B had removed, a wrong argument in the new gate, and a test that
+expected every file in memory. The others were scripts that only ran on Linux or only on the default ports.
+
+## What the research found
+
+**Question:** can an operator make blocks behind an HTTPS address findable on the public IPFS network
+today, without a node that stores them? **Yes, nearly: with a node that stores three small blocks a version.**
+
+- Released Kubo fetches blocks over HTTPS from providers that announce such an address, by default since 0.36.
+- `Addresses.AppendAnnounce` lets kunai's Kubo announce the block address as its own. That is a stock setting.
+- Kubo refuses to announce a block it does not hold. So it holds, and announces, the version record, the
+  head record and the root tree. A client that has found one of them asks the same address for what is beneath,
+  so announcing every block is not needed.
+- The other ways do not work today with released software: IPNI needs a publisher that no Kubo
+  has; no public router was found that takes announcements from everybody; an HTTP server cannot put itself into the DHT.
+- **Bitswap must be off on kunai's Kubo.** With it on, a stranger that was already connected asked over
+  Bitswap for blocks that are not there and never tried HTTPS.
+
+**A stranger's node can** resolve a pin's name and fetch every block of it over HTTPS, checked by hash.
+**It cannot** find a lone inner block by its CID, and a client that speaks only Bitswap (Kubo before 0.36)
+gets nothing. All it ever gets is ciphertext and signatures. The table of routes, with links, is in SPEC.md,
+"Finding a pin on the IPFS network".
+
+## Each requirement, and what shows it
+
+`gateway`, `kubo_queue`, `repos`, `transfer` are test files of `kunai-server`; `direct`, `big` of `kunai-cli`.
+
+| Requirement | Shown by |
+| --- | --- |
+| **A.** Blocks by CID as the trustless gateway specification says, CAR of a block, caching, nosniff | `gateway`: `a_block_by_its_hash` |
+| IPFS's conformance tests | `scripts/gateway-conformance.sh`: the server passes **12 of the 12** that apply; MinIO's own address, with nothing in front, **9 of 12** (it misses the file name asked for with `?filename=`, twice, and the `X-Ipfs-Roots` header) |
+| The store's own address answers the same requests | the same script; `direct`: `blocks_come_from_the_block_address` |
+| Nothing but blocks and signed records is reachable there | `kunai-server check-block-url`; `gateway`: `the_block_address_can_be_checked` |
+| Tests against an S3 store as well as the local one | gate `s8`: the server and CLI suites run with MinIO |
+| Removal deletes from the store, then purges, before the answer | `gateway`: `removed_blocks_leave_the_store_before_the_purge`; `repos`: `a_large_pin_is_gone_when_its_unpin_answers` |
+| **B.** A stock node, told only a pin's name, fetches all of it | `scripts/stranger.sh`, with Kubo 0.41.0 and 0.43.2 as the stranger |
+| Kubo's disk does not grow with content | `kubo_queue`: `kubo_stores_no_content` (0.7 MB for 67 MB published) |
+| The queue survives a kill at any step | `kubo_queue`: `a_kill_at_any_step_loses_nothing` |
+| **C.** The server sends records only during a `kunai get` | `direct`: `blocks_come_from_the_block_address`; `s8-blocks` in the browser |
+| A range fetches only its blocks | `direct`: `a_range_reads_only_its_blocks` |
+| A block that does not match its hash is refused on every path | `direct`: `a_block_that_does_not_match_is_refused`; `s8-blocks` |
+| Large files behind a link: 413 and the command; ranges | `direct`: `a_large_file_behind_a_link_is_read_with_the_cli` |
+| **D.** 64 GiB, no block over 1 MiB | `big`: `a_file_of_64_gib_has_small_blocks_only` (a made-up tree with real lists, not 64 GiB of data). The format already allowed it |
+| No whole file in memory | `big`: `a_large_file_is_never_held_whole`, `git_moves_a_large_file_in_pieces`: 192 MiB file, limit 160 MiB |
+| An upload that was killed goes on | `big`: `an_upload_goes_on_where_it_was_cut`; `scripts/big-load.sh` |
+| The app shows a name, a size and the command | `s8-blocks` |
+| **E.** Refused from the declared size, before the bytes | `transfer`: `a_declared_size_over_the_plan_is_refused_before_the_bytes` |
+| And as bytes arrive | `transfer`: `what_a_pin_has_no_room_for_is_not_staged` |
+| The example tier; free and pro unchanged | `transfer`: `the_example_plans_file`; [deploy/plans.example.toml](deploy/plans.example.toml) |
+
+## Measured
+
+On a 14-core Mac with other work running, client and server on one machine. Everything is in
+[docs/performance.md](docs/performance.md#one-block-store).
+
+| Target | Result | |
+| --- | --- | --- |
+| Medium repository: every operation within 10% of session 6 | from 7% faster to 2% slower; both versions measured in turns on this machine | **met** |
+| Server sends under 1% of the file for a `kunai get` | 397 bytes of 5 GiB | **met** |
+| Server memory flat, under 512 MB | 202 MiB at most with 5 GiB, 168 MiB with 0.5 GiB | **met** |
+| Server disk grows under 1% of the file | 0.23% | **met** |
+| A resumed upload sends again under 1% of what was stored | 0.04% | **met** |
+| 1 MiB at a random offset in under 1 s | slowest of 30: 0.06 s | **met** |
+| A 20 GiB file | **not run**: it needs 60 GiB, and 43 GB were free | not measured |
+
+- 5 GiB through MinIO: up at 126 MiB/s, down at 251 MiB/s. **MinIO in Docker is the limit in both
+  directions:** without kunai it took 135 and gave 251 MiB/s.
+- With a local store the server took 749 MiB/s, and a download was limited by one core of the client.
+- Disk for the medium repository after all operations: 479 MB, 954 MB before.
+- **A first publish of many small files into MinIO is slow:** 11.8 s against 3.9 s into a local store, because each of
+  18,700 files is its own request. Real R2 is further away. Small blocks in packs would fix it; not built.
+
+**Is sending blocks straight to the store worth building? Not for speed, and not yet.** The server
+spends about 3 s of CPU per GiB and passes on some six times what a 1 Gbit/s link carries. It costs the server's bandwidth,
+each byte once in and once out. It starts to pay when the server's link is full or its traffic is billed.
+The price: the server would no longer see blocks before they are stored, so it would have to
+read them back or trust the store's checksum before a publish.
+
+## Removed or simplified
+
+Recursive pins and `pin/update`, garbage collections in Kubo with their schedule, `kunai-server collect` and
+`restore-store`, `kubo_withheld`, `kubo_gc` in `/healthz`, and `KUNAI_DENY_PURGE` (a takedown always deletes).
+The queue stays, with three kinds of work: put, drop and IPNS. **The block store now needs a backup of its own:**
+Kubo is no second copy any more.
+
+## What did not work as the instructions assumed
+
+- **"Kubo stores no content" has an exception by design:** a pin's root tree (names, sealed) and its records.
+- **"At once" for a very large removal.** An unpin deletes for up to 20 s before it answers and leaves any rest to
+  the background; the server refuses those blocks meanwhile, a public address of the store does not. 5 GiB
+  took 0.5 s.
+- **MinIO's images are gone** from Docker Hub and quay.io. The tests use Chainguard's build, pinned by digest.
+- **R2 has no bucket policy.** Without the CDN rule in docs/self-hosting.md, `removed/<pin>/<n>`
+  would be readable by name: pin IDs and version numbers, no content.
+- **git hands out a blob only from its start,** so a push of large files needs that much free disk for a temporary copy.
+- **Re-keying a large file reads it twice** at the source.
+- **A size declared by an old or changed client may be missing or untrue.** Totals are checked again as bytes
+  arrive; the size of one file inside ciphertext is known only at the publish.
+
+## Tests changed, and tests not seen failing
+
+- `unpinned_version_leaves_kubo` is gone: it tested that content leaves Kubo, where it never is now. `kubo_queue` checks the records.
+- `plans_limits_and_downgrade` stages less: its large file is now refused before it is stored, and the test says so.
+- The core of milestone A to F was seen failing first. Not seen failing: `uploads_finish_with_little_memory` was made
+  stricter after the code, and the checks inside `big-load.sh` and `stranger.sh` were written with what they measure.
+
+## Bugs found on the way
+
+- A reader that met a publish got a 404 for the head that had just been replaced (also in session 7's code). It asks again now.
+- `kunai unshare` refused IDs that start with `-`.
+- A block that the store failed to delete was forgotten. It stays queued now.
+- 64 uploads at once could hold 1 GiB of server memory. They share 192 MiB now.
+- `reindex` gave up on every pin at the first missing record.
+- `s5-screens`, `s5-memory`, `m6-e2e.sh`, `many-pins.sh`, gate 2 and the scale test did not run on a Mac or beside a running
+  kunai. They do now. `many-pins.sh` also counts blocks, which no longer come from `/api/`; its targets are still met.
+
+## Stubbed or incomplete
+
+- `kunai publish <file>` of a large or binary file makes a folder with that one file; there is no pin of a bare large file.
+- The server's batches without a stream (`POST /api/v1/stage`, 16 MiB each) are bounded by connections, not by the shared memory.
+- A purge that fails is logged and not retried.
+- `cargo clippy -D warnings` is still no gate.
+
+## Verified only offline
+
+- **No public IPFS network, R2 or CDN.** The stranger's node ran on a closed Docker network with its own DHT and a
+  test certificate, which it was told to accept; nothing else about it was changed.
+- The Cloudflare and R2 instructions are written from their documentation.
+- Speeds are loopback speeds. A real network adds its round trips.
+
+## What must be checked on a public server
+
+To prove that a stranger's IPFS node can find and fetch a pin:
+
+1. `KUNAI_BLOCK_URL` is an `https` name with a public certificate and HTTP/2: `kunai-server check-block-url` exits 0.
+2. `curl -I "https://<blocks>/ipfs/bafkqaaa?format=raw"` answers 200 with no redirect.
+3. `removed/…`, a listing of the bucket and any other path answer 403 or 404 from outside.
+4. In kunai's Kubo, `ipfs id` lists `/dns/<blocks>/tcp/443/https`, and port 4001 can be reached from outside.
+5. From another network, with an unchanged Kubo 0.36 or newer that never met yours: `ipfs name resolve <pin id>`.
+6. There, `ipfs routing findprovs <root CID>` names your peer ID **with** the `https` address.
+7. There, `ipfs refs -r <version CID>` fetches everything; your Kubo's `ipfs bitswap stat` still says 0 blocks sent, and your CDN's log shows the requests.
+8. The same after a day (records are announced again) and after an update of the pin.
+9. After `kunai unpin`: the block URLs answer 404 at the CDN too, not from its cache.
+10. `scripts/exit-test.sh` and `scripts/ipns-measure.sh`, still not run, for IPNS over public gateways.
+
+## What this says about the things not started
+
+- **Deployment, real R2, a real CDN.** Everything needed is configuration. The points above are open, and the time R2
+  takes for many small objects.
+- **Compression or smarter chunking.** Blocks are ciphertext, so both must happen before sealing. The chunk list has
+  one exact shape per size and the server checks it: chunks of varying size need a new schema number. Weights barely compress.
+- **Uploads straight to the store.** See above. `have`, resuming and the exact list of blocks per stream already fit it.
+- **Publishing a key openly.** The block address serves ciphertext to anybody, so a published key opens the pin for
+  everybody with no server involved, and CDN copies of removed blocks would stay readable until purged.
+- **Branches, merges or tags.** Nothing here helps or hinders. Several heads mean several roots to announce.
+- **Big-file upload in the browser.** The server's side is ready: streams, `have` and the declared size. The browser would have
+  to read the file twice, as the CLI does, and hash it in a worker.
+
+## What you need to do by hand
+
+- **Your running local instance:** its data is of an older kind, which this code refuses by name. Do not
+  point the new image at that volume. I left the containers `kunai-kunai-1` and `kunai-kubo-1` alone.
+- **Delete the remote branch `claude/one-block-store`.** By my mistake its first commit has 3,809 build files (about
+  290 MB). They hold local paths and, as far as I know, no secret. The work is on `claude/one-block-store-v2`, without them.
+- **Your branch `claude/local-ui-and-setup` is not in this one,** and its decisions are numbered D193 and D194. From
+  it I copied only what makes the scripts run on a Mac (`scripts/{m3-e2e,m6-e2e,m7-compose,scan-corpus}.sh`,
+  `crates/kunai-cli/tests/git.rs`). Expect small conflicts there and in `scripts/bench/many-pins.cjs`.
+- Set the numbers in `deploy/plans.example.toml`; they are placeholders. For large files also raise
+  `KUNAI_RATE_IP_UPLOAD_BURST` and `_PER_HOUR`.
+
 # Kunai iteration 2, session 7: the account pin
 
 Every seed now has one account pin: an ordinary, encrypted folder pin at a

@@ -3,12 +3,12 @@
 | Script | Where to run | What it does |
 | --- | --- | --- |
 | `local.sh [start\|status\|stop]` | Your own computer, with Docker | The whole site with an **online** IPFS node, on http://localhost:8080 |
-| `kubo-offline.sh start\|stop` | Anywhere with Docker | Kubo in Docker, `--offline`, RPC on 127.0.0.1:5001, gateway on 127.0.0.1:8088. `KUNAI_KUBO_CONTAINER`, `KUNAI_KUBO_RPC_PORT` and `KUNAI_KUBO_GW_PORT` give it another name and ports, also in the scripts below that start it, except `m2-check.sh` and `scale-test.sh` |
+| `kubo-offline.sh start\|stop` | Anywhere with Docker | Kubo in Docker, `--offline`, RPC on 127.0.0.1:5001, gateway on 127.0.0.1:8088. `KUNAI_KUBO_CONTAINER`, `KUNAI_KUBO_RPC_PORT` and `KUNAI_KUBO_GW_PORT` give it another name and ports, also in the scripts below that start it |
 | `m1-offline.sh` | Anywhere with Docker | Milestone 1 without a network: vectors, wasm32 build, Kubo interop, a pin published straight to Kubo, then read back by its owner through Kubo's gateway |
 | `exit-test.sh` | **A server with a public IP** | The real exit test against public IPFS gateways |
 | `ipns-measure.sh` | **A server with a public IP**, for a week | Milestone 2: how fast and how reliably IPNS resolves from outside |
 | `m2-check.sh` | Anywhere with Docker | Milestone 2 offline: checks the measurement tool against a fake gateway with known faults, and runs `ipns-measure.sh` end to end |
-| `verify.sh 1\|2\|3\|4\|5\|6\|7\|fixes\|i2m0\|i2b\|i2c\|s2\|s3\|s4\|s5\|s6\|s7\|all` | Anywhere with Docker, Node and Playwright | The milestone gates: every automated check for a milestone. A milestone is done only when its gate passes. A test filter that matches no test fails its gate |
+| `verify.sh 1\|2\|3\|4\|5\|6\|7\|fixes\|i2m0\|i2b\|i2c\|s2\|s3\|s4\|s5\|s6\|s7\|s8\|s9\|lint\|deps\|debug\|release\|web\|fuzz\|all` | Anywhere with Docker, Node and Playwright | The milestone gates: every automated check for a milestone. A milestone is done only when its gate passes. A test filter that matches no test fails its gate |
 | `browser-test.sh` | Anywhere with Node and Playwright | Headless Chromium tests against a fresh kunai-server |
 | `scale-test.sh` | Anywhere | Iteration 2's repository scale test (10,000 files, ~200 MiB), release build; writes `target/scale-report.json` |
 | `git-scale-test.sh` | Anywhere with git 2.36+ | The same repository through plain git: clone, push and fetch times, written to `target/git-scale-report.json` |
@@ -16,11 +16,22 @@
 | `m3-e2e.sh` | Anywhere with Docker | Server, Kubo and CLI with the real binaries: publish, share, update, turn a link off, unpin, and recovery from the loss of Kubo's data, the block store and the index |
 | `m6-e2e.sh` | Anywhere with Docker | Share links and secrets with the real binaries: a share link that reaches a finding is refused, every address below a link, what a link that was turned off answers, no token in the server's log or files, key file formats |
 | `kubo-away.sh` | Anywhere with Docker | Every write answers quickly while Kubo is stopped or paused, and Kubo has the right pins once it is back |
+| `minio.sh start\|stop\|env` | Anywhere with Docker | An S3-compatible store (MinIO) on 127.0.0.1:9100; `eval "$(scripts/minio.sh env)"` makes the server and CLI tests keep their blocks in it |
+| `gateway-conformance.sh` | Anywhere with Go, and the network the first time | IPFS's gateway conformance tests that apply to a block address, against the server and, with MinIO running, against the store's own address |
+| `stranger.sh [image...]` | Anywhere with Docker | On a closed network with its own DHT, a stock Kubo that is told only a pin's name finds and fetches all of it over HTTPS |
+| `big-load.sh [GiB] [s3\|local]` | Anywhere with Docker (for `s3`) and three times the size in free disk | One file of random bytes: upload, kill, resume, unpin, fetch, ranges; fails if a target of `docs/performance.md` is missed |
 | `docker-build.sh` | Anywhere with Docker | Builds the `kunai:local` image that `deploy/compose.yaml` runs. Behind a TLS-intercepting proxy, set `KUNAI_BUILD_CA` to its CA bundle |
 | `m7-compose.sh` | Anywhere with Docker | Milestone 7: runs the Compose stack (Kubo offline) and checks exposure, the non-root user, restart, backup and restore after losing the data volume (without share links, or with `--keep-grants`), and that no token is in the logs |
 | `make-index-fixture.sh <rev> <dir>` | Anywhere with git and Rust | Builds an older revision in a git worktree and writes an index it made, for migration tests. Only for revisions before protocol 2, whose CLI it drives; its fixtures now test that such an index is refused |
 | `bench.sh <label> [small\|medium\|large]` | Anywhere with Docker | Measures kunai beside git on real repositories, for a pin's owner and through a share link; writes `docs/bench/<label>/`. `bench/tables.py` makes the tables, `bench/unpin_cost.py` times unpins and collections |
 | `many-pins.sh [10000]` | Anywhere with Node and Playwright | Publishes that many pins with one seed and measures the panel, the search and the list's traffic in the browser and the CLI; fails when a target is missed |
+| `load-server.sh <dir> <port>`, `load-index.sh`, `load-kubo.sh` | Anywhere; `load-kubo.sh` with Docker, and 25 GB free for its largest run | What one server carries (`docs/scaling.md`): requests from many clients at once, indexes of millions of blocks, Kubo's queue. `bench/one_server.py` makes the tables |
+| `git-history.sh` | Anywhere with git | Clone, fetch and push of histories of up to 5,000 commits, with a delay to the server if `KUNAI_ROUND_TRIP_MS` is set |
+| `fuzz.sh [secs] [target...]` | Anywhere with a nightly Rust and cargo-fuzz | `docs/fuzzing.md` |
+| `backup.sh`, `restore.sh` | The instance | `docs/runbook-backup.md`, `docs/runbook-restore.md` |
+| `install.sh` | Anybody's machine | Installs the newest release of the CLI and the git helper. `install-test.sh` tests it and the way from source |
+| `release-build.sh <dir> <target>...`, `release-notes.sh <tag>` | Linux with zig, or a Mac | What `.github/workflows/release.yml` runs for a tag |
+| `docs-test.sh` | Anywhere | The documents name files, settings, commands, metrics and tests that exist |
 | `scan-corpus.sh [max%]` | Anywhere (after a build fills the cargo registry) | Secret-scanner false positives: scans every crate source in the cargo registry; fails if more than 0.5% of files are flagged |
 
 ## The real exit test (milestone 1)

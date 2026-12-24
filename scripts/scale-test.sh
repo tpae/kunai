@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 if [ -z "${KUNAI_SCALE_NO_KUBO:-}" ]; then
   scripts/kubo-offline.sh start
   trap 'scripts/kubo-offline.sh stop >/dev/null 2>&1 || true' EXIT
-  export KUNAI_TEST_KUBO=http://127.0.0.1:5001 KUNAI_TEST_GATEWAY=http://127.0.0.1:8088
+  export KUNAI_TEST_KUBO=http://127.0.0.1:${KUNAI_KUBO_RPC_PORT:-5001} KUNAI_TEST_GATEWAY=http://127.0.0.1:${KUNAI_KUBO_GW_PORT:-8088}
 fi
 cargo build --release -q -p kunai-cli -p kunai-server
 cargo test --release -q -p kunai-server --test scale -- --ignored --nocapture --test-threads 1 2>&1 \

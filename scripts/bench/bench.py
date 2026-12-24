@@ -102,20 +102,36 @@ def run(args, cwd=None, env=None, check=True):
         out, err = o.read().decode("utf-8", "replace"), er.read().decode("utf-8", "replace")
     if check and p.returncode != 0:
         raise RuntimeError(f"{' '.join(args)[:300]} exited {p.returncode}:\n{err[-3000:]}")
-    return out, wall, ru.ru_utime + ru.ru_stime, ru.ru_maxrss
+    return out, wall, ru.ru_utime + ru.ru_stime, ru.ru_maxrss // (1024 if sys.platform == "darwin" else 1)
 
 
 def git(cwd, *args):
     return run(["git", *args], cwd=cwd)[0].strip()
 
 
+def ps(pid, what):
+    return subprocess.run(["ps", "-o", what + "=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+
+
+# Without /proc (macOS) CPU time comes from ps, the peak is the memory at the
+# moment it is asked for, and what runs in Docker's machine is not seen.
+PROC = os.path.isdir("/proc/self")
+
+
 def proc_cpu(pid):
+    if not PROC:
+        t = 0.0
+        for part in (ps(pid, "time") or "0").replace("-", ":").split(":"):
+            t = t * 60 + float(part)
+        return t
     with open(f"/proc/{pid}/stat") as f:
         v = f.read().rsplit(")", 1)[1].split()
     return (int(v[11]) + int(v[12])) / TICK
 
 
 def proc_peak(pid):
+    if not PROC:
+        return int(ps(pid, "rss") or 0)
     with open(f"/proc/{pid}/status") as f:
         for line in f:
             if line.startswith("VmHWM"):
@@ -124,6 +140,8 @@ def proc_peak(pid):
 
 
 def reset_peak(pid):
+    if not PROC:
+        return
     with open(f"/proc/{pid}/clear_refs", "w") as f:
         f.write("5")
 
@@ -167,6 +185,10 @@ bytes_per_version = "8 GiB"
 live_bytes_per_pin = "64 GiB"
 upload_burst = "64 GiB"
 upload_per_hour = "64 GiB"
+[unclaimed]
+pins_per_address_per_day = "unlimited"
+bytes_per_address_per_day = "unlimited"
+total_bytes = "unlimited"
 """
 
 
@@ -183,13 +205,14 @@ class Server:
         if KUBO:
             subprocess.run([os.path.join(ROOT, "scripts/kubo-offline.sh"), "start"], check=True, stdout=subprocess.DEVNULL)
             o = subprocess.run(["docker", "inspect", "-f", "{{.State.Pid}}", KUBO_NAME], check=True, capture_output=True, text=True).stdout
-            self.kubo_pid = self.ipfs_pid(int(o))
+            self.kubo_pid = self.ipfs_pid(int(o)) if PROC else -1
         shutil.rmtree(self.data, ignore_errors=True)
         plans = os.path.join(WORK, "plans.toml")
         with open(plans, "w") as f:
             f.write(PLANS)
         e = base_env()
-        e.update(SERVER_CONFIG, KUNAI_DATA=self.data, KUNAI_BIND=f"127.0.0.1:{PORT}", KUNAI_PUBLIC_URL=self.base,
+        e.update(SERVER_CONFIG, KUNAI_DATA=self.data, KUNAI_BIND=f"127.0.0.1:{PORT}", KUNAI_OPERATOR_BIND=f"127.0.0.1:{PORT + 1}",
+                 KUNAI_PUBLIC_URL=self.base,
                  KUNAI_PLANS=plans, KUNAI_STATS="true", RUST_LOG="warn")
         if KUBO:
             e.update(KUNAI_KUBO_API=KUBO_RPC, KUNAI_KUBO_OFFLINE="true")
@@ -229,12 +252,18 @@ class Server:
             return None
         s = get_json(self.base + "/api/v1/stats")
         s["cpu_secs"] = proc_cpu(self.p.pid)
-        s["kubo_cpu_secs"] = proc_cpu(self.kubo_pid) if self.kubo_pid else 0
+        s["kubo_cpu_secs"] = proc_cpu(self.kubo_pid) if (self.kubo_pid or 0) > 0 else 0
         return s
 
     def owed(self):
         """Operations queued for Kubo (servers before the queue: none)."""
-        return get_json(self.base + "/healthz").get("kubo_queue", {}).get("depth", 0) if self.kubo_pid else 0
+        if not self.kubo_pid:
+            return 0
+        try:
+            h = get_json(f"http://127.0.0.1:{PORT + 1}/healthz")
+        except OSError:  # a server from before the operator's address
+            h = get_json(self.base + "/healthz")
+        return h.get("kubo_queue", {}).get("depth", 0)
 
     def disk(self):
         if A.instance:

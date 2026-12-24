@@ -3,10 +3,12 @@
 //! unchanged subtree of the current version without reading it, write a
 //! verified version back to disk, and per-path history and diff.
 
-use crate::car::{self, CarSource, Job, Spool, Transfer};
-use crate::now;
+use crate::blocks::{self, Ahead, Whole};
+use crate::car::Job;
 use crate::open::Reader;
+use crate::pieces::{self, Content, Pieces};
 use crate::repo::{FileNode, Summary, TreeDraft};
+use crate::{Instance, now};
 use anyhow::{Context, Result, anyhow, bail};
 use kunai_core::access::Access;
 use kunai_core::cids::Cid;
@@ -102,8 +104,8 @@ impl Walk {
             } else if ft.is_symlink() {
                 FileNode::Symlink(std::fs::read_link(&p)?.as_os_str().as_bytes().to_vec())
             } else if ft.is_file() {
-                let data = std::fs::read(&p).with_context(|| format!("reading {}", p.display()))?;
-                FileNode::File { data, exec: e.metadata()?.permissions().mode() & 0o111 != 0 }
+                let m = e.metadata()?;
+                node_of(&p, m.len(), m.permissions().mode() & 0o111 != 0)?
             } else {
                 self.notes.push(format!("skipped {path}: not a file, directory or symlink"));
                 continue;
@@ -114,17 +116,43 @@ impl Walk {
     }
 }
 
+/// A file of `size` bytes, read now if it is small.
+fn node_of(path: &Path, size: u64, exec: bool) -> Result<FileNode> {
+    if size > pieces::SMALL {
+        return Ok(FileNode::Disk { path: path.to_path_buf(), size, exec });
+    }
+    Ok(FileNode::File { data: std::fs::read(path).with_context(|| format!("reading {}", path.display()))?, exec })
+}
+
+/// A file on its own as a folder that holds it, under its name; `None` if it
+/// can be a pin of one text: UTF-8 with no NUL byte, and no more than one
+/// block holds.
+pub fn lone_file(path: &Path) -> Result<Option<BTreeMap<String, FileNode>>> {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(m) = std::fs::metadata(path) else { return Ok(None) };
+    if !m.is_file() || (m.len() <= kunai_core::MAX_TEXT as u64 && kunai_core::verify::check_text(&std::fs::read(path)?).is_ok()) {
+        return Ok(None);
+    }
+    let name = path.file_name().and_then(|n| n.to_str()).map(tree::nfc).ok_or_else(|| anyhow!("{}: file names must be UTF-8", path.display()))?;
+    tree::check_name(&name).with_context(|| path.display().to_string())?;
+    Ok(Some([(name, node_of(path, m.len(), m.permissions().mode() & 0o111 != 0)?)].into()))
+}
+
 /// Possible secrets in the text files: (path, line, kind). Every file of
 /// valid UTF-8 without NUL bytes is scanned, whatever its size.
-pub fn scan_files(files: &BTreeMap<String, FileNode>) -> Vec<(String, usize, String)> {
+pub fn scan_files(files: &BTreeMap<String, FileNode>) -> Result<Vec<(String, usize, String)>> {
     let files: Vec<_> = files.iter().collect();
-    let found = crate::par::map(&files, |(p, f)| {
-        let FileNode::File { data, .. } = f else {
-            return vec![];
-        };
-        scan_file(data).into_iter().map(|h| (p.to_string(), h.line, h.kind.to_string())).collect()
-    });
-    found.into_iter().flatten().collect()
+    let found = crate::par::map(&files, |(p, f)| Ok(scan_node(f)?.into_iter().map(|h| (p.to_string(), h.line, h.kind.to_string())).collect()));
+    Ok(found.into_iter().collect::<Result<Vec<Vec<_>>>>()?.into_iter().flatten().collect())
+}
+
+/// [`scan_file`] of a file, wherever its bytes are.
+pub fn scan_node(f: &FileNode) -> Result<Vec<kunai_core::scan::Finding>> {
+    match f {
+        FileNode::File { data, .. } => Ok(scan_file(data)),
+        FileNode::Disk { path, .. } => std::fs::File::open(path).and_then(pieces::scan).with_context(|| format!("reading {}", path.display())),
+        FileNode::Symlink(_) => Ok(vec![]),
+    }
 }
 
 /// Possible secrets in one file of a repository: none if it is not text.
@@ -149,8 +177,9 @@ struct DirNode<'a> {
 fn tree_of(files: &BTreeMap<String, FileNode>) -> Result<DirNode<'_>> {
     let list: Vec<_> = files.iter().collect();
     let ids = crate::par::map(&list, |(_, f)| match f {
-        FileNode::File { data, .. } => git::blob_id(data),
-        FileNode::Symlink(t) => git::blob_id(t),
+        FileNode::File { data, .. } => Ok(git::blob_id(data)),
+        FileNode::Symlink(t) => Ok(git::blob_id(t)),
+        FileNode::Disk { path, size, .. } => pieces::blob_id(&Content::Disk(path.clone()), *size),
     });
     let mut root = DirNode::default();
     for ((path, node), id) in list.into_iter().zip(ids) {
@@ -160,15 +189,15 @@ fn tree_of(files: &BTreeMap<String, FileNode>) -> Result<DirNode<'_>> {
         for s in dirs {
             d = d.dirs.entry(s.to_string()).or_default();
         }
-        d.files.insert(last.to_string(), (node, id));
+        d.files.insert(last.to_string(), (node, id?));
     }
     Ok(root)
 }
 
-fn file_kind(n: &FileNode) -> (Kind, bool, &[u8]) {
+fn file_kind(n: &FileNode) -> (Kind, bool, u64) {
     match n {
-        FileNode::File { data, exec } => (if data.len() > tree::CHUNK { Kind::Chunked } else { Kind::File }, *exec, data),
-        FileNode::Symlink(t) => (Kind::Symlink, false, t),
+        FileNode::File { exec, .. } | FileNode::Disk { exec, .. } => (if n.size() > tree::CHUNK as u64 { Kind::Chunked } else { Kind::File }, *exec, n.size()),
+        FileNode::Symlink(_) => (Kind::Symlink, false, n.size()),
     }
 }
 
@@ -179,13 +208,17 @@ fn summarize(d: &mut DirNode) -> Result<(Oid, u64)> {
     let key = NodeKey::new([0; 32], 0, [0; 32]);
     let mut children = vec![];
     for (n, (f, id)) in &d.files {
-        let (kind, exec, bytes) = file_kind(f);
+        let (kind, exec, size) = file_kind(f);
         let git = id.to_vec();
-        children.push(Child { entry: tree::Entry { name: n.clone(), kind, size: bytes.len() as u64, exec, git, epoch: 0 }, cid: dummy, key: key.clone() });
+        children.push(Child { entry: tree::Entry { name: n.clone(), kind, size, exec, git, epoch: 0 }, cid: dummy, key: key.clone() });
     }
     for (n, sub) in d.dirs.iter_mut() {
         let (oid, size) = summarize(sub)?;
-        children.push(Child { entry: tree::Entry { name: n.clone(), kind: Kind::Dir, size, exec: false, git: oid.to_vec(), epoch: 0 }, cid: dummy, key: key.clone() });
+        children.push(Child {
+            entry: tree::Entry { name: n.clone(), kind: Kind::Dir, size, exec: false, git: oid.to_vec(), epoch: 0 },
+            cid: dummy,
+            key: key.clone(),
+        });
     }
     children.sort_by(|a, b| a.entry.name.as_bytes().cmp(b.entry.name.as_bytes()));
     let s = tree::dir_summary(&children)?;
@@ -199,22 +232,21 @@ fn summarize(d: &mut DirNode) -> Result<(Oid, u64)> {
 /// that differ are opened, one block each (and their parts). So an update
 /// reads, builds and uploads in proportion to what changed.
 /// Paths that are new start at the epoch `floors` gives.
-pub fn build_update(src: &mut tree::Fetch, old_root: Option<Cid>, floors: &tree::Floors, files: &BTreeMap<String, FileNode>, root_key: &NodeKey) -> Result<TreeDraft> {
+pub fn build_update(
+    src: &mut tree::Fetch,
+    old_root: Option<Cid>,
+    floors: &tree::Floors,
+    files: &BTreeMap<String, FileNode>,
+    root_key: &NodeKey,
+) -> Result<TreeDraft> {
     let mut local = tree_of(files)?;
     summarize(&mut local)?;
     let old = old_root.map(|cid| tree::load_node(src, &cid, root_key)).transpose()?;
-    let mut blocks = HashMap::new();
+    let mut out = (HashMap::new(), Pieces::new());
     let mut summary = Summary::default();
-    for f in files.values() {
-        let (_, _, b) = file_kind(f);
-        summary.files += 1;
-        summary.bytes += b.len() as u64;
-        if matches!(f, FileNode::File { .. }) {
-            summary.largest = summary.largest.max(b.len() as u64);
-        }
-    }
-    let root = build_against("", "", &local, old.as_ref(), floors, src, root_key, &mut blocks)?;
-    Ok(TreeDraft { root, blocks, summary, findings: vec![] })
+    files.values().for_each(|f| summary.add(f));
+    let root = build_against("", "", &local, old.as_ref(), floors, src, root_key, &mut out)?;
+    Ok(TreeDraft { root, blocks: out.0, pieces: out.1, summary, findings: vec![] })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -226,7 +258,7 @@ fn build_against(
     floors: &tree::Floors,
     src: &mut tree::Fetch,
     key: &NodeKey,
-    out: &mut HashMap<Cid, Vec<u8>>,
+    out: &mut (HashMap<Cid, Vec<u8>>, Pieces),
 ) -> Result<Child> {
     let old_children: HashMap<String, Child> = match old {
         Some(n) => tree::list_dir(src, n)?.into_iter().map(|c| (c.entry.name.clone(), c)).collect(),
@@ -236,21 +268,19 @@ fn build_against(
     let key_of = |n: &str| key.child(n, old_children.get(n).map_or_else(|| floors.at(&tree::join(path, n)), |o| o.entry.epoch));
     let mut children = vec![];
     for (n, (f, id)) in &d.files {
-        let (kind, exec, bytes) = file_kind(f);
+        let (kind, exec, size) = file_kind(f);
         if let Some(o) = old_children.get(n)
             && o.entry.kind == kind
             && o.entry.exec == exec
-            && o.entry.size == bytes.len() as u64
+            && o.entry.size == size
             && o.entry.git == id
         {
             children.push(o.clone());
             continue;
         }
-        let (c, b) = match f {
-            FileNode::File { data, exec } => tree::build_file(n, data, *exec, &key_of(n))?,
-            FileNode::Symlink(t) => tree::build_symlink(n, t, &key_of(n))?,
-        };
-        out.extend(b);
+        let (c, b, p) = f.build(n, &key_of(n))?;
+        out.0.extend(b);
+        out.1.extend(p);
         children.push(c);
     }
     for (n, sub) in &d.dirs {
@@ -270,7 +300,7 @@ fn build_against(
         children.push(build_against(&tree::join(path, n), n, sub, sub_old.as_ref(), floors, src, &key_of(n), out)?);
     }
     let (c, b) = tree::build_dir(name, children, key)?;
-    out.extend(b);
+    out.0.extend(b);
     Ok(c)
 }
 
@@ -322,10 +352,7 @@ pub enum At {
 /// version, and everything below it.
 pub fn resolve(src: &dyn Source, rv: &RepoVersion, path: &str) -> Result<At> {
     let mut fetch = |c: &Cid| src.block(c);
-    let f = rv
-        .access
-        .find(&mut fetch, &rv.record, path)?
-        .ok_or_else(|| anyhow!("version {} does not have what this link covers", rv.record.n))?;
+    let f = rv.access.find(&mut fetch, &rv.record, path)?.ok_or_else(|| anyhow!("version {} does not have what this link covers", rv.record.n))?;
     if rv.whole() {
         check_commit(src, rv, &f.top.entry.oid())?;
     }
@@ -349,10 +376,9 @@ pub struct Written {
 /// ID and size, each file's git blob ID. The tree is written next to
 /// `dest` and moved into place only once all of it has been verified.
 ///
-/// With `car`, the blocks of a whole version come on one stream where the
-/// source offers it (a directory inside it is fetched block by block:
-/// a stream would bring the rest too).
-pub fn write_tree(src: &dyn Source, car: Option<&CarSource>, rv: &RepoVersion, path: &str, dest: &Path) -> Result<Written> {
+/// With `inst`, blocks are fetched ahead, many at once or as one stream of a
+/// whole version, and only checked records come through `src`.
+pub fn write_tree(src: &dyn Source, inst: Option<&Instance>, rv: &RepoVersion, path: &str, dest: &Path) -> Result<Written> {
     if dest.exists() {
         bail!("{} already exists; choose a new directory", dest.display());
     }
@@ -363,21 +389,20 @@ pub fn write_tree(src: &dyn Source, car: Option<&CarSource>, rv: &RepoVersion, p
     }
     std::fs::create_dir_all(&tmp)?;
     let mut w = Written::default();
-    let mode = car::transfer()?;
-    let spool = match car {
-        Some(c) if mode != Transfer::PerBlock && rv.whole() && tree::segments(path)?.is_empty() => {
+    let below: Vec<Cid> = node.children.iter().map(|c| c.cid).collect();
+    let whole = match inst {
+        // A stream of the version would bring more than one directory of it.
+        Some(i) if rv.whole() && tree::segments(path)?.is_empty() => {
             let near = tmp.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-            Some(Spool::start(c, vec![Job { version: rv.cid, body: rv.record.body_cid(), have: None }], near, mode == Transfer::Stream)?)
+            let size = node.children.iter().map(|c| c.entry.size).fold(0, u64::saturating_add);
+            Some(Whole::start(&i.blocks, &i.car(), Job { version: rv.cid, body: rv.record.body_cid(), have: None }, &below, size, near, i.getter())?)
         }
-        _ => None,
+        Some(i) => Some(Whole::Ahead(Ahead::below(&below, i.getter()))),
+        None => None,
     };
-    let mut fetch = |c: &Cid| {
-        if let Some(s) = &spool
-            && let Some(b) = s.block(c).map_err(|e| kunai_core::Error::Invalid(format!("{e:#}")))?
-        {
-            return Ok(b);
-        }
-        src.block(c)
+    let mut fetch = |c: &Cid| match &whole {
+        Some(w) => w.block(c).map_err(blocks::core),
+        None => src.block(c),
     };
     let res = write_node(&mut fetch, &node, &tmp, &mut w);
     if let Err(e) = res {
@@ -406,9 +431,7 @@ fn write_node(src: &mut tree::Fetch, node: &Node, dir: &Path, w: &mut Written) -
             }
             Kind::File | Kind::Chunked => {
                 let mut f = std::fs::File::create_new(&p)?;
-                tree::read_file_with(src, &c, &mut |b| {
-                    f.write_all(b).map_err(|e| kunai_core::Error::Invalid(format!("writing {}: {e}", p.display())))
-                })?;
+                tree::read_file_with(src, &c, &mut |b| f.write_all(b).map_err(|e| kunai_core::Error::Invalid(format!("writing {}: {e}", p.display()))))?;
                 if c.entry.exec {
                     std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755))?;
                 }
@@ -429,6 +452,53 @@ fn write_node(src: &mut tree::Fetch, node: &Node, dir: &Path, w: &mut Written) -
 /// The bytes of one file, verified.
 pub fn read_file(src: &dyn Source, c: &Child) -> Result<Vec<u8>> {
     Ok(tree::read_file(&mut |x: &Cid| src.block(x), c)?)
+}
+
+/// The bytes of a file of any size, or a range of them, written to `out` as
+/// they arrive. Each block is checked before a byte of it is written; the
+/// file's git ID only at the end.
+pub fn read_file_to(inst: &Instance, c: &Child, range: Option<std::ops::Range<u64>>, out: &mut dyn Write) -> Result<()> {
+    let mut lists: HashMap<Cid, Vec<u8>> = HashMap::new();
+    let r = range.clone().unwrap_or(0..c.entry.size);
+    let leaves = tree::range_leaves(
+        &mut |x: &Cid| {
+            let b = inst.block(x)?;
+            lists.insert(*x, b.clone());
+            Ok(b)
+        },
+        c,
+        r.start,
+        r.end,
+    )?;
+    let ahead = Ahead::these(&leaves, inst.getter());
+    let mut src = |x: &Cid| match lists.get(x) {
+        Some(b) => Ok(b.clone()),
+        // An empty file has a block all the same.
+        None => ahead.block(x).map_err(blocks::core),
+    };
+    let mut sink = |b: &[u8]| out.write_all(b).map_err(|e| kunai_core::Error::Invalid(format!("writing: {e}")));
+    match range {
+        Some(r) => tree::read_range_with(&mut src, c, r.start, r.end, &mut sink)?,
+        None => tree::read_file_with(&mut src, c, &mut sink)?,
+    }
+    out.flush()?;
+    Ok(())
+}
+
+/// Write `path` through a file next to it, which takes its place only when
+/// `write` has succeeded.
+pub fn replace_file(path: &Path, write: impl FnOnce(&mut dyn Write) -> Result<()>) -> Result<()> {
+    if path.metadata().is_ok_and(|m| !m.is_file()) {
+        // A pipe or a device.
+        return write(&mut std::fs::OpenOptions::new().write(true).open(path)?);
+    }
+    let tmp = PathBuf::from(format!("{}.kunai-partial-{}", path.display(), std::process::id()));
+    let mut f = std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+    let r = write(&mut f).and_then(|_| Ok(std::fs::rename(&tmp, path)?));
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
 }
 
 /// The entries of a directory, verified.

@@ -1,0 +1,41 @@
+# cargo deny: what may be in the dependency tree. Run by scripts/verify.sh a
+# and by CI. The policy for exceptions is in docs/dependencies.md.
+[graph]
+all-features = true
+
+[advisories]
+# A vulnerability, an unsound or a yanked crate is an error; so is an
+# unmaintained one, also deep in the tree.
+yanked = "deny"
+unmaintained = "all"
+ignore = [
+  { id = "RUSTSEC-2026-0543", reason = "chrono has no known fault and no maintainer. Only object_store uses it, to read the times in an S3 store's answers. Look again when object_store drops it, by 2027-03-31" },
+]
+
+[licenses]
+# Licences that ask for no more than a notice.
+allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib", "0BSD"]
+exceptions = [
+  # The Mozilla list of root certificates: data, not code.
+  { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
+  # The CSS parser of the HTML sanitizer, used unchanged. MPL-2.0 covers its own
+  # files only and asks that their source stays available, as it is.
+  { crate = "cssparser", allow = ["MPL-2.0"] },
+  { crate = "dtoa-short", allow = ["MPL-2.0"] },
+]
+confidence-threshold = 0.9
+private = { ignore = true }
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+  { crate = "openssl-sys", reason = "TLS is rustls everywhere: static binaries, and one library to follow" },
+  { crate = "native-tls" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

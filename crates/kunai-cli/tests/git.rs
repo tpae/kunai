@@ -547,6 +547,22 @@ fn a_removed_version_is_a_shallow_boundary() {
     assert_eq!(log(&after), log(&before)[..3].to_vec());
 }
 
+/// Give a node every block an instance has: some other IPFS node that has
+/// fetched the pins, and whose gateway a reader may use. (The instance's own
+/// node holds no content.)
+fn fetched_by(kubo: &str, cfg: &Config) {
+    let db = kunai_server::db::Db::open(&format!("{}/kunai.db", cfg.data)).unwrap();
+    let store = kunai_server::store::Store::open(cfg).unwrap();
+    let k = kunai_server::kubo::Kubo::new(kubo, true);
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        for cid in db.live_cids().unwrap() {
+            let b = store.get_block(&cid).await.unwrap().unwrap();
+            let codec = if cid.starts_with("bafk") { "raw" } else { "dag-cbor" };
+            k.put_blocks(codec, &[(cid, &b[..])]).await.unwrap();
+        }
+    });
+}
+
 #[test]
 fn clones_from_the_instance_and_from_a_gateway_are_identical() {
     let Ok(gw) = std::env::var("KUNAI_TEST_GATEWAY") else {
@@ -559,6 +575,7 @@ fn clones_from_the_instance_and_from_a_gateway_are_identical() {
     let pin = publish(&inst, &seed, &sample(2, 3, "gw"));
     change(&inst, &seed, &pin, "x.txt", b"x\n");
     let (_a, a) = clone_shared(&srv, &seed, &pin);
+    fetched_by(&std::env::var("KUNAI_TEST_KUBO").unwrap(), &srv.cfg);
     let (_b, b) = clone(&srv, &pin, &Who::owner(&seed).with("KUNAI_GATEWAY", &gw));
     // A share link's grant comes from the instance, its blocks from the gateway.
     let (_c, c) = clone_url(&remote(&share_all(&srv, &seed, &pin)), &Who::reader().with("KUNAI_GATEWAY", &gw));
@@ -696,10 +713,7 @@ fn pushed_commits_round_trip_exactly() {
     assert_eq!(log(&e), local, "identical commit IDs after a round trip");
     git(&e, &Who::reader(), &["fsck", "--full", "--strict"]);
     assert_eq!(std::fs::read(e.join("assets/large.bin")).unwrap(), large);
-    assert_eq!(
-        git(&e, &Who::reader(), &["cat-file", "commit", &local[1]]),
-        git(&d, &Who::reader(), &["cat-file", "commit", &local[1]]),
-    );
+    assert_eq!(git(&e, &Who::reader(), &["cat-file", "commit", &local[1]]), git(&d, &Who::reader(), &["cat-file", "commit", &local[1]]),);
     // The CLI reads what git pushed.
     let (st, _, _) = kunai_core::fetch::latest(&inst, &pin, kunai_cli::now()).unwrap();
     assert_eq!(st.latest_n, 4);
@@ -961,9 +975,7 @@ fn a_secret_in_a_push_is_named_and_remembered() {
         assert!(!o.stderr.contains(secret), "the secret itself is printed:\n{}", o.stderr);
         o.stderr
     };
-    let found = |pin: &PinId| -> Vec<(u64, String, u64)> {
-        share::findings(&inst, &seed, pin).unwrap().into_iter().map(|f| (f.n, f.path, f.line)).collect()
-    };
+    let found = |pin: &PinId| -> Vec<(u64, String, u64)> { share::findings(&inst, &seed, pin).unwrap().into_iter().map(|f| (f.n, f.path, f.line)).collect() };
     let warning = "warning: conf/deploy.env:2 looks like a AWS access key";
 
     // An existing repository. A dry run warns too, and sends nothing.
@@ -1266,7 +1278,7 @@ fn clone_and_fetch_by_stream() {
         // The owner at the pin's address, and a reader with a share link.
         let (who, from) = if shared { (Who::reader(), remote(&share_all(&srv, &seed, &pin))) } else { (Who::owner(&seed), url(&srv, &pin)) };
         let (by_stream, by_block) = (who.clone().with("KUNAI_TRANSFER", "stream"), who.with("KUNAI_TRANSFER", "per-block"));
-        let count = || (requests(&srv, "GET /api/v1/car/"), requests(&srv, "GET /api/v1/blocks/"));
+        let count = || (requests(&srv, "GET /api/v1/car/"), requests(&srv, "GET /ipfs/"));
         let c0 = count();
         let (_a, a) = clone_url(&from, &by_stream);
         let c1 = count();
@@ -1300,6 +1312,42 @@ fn clone_and_fetch_by_stream() {
         assert_eq!(log(&c), log(&a));
         git(&c, &by_stream, &["fsck", "--full", "--strict"]);
     }
+}
+
+/// The walk back through a long history reads versions ahead, side by side,
+/// and finds what it finds one by one: the same commits, the same end at a
+/// removed version, and no block asked for twice on the way (D259).
+#[test]
+fn a_long_history_is_read_ahead() {
+    let srv = start(true, |_| {});
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let pin = publish(&inst, &seed, &sample(1, 2, "long"));
+    for i in 0..29 {
+        change(&inst, &seed, &pin, "n.txt", format!("{i}\n").as_bytes());
+    }
+    let who = Who::owner(&seed).with("KUNAI_TRANSFER", "stream");
+    let from = url(&srv, &pin);
+    let (blocks, lists) = (requests(&srv, "GET /ipfs/"), requests(&srv, "?before="));
+    let (_a, a) = clone_url(&from, &who);
+    assert_eq!(log(&a).len(), 30);
+    assert!(requests(&srv, "?before=") > lists, "nothing was read ahead");
+    let asked = requests(&srv, "GET /ipfs/") - blocks;
+    assert!(asked <= 2 * 30 + 3, "{asked} blocks asked for, of 30 records, 30 roots and a head");
+    git(&a, &who, &["fsck", "--full", "--strict"]);
+    assert_eq!(rebuilt_tree(&a), git(&a, &who, &["rev-parse", "HEAD^{tree}"]));
+
+    // One new version: nothing is read ahead for it.
+    change(&inst, &seed, &pin, "n.txt", b"new\n");
+    let lists = requests(&srv, "?before=");
+    git(&a, &who, &["pull", "-q", "--ff-only"]);
+    assert_eq!(requests(&srv, "?before="), lists);
+    let full = log(&a);
+
+    kunai_cli::unpin(&inst, &seed, &pin, Some(7)).unwrap();
+    let (_b, b) = clone_url(&from, &who);
+    assert_eq!(log(&b), full[..24].to_vec(), "the history starts after the removed version");
+    assert_eq!(git(&b, &who, &["rev-parse", "--is-shallow-repository"]), "true");
 }
 
 /// A push of several commits is one publish request; one of more commits
@@ -1353,7 +1401,7 @@ fn no_block_is_fetched_twice() {
     let me = Who::owner(&seed);
     let (_a, d) = clone(&srv, &pin, &me);
     let again = |from: usize| {
-        let mut asked: Vec<String> = sent(&srv)[from..].iter().filter(|l| l.contains("GET /api/v1/blocks/")).cloned().collect();
+        let mut asked: Vec<String> = sent(&srv)[from..].iter().filter(|l| l.contains("GET /ipfs/")).cloned().collect();
         assert!(asked.len() > 2, "{asked:?}");
         asked.sort();
         asked.windows(2).filter(|w| w[0] == w[1]).map(|w| w[0].clone()).collect::<Vec<_>>()
@@ -1514,10 +1562,12 @@ fn a_corrupted_block_fails_the_clone_and_writes_nothing() {
     let at = kunai_core::fetch::at(&inst, &pin, Which::Latest, kunai_cli::now()).unwrap();
     let access = Reader::owner(&seed, &pin, Which::Latest).unwrap().access;
     let readme = access.find(&mut |c| kunai_core::fetch::Source::block(&inst, c), &at.version, "README.md").unwrap().unwrap();
-    let p = Path::new(&srv.cfg.data).join("store/blocks").join(readme.child.cid.to_string());
-    let mut stored = std::fs::read(&p).unwrap();
+    let store = kunai_server::store::Store::open(&srv.cfg).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let cid = readme.child.cid.to_string();
+    let mut stored = rt.block_on(store.get_block(&cid)).unwrap().unwrap().to_vec();
     *stored.last_mut().unwrap() ^= 1;
-    std::fs::write(&p, stored).unwrap();
+    rt.block_on(store.put_block(&cid, &stored)).unwrap();
     let t = tempfile::tempdir().unwrap();
     let o = git_in(t.path(), &Who::reader(), &["init", "-q", "r"]);
     assert!(o.ok);
@@ -1527,10 +1577,13 @@ fn a_corrupted_block_fails_the_clone_and_writes_nothing() {
     assert!(!o.ok, "a corrupted block must fail the fetch");
     assert!(o.stderr.to_lowercase().contains("hash") || o.stderr.contains("does not match"), "{}", o.stderr);
     // No object, no pack and no ref were written.
-    assert_eq!(git(&d, &Who::reader(), &["count-objects", "-v"]).lines().filter(|l| l.starts_with("count:") || l.starts_with("in-pack:")).collect::<Vec<_>>(), vec!["count: 0", "in-pack: 0"]);
+    assert_eq!(
+        git(&d, &Who::reader(), &["count-objects", "-v"]).lines().filter(|l| l.starts_with("count:") || l.starts_with("in-pack:")).collect::<Vec<_>>(),
+        vec!["count: 0", "in-pack: 0"]
+    );
     let packs: Vec<_> = std::fs::read_dir(d.join(".git/objects/pack")).unwrap().collect();
     assert!(packs.is_empty(), "{packs:?}");
-    assert!(git_in(&d, &Who::reader(), &["rev-parse", "--verify", "origin/main"]).ok == false);
+    assert!(!git_in(&d, &Who::reader(), &["rev-parse", "--verify", "origin/main"]).ok);
 }
 
 /// A push honours a re-key: a folder that was locked, deleted and made again

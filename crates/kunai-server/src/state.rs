@@ -38,18 +38,42 @@ pub struct Inner {
     pub official: crate::official::Officials,
     /// Wakes the background garbage collector (see `gc`).
     pub gc_wake: tokio::sync::Notify,
+    /// Drawn by whoever waits for freed blocks to be deleted, and the last
+    /// number that a complete pass over them covers (see `gc::run_inline`).
+    pub gc_tickets: std::sync::atomic::AtomicU64,
+    pub gc_swept: std::sync::atomic::AtomicU64,
     /// Wakes the worker on the Kubo queue (see `kubo_queue`).
     pub kubo_wake: tokio::sync::Notify,
-    /// Held for reading by operations on Kubo's blocks and pins, for
-    /// writing by a collection.
-    pub kubo_ops: tokio::sync::RwLock<()>,
+    /// Wakes the worker on the purge queue (see `purge`).
+    pub purge_wake: tokio::sync::Notify,
+    /// The last public `/healthz`: when, up, accepting pins.
+    pub health: tokio::sync::Mutex<Option<(std::time::Instant, bool, bool)>>,
     /// Write locks per pin and per block (D65).
     pub locks: crate::locks::KeyedLocks,
     pub http: reqwest::Client,
     /// Requests by route, for `stats`.
-    pub requests: crate::stats::Timings,
+    pub requests: crate::stats::Requests,
+    /// Requests refused by a limit, by the error's code.
+    pub limit_hits: crate::stats::Named,
+    /// Connections open now, and those refused since the start because there
+    /// were too many.
+    pub connections: std::sync::atomic::AtomicU64,
+    pub connections_refused: std::sync::atomic::AtomicU64,
+    pub traffic: crate::stats::Traffic,
     /// CAR streams being served or received.
     pub streams: crate::car::Streams,
+    /// What uploaded streams may still hold, in KiB.
+    pub upload_room: std::sync::Arc<tokio::sync::Semaphore>,
+    /// Files and folders being read out through share links.
+    pub link_streams: crate::car::Streams,
+    /// Whose word about a client's address is believed.
+    pub proxies: crate::guard::Proxies,
+    /// What the bodies of requests may still take, in `guard::STEP`s, and what
+    /// each address has of it.
+    pub body_room: std::sync::Arc<tokio::sync::Semaphore>,
+    pub body_counts: crate::guard::Counts,
+    /// Held by what must not be cut short (see `AppState::whole`).
+    pub writing: Arc<tokio::sync::RwLock<()>>,
 }
 
 #[derive(Clone)]
@@ -63,19 +87,37 @@ impl std::ops::Deref for AppState {
 }
 
 impl AppState {
+    /// Open the index and the store for a command, beside a running server or
+    /// without one.
     pub async fn open(cfg: Config) -> anyhow::Result<Self> {
+        Self::open_as(cfg, false).await
+    }
+
+    /// `alone`: the caller holds the lock of `serving`.
+    pub async fn open_as(cfg: Config, alone: bool) -> anyhow::Result<Self> {
         // Unpin commands are signed for this origin (D70).
         kunai_core::util::origin(&cfg.public_url).map_err(|e| anyhow::anyhow!("KUNAI_PUBLIC_URL: {e}"))?;
-        if cfg.kubo_gc_min_gap_secs * 2 > cfg.kubo_gc_ceiling_secs {
-            anyhow::bail!(
-                "KUNAI_KUBO_GC_CEILING_SECS ({}) must be at least twice KUNAI_KUBO_GC_MIN_GAP_SECS ({})",
-                cfg.kubo_gc_ceiling_secs,
-                cfg.kubo_gc_min_gap_secs
-            );
+        if let Some(u) = &cfg.block_url {
+            check_block_url(u)?;
         }
         std::fs::create_dir_all(&cfg.data)?;
-        let db = Db::open(&format!("{}/kunai.db", cfg.data))?;
+        let path = format!("{}/kunai.db", cfg.data);
+        let old = crate::layout::index_is_old(&path)?;
         let store = Store::open(&cfg)?;
+        let layout = store.layout().await?;
+        // Old data is brought up to date by one process with nobody else at it.
+        let mut lock = None;
+        if (old || layout < crate::store::LAYOUT) && !alone {
+            lock = serving(&cfg.data)?;
+            if lock.is_none() {
+                anyhow::bail!("the stored data is of an older version and a kunai-server is running on it: stop it, start the new one, then try again");
+            }
+        }
+        let db = Db::open(&path)?;
+        if layout < crate::store::LAYOUT {
+            crate::layout::migrate(&db, &store, layout).await?;
+        }
+        drop(lock);
         let kubo = cfg.kubo_api.as_deref().map(|u| Kubo::new(u, cfg.kubo_offline));
         if kubo.is_none() {
             tracing::warn!("KUNAI_KUBO_API is not set: blocks are stored but not pinned on IPFS");
@@ -86,13 +128,21 @@ impl AppState {
             pin_upload: Default::default(),
             ip_upload: Bucket::new(cfg.rate_ip_upload_burst, cfg.rate_ip_upload_per_hour / 60.0),
             ip: Bucket::new(cfg.rate_ip_burst, cfg.rate_ip_per_min),
+            new_keychains: Bucket::new(cfg.rate_ip_new_keychains_per_day, cfg.rate_ip_new_keychains_per_day / 1440.0),
             pin: Bucket::new(cfg.rate_pin_burst, cfg.rate_pin_per_min),
             link: Bucket::new(cfg.rate_link_burst, cfg.rate_link_per_min),
             link_miss: Bucket::new(cfg.rate_link_miss_burst, cfg.rate_link_miss_per_min),
             ip_bytes: Bucket::new(cfg.rate_ip_bytes_burst, cfg.rate_ip_bytes_per_min),
             pin_bytes: Bucket::new(cfg.rate_pin_bytes_burst, cfg.rate_pin_bytes_per_min),
+            unclaimed_pins: plans.unclaimed.pins_per_address_per_day.map(Bucket::daily),
+            unclaimed_bytes: plans.unclaimed.bytes_per_address_per_day.map(Bucket::daily),
+            new_accounts: plans.unclaimed.accounts_per_address_per_day.map(Bucket::daily),
+            reports: Bucket::new(cfg.rate_reports_per_hour, cfg.rate_reports_per_hour / 60.0),
         };
-        let streams = crate::car::Streams::new(cfg.max_streams);
+        let proxies = crate::guard::Proxies::new(&cfg)?;
+        let body_room = std::sync::Arc::new(tokio::sync::Semaphore::new(cfg.body_buffer_mib.max(1) as usize * (1 << 20) / crate::guard::STEP));
+        let (streams, link_streams) = (crate::car::Streams::new(cfg.max_streams), crate::car::Streams::new(cfg.max_streams));
+        let upload_room = std::sync::Arc::new(tokio::sync::Semaphore::new(cfg.upload_buffer_mib.max(1) as usize * 1024));
         let s = AppState(Arc::new(Inner {
             cfg,
             db,
@@ -102,18 +152,64 @@ impl AppState {
             plans,
             official,
             gc_wake: Default::default(),
+            gc_tickets: Default::default(),
+            gc_swept: Default::default(),
             kubo_wake: Default::default(),
-            kubo_ops: Default::default(),
+            purge_wake: Default::default(),
+            health: Default::default(),
             locks: Default::default(),
             http: reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?,
             requests: Default::default(),
+            limit_hits: Default::default(),
+            connections: Default::default(),
+            connections_refused: Default::default(),
+            traffic: Default::default(),
             streams,
+            upload_room,
+            link_streams,
+            proxies,
+            body_room,
+            body_counts: Default::default(),
+            writing: Default::default(),
         }));
         Ok(s)
     }
 
+    /// Run a write to its end whatever happens to the request it is for: a
+    /// client that hangs up, or a time limit, must not leave the store changed
+    /// and the index not. A server that stops waits for these.
+    pub async fn whole<T: Send + 'static>(&self, f: impl Future<Output = T> + Send + 'static) -> T {
+        let held = self.writing.clone().read_owned().await;
+        let t = tokio::spawn(async move {
+            let r = f.await;
+            drop(held);
+            r
+        });
+        match t.await {
+            Ok(r) => r,
+            // It is never cancelled: it panicked, and `guard::catch` answers.
+            Err(e) => match e.try_into_panic() {
+                Ok(p) => std::panic::resume_unwind(p),
+                Err(_) => std::future::pending().await,
+            },
+        }
+    }
+
     pub fn url(&self, path: &str) -> String {
         format!("{}{}", self.cfg.public_url.trim_end_matches('/'), path)
+    }
+
+    /// The address clients read blocks from, without a trailing slash.
+    pub fn block_base(&self) -> &str {
+        self.cfg.block_url.as_deref().unwrap_or(&self.cfg.public_url).trim_end_matches('/')
+    }
+
+    /// Every URL a block may be cached under: at the block address, and at
+    /// this server if that is another.
+    pub fn block_urls(&self, cid: &str) -> Vec<String> {
+        let mut bases = vec![self.block_base(), self.cfg.public_url.trim_end_matches('/')];
+        bases.dedup();
+        bases.iter().flat_map(|b| [format!("{b}/ipfs/{cid}"), format!("{b}/ipfs/{cid}?format=raw")]).collect()
     }
 
     /// Re-put every live pin's signed IPNS record. DHT nodes drop records
@@ -135,12 +231,16 @@ impl AppState {
             }
         };
         let timeout = Duration::from_secs(self.cfg.republish_put_timeout_secs);
-        // A denied pin, or one whose head or latest version is denied, is
-        // not announced again.
-        let pins: Vec<_> = pins.into_iter().filter(|p| !self.db.denied(&[&p.id, &p.head_cid, &p.version_cid]).unwrap_or(true)).collect();
         let results: Vec<Outcome> = futures::stream::iter(pins)
-            .map(|p| async move {
-                match tokio::time::timeout(timeout, kubo.put_ipns(&p.id, &p.ipns)).await {
+            .map(|id| async move {
+                // As it is now, and not as it was when the cycle began. A
+                // denied pin, or one whose head or latest version is denied, is
+                // not announced again.
+                let p = match self.db.pin(&id) {
+                    Ok(Some(p)) if !p.removed && !self.db.denied(&[&p.id, &p.head_cid, &p.version_cid]).unwrap_or(true) => p,
+                    _ => return None,
+                };
+                Some(match tokio::time::timeout(timeout, kubo.put_ipns(&p.id, &p.ipns)).await {
                     Ok(Ok(())) => {
                         if let Err(e) = self.db.ipns_put_ok(&p.id, &p.ipns, api::now()) {
                             tracing::warn!("republish {}: recording the put: {e}", p.id);
@@ -155,9 +255,10 @@ impl AppState {
                         tracing::warn!("republish {}: timed out after {}s", p.id, timeout.as_secs());
                         Outcome::TimedOut
                     }
-                }
+                })
             })
             .buffer_unordered(self.cfg.republish_concurrency.max(1))
+            .filter_map(std::future::ready)
             .collect()
             .await;
         let secs = started.elapsed().as_secs_f64();
@@ -170,7 +271,8 @@ impl AppState {
                 self.cfg.republish_warn_secs
             );
         }
-        let meta = serde_json::json!({ "secs": secs, "finished": api::now(), "ok": r.ok, "failed": r.failed, "timed_out": r.timed_out, "over_budget": r.over_budget });
+        let meta =
+            serde_json::json!({ "secs": secs, "finished": api::now(), "ok": r.ok, "failed": r.failed, "timed_out": r.timed_out, "over_budget": r.over_budget });
         if let Err(e) = self.db.set_meta("republish_last_cycle", &meta.to_string()) {
             tracing::warn!("republish: recording the cycle: {e}");
         }
@@ -188,39 +290,27 @@ impl AppState {
             }
         });
     }
+}
 
-    /// Purge URLs from Cloudflare's cache, when configured, in the
-    /// background. Best effort.
-    pub fn purge(&self, urls: Vec<String>) {
-        let s = self.clone();
-        tokio::spawn(async move { s.purge_now(urls).await });
+/// Take the lock that a serving process holds on its data directory. `None`:
+/// another one has it.
+pub fn serving(data: &str) -> anyhow::Result<Option<std::fs::File>> {
+    let f = std::fs::OpenOptions::new().create(true).append(true).open(format!("{data}/serving.lock"))?;
+    match f.try_lock() {
+        Ok(()) => Ok(Some(f)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
     }
+}
 
-    /// Purge and wait for Cloudflare's answers (for one-shot commands,
-    /// which would otherwise exit before the purge is sent). Returns the
-    /// number of failed requests; 0 when no zone is configured.
-    pub async fn purge_now(&self, mut urls: Vec<String>) -> usize {
-        let (Some(zone), Some(token)) = (self.cfg.cf_zone.clone(), self.cfg.cf_token.clone()) else {
-            return 0;
-        };
-        urls.sort();
-        urls.dedup();
-        let mut failed = 0;
-        for chunk in urls.chunks(30) {
-            let r = self
-                .http
-                .post(format!("{}/client/v4/zones/{zone}/purge_cache", self.cfg.cf_api.trim_end_matches('/')))
-                .bearer_auth(&token)
-                .json(&serde_json::json!({ "files": chunk }))
-                .send()
-                .await;
-            if let Err(e) = r.and_then(|r| r.error_for_status()) {
-                failed += 1;
-                tracing::warn!("cloudflare purge failed: {e}");
-            }
-        }
-        failed
+/// A block address is an origin: IPFS clients ask for `/ipfs/<cid>` there,
+/// and an announced address has no place for a path.
+pub fn check_block_url(u: &str) -> anyhow::Result<()> {
+    let ok = kunai_core::util::origin(u).is_ok() && u.trim_end_matches('/').split_once("://").is_some_and(|(_, r)| !r.contains(['/', '?', '#']));
+    if !ok {
+        anyhow::bail!("KUNAI_BLOCK_URL: {u:?} must be an address like https://blocks.example, with no path");
     }
+    Ok(())
 }
 
 pub fn router(state: AppState) -> Router {
@@ -238,6 +328,8 @@ pub fn router(state: AppState) -> Router {
         .route("/p/{*rest}", get(serve::private))
         .route("/v/{*rest}", get(serve::private))
         .route("/s/{*rest}", get(crate::link::serve))
+        .route("/report", get(crate::reports::form).post(crate::reports::submit_form))
+        .route("/api/v1/reports", post(crate::reports::submit))
         .route("/api/v1/grants", post(crate::grants::create))
         .route("/api/v1/grants/list", post(crate::grants::list))
         .route("/api/v1/grants/revoke", post(crate::grants::revoke))
@@ -248,11 +340,12 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/claim", post(crate::repo::claim))
         .route("/api/v1/usage", post(crate::repo::usage))
         .route("/api/v1/pins/{pin}", get(api::pin_info))
-        .route("/api/v1/blocks/{cid}", get(api::block))
+        .route("/ipfs/{*rest}", get(crate::gateway::ipfs))
+        .route("/ipns/{pin}", get(crate::gateway::ipns))
         .route("/api/v1/car/{cid}", get(api::car))
         .route("/api/v1/ipns/{pin}", get(api::ipns))
         .route("/api/v1/keychain", get(keychain::get).put(keychain::put))
-        .route("/healthz", get(api::healthz))
+        .route("/healthz", get(crate::operator::public_healthz))
         .route("/api/v1/stats", get(crate::stats::get))
         .layer(DefaultBodyLimit::max(kunai_core::wire::MAX_BODY))
         // Staging batches are larger than any other request (D79).
@@ -260,7 +353,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/publish/batch", post(api::publish_batch).layer(DefaultBodyLimit::max(kunai_core::wire::MAX_BATCH_BODY)))
         // Reads its body itself, with its own limits.
         .route(crate::repo::STAGE_CAR, post(crate::repo::stage_car))
+        .layer(axum::middleware::from_fn(crate::guard::catch))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), crate::guard::bodies))
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::stats::count))
-        .layer(axum::middleware::from_fn(headers::security))
+        .layer(axum::middleware::from_fn_with_state(std::sync::Arc::new(headers::Addresses::new(&state)), headers::security))
         .with_state(state)
 }

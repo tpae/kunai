@@ -2,7 +2,13 @@ use clap::Args;
 
 /// The documented install command: README.md says the same, and
 /// scripts/install-test.sh runs it.
-pub const INSTALL_COMMAND: &str = "cargo install --git https://github.com/tpae/kunai kunai-cli --locked";
+pub const INSTALL_COMMAND: &str = "curl -fsSL https://raw.githubusercontent.com/tpae/kunai/HEAD/scripts/install.sh | sh";
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogFormat {
+    Text,
+    Json,
+}
 
 /// Server configuration. Every option can also be set by environment variable.
 #[derive(Args, Clone, Debug)]
@@ -10,6 +16,13 @@ pub struct Config {
     /// Address to listen on.
     #[arg(long, env = "KUNAI_BIND", default_value = "127.0.0.1:8080")]
     pub bind: String,
+    /// Address for the operator alone, such as 127.0.0.1:8090: the detail of
+    /// /healthz, and /metrics. It asks for no password, so keep it off the internet.
+    #[arg(long, env = "KUNAI_OPERATOR_BIND")]
+    pub operator_bind: Option<String>,
+    /// How the log is written: `text`, or `json` with one object a line.
+    #[arg(long, env = "KUNAI_LOG_FORMAT", value_enum, default_value_t = LogFormat::Text)]
+    pub log_format: LogFormat,
     /// Public base URL used in links and headers, without a trailing slash.
     #[arg(long, env = "KUNAI_PUBLIC_URL", default_value = "http://localhost:8080")]
     pub public_url: String,
@@ -21,10 +34,31 @@ pub struct Config {
     /// KUNAI_S3_BUCKET and KUNAI_S3_ENDPOINT).
     #[arg(long, env = "KUNAI_BLOCKSTORE", default_value = "local")]
     pub blockstore: String,
+    /// Wait until the disk has each block (local store). Off, a power cut can
+    /// leave blocks empty that the index names.
+    #[arg(long, env = "KUNAI_STORE_FSYNC", default_value_t = true, action = clap::ArgAction::Set)]
+    pub store_fsync: bool,
     #[arg(long, env = "KUNAI_S3_BUCKET")]
     pub s3_bucket: Option<String>,
     #[arg(long, env = "KUNAI_S3_ENDPOINT")]
     pub s3_endpoint: Option<String>,
+    /// The public address blocks are read from, as an IPFS gateway would
+    /// serve them: `<address>/ipfs/<cid>`. A public address of the block
+    /// store, with a CDN in front. Unset: this server (KUNAI_PUBLIC_URL).
+    #[arg(long, env = "KUNAI_BLOCK_URL")]
+    pub block_url: Option<String>,
+    /// Files and folders larger than this are not read out through a share
+    /// link's own address: it answers with the `kunai get` command instead.
+    #[arg(long, env = "KUNAI_LINK_MAX_BYTES", default_value_t = 1 << 30)]
+    pub link_max_bytes: u64,
+    /// Called after blocks were deleted, to purge a CDN: `POST` with
+    /// `{"urls": [...]}`, up to 1000 at a time.
+    #[arg(long, env = "KUNAI_PURGE_HOOK", hide_env_values = true)]
+    pub purge_hook: Option<String>,
+    /// Seconds that requests under way get to finish when the server is told
+    /// to stop.
+    #[arg(long, env = "KUNAI_SHUTDOWN_SECS", default_value_t = 25)]
+    pub shutdown_secs: u64,
     /// Kubo RPC URL. Without it, kunai stores blocks but does not pin them
     /// on IPFS or publish IPNS records.
     #[arg(long, env = "KUNAI_KUBO_API")]
@@ -36,19 +70,6 @@ pub struct Config {
     /// again, with more time. Nothing a client asks for waits on Kubo.
     #[arg(long, env = "KUNAI_KUBO_WRITE_TIMEOUT_SECS", default_value_t = 15)]
     pub kubo_write_timeout_secs: u64,
-    /// Least seconds between two garbage collections in Kubo. A collection
-    /// walks every pin and every block of the node.
-    #[arg(long, env = "KUNAI_KUBO_GC_MIN_GAP_SECS", default_value_t = 600)]
-    pub kubo_gc_min_gap_secs: u64,
-    /// Most seconds from a removal (an unpin, a denial, a replaced record)
-    /// until the blocks are gone from Kubo, while Kubo is up. At least
-    /// twice the least gap.
-    #[arg(long, env = "KUNAI_KUBO_GC_CEILING_SECS", default_value_t = 3600)]
-    pub kubo_gc_ceiling_secs: u64,
-    /// `deny` also deletes denied blocks from the block store (not only
-    /// unpins them from Kubo). Blocks another pin still uses are kept.
-    #[arg(long, env = "KUNAI_DENY_PURGE", default_value_t = false)]
-    pub deny_purge: bool,
     /// Seconds between IPNS re-puts. DHT nodes drop records after 48 hours.
     #[arg(long, env = "KUNAI_REPUBLISH_SECS", default_value_t = 43_200)]
     pub republish_secs: u64,
@@ -63,13 +84,19 @@ pub struct Config {
     /// 48-hour DHT record expiry by default, leaving room for one retry.
     #[arg(long, env = "KUNAI_REPUBLISH_WARN_SECS", default_value_t = 86_400)]
     pub republish_warn_secs: u64,
-    /// Take the client IP from CF-Connecting-IP. Only safe when the origin
-    /// accepts connections from Cloudflare alone.
+    /// The proxies in front of kunai, whose word about a client's address is
+    /// believed: addresses and ranges, with commas between them, or the word
+    /// `cloudflare` for Cloudflare's own. Unset: nobody is believed, and a
+    /// request counts against the address that opened the connection.
+    #[arg(long, env = "KUNAI_TRUSTED_PROXIES")]
+    pub trusted_proxies: Option<String>,
+    /// The same as `cloudflare` in KUNAI_TRUSTED_PROXIES.
     #[arg(long, env = "KUNAI_TRUST_CLOUDFLARE", default_value_t = false)]
     pub trust_cloudflare: bool,
-    /// Take the client IP from this request header, set by a reverse proxy
-    /// in front of kunai (for example X-Real-IP). Only safe when the proxy
-    /// overwrites the header and kunai is reachable through the proxy alone.
+    /// The header in which a trusted proxy names the client: one that the
+    /// proxy overwrites, such as X-Real-IP, or X-Forwarded-For, to which each
+    /// proxy adds. Unset: CF-Connecting-IP from Cloudflare, if that is the only
+    /// proxy, and X-Forwarded-For from others.
     #[arg(long, env = "KUNAI_CLIENT_IP_HEADER")]
     pub client_ip_header: Option<String>,
     /// Seconds a client may take to send a request's headers.
@@ -81,18 +108,32 @@ pub struct Config {
     /// Open connections accepted at once; more are closed on accept.
     #[arg(long, env = "KUNAI_MAX_CONNECTIONS", default_value_t = 1024)]
     pub max_connections: usize,
+    /// Of these, how many one client address may hold: a quarter if unset.
+    /// Trusted proxies may hold any number.
+    #[arg(long, env = "KUNAI_MAX_CONNECTIONS_PER_IP")]
+    pub max_connections_per_ip: Option<usize>,
+    /// MiB that the bodies of all requests together may take in memory (but
+    /// uploaded streams, see KUNAI_UPLOAD_BUFFER_MIB); one client address gets
+    /// a quarter. More is answered with 429.
+    #[arg(long, env = "KUNAI_BODY_BUFFER_MIB", default_value_t = 256)]
+    pub body_buffer_mib: u32,
     /// CAR streams served or received at once; one client address gets a
     /// quarter of them. Clients that find none free fetch and send blocks
-    /// in smaller requests.
+    /// in smaller requests. As many large files and folders are read out
+    /// through share links at once, with the same share for one address.
     #[arg(long, env = "KUNAI_MAX_STREAMS", default_value_t = 64)]
     pub max_streams: usize,
-    /// Seconds a CAR stream may stand still, in either direction, before it
-    /// is ended. (KUNAI_REQUEST_TIMEOUT_SECS does not apply to streams.)
+    /// Seconds any answer, or an uploaded stream, may stand still before the
+    /// connection is ended. (KUNAI_REQUEST_TIMEOUT_SECS does not apply to streams.)
     #[arg(long, env = "KUNAI_STREAM_IDLE_SECS", default_value_t = 30)]
     pub stream_idle_secs: u64,
     /// Seconds an uploaded CAR stream may take in all.
     #[arg(long, env = "KUNAI_STREAM_TIMEOUT_SECS", default_value_t = 1800)]
     pub stream_timeout_secs: u64,
+    /// MiB of blocks that all uploaded streams together may hold while they
+    /// gather enough of them to store.
+    #[arg(long, env = "KUNAI_UPLOAD_BUFFER_MIB", default_value_t = 192)]
+    pub upload_buffer_mib: u32,
     /// Versions one batch publish may commit.
     #[arg(long, env = "KUNAI_MAX_BATCH_VERSIONS", default_value_t = 100)]
     pub max_batch_versions: usize,
@@ -109,6 +150,12 @@ pub struct Config {
     pub rate_ip_burst: f64,
     #[arg(long, env = "KUNAI_RATE_IP_PER_MIN", default_value_t = 60.0)]
     pub rate_ip_per_min: f64,
+    /// Passkey keychains one address may create in a day.
+    #[arg(long, env = "KUNAI_RATE_IP_NEW_KEYCHAINS_PER_DAY", default_value_t = 50.0)]
+    pub rate_ip_new_keychains_per_day: f64,
+    /// Reports of share links per hour from one address.
+    #[arg(long, env = "KUNAI_RATE_REPORTS_PER_HOUR", default_value_t = 10.0)]
+    pub rate_reports_per_hour: f64,
     /// Requests to share links per address: burst, and refill per minute.
     #[arg(long, env = "KUNAI_RATE_LINK_BURST", default_value_t = 300.0)]
     pub rate_link_burst: f64,
@@ -180,38 +227,78 @@ pub struct Config {
 }
 
 impl Config {
+    /// Tests: this configuration with another data directory and, when the
+    /// tests keep blocks in an S3 store (KUNAI_TEST_S3, see
+    /// scripts/minio.sh), a bucket that belongs to it.
+    pub fn at(mut self, data: &str) -> Self {
+        self.data = data.into();
+        if let Ok(endpoint) = std::env::var("KUNAI_TEST_S3") {
+            use sha2::Digest;
+            let name: String = sha2::Sha256::digest(data).iter().take(16).map(|b| format!("{b:02x}")).collect();
+            let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/s3-bucket.py");
+            let made = std::process::Command::new("python3").args(["-I", script, &endpoint, &name]).status();
+            assert!(made.is_ok_and(|s| s.success()), "could not make a bucket at {endpoint}");
+            self.blockstore = "s3".into();
+            self.s3_bucket = Some(name);
+            self.s3_endpoint = Some(endpoint);
+        }
+        self
+    }
+
+    /// Tests: with an operator's address on a port that is free now. It is
+    /// bound later, so it is none of those the system gives to connections
+    /// (32768 and up on Linux), which could take it in between.
+    pub fn with_operator(mut self) -> Self {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        self.operator_bind = (0..12_000)
+            .map(|_| NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+            .map(|n| format!("127.0.0.1:{}", 20_000 + (std::process::id().wrapping_mul(101).wrapping_add(6_000 + n)) % 12_000))
+            .find(|at| std::net::TcpListener::bind(at).is_ok());
+        self
+    }
+
     pub fn for_tests(data: &str, kubo: Option<String>) -> Self {
         Config {
             bind: "127.0.0.1:0".into(),
+            operator_bind: None,
+            log_format: LogFormat::Text,
             public_url: "http://localhost".into(),
             data: data.into(),
             blockstore: "local".into(),
+            store_fsync: false,
+            shutdown_secs: 5,
             s3_bucket: None,
             s3_endpoint: None,
+            block_url: None,
+            link_max_bytes: 1 << 30,
+            purge_hook: None,
             kubo_offline: true,
-            deny_purge: false,
             kubo_write_timeout_secs: 15,
-            kubo_gc_min_gap_secs: 600,
-            kubo_gc_ceiling_secs: 3600,
             kubo_api: kubo,
             republish_secs: 43_200,
             republish_concurrency: 32,
             republish_put_timeout_secs: 120,
             republish_warn_secs: 86_400,
+            trusted_proxies: None,
             trust_cloudflare: false,
             client_ip_header: None,
             header_timeout_secs: 15,
             request_timeout_secs: 60,
             max_connections: 1024,
+            max_connections_per_ip: None,
+            body_buffer_mib: 256,
             max_streams: 64,
             stream_idle_secs: 30,
             stream_timeout_secs: 1800,
+            upload_buffer_mib: 192,
             max_batch_versions: 100,
             cf_zone: None,
             cf_token: None,
             cf_api: "https://api.cloudflare.com".into(),
             rate_ip_burst: 1000.0,
             rate_ip_per_min: 1000.0,
+            rate_ip_new_keychains_per_day: 1e9,
+            rate_reports_per_hour: 1e9,
             rate_link_burst: 1e9,
             rate_link_per_min: 1e9,
             rate_link_miss_burst: 1e9,
@@ -221,7 +308,8 @@ impl Config {
             rate_ip_bytes_per_min: 4_194_304.0,
             rate_pin_bytes_burst: 8_388_608.0,
             rate_pin_bytes_per_min: 2_097_152.0,
-            disk_high_water_pct: 90.0,
+            // A developer's disk may be fuller than an instance's should be.
+            disk_high_water_pct: std::env::var("KUNAI_DISK_HIGH_WATER_PCT").ok().and_then(|v| v.parse().ok()).unwrap_or(90.0),
             rate_pin_burst: 1000.0,
             rate_pin_per_min: 1000.0,
             max_versions: 10_000,
@@ -234,5 +322,6 @@ impl Config {
             install_command: INSTALL_COMMAND.into(),
             official: None,
         }
+        .at(data)
     }
 }

@@ -124,16 +124,24 @@ export function panel(at) {
       b);
   }
 
+  // The saved link whose removal waits for a second click. The rows are drawn
+  // again whenever something of the list was read, which must not answer it.
+  let asked = null;
+
   function savedRow(s) {
-    const b = el('button', { type: 'button', class: 'ib forget', 'aria-label': `Remove the saved link ${s.name}`, title: 'Remove' }, icon('x', 16));
+    const b = el('button', { type: 'button', class: 'ib forget', 'aria-label': `Remove the saved link ${s.name}`, title: 'Remove' });
+    const ask = (on) => {
+      if (on) asked = s.link; else if (asked === s.link) asked = null;
+      b.classList.toggle('sure', on);
+      b.replaceChildren(on ? 'Remove' : icon('x', 16));
+    };
+    ask(asked === s.link);
+    // A row that is replaced loses the focus as well, and the new one gets it.
+    b.addEventListener('blur', () => setTimeout(() => { if (b.isConnected && document.activeElement !== b) ask(false); }));
     b.addEventListener('click', () => {
       // It cannot be brought back: only whoever made it has it.
-      if (!b.classList.contains('sure')) {
-        b.classList.add('sure');
-        b.replaceChildren('Remove');
-        b.addEventListener('blur', () => { b.classList.remove('sure'); b.replaceChildren(icon('x', 16)); }, { once: true });
-        return;
-      }
+      if (!b.classList.contains('sure')) { ask(true); return; }
+      asked = null;
       book.change({ op: 'forget', link: s.link, at: kunai.now() }).catch(console.warn);
     });
     return el('li', { class: s.ended ? 'ended' : null, 'data-id': s.link },

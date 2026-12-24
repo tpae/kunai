@@ -1,0 +1,7 @@
+# Exceptions for cargo audit. The policy, and the reason for each, are in
+# docs/dependencies.md and deny.toml.
+[advisories]
+ignore = ["RUSTSEC-2026-0543"]
+[output]
+deny = ["warnings"]
+quiet = false

@@ -46,6 +46,75 @@ pub struct Plans {
     /// The plan of unlinked pins and of accounts no operator assigned.
     pub default: String,
     pub plans: BTreeMap<String, Plan>,
+    #[serde(default)]
+    pub accounts: Accounts,
+    #[serde(default)]
+    pub unclaimed: Unclaimed,
+}
+
+/// Whether publishing takes an account.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Accounts {
+    #[default]
+    Optional,
+    /// Only pins linked to an account take new versions. Any key can be an
+    /// account, so this gives the operator something to limit and block, and
+    /// keeps nobody out.
+    Required,
+    /// Only pins linked to an account the operator gave a plan.
+    Listed,
+}
+
+/// Limits on pins that are linked to no account, on top of the default plan
+/// (D247). Each has a default; `"unlimited"` lifts it.
+#[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Unclaimed {
+    /// New pins from one address.
+    #[serde(deserialize_with = "limit")]
+    pub pins_per_address_per_day: Option<u64>,
+    /// Bytes uploaded from one address for such pins.
+    #[serde(deserialize_with = "limit")]
+    pub bytes_per_address_per_day: Option<u64>,
+    /// What all such pins may store together.
+    #[serde(deserialize_with = "limit")]
+    pub total_bytes: Option<u64>,
+    /// Days after its last version when a pin that nobody ever opened through
+    /// a share link is removed.
+    #[serde(deserialize_with = "limit")]
+    pub unopened_days: Option<u64>,
+    /// Accounts one address may start. Without this limit, a new key for each
+    /// pin would lift all those above.
+    #[serde(deserialize_with = "limit")]
+    pub accounts_per_address_per_day: Option<u64>,
+}
+
+impl Default for Unclaimed {
+    fn default() -> Self {
+        Unclaimed {
+            pins_per_address_per_day: Some(100),
+            bytes_per_address_per_day: Some(GIB),
+            total_bytes: Some(50 * GIB),
+            unopened_days: Some(90),
+            accounts_per_address_per_day: Some(20),
+        }
+    }
+}
+
+/// A number or a size, or `"unlimited"`.
+fn limit<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<u64>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum V {
+        N(u64),
+        S(String),
+    }
+    match V::deserialize(d)? {
+        V::N(n) => Ok(Some(n)),
+        V::S(s) if s == "unlimited" => Ok(None),
+        V::S(s) => parse_size(&s).map(Some).map_err(serde::de::Error::custom),
+    }
 }
 
 /// Sizes in the file: a number of bytes, or a string such as `"25 MiB"`.
@@ -81,7 +150,9 @@ pub fn parse_size(s: &str) -> Result<u64> {
 
 /// Bytes in the plain units docs and errors use.
 pub fn human(n: u64) -> String {
-    if n >= GIB && (n as u128 * 10) % GIB as u128 == 0 {
+    if n >= 1024 * GIB && n.is_multiple_of(1024 * GIB) {
+        format!("{} TiB", n / (1024 * GIB))
+    } else if n >= GIB && (n as u128 * 10).is_multiple_of(GIB as u128) {
         format!("{} GiB", trim(n as f64 / GIB as f64))
     } else if n >= MIB {
         format!("{} MiB", trim(n as f64 / MIB as f64))
@@ -120,7 +191,12 @@ impl Default for Plans {
             upload_per_hour: Some(2 * GIB),
             grants_per_pin: Some(500),
         };
-        Plans { default: "free".into(), plans: BTreeMap::from([("free".into(), free), ("pro".into(), pro)]) }
+        Plans {
+            default: "free".into(),
+            plans: BTreeMap::from([("free".into(), free), ("pro".into(), pro)]),
+            accounts: Accounts::Optional,
+            unclaimed: Unclaimed::default(),
+        }
     }
 }
 
@@ -141,6 +217,7 @@ impl Plans {
 
     /// A plan by name, falling back to the default for a name that is no
     /// longer defined (an operator removed it from the file).
+    #[expect(clippy::indexing_slicing, reason = "`load` refuses a file without its default plan; no plan would mean no limits")]
     pub fn resolve(&self, name: Option<&str>) -> (String, Plan) {
         match name.and_then(|n| self.plans.get(n).map(|p| (n.to_string(), p.clone()))) {
             Some(x) => x,
@@ -175,7 +252,16 @@ mod tests {
         assert_eq!(p.get("open").unwrap(), &Plan::default(), "no limits at all");
         assert_eq!(p.get("small").unwrap().file_size, Some(MIB));
         assert!(toml::from_str::<Plans>("default = \"x\"\n[plans.x]\nbogus = 1\n").is_err());
+        assert_eq!((p.accounts, &p.unclaimed), (Accounts::Optional, &Unclaimed::default()), "a file that says nothing gets the defaults");
+        let p: Plans = toml::from_str(
+            "default = \"x\"\naccounts = \"listed\"\n[plans.x]\n[unclaimed]\npins_per_address_per_day = 3\ntotal_bytes = \"2 GiB\"\nunopened_days = \"unlimited\"\n",
+        )
+        .unwrap();
+        assert_eq!(p.accounts, Accounts::Listed);
+        assert_eq!(p.unclaimed, Unclaimed { pins_per_address_per_day: Some(3), total_bytes: Some(2 * GIB), unopened_days: None, ..Unclaimed::default() });
+        assert!(toml::from_str::<Plans>("default = \"x\"\n[plans.x]\n[unclaimed]\npins = 1\n").is_err());
         assert_eq!(human(250 * MIB), "250 MiB");
         assert_eq!(human(5 * GIB), "5 GiB");
+        assert_eq!((human(1024 * GIB), human(1536 * GIB)), ("1 TiB".into(), "1536 GiB".into()));
     }
 }

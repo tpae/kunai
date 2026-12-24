@@ -103,4 +103,3 @@ impl Source for Gateway {
         Ok(b)
     }
 }
-

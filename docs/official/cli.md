@@ -4,7 +4,7 @@ Install one small tool. Then pin files, folders and whole repos from your termin
 
 ## 1. Install
 
-One command. It also teaches git to open share links. It builds from source, so it needs [Rust](https://rustup.rs) and a few minutes.
+One command. It also teaches git to open share links. It fetches the newest release for Linux or macOS, checks it, and puts two programs into `~/.local/bin`.
 
 ```console
 $ {{INSTALL}}

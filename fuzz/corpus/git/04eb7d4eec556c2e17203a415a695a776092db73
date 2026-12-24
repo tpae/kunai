@@ -1,0 +1,9 @@
+tree 0101001010101010100303030303030303030303
+author A<a@b> 1 +0000
+committer 
+C <c@d> 2 -0ÏÌÏûgpg1010101010100303030303
+author A<a@b> 1 +0000
+committer C <c@d> 2 -0ÏÌÏûgpgsig x
+ y
+
+message

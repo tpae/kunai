@@ -20,6 +20,7 @@
 
 use crate::db::VersionRow;
 use crate::error::{ApiError, ApiResult};
+use crate::headers::plain;
 use crate::state::AppState;
 use crate::{api, grants, pages};
 use axum::Extension;
@@ -91,9 +92,7 @@ fn map_err(e: Error, why: Option<Why>) -> ApiError {
     match (why, &e) {
         (Some(Why::Denied), _) => ApiError::denied(),
         (Some(Why::Missing), _) => ApiError::gone("part of this version is no longer stored"),
-        (None, Error::Invalid(m)) if m.starts_with("no such path") || m.starts_with("bad path") => {
-            ApiError::new(StatusCode::NOT_FOUND, "not_found", m.clone())
-        }
+        (None, Error::Invalid(m)) if m.starts_with("no such path") || m.starts_with("bad path") => ApiError::new(StatusCode::NOT_FOUND, "not_found", m.clone()),
         // The key in the grant is not the key of this version.
         (None, Error::Decrypt(_)) => grants::dead(),
         _ => ApiError::internal("stored data failed verification while answering a share link"),
@@ -128,13 +127,19 @@ struct At {
 fn version(s: &AppState, pin: &str, g: &Grant, n: Option<u64>) -> ApiResult<Option<At>> {
     let Some(row) = s.db.pin(pin)?.filter(|p| !p.removed) else { return Ok(None) };
     let newest = s.db.newest_remaining(pin, row.latest_n + 1)?;
-    let Some(newest) = newest else { return Ok(None) };
+    let Some(newest) = newest else {
+        let last = s.db.version_by_n(pin, row.latest_n)?;
+        return if last.is_some_and(|v| v.by_instance) { Err(ApiError::removed("version", true)) } else { Ok(None) };
+    };
     let latest = newest.n;
     let v = match (&g.version, n) {
         (Some(c), _) => s.db.version_by_cid(&c.to_string())?.filter(|v| v.pin == pin && n.is_none_or(|n| n == v.n)),
         (None, Some(n)) => s.db.version_by_n(pin, n)?,
         (None, None) => Some(newest),
     };
+    if v.as_ref().is_some_and(|v| v.by_instance) {
+        return Err(ApiError::removed("version", true));
+    }
     let Some(v) = v.filter(|v| !v.removed) else { return Ok(None) };
     if s.db.denied(&[pin, &v.cid, &v.content_cid])? {
         return Err(ApiError::denied());
@@ -231,7 +236,13 @@ pub async fn serve(
     let mut r = match answer(&s, &ip, req, page, q.as_deref(), &headers).await {
         Ok(r) => r,
         Err(e) if page && e.status != StatusCode::TOO_MANY_REQUESTS => {
-            if e.code == "link" { pages::dead_link(&s) } else { pages::error_page(&s, e.status) }
+            if e.code == "link" {
+                pages::dead_link(&s)
+            } else if matches!(e.code, "removed_by_instance" | "denied") {
+                pages::removed(&s, "pin")
+            } else {
+                pages::error_page(&s, e.status)
+            }
         }
         Err(e) => e.plain().into_response(),
     };
@@ -241,13 +252,13 @@ pub async fn serve(
 
 async fn answer(s: &AppState, ip: &str, req: Option<Req<'_>>, page: bool, query: Option<&str>, headers: &HeaderMap) -> ApiResult<Response> {
     grants::gate(s, ip)?;
-    let found = match req.and_then(|r| Token::parse(r.token).ok().map(|t| (r, t))) {
-        Some((r, t)) => grants::find(s, &t.lookup())?.map(|g| (r, t, g)),
-        None => None,
-    };
-    let Some((r, token, g)) = found else {
+    let Some((r, token)) = req.and_then(|r| Token::parse(r.token).ok().map(|t| (r, t))) else {
         grants::missed(s, ip);
         return Err(grants::dead());
+    };
+    let Some(g) = grants::find(s, &token.lookup())? else {
+        grants::missed(s, ip);
+        return Err(grants::gone(s, &token.lookup()));
     };
     let access = g.open(&token.wrap()).map_err(|_| grants::dead())?;
     let pin = g.pin_id()?.to_string();
@@ -265,8 +276,12 @@ async fn answer(s: &AppState, ip: &str, req: Option<Req<'_>>, page: bool, query:
         Mode::Ls => listing_json(s, &at.v, &base, &path, &o),
         Mode::Bundle => {
             let Found::Dir(node, _) = o.found else { return Err(grants::dead()) };
-            let name = name.unwrap_or_else(|| pin[pin.len() - 8..].to_string());
-            bundle(s, format!("{name}-v{}", at.v.n), at.v.created, node)
+            if o.top.entry.size > s.cfg.link_max_bytes {
+                return Ok(too_large(s, &base, "", o.top.entry.size));
+            }
+            let name = name.unwrap_or_else(|| pin.get(pin.len().saturating_sub(8)..).unwrap_or("pin").to_string());
+            let slot = s.link_streams.open(ip)?;
+            bundle(s, slot, format!("{name}-v{}", at.v.n), at.v.created, node)
         }
         Mode::Negotiated if page => {
             let readme = if let Found::Dir(_, l) = &o.found { readme(s, l).await } else { None };
@@ -298,7 +313,7 @@ async fn answer(s: &AppState, ip: &str, req: Option<Req<'_>>, page: bool, query:
                     base: &base,
                     path: &path,
                     title: o.meta.as_ref().and_then(|m| m.title.as_deref()),
-                    lang: o.meta.as_ref().map(|m| kunai_core::lang::lang_of(m)),
+                    lang: o.meta.as_ref().map(kunai_core::lang::lang_of),
                     covers: name.as_deref(),
                     top: &o.top,
                     fixed: g.version.is_some(),
@@ -310,7 +325,8 @@ async fn answer(s: &AppState, ip: &str, req: Option<Req<'_>>, page: bool, query:
         _ => match o.found {
             Found::Dir(_, children) => index_text(&children).into_response(),
             Found::Small(c, b) => raw_small(&c, b, headers),
-            Found::Large(c) => raw_large(s, c, headers).await?,
+            Found::Large(c) if c.entry.size > s.cfg.link_max_bytes => too_large(s, &base, &path, c.entry.size),
+            Found::Large(c) => raw_large(s, ip, c, headers).await?,
             Found::Gitlink(_) => {
                 return Err(ApiError::new(StatusCode::NOT_FOUND, "not_found", "this is a submodule; its content is not part of this pin"));
             }
@@ -391,6 +407,7 @@ fn entry_json(c: &Child) -> serde_json::Value {
     })
 }
 
+#[expect(clippy::indexing_slicing, reason = "an index into JSON finds null, or makes the key")]
 fn listing_json(s: &AppState, v: &VersionRow, base: &str, path: &str, o: &Opened) -> Response {
     // The root's CID and git ID are those of what the link covers.
     let mut j = serde_json::json!({ "pin": v.pin, "version": v.cid, "n": v.n, "root": o.top.cid.to_string(), "path": path });
@@ -411,7 +428,7 @@ fn listing_json(s: &AppState, v: &VersionRow, base: &str, path: &str, o: &Opened
 // ---------------------------------------------------------------- raw files
 
 /// `attachment` with an ASCII fallback name and the exact UTF-8 name.
-fn disposition(name: &str) -> HeaderValue {
+pub fn disposition(name: &str) -> HeaderValue {
     let ascii: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || "-._".contains(c) { c } else { '_' }).collect();
     let v = format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{}", kunai_core::links::encode_name(name));
     HeaderValue::from_str(&v).unwrap_or(HeaderValue::from_static("attachment"))
@@ -427,10 +444,13 @@ fn content_headers(h: &mut HeaderMap, c: &Child, text: bool) {
     h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
 }
 
+/// A Range header that asks for no byte the file has.
+pub struct Unsatisfiable;
+
 /// A single `bytes=` range of a file of `size` bytes: `Ok(None)` for no
 /// usable Range header (several ranges, another unit: the whole file is
 /// sent), `Err` for an unsatisfiable one.
-pub fn parse_range(h: &HeaderMap, size: u64) -> Result<Option<(u64, u64)>, ()> {
+pub fn parse_range(h: &HeaderMap, size: u64) -> Result<Option<(u64, u64)>, Unsatisfiable> {
     let Some(v) = h.get(header::RANGE).and_then(|v| v.to_str().ok()) else { return Ok(None) };
     let Some(spec) = v.trim().strip_prefix("bytes=") else { return Ok(None) };
     if spec.contains(',') {
@@ -439,31 +459,31 @@ pub fn parse_range(h: &HeaderMap, size: u64) -> Result<Option<(u64, u64)>, ()> {
     let Some((a, b)) = spec.split_once('-') else { return Ok(None) };
     let (a, b) = (a.trim(), b.trim());
     let (start, end) = if a.is_empty() {
-        let n: u64 = b.parse().map_err(|_| ())?;
+        let n: u64 = b.parse().map_err(|_| Unsatisfiable)?;
         if n == 0 {
-            return Err(());
+            return Err(Unsatisfiable);
         }
         (size.saturating_sub(n), size)
     } else {
-        let start: u64 = a.parse().map_err(|_| ())?;
-        let end = if b.is_empty() { size } else { b.parse::<u64>().map_err(|_| ())?.saturating_add(1).min(size) };
+        let start: u64 = a.parse().map_err(|_| Unsatisfiable)?;
+        let end = if b.is_empty() { size } else { b.parse::<u64>().map_err(|_| Unsatisfiable)?.saturating_add(1).min(size) };
         (start, end)
     };
     if start >= size || start >= end {
-        return Err(());
+        return Err(Unsatisfiable);
     }
     Ok(Some((start, end)))
 }
 
-fn unsatisfiable(size: u64) -> Response {
+pub fn unsatisfiable(size: u64) -> Response {
     let mut r = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
-    r.headers_mut().insert(header::CONTENT_RANGE, HeaderValue::from_str(&format!("bytes */{size}")).unwrap());
+    r.headers_mut().insert(header::CONTENT_RANGE, plain(&format!("bytes */{size}")));
     r
 }
 
-fn partial(mut r: Response, start: u64, end: u64, size: u64) -> Response {
+pub fn partial(mut r: Response, start: u64, end: u64, size: u64) -> Response {
     *r.status_mut() = StatusCode::PARTIAL_CONTENT;
-    r.headers_mut().insert(header::CONTENT_RANGE, HeaderValue::from_str(&format!("bytes {start}-{}/{size}", end - 1)).unwrap());
+    r.headers_mut().insert(header::CONTENT_RANGE, plain(&format!("bytes {start}-{}/{size}", end - 1)));
     r
 }
 
@@ -472,28 +492,69 @@ fn raw_small(c: &Child, bytes: Vec<u8>, headers: &HeaderMap) -> Response {
     let text = tree::is_text(c.entry.kind, &bytes);
     let range = parse_range(headers, size);
     let mut r = match range {
-        Err(()) => return unsatisfiable(size),
+        Err(Unsatisfiable) => return unsatisfiable(size),
         Ok(None) => Bytes::from(bytes).into_response(),
-        Ok(Some((a, b))) => partial(Bytes::copy_from_slice(&bytes[a as usize..b as usize]).into_response(), a, b, size),
+        Ok(Some((a, b))) => partial(Bytes::copy_from_slice(bytes.get(a as usize..b as usize).unwrap_or_default()).into_response(), a, b, size),
     };
     content_headers(r.headers_mut(), c, text);
     r
 }
 
-async fn raw_large(s: &AppState, c: Child, headers: &HeaderMap) -> ApiResult<Response> {
+/// The command that reads what a link shows at `path` (all of it when
+/// empty), for a shell. `base` is the link, with its version if it has one.
+pub fn get_command(s: &AppState, base: &str, path: &str) -> String {
+    let quote = |t: &str| format!("'{}'", t.replace('\'', "'\\''"));
+    let (at, name) = match path.rsplit('/').next() {
+        None | Some("") => (String::new(), "folder"),
+        Some(n) => (format!("/files/{}", encode_path(path)), n),
+    };
+    format!("kunai get {} -o {}", quote(&s.url(&format!("{base}{at}"))), quote(name))
+}
+
+/// The answer for what is too large to read through the server
+/// (`KUNAI_LINK_MAX_BYTES`). The command repeats the link to whoever just
+/// used it; like every answer here it is `no-store`, and nothing logs it.
+fn too_large(s: &AppState, base: &str, path: &str, size: u64) -> Response {
+    let what = if path.is_empty() { "This folder" } else { "This file" };
+    let t = format!(
+        "{what} has {size} bytes, more than this server reads out for a link ({}).\nRead it with the kunai command, which fetches it in parallel and checks it:\n\n  {}\n",
+        s.cfg.link_max_bytes,
+        get_command(s, base, path)
+    );
+    (StatusCode::PAYLOAD_TOO_LARGE, [(header::CONTENT_TYPE, "text/plain; charset=utf-8")], t).into_response()
+}
+
+async fn raw_large(s: &AppState, ip: &str, c: Child, headers: &HeaderMap) -> ApiResult<Response> {
     let size = c.entry.size;
     let mut r = match parse_range(headers, size) {
-        Err(()) => return Ok(unsatisfiable(size)),
+        Err(Unsatisfiable) => return Ok(unsatisfiable(size)),
         Ok(Some((a, b))) => {
-            let b = b.min(a + MAX_RANGE);
-            let cc = c.clone();
-            let bytes = blocking(s, move |src| tree::read_range(src, &cc, a, b)).await?;
-            partial(Bytes::from(bytes).into_response(), a, b, size)
+            let slot = s.link_streams.open(ip)?;
+            let b = b.min(a.saturating_add(MAX_RANGE));
+            // The first piece before the answer begins, to say what is wrong.
+            let piece = |at: u64| at.saturating_add(tree::CHUNK as u64).min(b);
+            let (cc, z) = (c.clone(), piece(a));
+            let first = blocking(s, move |src| tree::read_range(src, &cc, a, z)).await?;
+            let next = futures::stream::unfold((s.clone(), c.clone(), z, slot), move |(s, c, at, slot)| async move {
+                if at >= b {
+                    return None;
+                }
+                let (cc, z) = (c.clone(), at.saturating_add(tree::CHUNK as u64).min(b));
+                match blocking(&s, move |src| tree::read_range(src, &cc, at, z)).await {
+                    Ok(v) => Some((Ok(Bytes::from(v)), (s, c, z, slot))),
+                    Err(_) => Some((Err(cut_short()), (s, c, b, slot))),
+                }
+            });
+            let body = futures::StreamExt::chain(futures::stream::iter([Ok(Bytes::from(first))]), next);
+            let mut r = partial(Body::from_stream(body).into_response(), a, b, size);
+            r.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from(b - a));
+            r
         }
         Ok(None) => {
             // Streamed one block at a time; every block is hash-checked and
             // the whole file against its git blob ID. A mismatch ends the
             // stream with an error, so a client never gets a clean end.
+            let slot = s.link_streams.open(ip)?;
             let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
             let (s2, cc, rt) = (s.clone(), c.clone(), Handle::current());
             tokio::task::spawn_blocking(move || {
@@ -505,6 +566,7 @@ async fn raw_large(s: &AppState, c: Child, headers: &HeaderMap) -> ApiResult<Res
                 if res.is_err() {
                     let _ = tx.blocking_send(Err(cut_short()));
                 }
+                drop(slot);
             });
             let mut r = Body::from_stream(receiver_stream(rx)).into_response();
             r.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from(size));
@@ -523,7 +585,7 @@ fn receiver_stream<T: Send + 'static>(rx: tokio::sync::mpsc::Receiver<T>) -> imp
 
 /// A tar of what the link covers, streamed. Every block is checked as it is
 /// read. Entries sit under one directory, `prefix`.
-fn bundle(s: &AppState, prefix: String, mtime: u64, node: tree::Node) -> Response {
+fn bundle(s: &AppState, slot: crate::car::Slot, prefix: String, mtime: u64, node: tree::Node) -> Response {
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
     let (s2, rt, top) = (s.clone(), Handle::current(), prefix.clone());
     tokio::task::spawn_blocking(move || {
@@ -538,6 +600,7 @@ fn bundle(s: &AppState, prefix: String, mtime: u64, node: tree::Node) -> Respons
         if res.is_err() {
             let _ = tx.blocking_send(Err(cut_short()));
         }
+        drop(slot);
     });
     let mut r = Body::from_stream(receiver_stream(rx)).into_response();
     let h = r.headers_mut();
@@ -576,6 +639,19 @@ fn walk_tar(w: &mut TarWriter, src: &mut dyn FnMut(&Cid) -> CoreResult<Vec<u8>>,
     Ok(())
 }
 
+/// A number in 12 bytes: eleven octal digits, or as GNU tar writes one that
+/// needs more (8 GiB and up), in binary after a byte that says so.
+fn tar_number(n: u64) -> [u8; 12] {
+    let mut out = [0; 12];
+    if n < 1 << 33 {
+        out[..11].copy_from_slice(format!("{n:011o}").as_bytes());
+    } else {
+        out[0] = 0x80;
+        out[4..].copy_from_slice(&n.to_be_bytes());
+    }
+    out
+}
+
 /// A minimal GNU tar writer: ustar headers, with `././@LongLink` entries
 /// for names and link targets longer than 100 bytes.
 struct TarWriter<'a> {
@@ -591,6 +667,7 @@ impl TarWriter<'_> {
         let rem = (512 - (n % 512) as usize) % 512;
         self.send(&vec![0; rem])
     }
+    #[expect(clippy::indexing_slicing, reason = "the places in a header are fixed, and a value is cut to its own")]
     fn raw_header(&mut self, name: &[u8], kind: u8, mode: u32, size: u64, link: &[u8]) -> CoreResult<()> {
         let mut h = [0u8; 512];
         let put = |h: &mut [u8; 512], at: usize, len: usize, v: &[u8]| h[at..at + v.len().min(len)].copy_from_slice(&v[..v.len().min(len)]);
@@ -598,8 +675,8 @@ impl TarWriter<'_> {
         put(&mut h, 100, 8, format!("{mode:07o}\0").as_bytes());
         put(&mut h, 108, 8, b"0000000\0");
         put(&mut h, 116, 8, b"0000000\0");
-        put(&mut h, 124, 12, format!("{size:011o}\0").as_bytes());
-        put(&mut h, 136, 12, format!("{:011o}\0", self.mtime).as_bytes());
+        put(&mut h, 124, 12, &tar_number(size));
+        put(&mut h, 136, 12, &tar_number(self.mtime));
         h[156] = kind;
         put(&mut h, 157, 100, link);
         put(&mut h, 257, 8, b"ustar  \0");
@@ -629,5 +706,19 @@ impl TarWriter<'_> {
     }
     fn finish(&mut self) -> CoreResult<()> {
         self.send(&[0; 1024])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tar_number;
+
+    #[test]
+    fn numbers_in_a_tar() {
+        assert_eq!(&tar_number(420), b"00000000644\0");
+        assert_eq!(&tar_number((8 << 30) - 1), b"77777777777\0");
+        // As GNU tar writes the size of a file of 8 GiB.
+        assert_eq!(tar_number(8 << 30), [0x80, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0]);
+        assert_eq!(tar_number(u64::MAX)[4..], [255; 8]);
     }
 }

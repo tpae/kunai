@@ -189,10 +189,20 @@ fn lookup_url(s: &Server, t: &Token) -> String {
 
 /// The whole answer but the date, for comparing two of them.
 fn answer(r: Response) -> (u16, Vec<(String, String)>, Vec<u8>) {
-    let mut hs: Vec<_> =
-        r.headers().iter().filter(|(k, _)| *k != "date").map(|(k, v)| (k.to_string(), v.to_str().unwrap().to_string())).collect();
+    let mut hs: Vec<_> = r.headers().iter().filter(|(k, _)| *k != "date").map(|(k, v)| (k.to_string(), v.to_str().unwrap().to_string())).collect();
     hs.sort();
     (r.status().as_u16(), hs, r.bytes().unwrap().to_vec())
+}
+
+/// The link says that the instance took away what it showed (session 9).
+fn assert_removed(s: &Server, link: &str) {
+    let r = get(link);
+    assert_eq!(r.status(), 410);
+    assert!(r.text().unwrap().contains("removed by the instance"));
+    let r = page(link);
+    assert_eq!(r.status(), 410);
+    assert!(r.text().unwrap().contains("the instance removed it"));
+    assert_eq!(get(&lookup_url(s, &token(link))).status(), 410);
 }
 
 /// `url` answers exactly as a link that was never made does, in curl, in a
@@ -341,7 +351,10 @@ fn user_bytes_are_never_active() {
         for u in [format!("{l}/raw/{p}"), format!("{l}/files/{p}")] {
             let r = get(&u);
             let t = h(&r, "content-type").to_string();
-            assert!(t == "text/plain; charset=utf-8" || (t == "application/octet-stream" && h(&r, "content-disposition").starts_with("attachment")), "{p}: {t}");
+            assert!(
+                t == "text/plain; charset=utf-8" || (t == "application/octet-stream" && h(&r, "content-disposition").starts_with("attachment")),
+                "{p}: {t}"
+            );
             assert_eq!((h(&r, "x-content-type-options"), h(&r, "cache-control")), ("nosniff", "no-store"));
         }
     }
@@ -483,7 +496,7 @@ fn the_owner_lists_a_pins_links() {
     assert_eq!(share::find(&rows, &made.short).unwrap().id, share::find(&rows, &made.id).unwrap().id);
     get(&made.link);
     let r = share::find(&share::list(&inst, &seed, &pin).unwrap().0, &made.id).unwrap();
-    assert!(r.last_used.unwrap() % 60 == 0 && now() - r.last_used.unwrap() < 120, "to the minute");
+    assert!(r.last_used.unwrap().is_multiple_of(60) && now() - r.last_used.unwrap() < 120, "to the minute");
     // Only the owner can ask, and the label is sealed in the answer.
     let index = kunai_cli::index_of(&seed, &pin).unwrap();
     let r = http().post(format!("{}/api/v1/grants/list", s.base)).body(prepare_grants(&seed, index, &s.base, now()).unwrap().encode()).send().unwrap();
@@ -572,14 +585,15 @@ fn removing_a_pin_removes_its_links() {
     assert_eq!(s.grants(), 6);
     s.cli(&["deny", &pins[1].0.to_string()]);
     assert_eq!(s.grants(), 4);
-    for p in &pins[..2] {
-        assert_dead(&s, &p.1);
-        assert_dead(&s, &p.2);
-    }
+    // Its owner took the first away, the instance the second.
+    assert_dead(&s, &pins[0].1);
+    assert_dead(&s, &pins[0].2);
+    assert_removed(&s, &pins[1].1);
+    assert_removed(&s, &pins[1].2);
     let v1 = inst.pin_info(&pins[2].0).unwrap()["versions"][1]["cid"].as_str().unwrap().to_string();
     s.cli(&["deny", &v1]);
     assert_eq!(s.grants(), 3);
-    assert_dead(&s, &pins[2].2);
+    assert_removed(&s, &pins[2].2);
     assert_eq!(get(&pins[2].1).status(), 200);
     assert_eq!(get(&pins[3].1).status(), 200);
     // Neither can be shared again, and lifting the denial brings no link back.
@@ -587,7 +601,7 @@ fn removing_a_pin_removes_its_links() {
         assert!(share::create(&inst, &seed, &p.0, &Ask::default()).is_err());
     }
     s.cli(&["allow", &pins[1].0.to_string()]);
-    assert_dead(&s, &pins[1].1);
+    assert_removed(&s, &pins[1].1);
 }
 
 #[test]
@@ -638,6 +652,7 @@ fn bad_grants_are_refused() {
 /// link. After a restart each one either happened or did not, asking again
 /// finishes it, and nobody was told of something that did not happen.
 #[test]
+#[cfg_attr(not(debug_assertions), ignore = "needs a debug build: a release server has no kill points (cargo test without --release runs it)")]
 fn a_kill_at_any_step_leaves_a_link_whole_or_absent() {
     let mut s = Server::start(&[]);
     let seed = Seed::generate();
@@ -646,9 +661,17 @@ fn a_kill_at_any_step_leaves_a_link_whole_or_absent() {
     let index = kunai_cli::index_of(&seed, &pin).unwrap();
     // (operation, step, whether it has happened by then)
     let steps = [
-        ("create", "received", false), ("create", "checked", false), ("create", "written", false), ("create", "committed", true),
-        ("use", "found", false), ("use", "written", false), ("use", "committed", true),
-        ("revoke", "received", false), ("revoke", "written", false), ("revoke", "committed", true), ("revoke", "erased", true),
+        ("create", "received", false),
+        ("create", "checked", false),
+        ("create", "written", false),
+        ("create", "committed", true),
+        ("use", "found", false),
+        ("use", "written", false),
+        ("use", "committed", true),
+        ("revoke", "received", false),
+        ("revoke", "written", false),
+        ("revoke", "committed", true),
+        ("revoke", "erased", true),
     ];
     for (op, step, done) in steps {
         let ask = Ask { window: Some(1000), ..Default::default() };
@@ -766,11 +789,29 @@ fn nothing_secret_is_stored_or_logged() {
     for m in &made {
         let l = &m.link;
         let t = token(l).text();
-        for p in ["", "/raw", "/files/v1/get.rs", "/raw/src/api/v1/get.rs", "/ls", "/ls/src", "/bundle", "/v/1", "/v/9", "/nope", "/raw/%00", "/raw/%ff", "?x=1"] {
+        for p in
+            ["", "/raw", "/files/v1/get.rs", "/raw/src/api/v1/get.rs", "/ls", "/ls/src", "/bundle", "/v/1", "/v/9", "/nope", "/raw/%00", "/raw/%ff", "?x=1"]
+        {
             get(&format!("{l}{p}"));
             page(&format!("{l}{p}"));
         }
-        for wrong in [format!("/{t}"), format!("/S/{t}"), format!("/p/{t}"), format!("/v/{t}/raw"), format!("/s/{t}x"), format!("/s/a/{t}"), format!("//s/{t}"), format!("/api/v1/grants/{t}"), format!("/api/v1/blocks/{t}"), format!("/api/v1/pins/{t}"), format!("/api/v1/car/{t}"), format!("/api/v1/ipns/{t}"), format!("/static/{t}"), format!("/static/x/{t}"), format!("/?s={t}")] {
+        for wrong in [
+            format!("/{t}"),
+            format!("/S/{t}"),
+            format!("/p/{t}"),
+            format!("/v/{t}/raw"),
+            format!("/s/{t}x"),
+            format!("/s/a/{t}"),
+            format!("//s/{t}"),
+            format!("/api/v1/grants/{t}"),
+            format!("/ipfs/{t}"),
+            format!("/api/v1/pins/{t}"),
+            format!("/api/v1/car/{t}"),
+            format!("/api/v1/ipns/{t}"),
+            format!("/static/{t}"),
+            format!("/static/x/{t}"),
+            format!("/?s={t}"),
+        ] {
             get(&format!("{}{wrong}", s.base));
         }
         for m in ["POST", "PUT", "DELETE", "HEAD", "OPTIONS"] {
@@ -945,9 +986,15 @@ fn a_rekey_ends_links_and_kept_keys_from_the_next_version_on() {
     let gone: Vec<_> = ["src/api/more.rs", "src/api/mod.rs", "src/api/v1/get.rs"].map(|p| (p.to_string(), None)).into();
     kunai_cli::repo::apply_changes(&inst, &seed, &pin, None, &gone, &|_, _, _, _| {}).unwrap();
     let floors = |st: &kunai_core::verify::PinState| kunai_cli::rekey::floors(&seed, &pin, st).unwrap();
-    update_tree(&inst, &seed, &pin, None, &|k, st| {
-        kunai_cli::dir::build_update(&mut |c| kunai_core::fetch::Source::block(&inst, c), st.record.tree, &floors(st), &f, k)
-    }, &|_, _, _, _| {}).unwrap();
+    update_tree(
+        &inst,
+        &seed,
+        &pin,
+        None,
+        &|k, st| kunai_cli::dir::build_update(&mut |c| kunai_core::fetch::Source::block(&inst, c), st.record.tree, &floors(st), &f, k),
+        &|_, _, _, _| {},
+    )
+    .unwrap();
     assert!(!opens(&inst, &k_api, &pin, 5) && !opens(&inst, &k_file, &pin, 5));
 
     // A new link reads from the re-key on, and says nothing of before.
@@ -995,15 +1042,24 @@ fn a_rekey_of_a_single_file() {
 /// it was or re-keyed, links outside the path work, and running it again
 /// finishes.
 #[test]
+#[cfg_attr(not(debug_assertions), ignore = "needs a debug build: a release server has no kill points (cargo test without --release runs it)")]
 fn a_kill_at_any_step_of_a_rekey_leaves_a_pin_whole() {
     let mut s = Server::start(&[]);
     let seed = Seed::generate();
     let inst = s.inst();
     // (step, links ended by then, whether the version is there)
     let steps = [
-        ("stage.received", false, false), ("stage.stored", false, false), ("stage.committed", false, false),
-        ("grant.revoke.received", false, false), ("grant.revoke.written", false, false), ("grant.revoke.committed", true, false), ("grant.revoke.erased", true, false),
-        ("publish.received", true, false), ("publish.stored", true, false), ("publish.written", true, false), ("publish.committed", true, true),
+        ("stage.received", false, false),
+        ("stage.stored", false, false),
+        ("stage.committed", false, false),
+        ("grant.revoke.received", false, false),
+        ("grant.revoke.written", false, false),
+        ("grant.revoke.committed", true, false),
+        ("grant.revoke.erased", true, false),
+        ("publish.received", true, false),
+        ("publish.stored", true, false),
+        ("publish.written", true, false),
+        ("publish.committed", true, true),
     ];
     for (at, ended, done) in steps {
         let pin = a_folder(&inst, &seed, &sample());

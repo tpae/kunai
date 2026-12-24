@@ -1,0 +1,325 @@
+//! What each fuzz target does with its input. A target fails by a panic, an
+//! overflow (checks are on), a read without end or a timeout.
+//!
+//! Where the interesting part of a format is signed or sealed, the target
+//! signs or seals the input itself: a stranger holds the keys of their own
+//! pins and links, so they can too.
+
+use kunai_core::cids::{self, Cid, cbor_cid};
+use kunai_core::crypto::{AD_GRANT_BODY, AD_GRANT_OWN, ad_grant, ad_tree, seal_det, seal_padded};
+use kunai_core::grant::{Grant, Terms, Token, prepare_grant};
+use kunai_core::keychain::{self, KeychainKeys, KeychainPut};
+use kunai_core::keys::{NodeKey, Seed};
+use kunai_core::pinid::PinId;
+use kunai_core::records::{Claim, Command, HeadRecord, Note, Signed, VersionRecord, from_cbor_strict, to_cbor};
+use kunai_core::tree::{self, Child, ChunkList, Entry, Kind, TreeBlock};
+use kunai_core::wire::{BatchBody, ClaimBody, CommandBody, GrantBody, HaveBody, PublishBody, StageBody};
+use kunai_core::{Error, Result, account, car, git, ipns, links, verify};
+use std::collections::HashMap;
+
+type Target = fn(&[u8]);
+pub const TARGETS: [(&str, Target); 13] = [
+    ("records", records),
+    ("signed", signed),
+    ("heads", heads),
+    ("tree", tree),
+    ("chunk_lists", chunk_lists),
+    ("grants", grants),
+    ("keychain", keychain),
+    ("car", car),
+    ("git", git),
+    ("links", links),
+    ("ipns", ipns),
+    ("render", render),
+    ("http", http),
+];
+
+/// The clock of every target, so that a run can be repeated.
+const NOW: u64 = 1_800_000_000;
+
+fn seed() -> Seed {
+    Seed::from_bytes([3; 32])
+}
+fn pin() -> PinId {
+    seed().pin_key(0).pin_id()
+}
+fn root() -> NodeKey {
+    seed().root_key(0, 0)
+}
+
+/// Every request body and record, as it comes from the network.
+pub fn records(b: &[u8]) {
+    let _ = PublishBody::decode(b);
+    let _ = BatchBody::decode(b);
+    let _ = StageBody::decode(b);
+    let _ = HaveBody::decode(b);
+    let _ = CommandBody::decode(b);
+    let _ = ClaimBody::decode(b);
+    let _ = GrantBody::decode(b);
+    let _ = Command::decode_verified(&cbor_cid(b), b);
+    let _ = from_cbor_strict::<Claim>(b).map(|c| c.verify());
+    let _ = kunai_core::records::check_schema(b);
+    let c = cbor_cid(b);
+    let _ = verify::verify_version_any(&c, b);
+    let _ = verify::verify_head(&pin(), &c, b);
+    let _ = kunai_server::gc::links(&c, b);
+}
+
+/// A version record that its owner signed, whatever is in it.
+pub fn signed(b: &[u8]) {
+    let k = seed().pin_key(0);
+    let Ok(mut v) = from_cbor_strict::<VersionRecord>(b) else { return };
+    v.pin = k.public().to_vec();
+    v.enc.alg = kunai_core::crypto::ALG.into();
+    let (c, b) = v.sign_with(&k).to_block();
+    let Ok(v) = verify::verify_version(&k.pin_id(), &c, &b) else { return };
+    let _ = v.body_cid();
+    let _ = verify::verify_link(&v, &c, &v);
+    let _ = verify::open_meta(&v, &root());
+    // The metadata as its owner sealed it.
+    if let Ok(m) = from_cbor_strict::<kunai_core::records::Meta>(&v.enc.meta) {
+        let _ = m.check_shape(v.is_tree());
+        let _ = m.git.check_shape();
+        let _ = git::version_commit(&m, "k51", v.created, &[1; 20], None);
+        let _ = git::single_file_name(&m);
+        let _ = git::single_file_tree(&m, b"text");
+        let _ = kunai_core::lang::lang_of(&m);
+        let _ = kunai_core::util::shown(m.title.as_deref().unwrap_or(""));
+    }
+    let _ = from_cbor_strict::<Note>(&v.enc.own);
+    let _ = kunai_core::util::rfc3339(v.created);
+}
+
+/// A head record, an IPNS record and a version as one state.
+pub fn heads(b: &[u8]) {
+    let k = seed().pin_key(0);
+    let Ok(mut h) = from_cbor_strict::<HeadRecord>(b) else { return };
+    h.pin = k.public().to_vec();
+    let (c, hb) = h.sign_with(&k).to_block();
+    let Ok(h) = verify::verify_head(&k.pin_id(), &c, &hb) else { return };
+    let rec = ipns::IpnsRecord::sign(&k, &c, h.seq, NOW + 60, h.seq).encode();
+    let _ = verify::verify_ipns(&k.pin_id(), &rec, NOW);
+    let _ = verify::verify_state(&k.pin_id(), &rec, &hb, &hb, NOW);
+}
+
+/// Blocks a stranger made, by CID; the reads of them are counted.
+struct Blocks {
+    held: HashMap<Cid, Vec<u8>>,
+    reads: usize,
+}
+impl Blocks {
+    fn get(&mut self, c: &Cid) -> Result<Vec<u8>> {
+        self.reads += 1;
+        assert!(self.reads < 100_000, "it reads without end");
+        self.held.get(c).cloned().ok_or_else(|| Error::Invalid("no such block".into()))
+    }
+}
+
+/// Directories whose entries are the input: for each, a byte for how many
+/// earlier blocks it links to and entries as CBOR, up to a zero byte.
+/// Names, kinds, sizes and links are the stranger's.
+pub fn tree(b: &[u8]) {
+    let _ = tree::tree_block(&cbor_cid(b), b);
+    let key = root();
+    let mut blocks = Blocks { held: HashMap::new(), reads: 0 };
+    let leaf = tree::seal_text(&key, b"leaf");
+    blocks.held.insert(leaf.0, leaf.1);
+    let mut made = vec![leaf.0];
+    let mut rest = b;
+    // The last one made is the root; keys depend on the way down, so each
+    // is sealed under the root's key and under that of a child called "a".
+    while let [pick, len, more @ ..] = rest {
+        let (body, next) = more.split_at((*len as usize * 4).min(more.len()));
+        rest = next;
+        let at = if pick & 1 == 0 { key.clone() } else { key.child("a", 0) };
+        let entries: Vec<Entry> = from_cbor_strict(body).unwrap_or_default();
+        let links: Vec<Cid> = entries.iter().enumerate().map(|(i, _)| made[(*pick as usize / 2 + i) % made.len()]).collect();
+        let parts = entries.first().is_some_and(|e| e.kind == Kind::Part);
+        let tags = entries.iter().flat_map(|e| if parts { [0; 8] } else { at.child(&e.name, e.epoch).tag() }).collect();
+        let plain = if entries.is_empty() { body.to_vec() } else { to_cbor(&entries) };
+        let block = to_cbor(&TreeBlock { links, tags, sealed: seal_det(&at.seal_key(), &ad_tree(&at.pin), &plain) });
+        made.push(cbor_cid(&block));
+        blocks.held.insert(cbor_cid(&block), block);
+    }
+    for c in made {
+        blocks.reads = 0;
+        let mut src = |x: &Cid| blocks.get(x);
+        let Ok(node) = tree::load_node(&mut src, &c, &key) else { continue };
+        let _ = tree::node_summary(&mut src, &node);
+        for name in ["a", "README.md", "\u{e9}"] {
+            let _ = tree::lookup(&mut src, &node, name);
+        }
+        let _ = tree::resolve(&mut src, &c, &key, "a/a/b");
+        let _ = tree::follow(&mut src, &c, &[key.child("a", 0).tag()], &key.child("a", 0), "a");
+        for k in tree::list_dir(&mut src, &node).unwrap_or_default() {
+            let _ = tree::read_file(&mut src, &k);
+            let _ = tree::range_leaves(&mut src, &k, 0, k.entry.size);
+            let _ = tree::read_range(&mut src, &k, k.entry.size / 2, k.entry.size.min(k.entry.size / 2 + 100));
+        }
+    }
+}
+
+/// Chunk lists that name each other, read with small chunks and lists.
+pub fn chunk_lists(b: &[u8]) {
+    let _ = tree::decode_block::<ChunkList>(b);
+    let key = root();
+    let mut blocks = Blocks { held: HashMap::new(), reads: 0 };
+    let mut made: Vec<Cid> = [&b"abcd"[..], b"ab", b""]
+        .map(|t| {
+            let p = tree::seal_piece(&key, t);
+            blocks.held.insert(p.0, p.1);
+            p.0
+        })
+        .to_vec();
+    let mut size = 0;
+    let mut rest = b;
+    while let [n, s @ ..] = rest {
+        let Some((head, more)) = s.split_first_chunk::<8>() else { break };
+        size = u64::from_le_bytes(*head);
+        let (picks, next) = more.split_at((*n as usize).min(more.len()));
+        rest = next;
+        let l = to_cbor(&ChunkList { chunks: picks.iter().map(|p| made[*p as usize % made.len()]).collect(), size });
+        made.push(cbor_cid(&l));
+        blocks.held.insert(cbor_cid(&l), l);
+    }
+    let Some(top) = made.last().copied() else { return };
+    let entry = Entry { name: "f".into(), kind: Kind::Chunked, size, exec: false, git: vec![1; 20], epoch: 0 };
+    let c = Child { entry, cid: top, key };
+    let mut src = |x: &Cid| blocks.get(x);
+    let _ = tree::read_file_param(&mut src, &c, 4, 3, &mut |_| Ok(()));
+    let _ = tree::chunk_leaves(&mut src, &top, size, 1, 5, 4, 3);
+    let _ = tree::read_file(&mut src, &c);
+    let _ = tree::range_leaves(&mut src, &c, size / 3, size / 2);
+    let _ = tree::read_range(&mut src, &c, size.saturating_sub(5), size);
+}
+
+/// A grant as it comes, and one whose sealed parts are the input.
+pub fn grants(b: &[u8]) {
+    let _ = Grant::decode(b);
+    let token = Token::from_bytes([7; 32]);
+    let (s, key) = (seed(), root());
+    let t = Terms { key: &key, path: "", route: &[], version: None, label: None, expires: None, window: None };
+    let mut g = prepare_grant(&s, 0, "https://kunai.example", &token, &t, NOW).expect("a grant");
+    let (p, l) = (*pin().public(), token.lookup());
+    g.body = seal_padded(&token.wrap(), &ad_grant(AD_GRANT_BODY, &p, &l), b);
+    g.own = seal_padded(&[9; 32], &ad_grant(AD_GRANT_OWN, &p, &l), b);
+    let _ = g.open(&token.wrap());
+    let _ = g.note(&[9; 32]);
+    if let Ok(mut g) = from_cbor_strict::<Grant>(b) {
+        g.pin = p.to_vec();
+        let g = g.sign_with(&s.pin_key(0));
+        if let Ok(g) = Grant::decode(&to_cbor(&g)) {
+            let _ = g.ends(Some(g.created));
+            let _ = g.ends(Some(u64::MAX));
+            let _ = g.short_id();
+        }
+    }
+}
+
+/// The sealed keychain and the requests around it.
+pub fn keychain(b: &[u8]) {
+    let keys = KeychainKeys::from_prf(&[5; 32]).expect("32 bytes");
+    let _ = KeychainPut::decode_verified(b, NOW);
+    let _ = keychain::open(&keys, b"credential", b);
+    let _ = keychain::verify_get(&[4; 32], b, NOW, b, NOW);
+    if let Ok(p) = from_cbor_strict::<KeychainPut>(b) {
+        let p = KeychainPut::new(&keys, &p.credential, p.data, p.version, NOW);
+        let _ = KeychainPut::decode_verified(&p.encode(), NOW);
+    }
+    // The owner's own list of pins and links, from a server that may lie.
+    let _ = std::str::from_utf8(b).map(account::saved_link);
+    let _ = account::avatar_name(b);
+    let _ = from_cbor_strict::<account::Op>(b).map(|o| account::check(&o));
+}
+
+/// A stream in pieces: the first byte says how long they are.
+pub fn car(b: &[u8]) {
+    let Some((step, b)) = b.split_first() else { return };
+    let mut d = car::Decoder::new(4096);
+    let mut all = || -> Result<()> {
+        for piece in b.chunks(*step as usize + 1) {
+            d.feed(piece);
+            let _ = d.roots()?;
+            while let Some((c, block)) = d.next_block()? {
+                cids::check(&c, &block)?;
+                let _ = car::links(&c, &block);
+                let _ = kunai_server::gc::links(&c, &block);
+            }
+        }
+        d.finish()
+    };
+    let _ = all();
+}
+
+/// Objects of a repository that is somebody else's.
+pub fn git(b: &[u8]) {
+    if let Ok(c) = git::parse_commit(b) {
+        let _ = git::hex(&c.tree);
+    }
+    let _ = kunai_cli::remote_helper::push::parse_tree(b);
+    let text = String::from_utf8_lossy(b);
+    let _ = tree::check_name(&text);
+    let _ = tree::segments(&text);
+    let _ = tree::fold(&tree::nfc(&text));
+}
+
+/// Addresses, share-link paths and what their parts hold.
+pub fn links(b: &[u8]) {
+    let Ok(s) = std::str::from_utf8(b) else { return };
+    if let Ok(l) = links::parse(s) {
+        let _ = links::parse(&links::format("https://kunai.example", &l.target)).expect("what is written is read");
+    }
+    let _ = links::parse(&format!("https://kunai.example/s/{s}"));
+    let _ = links::decode_name(s);
+    assert_eq!(links::decode_name(&links::encode_name(s)).as_deref().ok(), Some(s));
+    let _ = Token::parse(s);
+    let _ = PinId::parse(s);
+    let _ = cids::parse(s);
+    let _ = kunai_core::util::origin(s);
+    let _ = kunai_core::util::parse_rfc3339(s);
+    let _ = kunai_cli::remote_helper::remote::parse_url(s);
+    let _ = kunai_server::link::disposition(s);
+    let mut h = axum::http::HeaderMap::new();
+    if let Ok(v) = axum::http::HeaderValue::from_str(s) {
+        h.insert(axum::http::header::RANGE, v);
+        for size in [0, 1, 1000, u64::MAX] {
+            if let Ok(Some((a, b))) = kunai_server::link::parse_range(&h, size) {
+                assert!(a < b && b <= size);
+            }
+        }
+    }
+    assert!(!kunai_core::util::shown(s).contains(|c: char| c.is_control()));
+}
+
+pub fn ipns(b: &[u8]) {
+    let _ = verify::verify_ipns(&pin(), b, NOW);
+    if let Ok(r) = ipns::IpnsRecord::decode(b) {
+        let _ = r.signed_ttl();
+        let _ = ipns::IpnsRecord::decode(&r.encode());
+    }
+    let _ = kunai_server::store::record_cache(b);
+}
+
+/// Text of a stranger's file as the server draws it: the first line is the
+/// file's name.
+pub fn render(b: &[u8]) {
+    let Ok(s) = std::str::from_utf8(b) else { return };
+    let (name, text) = s.split_once('\n').unwrap_or(("a.rs", s));
+    let lang = kunai_core::lang::for_file(name, text);
+    for lang in [lang, name] {
+        let _ = kunai_render::kind_of(name, lang);
+        let _ = kunai_render::view(name, lang, text);
+        let _ = kunai_render::render(text, lang);
+        let _ = kunai_render::code_lines(text, lang);
+    }
+    let _ = kunai_render::line_count(text);
+    let _ = kunai_core::lang::guess(text);
+    let _ = kunai_core::lang::image_type(name, text.as_bytes());
+    let _ = kunai_core::scan::scan(text);
+}
+
+mod server;
+pub use server::http;
+
+/// A token whose link opens the folder that `http` serves.
+pub const TOKEN: [u8; 32] = [7; 32];

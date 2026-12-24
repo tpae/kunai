@@ -3,11 +3,11 @@
 
 use crate::cids::Cid;
 use crate::crypto::{ALG, ad_meta, ad_own, seal, seal_padded};
+use crate::git::{self, Oid};
 use crate::ipns::{DEFAULT_TTL_NS, DEFAULT_VALIDITY_SECS, IpnsRecord};
 use crate::keys::{NodeKey, Seed};
 use crate::pinid::PinId;
 use crate::records::{Command, Enc, Finding, HeadRecord, MAX_FINDINGS, Meta, Note, Rekeyed, Signed, VersionRecord, to_cbor};
-use crate::git::{self, Oid};
 use crate::tree::{Child, Kind};
 use crate::verify::{PinState, check_text};
 use crate::wire::{BatchBody, BatchVersion, CommandBody, PublishBody};
@@ -76,7 +76,16 @@ fn note(seed: &Seed, index: u64, prev: Option<&PinState>, n: u64, new: &[Finding
 
 /// `rekeyed` replaces what the note before remembers of re-keyed paths.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn enc(seed: &Seed, index: u64, prev: Option<&PinState>, n: u64, root: &NodeKey, meta: &Meta, findings: &[Finding], rekeyed: Option<Vec<Rekeyed>>) -> Enc {
+pub(crate) fn enc(
+    seed: &Seed,
+    index: u64,
+    prev: Option<&PinState>,
+    n: u64,
+    root: &NodeKey,
+    meta: &Meta,
+    findings: &[Finding],
+    rekeyed: Option<Vec<Rekeyed>>,
+) -> Enc {
     Enc {
         alg: ALG.into(),
         epoch: root.epoch,
@@ -211,14 +220,7 @@ pub(crate) fn finish(
             version_bytes.len()
         )));
     }
-    let head = HeadRecord {
-        schema: SCHEMA,
-        pin: pk.to_vec(),
-        seq,
-        head: version_cid,
-        sig: vec![],
-    }
-    .sign_with(&key);
+    let head = HeadRecord { schema: SCHEMA, pin: pk.to_vec(), seq, head: version_cid, sig: vec![] }.sign_with(&key);
     let (head_cid, head_bytes) = head.to_block();
     let ipns = ipns_for(seed, index, &head_cid, seq, now);
     Ok(Prepared {
@@ -236,12 +238,7 @@ pub(crate) fn finish(
 /// one before `p` is sent. The head sequence stays `prev`'s: in a batch
 /// only the last version gets a head, and that head follows `prev`'s.
 fn after(prev: &PinState, p: &Prepared) -> Result<PinState> {
-    Ok(PinState {
-        version: p.version_cid,
-        latest_n: p.n,
-        record: crate::verify::verify_version(&p.pin, &p.version_cid, &p.body.version)?,
-        ..prev.clone()
-    })
+    Ok(PinState { version: p.version_cid, latest_n: p.n, record: crate::verify::verify_version(&p.pin, &p.version_cid, &p.body.version)?, ..prev.clone() })
 }
 
 /// Several versions ready to be published together.
@@ -281,8 +278,7 @@ pub fn prepare_batch(state: &PinState, count: usize, next: &mut dyn FnMut(usize,
 pub fn prepare_unpin(seed: &Seed, index: u64, instance: &str, target: Option<Cid>, now: u64) -> Result<CommandBody> {
     let key = seed.pin_key(index);
     let origin = crate::util::origin(instance)?;
-    let cmd = Command { schema: SCHEMA, op: "unpin".into(), origin, pin: key.public().to_vec(), target, ts: now, sig: vec![] }
-        .sign_with(&key);
+    let cmd = Command { schema: SCHEMA, op: "unpin".into(), origin, pin: key.public().to_vec(), target, ts: now, sig: vec![] }.sign_with(&key);
     Ok(CommandBody { schema: SCHEMA, command: cmd.encode() })
 }
 
@@ -297,12 +293,7 @@ pub fn sign_command(key: &crate::keys::PinKey, instance: &str, op: &str, target:
 pub fn prepare_stage(seed: &Seed, index: u64, instance: &str, blocks: &[crate::tree::Block], now: u64) -> Result<crate::wire::StageBody> {
     let cids: Vec<Cid> = blocks.iter().map(|b| b.0).collect();
     let cmd = sign_command(&seed.pin_key(index), instance, "stage", Some(crate::wire::batch_target(&cids)), now)?;
-    Ok(crate::wire::StageBody {
-        schema: SCHEMA,
-        command: cmd.encode(),
-        cids,
-        blocks: blocks.iter().map(|b| serde_bytes::ByteBuf::from(b.1.clone())).collect(),
-    })
+    Ok(crate::wire::StageBody { schema: SCHEMA, command: cmd.encode(), cids, blocks: blocks.iter().map(|b| serde_bytes::ByteBuf::from(b.1.clone())).collect() })
 }
 
 /// Ask which of `cids` the instance already holds for this pin.
@@ -312,12 +303,22 @@ pub fn prepare_have(seed: &Seed, index: u64, instance: &str, cids: &[Cid], now: 
 }
 
 /// Link pin `index` to the seed's account (`claim`) or unlink it (`unclaim`).
+///
+/// The account pin is linked to itself: that keeps it on an instance that
+/// removes pins without an account, and names no other key (D247).
 pub fn prepare_claim(seed: &Seed, index: u64, instance: &str, op: &str, now: u64) -> Result<crate::wire::ClaimBody> {
-    let (pk, ak) = (seed.pin_key(index), seed.profile_key());
+    let pk = seed.pin_key(index);
+    let ak = if crate::account::is_account(index) { seed.pin_key(index) } else { seed.profile_key() };
     let origin = crate::util::origin(instance)?;
     let c = crate::records::Claim {
-        schema: SCHEMA, op: op.into(), origin, pin: pk.public().to_vec(), account: ak.public().to_vec(), ts: now,
-        sig: vec![], account_sig: vec![],
+        schema: SCHEMA,
+        op: op.into(),
+        origin,
+        pin: pk.public().to_vec(),
+        account: ak.public().to_vec(),
+        ts: now,
+        sig: vec![],
+        account_sig: vec![],
     }
     .sign_with(&pk, &ak);
     Ok(crate::wire::ClaimBody { schema: SCHEMA, claim: c.encode() })

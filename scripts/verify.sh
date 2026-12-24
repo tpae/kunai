@@ -373,6 +373,9 @@ s9() {
   t -p kunai-server --test hostile
   t -p kunai-cli --test hostile
   corpus
+  step "S9 C: limits for pins without an account, the lifetime, accounts required, reports, removal, blocking, and nothing readable"
+  t -p kunai-server --test abuse
+  scripts/browser-test.sh tests/browser/s9-abuse.cjs
 }
 # Every input the fuzzers kept (docs/fuzzing.md).
 corpus() { (cd fuzz && t --no-default-features --test corpus); }

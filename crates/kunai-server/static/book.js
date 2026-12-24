@@ -317,10 +317,13 @@ async function together() {
         await need(a, () => a.move_on(r.ipns, r.head, r.version, now()));
       }
       a.collect();
+      // Before its first version, so that no instance takes it for a pin
+      // that nobody keeps.
+      if (!a.versions()) await kunai.claim(a.index()).catch((e) => console.warn(e));
       await kunai.stage(a);
       const p = await need(a, () => a.publish(now()));
       try {
-        await kunai.upload(p);
+        if ((await kunai.upload(p)).unclaimed) await kunai.claim(a.index());
       } catch (e) {
         if (e.status === 409) { a.free(); continue; } // another device was first
         throw e;

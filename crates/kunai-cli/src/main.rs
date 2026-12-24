@@ -275,11 +275,8 @@ fn publish_text(
     let lang = lang.unwrap_or_else(|| guess(&String::from_utf8_lossy(&text)).to_string());
     let seed = load_seed(true)?;
     let inst = Instance::new(instance).with_fresh(fresh(false));
-    let p = publish_new(&inst, &seed, &text, meta_for(&lang, title), &found)?;
+    let p = publish_new_in(&inst, &seed, &text, meta_for(&lang, title), &found, account)?;
     let pin = kunai_core::pinid::PinId::parse(&p.pin)?;
-    if account {
-        repo::claim(&inst, &seed, &pin, "claim")?;
-    }
     account::pin_changed(&inst.base, &seed, &pin);
     let link = life.map(|l| share_new(&inst, &seed, &p, l, allow_secrets)).transpose()?;
     print_published(json, &p, &p.address, link)
@@ -297,7 +294,9 @@ fn update_text(instance: &str, json: bool, link: &str, file: &str, title: Option
     let meta = (title.is_some() || lang.is_some()).then(|| meta_for(lang.as_deref().unwrap_or_else(|| guess(&String::from_utf8_lossy(&text))), title));
     let p = update(&inst, &seed, &pin, &text, meta, &found)?;
     account::pin_changed(&inst.base, &seed, &pin);
-    print(json, &p, |p| println!("{}", p.permanent))
+    print(json, &p, |p| println!("{}", p.permanent))?;
+    kunai_cli::say_kept(p.removed_after, &p.address);
+    Ok(())
 }
 
 /// Rollback memory for this machine (`seen.json`), accepting a rollback only when asked.
@@ -391,7 +390,10 @@ fn print_published<T: serde::Serialize>(json: bool, v: &T, address: &str, link: 
     if let Some(l) = &link {
         j["share"] = serde_json::to_value(l)?;
     }
-    print(json, &j, |_| println!("{}", link.as_ref().map_or(address, |l| &l.link)))
+    print(json, &j, |_| println!("{}", link.as_ref().map_or(address, |l| &l.link)))?;
+    let after = j["removed_after"].as_u64().or_else(|| j["published"]["removed_after"].as_u64());
+    kunai_cli::say_kept(after, address);
+    Ok(())
 }
 
 fn scan_text(text: &[u8]) -> Vec<Finding> {

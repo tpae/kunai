@@ -457,7 +457,7 @@ It is pin number `4294967295 - g` of the seed, with `g` its generation, 0 for a 
 - The account pin is the first generation that the instance does not answer with 410 (removed). A client remembers which one it found.
 - A client starts a new generation when the history has 4,000 versions, because every version leaves a signed record behind: it publishes the newest contents as generation `g + 1`, then unpins generation `g` whole. If it stops in between, `g` is still the account pin and the next attempt publishes on top of `g + 1`. Share links to the profile end with a generation.
 
-**It is not the account key.** Claims and usage are signed by the profile key, which is what an instance knows an account by. The account pin has a key of its own, and clients never claim it. If the two were one key, a claimed pin's account would be the ID of a pin, and the instance could read off whose account pin it is. As it is, the instance holds one more folder pin with sealed names, no claim and no mark.
+**It is not the account key.** Claims and usage are signed by the profile key, which is what an instance knows an account by. The account pin has a key of its own, and clients never claim it for the account. If the two were one key, a claimed pin's account would be the ID of a pin, and the instance could read off whose account pin it is. Clients claim the account pin **for itself**: its claim names its own pin key as the account. That keeps it where an instance removes pins without an account, or takes none ([docs/plans.md](docs/plans.md)). The instance learns that this pin is somebody's account pin, and not whose.
 
 ### What is in it
 
@@ -637,6 +637,7 @@ Writes are authenticated by the signed records themselves, so the API has no ses
 | `POST /api/v1/stage` | Stage a batch of blocks for a pin's next repository version |
 | `POST /api/v1/stage/car` | Stage many blocks from one CAR stream |
 | `POST /api/v1/claim` | Link a pin to an account, or unlink it |
+| `POST /api/v1/reports` | Report a share link: JSON `{link, reason}`. `/report` is the same as a form |
 | `POST /api/v1/usage` | A pin's or account's plan, limits and usage |
 | `GET /s/<token>` and below | Read through a share link (see [Share links](#share-links)) |
 | `GET /p/<pin id>`, `/v/<version CID>` and below | That the pin is private; the owner's page in a browser |

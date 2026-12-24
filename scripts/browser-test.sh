@@ -34,6 +34,8 @@ one() {
   # number), and a link's address reads out little.
   case $file in */s8-*) printf 'default = "any"\n[plans.any]\n' > "$dir/plans.toml"
     export KUNAI_PLANS=$dir/plans.toml KUNAI_BLOCK_URL=http://127.0.0.1:$port KUNAI_LINK_MAX_BYTES=2097152 ;; esac
+  # A policy of its own, and the server's directory for the operator's commands.
+  case $file in */s9-*) export KUNAI_TEST_DATA=$dir/data ;; esac
   # Everybody in a test comes from one address, which no real instance sees.
   KUNAI_RATE_IP_BURST=1000 KUNAI_DATA=$dir/data KUNAI_BIND=127.0.0.1:$port KUNAI_PUBLIC_URL=http://localhost:$port RUST_LOG=warn \
     target/debug/kunai-server serve > "$dir/server" 2>&1 & server=$!

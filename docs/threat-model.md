@@ -65,7 +65,8 @@ Has the public address and the source.
 name they know; see for a pin ID how many versions it has, when they were made and
 their sealed sizes; walk the shape of its tree (how many entries each folder has,
 sealed sizes, which entries stayed the same, which chunks of one file are equal);
-use their address's rate limits.
+use their address's rate limits, and those for pins without an account ([plans.md](plans.md)); report a link they
+have, which hands its token to the operator; see that a pin or link was removed by the instance.
 
 **Cannot:** open anything; list pins or links (there is no such route); guess a token
 (256 bits) or probe for one quickly (misses have their own limit); tell a link that
@@ -146,7 +147,8 @@ ignores purges goes on serving ciphertext.
 
 Someone runs code as kunai-server, or has its disk.
 
-**With the disk alone:** ciphertext and records; grants, which open nothing without a
+**With the disk alone:** the links in open reports, with their tokens, and so what those links
+open, until each report is closed; ciphertext and records; grants, which open nothing without a
 token; sealed keychains; the index: pin IDs, sizes, times, which pins an account
 claimed, when a link was last used. No seed, token, name or content. Client addresses
 are not stored. Rate limits keep them in memory.
@@ -165,6 +167,10 @@ while the server was compromised must be taken as known, and since a seed cannot
 rotated, their owners have to publish again with new ones.
 
 ## The operator
+
+An operator who only uses the commands reads what a report hands them and nothing else: a
+report holds a link that whoever sent it could open anyway. A block names a key, and `owned` the pins
+claimed to one account; pins that nobody claimed cannot be tied to each other.
 
 Everything of the compromised server, in the open: the operator chooses the code, the
 plans, the denylist and what to remove. The operator's address (`KUNAI_OPERATOR_BIND`)

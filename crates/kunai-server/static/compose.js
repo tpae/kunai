@@ -1,7 +1,7 @@
 // A new pin, a new version of one, and the moment after. Keys, sealing and
 // signing happen in this browser; the server gets sealed blocks.
 import * as kunai from './kunai.js';
-import { $, $$, el, icon, copy, size, human, limits, planName, wireView, secretsIn, KIND_ICON } from './ui.js';
+import { $, $$, el, icon, copy, size, human, day, limits, planName, wireView, secretsIn, KIND_ICON } from './ui.js';
 import { addPasskey, saveKeyFile } from './account.js';
 
 const EXT = {
@@ -365,6 +365,7 @@ export async function editorPage() {
       shareIt(p),
       el('div', { class: 'then' }, el('a', { class: 'again', href: '/' }, icon('plus', 20), el('span', {}, 'New pin')),
         el('a', { id: 'open-pin', href: `/p/${p.pin}` }, el('span', {}, 'Open the pin'), icon('go', 16))),
+      p.unclaimed ? stayIt(p) : null,
       o.state === 'device' ? keepIt() : null));
     $('#compose').hidden = true;
     $('#compose-versions').hidden = true;
@@ -422,6 +423,22 @@ export async function editorPage() {
   }
 
   /// Until there is a passkey or a key file, this browser holds the only key.
+  /// The instance removes a pin without an account that nobody opens.
+  function stayIt(p) {
+    const words = el('span', { role: 'status' }, el('strong', {}, `Here until ${day(p.unclaimed.removed_after)}`),
+      el('span', {}, 'This pin is in no account. The instance removes it then, unless somebody opens it through a link. In your account it stays.'));
+    const b = el('button', { type: 'button', class: 'ghost strong', id: 'claim-pin' }, icon('check', 16), 'Add it to my account');
+    b.addEventListener('click', async () => {
+      b.disabled = true;
+      try {
+        await kunai.claim(p.index);
+        words.replaceChildren(el('strong', {}, 'It stays'), el('span', {}, 'This pin is in your account on this instance.'));
+        b.remove();
+      } catch (e) { words.lastChild.textContent = `${e.message}.`; b.disabled = false; }
+    });
+    return el('div', { class: 'keepit', id: 'until' }, words, b);
+  }
+
   function keepIt() {
     const can = kunai.passkeySupported();
     const words = el('span', { role: 'status' }, el('strong', {}, 'Keep this pin yours'),

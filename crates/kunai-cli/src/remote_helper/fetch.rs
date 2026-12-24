@@ -173,7 +173,7 @@ impl Session {
                     main = Some(v);
                     break;
                 }
-                self.note(&format!("version {} was removed by the author; skipping it", v.rec.n));
+                self.note(&format!("version {} was removed by the author or the instance; skipping it", v.rec.n));
                 cur = self.prev_of(&v)?;
             }
             self.listed = Some(Listed { latest, main });
@@ -212,7 +212,7 @@ impl Session {
     }
 
     fn fetch_listed(&mut self, listed: &Listed) -> Result<Option<std::path::PathBuf>> {
-        let Some(main) = listed.main.clone() else { bail!("every version of the pin {} was removed by its author", self.pin) };
+        let Some(main) = listed.main.clone() else { bail!("every version of the pin {} was removed by its author or the instance", self.pin) };
         let access = self.access()?.clone();
         let mut db = GitDb::open()?;
         if db.has(&main.commit)? {
@@ -230,7 +230,7 @@ impl Session {
                 None => true,
                 Some(p) if db.has(&p.commit)? => true,
                 Some(p) if !self.body_present(p)? => {
-                    self.note(&format!("version {} was removed by the author; history starts after it (shallow)", p.rec.n));
+                    self.note(&format!("version {} was removed by the author or the instance; history starts after it (shallow)", p.rec.n));
                     shallow.push(cur.commit);
                     true
                 }

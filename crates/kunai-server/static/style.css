@@ -662,3 +662,10 @@ ul.rows{display:block;min-width:0;font-family:inherit;border-bottom:1px solid va
 :root:not([data-theme="light"]) .to-light{display:flex}
 :root[data-theme="light"] .to-dark{display:flex}
 @media (prefers-color-scheme:light){:root[data-theme="auto"] .to-light{display:none}:root[data-theme="auto"] .to-dark{display:flex}}
+
+/* Reporting a link */
+.report{width:100%;max-width:500px;display:flex;flex-direction:column;gap:8px;text-align:left}
+.report label{font-size:13px;color:var(--ga8);margin-top:8px}
+.report input,.report textarea{width:100%;border:1px solid var(--g26);border-radius:10px;background:var(--g10);color:inherit;padding:12px 14px;font-size:14px}
+.report .wrong{font-weight:600}
+.report button{margin-top:12px}

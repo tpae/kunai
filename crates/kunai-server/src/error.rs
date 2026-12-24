@@ -40,8 +40,17 @@ impl ApiError {
     pub fn gone(message: impl Into<String>) -> Self {
         Self::new(StatusCode::GONE, "removed", message)
     }
+    /// On the operator's denylist.
     pub fn denied() -> Self {
-        Self::new(StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS, "denied", "this content is not available on this instance")
+        Self::new(StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS, "denied", "this was removed by the instance: it is not available here")
+    }
+    /// A pin, version or link that is gone, and who removed it.
+    pub fn removed(what: &str, by_instance: bool) -> Self {
+        let mut e = Self::gone(format!("this {what} was removed by {}", if by_instance { "the instance" } else { "its author" }));
+        if by_instance {
+            e.code = "removed_by_instance";
+        }
+        e
     }
     pub fn internal(e: impl std::fmt::Display) -> Self {
         tracing::error!("internal error: {e}");

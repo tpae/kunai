@@ -63,10 +63,10 @@ pub fn rekey(inst: &Instance, seed: &Seed, pin: &PinId, path: &str, progress: Pr
             ended.push(l.clone());
         }
         match inst.publish(&p) {
-            Ok(_) => {
+            Ok(answer) => {
                 inst.record_seq(pin, p.seq);
                 let above = live.into_iter().filter(|l| !core::ends(&l.path, &path) && core::ends(&path, &l.path) && l.version.is_none()).collect();
-                return Ok(Rekeyed { published: published(inst, &p), path, ended, above, sent });
+                return Ok(Rekeyed { published: published(inst, &p, &answer), path, ended, above, sent });
             }
             Err(PublishError::Conflict(_)) => continue,
             Err(PublishError::Other(e)) => {

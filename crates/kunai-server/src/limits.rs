@@ -16,6 +16,11 @@ impl Bucket {
         Bucket { burst, per_sec: per_min / 60.0, map: Mutex::new(HashMap::new()) }
     }
 
+    /// `n` a day, all of which may come at once.
+    pub fn daily(n: u64) -> Self {
+        Self::new(n as f64, n as f64 / 1440.0)
+    }
+
     /// Take one token for `key`, or say how long until there is one.
     pub fn take(&self, key: &str) -> Result<(), Duration> {
         self.take_n(key, 1.0)
@@ -110,6 +115,13 @@ pub struct Limits {
     pub link_miss: Bucket,
     pub ip_bytes: Bucket,
     pub pin_bytes: Bucket,
+    /// Per client address and day, for pins linked to no account (D247);
+    /// `None` where the instance sets no limit.
+    pub unclaimed_pins: Option<Bucket>,
+    pub unclaimed_bytes: Option<Bucket>,
+    pub new_accounts: Option<Bucket>,
+    /// Reports of share links, per client address.
+    pub reports: Bucket,
 }
 
 /// Percentage of the filesystem holding `path` that is in use, counting

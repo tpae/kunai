@@ -194,6 +194,17 @@ fn answer(r: Response) -> (u16, Vec<(String, String)>, Vec<u8>) {
     (r.status().as_u16(), hs, r.bytes().unwrap().to_vec())
 }
 
+/// The link says that the instance took away what it showed (session 9).
+fn assert_removed(s: &Server, link: &str) {
+    let r = get(link);
+    assert_eq!(r.status(), 410);
+    assert!(r.text().unwrap().contains("removed by the instance"));
+    let r = page(link);
+    assert_eq!(r.status(), 410);
+    assert!(r.text().unwrap().contains("the instance removed it"));
+    assert_eq!(get(&lookup_url(s, &token(link))).status(), 410);
+}
+
 /// `url` answers exactly as a link that was never made does, in curl, in a
 /// browser and by its lookup ID.
 fn assert_dead(s: &Server, link: &str) {
@@ -574,14 +585,15 @@ fn removing_a_pin_removes_its_links() {
     assert_eq!(s.grants(), 6);
     s.cli(&["deny", &pins[1].0.to_string()]);
     assert_eq!(s.grants(), 4);
-    for p in &pins[..2] {
-        assert_dead(&s, &p.1);
-        assert_dead(&s, &p.2);
-    }
+    // Its owner took the first away, the instance the second.
+    assert_dead(&s, &pins[0].1);
+    assert_dead(&s, &pins[0].2);
+    assert_removed(&s, &pins[1].1);
+    assert_removed(&s, &pins[1].2);
     let v1 = inst.pin_info(&pins[2].0).unwrap()["versions"][1]["cid"].as_str().unwrap().to_string();
     s.cli(&["deny", &v1]);
     assert_eq!(s.grants(), 3);
-    assert_dead(&s, &pins[2].2);
+    assert_removed(&s, &pins[2].2);
     assert_eq!(get(&pins[2].1).status(), 200);
     assert_eq!(get(&pins[3].1).status(), 200);
     // Neither can be shared again, and lifting the denial brings no link back.
@@ -589,7 +601,7 @@ fn removing_a_pin_removes_its_links() {
         assert!(share::create(&inst, &seed, &p.0, &Ask::default()).is_err());
     }
     s.cli(&["allow", &pins[1].0.to_string()]);
-    assert_dead(&s, &pins[1].1);
+    assert_removed(&s, &pins[1].1);
 }
 
 #[test]

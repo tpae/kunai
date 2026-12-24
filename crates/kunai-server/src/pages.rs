@@ -166,7 +166,7 @@ pub fn shell(s: &AppState, title: &str, page: &str, main: Markup) -> Markup {
                 link rel="stylesheet" href=(asset_url("style.css"));
                 script type="module" src=(asset_url("app.js")) {}
             }
-            body data-page=(page) data-plan=(plan) data-limits=(crate::plans::limits_json(&limits).to_string()) data-install=(s.cfg.install_command) {
+            body data-page=(page) data-plan=(plan) data-accounts=(if s.plans.accounts == crate::plans::Accounts::Optional { "optional" } else { "required" }) data-limits=(crate::plans::limits_json(&limits).to_string()) data-install=(s.cfg.install_command) {
                 (Markup::from_already_escaped(SPRITE.into()))
                 a.skip href="#main" { "Skip to the content" }
                 (side_shut())
@@ -348,6 +348,53 @@ fn notice(icon_name: &str, size: u32, title: &str, text: Markup, rest: Markup) -
 
 fn make_your_own() -> Markup {
     html! { a.big href="/" { "Make a pin of your own" } }
+}
+
+fn say(s: &AppState, status: StatusCode, title: &str, id: &str, body: Markup) -> Response {
+    let main = html! { main.pane #main tabindex="-1" { div.scroll.center id=(id) data-status=(status.as_u16()) { (body) } } };
+    let mut r = page(shell(s, &format!("{title} · kunai"), "notice", main));
+    *r.status_mut() = status;
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+/// `/report`: the form, with what was wrong with the last try.
+pub fn report(s: &AppState, status: StatusCode, wrong: Option<&str>, link: &str, reason: &str) -> Response {
+    let words =
+        html! { "Tell the operator of this instance about a share link. They will see the link, what it opens and what you write here, but not who you are." };
+    say(
+        s,
+        status,
+        "Report a link",
+        "report",
+        notice(
+            "alert",
+            30,
+            "Report a link",
+            words,
+            html! {
+                form.report method="post" action="/report" {
+                    @if let Some(w) = wrong { p.wrong role="alert" { (w) } }
+                    label for="report-link" { "The link" }
+                    input.mono #report-link name="link" type="url" required maxlength="4096" value=(link) placeholder=(format!("{}/s/…", s.cfg.public_url.trim_end_matches('/'))) autocomplete="off";
+                    label for="report-reason" { "What is wrong with it" }
+                    textarea #report-reason name="reason" required maxlength=(crate::reports::MAX_REASON) rows="4" { (reason) }
+                    button.big type="submit" { "Send the report" }
+                }
+            },
+        ),
+    )
+}
+
+pub fn reported(s: &AppState) -> Response {
+    let body = notice("check", 30, "Thank you", html! { "The operator will look at it. There is nothing more you need to do." }, html! {});
+    say(s, StatusCode::ACCEPTED, "Reported", "reported", body)
+}
+
+/// What stood at this address was removed by the instance.
+pub fn removed(s: &AppState, what: &str) -> Response {
+    let words = html! { "This " (what) " was here, and the instance removed it. Its owner is told the same." };
+    say(s, StatusCode::GONE, "Removed by the instance", "removed", notice("x", 30, "Removed by the instance", words, make_your_own()))
 }
 
 /// `/signin`.
@@ -718,7 +765,7 @@ impl Frame<'_> {
                         @for x in &history {
                             li data-n=(x.n) data-cid=(x.cid) data-content=(x.content_cid) {
                                 @if x.removed {
-                                    span.ver.gone { span.dot {} span { b { "v" (x.n) } span.mono { "removed by its author" } } }
+                                    span.ver.gone { span.dot {} span { b { "v" (x.n) } span.mono { @if x.by_instance { "removed by the instance" } @else { "removed by its author" } } } }
                                 } @else {
                                     @let href = if x.n == self.latest || self.fixed { format!("{}{}", self.link, self.at) } else { format!("{}/v/{}{}", self.link, x.n, self.at) };
                                     a.ver href=(href) aria-current=[(x.n == self.n).then_some("true")] {
@@ -748,6 +795,7 @@ impl Frame<'_> {
                             @if self.fixed { "This link shows version " (self.n) " only." } @else { "This link shows the latest version." }
                             " " @if let Some(e) = self.ends { "It ends on " time datetime=(utc(e)) { (utc(e)) } "." } @else { "It works until its owner turns it off." }
                         }
+                        p.small { a #report href="/report" { "Report this link" } }
                     }
                 }
                 span.fingerprint #permalink title="This version's signed record" { (icon_labelled("shield", 16, "Signed")) span { (short_key(self.version)) } }

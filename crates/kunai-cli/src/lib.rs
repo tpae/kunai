@@ -435,7 +435,7 @@ impl Instance {
         std::sync::Arc::new(move |c| match at.get(c)? {
             blocks::Got::Bytes(b) => Ok(b),
             blocks::Got::Missing => bail!("GET {}/ipfs/{c}: 404 Not Found (its author may have removed it)", at.at()),
-            blocks::Got::Gone => bail!("GET {}/ipfs/{c}: 410 Gone: removed by its author", at.at()),
+            blocks::Got::Gone => bail!("GET {}/ipfs/{c}: 410 Gone: removed by its author or the instance", at.at()),
         })
     }
 
@@ -537,9 +537,27 @@ pub struct Published {
     pub address: String,
     /// This version's own address.
     pub permanent: String,
+    /// When the instance removes the pin if nobody opens it through a link:
+    /// it is linked to no account. Unix seconds.
+    pub removed_after: Option<u64>,
 }
 
-pub(crate) fn published(inst: &Instance, p: &Prepared) -> Published {
+/// What the owner of a pin without an account is told when it is published.
+pub fn say_unclaimed(answer: &Value, address: &str) {
+    say_kept(answer["unclaimed"]["removed_after"].as_u64(), address);
+}
+
+pub fn say_kept(removed_after: Option<u64>, address: &str) {
+    if let Some(t) = removed_after {
+        let day = kunai_core::util::rfc3339(t);
+        eprintln!(
+            "This pin is linked to no account: the instance removes it after {} unless somebody opens it through a share link. To keep it: kunai claim {address}",
+            day.get(..10).unwrap_or(&day)
+        );
+    }
+}
+
+pub(crate) fn published(inst: &Instance, p: &Prepared, answer: &Value) -> Published {
     Published {
         pin: p.pin.to_string(),
         n: p.n,
@@ -547,11 +565,18 @@ pub(crate) fn published(inst: &Instance, p: &Prepared) -> Published {
         content: p.content_cid.to_string(),
         address: links::format(&inst.base, &Target::Latest(p.pin)),
         permanent: links::format(&inst.base, &Target::Version(p.version_cid)),
+        removed_after: answer["unclaimed"]["removed_after"].as_u64(),
     }
 }
 
 /// Publish a new pin under the next free index of this seed.
 pub fn publish_new(inst: &Instance, seed: &Seed, text: &[u8], meta: Meta, findings: &[Finding]) -> Result<Published> {
+    publish_new_in(inst, seed, text, meta, findings, false)
+}
+
+/// The same; with `account`, the pin is linked to the seed's account first,
+/// so that it is never a pin without one.
+pub fn publish_new_in(inst: &Instance, seed: &Seed, text: &[u8], meta: Meta, findings: &[Finding], account: bool) -> Result<Published> {
     let mut st = local_state();
     for _ in 0..64 {
         let index = st.next_index;
@@ -562,11 +587,14 @@ pub fn publish_new(inst: &Instance, seed: &Seed, text: &[u8], meta: Meta, findin
             continue;
         }
         let p = prepare_publish(seed, index, None, &Draft { text, meta: meta.clone(), findings: findings.to_vec() }, now())?;
+        if account {
+            inst.claim(seed, index, "claim")?;
+        }
         match inst.publish(&p) {
-            Ok(_) => {
+            Ok(a) => {
                 save_local_state(&st)?;
                 inst.record_seq(&p.pin, p.seq);
-                return Ok(published(inst, &p));
+                return Ok(published(inst, &p, &a));
             }
             // Another device took this index between the probe and the publish.
             Err(PublishError::Conflict(_)) => continue,
@@ -593,9 +621,9 @@ pub fn update(inst: &Instance, seed: &Seed, pin: &PinId, text: &[u8], meta: Opti
         };
         let p = prepare_publish(seed, index, Some(&state), &Draft { text, meta, findings: findings.to_vec() }, now())?;
         match inst.publish(&p) {
-            Ok(_) => {
+            Ok(a) => {
                 inst.record_seq(pin, p.seq);
-                return Ok(published(inst, &p));
+                return Ok(published(inst, &p, &a));
             }
             // Someone published in between: fetch the new head and rebase.
             Err(PublishError::Conflict(_)) => continue,

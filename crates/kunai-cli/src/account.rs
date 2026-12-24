@@ -320,11 +320,22 @@ impl<'a> Book<'a> {
                     need.push(c);
                 }
             }
+            if self.core.prev.is_none()
+                && let Err(e) = inst.claim(seed, index, "claim")
+            {
+                // An instance from before does not know this. It removes nothing either.
+                eprintln!("the list of your pins could not be marked as kept: {e:#}");
+            }
             let limits = serde_json::json!({ "transfer": { "stage_car_blocks": 4096 } });
             repo::stage_all(inst, seed, index, &need, &self.made, &limits, &|_, _, _, _| {})?;
             let p = self.with(|c, src| c.prepare(src, now()))?;
             match inst.publish(&p) {
-                Ok(_) => inst.record_seq(&p.pin, p.seq),
+                Ok(a) => {
+                    inst.record_seq(&p.pin, p.seq);
+                    if !a["unclaimed"].is_null() {
+                        inst.claim(seed, index, "claim")?;
+                    }
+                }
                 Err(PublishError::Conflict(_)) => return Ok(false),
                 Err(PublishError::Other(e)) => return Err(e),
             }

@@ -40,12 +40,16 @@ pub mod kubo_queue;
 pub mod limits;
 pub mod link;
 pub mod locks;
+pub mod moderation;
 pub mod official;
 pub mod operator;
 pub mod pages;
 pub mod plans;
+pub mod policy;
 pub mod purge;
+pub mod removal;
 pub mod repo;
+pub mod reports;
 pub mod serve;
 pub mod state;
 pub mod stats;
@@ -57,6 +61,8 @@ pub use state::{AppState, router};
 /// Run the server until the process is stopped.
 pub async fn run(cfg: Config) -> anyhow::Result<()> {
     let state = AppState::open(cfg.clone()).await?;
+    // Held until this process ends, however it ends.
+    let _lock = state::serving(&cfg.data)?.ok_or_else(|| anyhow::anyhow!("another kunai-server serves {}", cfg.data))?;
     state.spawn_republisher();
     let listener = tokio::net::TcpListener::bind(&cfg.bind).await?;
     tracing::info!("kunai listening on {} as {}", listener.local_addr()?, cfg.public_url);
@@ -81,6 +87,8 @@ pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> anyhow
     grants::spawn(&state);
     kubo_queue::spawn(&state);
     purge::spawn(&state);
+    policy::spawn(&state);
+    removal::spawn_watch(&state);
     if let Some(at) = &cfg.operator_bind {
         let l = tokio::net::TcpListener::bind(at).await.map_err(|e| anyhow::anyhow!("KUNAI_OPERATOR_BIND {at}: {e}"))?;
         tracing::info!("the operator's address is {}", l.local_addr()?);

@@ -6,6 +6,10 @@
 
 default = "free"
 
+# Who may publish: "optional" (anyone, the default), "required" (only pins
+# linked to an account) or "listed" (only accounts that were given a plan).
+accounts = "optional"
+
 [plans.free]
 file_size = "25 MiB"
 files_per_version = 10000
@@ -37,3 +41,12 @@ live_bytes_per_account = "1 TiB"
 upload_burst = "256 GiB"
 upload_per_hour = "64 GiB"
 grants_per_pin = 500
+
+# What an address, and all addresses together, may do with pins that belong
+# to no account. These are the defaults; "unlimited" lifts one.
+[unclaimed]
+pins_per_address_per_day = 100
+bytes_per_address_per_day = "1 GiB"
+total_bytes = "50 GiB"
+unopened_days = 90
+accounts_per_address_per_day = 20

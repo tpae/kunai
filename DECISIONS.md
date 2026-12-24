@@ -2797,3 +2797,37 @@ A target signs and seals its own input where the format is signed or sealed, oth
 fuzzer would only test that a bad signature is refused. `fuzz/` is a workspace of its own,
 because it needs a nightly compiler; its targets are functions of a library, so a test on the
 stable compiler replays the whole corpus.
+
+### D247: a pin without an account has limits by address and a lifetime, and the account pin claims itself
+
+A new key costs nothing, so no limit can be tied to it: the limits are by address, in memory,
+and one total. Claiming each pin for a fresh account would pass by all of them, so new accounts
+per address have a limit too. The lifetime counts from the last version, and for pins from before
+from the day the instance got the limit. The first use of a share link ends it; the owner's own
+reading does not, since the server cannot tell an owner from a stranger who knows a pin ID. The
+account pin is never opened through a link and was never claimed, so every list of pins would have
+been removed after 90 days. Claiming it for the account would tell the instance whose it is.
+It is claimed for itself, within the present format: the instance learns that it is an account
+pin and not whose, which its place in the traffic already told.
+
+### D248: removals are logged in a table that refuses changes, and say who
+
+An unpin, a removal by the operator, a denial and the end of a lifetime each write one row in
+the same transaction as the removal. Triggers refuse to change or delete a row; an operator with a
+shell can still drop the triggers, so this guards against mistakes and not against them. What the
+instance removed answers 410 and says so, at the pin's address, a version's and a link's; what an owner
+removed answers as before, as if it had never been. That a denied pin's links said nothing
+was a choice of session 4; the tests for it are changed.
+
+### D249: a report keeps the token of the link until it is closed
+
+The operator has to see what is reported, and the server cannot open a pin. So the queue holds the
+link, as asked, and is the one place on the server where a token rests. Closing a report erases it
+(`secure_delete`, and the write-ahead log is emptied); backups leave the queue out. No address of
+who reported is kept. A report has to name a link that works, so the queue cannot be filled with
+nonsense, and holds 20 reports a link and 10,000 in all.
+
+### D250: a blocked key keeps what it has
+
+Blocking stops new versions, new links and claims. Taking down what is there is a decision of its
+own, pin by pin, with a reason in the log. The owner can still unpin and turn off links.

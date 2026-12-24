@@ -1,5 +1,5 @@
 use clap::{Parser, Subcommand};
-use kunai_server::{Config, admin};
+use kunai_server::{Config, admin, moderation};
 
 #[derive(Parser)]
 #[command(name = "kunai-server", about = "kunai: immutable, signed, verifiable pins")]
@@ -24,6 +24,36 @@ enum Cmd {
     Allow { target: String },
     /// List the denylist.
     Denylist,
+    /// Remove a pin (its ID) or one version of it (its CID) from this instance.
+    /// Its address, its links and its owner are told that the instance did.
+    /// The reason goes into the log of removals only.
+    Remove {
+        target: String,
+        #[arg(long)]
+        reason: String,
+    },
+    /// Print the log of removals, oldest first.
+    Removals,
+    /// Reports of share links.
+    Report {
+        #[command(subcommand)]
+        cmd: ReportCmd,
+    },
+    /// Stop a key from publishing: a pin's, or an account's with every pin
+    /// linked to it. Removes nothing.
+    Block {
+        key: String,
+        #[arg(long)]
+        reason: String,
+    },
+    /// Let a blocked key publish again.
+    Unblock { key: String },
+    /// List the blocked keys.
+    Blocked,
+    /// List every pin linked to the same account as this pin, or to this
+    /// account. A pin linked to none stands alone: the instance cannot tell
+    /// whose it is.
+    Owned { key: String },
     /// Rebuild pins and versions in the index from the block store.
     Reindex,
     /// Re-put every record, tree root and IPNS record into Kubo (after losing Kubo's datastore).
@@ -59,6 +89,21 @@ enum Cmd {
 }
 
 #[derive(Subcommand)]
+enum ReportCmd {
+    /// List the open reports.
+    List,
+    /// Show what a reported link opens: its pin and version, whose it is, and
+    /// what is in it. With --to, write its files into a new directory.
+    Open {
+        id: i64,
+        #[arg(long)]
+        to: Option<std::path::PathBuf>,
+    },
+    /// Close a report and every other report of the same link. The link is erased.
+    Close { id: i64 },
+}
+
+#[derive(Subcommand)]
 enum PlanCmd {
     /// Assign a plan to an account (its profile key, written like a pin ID).
     Set { account: String, plan: String },
@@ -89,6 +134,15 @@ async fn main() -> anyhow::Result<()> {
         Cmd::Deny { target, reason } => admin::deny(cli.cfg, &target, &reason).await,
         Cmd::Allow { target } => admin::allow(cli.cfg, &target).await,
         Cmd::Denylist => admin::list_denied(cli.cfg).await,
+        Cmd::Remove { target, reason } => moderation::remove(cli.cfg, &target, &reason).await,
+        Cmd::Removals => moderation::removals(cli.cfg).await,
+        Cmd::Report { cmd: ReportCmd::List } => moderation::reports(cli.cfg).await,
+        Cmd::Report { cmd: ReportCmd::Open { id, to } } => moderation::open_report(cli.cfg, id, to.as_deref()).await,
+        Cmd::Report { cmd: ReportCmd::Close { id } } => moderation::close_report(cli.cfg, id).await,
+        Cmd::Block { key, reason } => moderation::block(cli.cfg, &key, &reason).await,
+        Cmd::Unblock { key } => moderation::unblock(cli.cfg, &key).await,
+        Cmd::Blocked => moderation::blocked(cli.cfg).await,
+        Cmd::Owned { key } => moderation::owned(cli.cfg, &key).await,
         Cmd::Reindex => admin::reindex(cli.cfg).await,
         Cmd::ResyncKubo => admin::resync_kubo(cli.cfg).await,
         Cmd::Backup { dir } => admin::backup(cli.cfg, &dir).await,

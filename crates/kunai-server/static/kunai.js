@@ -230,7 +230,17 @@ export async function takeIndex() {
     book.found(seed, at).then((op) => op && book.change(op)).catch((e) => console.warn(e));
   }
   await kvSet(TAKEN, index + 1);
+  if (document.body.dataset.accounts !== 'optional') await claim(index);
   return { seed, index, pin: K.pin_id(seed, index) };
+}
+
+/// Link pin `index` to this key's account here, so that the instance keeps it.
+/// The account pin is linked to itself alone: it says nothing about the others.
+export async function claim(index) {
+  const seed = await ensureSeed();
+  const r = await postCBOR('/api/v1/claim', K.prepare_claim(seed, index, location.origin, now()));
+  await kvSet('usage', null);
+  return r;
 }
 
 /// Give back an index nothing was published at, if it was the last taken.
@@ -281,7 +291,7 @@ export async function publishNew(text, lang, title, { onRetry } = {}) {
 }
 
 export async function retryNew(p, { onRetry } = {}) {
-  await upload(p, { onRetry });
+  p.unclaimed = (await upload(p, { onRetry })).unclaimed;
   recordSeq(p.pin, p.seq);
   await remembered(p);
   return p;
@@ -312,9 +322,9 @@ export async function publishVersion(pin, text, lang, title, { onRetry } = {}) {
     const s = await fetchState(pin);
     const p = K.prepare_publish(seed, index, text, lang, title || undefined, s.ipns, s.head, s.version, now());
     try {
-      await upload(p, { onRetry });
+      const { unclaimed } = await upload(p, { onRetry });
       recordSeq(pin, p.seq);
-      const out = { ...p, index, title: title || null, kind: K.kind_of(title || '', lang), size: bytesIn(text) };
+      const out = { ...p, unclaimed, index, title: title || null, kind: K.kind_of(title || '', lang), size: bytesIn(text) };
       await remembered(out);
       return out;
     } catch (e) {

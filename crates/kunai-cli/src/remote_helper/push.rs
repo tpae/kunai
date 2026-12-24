@@ -381,7 +381,7 @@ fn keep_rewritten(db: &mut GitDb, commits: &[(Oid, Vec<u8>)], head: Option<Oid>)
         crate::remote_helper::pack::add_shallow(&[*first])?;
     }
     eprintln!(
-        "kunai: the pin's latest version (commit {}) was removed by its author, so your {} commit(s) were published on top of it with \
+        "kunai: the pin's latest version (commit {}) was removed by its author or the instance, so your {} commit(s) were published on top of it with \
          new IDs, up to {}. Run `git reset --keep <remote>/main` to move your branch to them",
         short(&head),
         commits.len(),
@@ -484,6 +484,7 @@ fn publish_all(
     };
     let batch = usage["transfer"]["batch_versions"].as_u64().unwrap_or(1).max(1) as usize;
     let mut i = 0;
+    let mut last = Value::Null;
     while i < commits.len() {
         let mut count = (commits.len() - i).min(batch);
         if let (true, Some(state)) = (count > 1, &prev) {
@@ -493,7 +494,7 @@ fn publish_all(
                 count = count.div_ceil(2);
                 p = build::prepare_batch(state, count, &mut |k, at| prepare(i + k, Some(at)))?;
             }
-            poster.send("/api/v1/publish/batch", &mut || Ok(p.body.encode().into()))?.map_err(changed)?;
+            last = poster.send("/api/v1/publish/batch", &mut || Ok(p.body.encode().into()))?.map_err(changed)?;
             record(p.seq);
             for (k, (n, _)) in p.versions.iter().enumerate() {
                 published(*n, i + k);
@@ -503,7 +504,7 @@ fn publish_all(
             continue;
         }
         let p = prepare(i, prev.as_ref())?;
-        poster.send("/api/v1/publish", &mut || Ok(p.body.encode().into()))?.map_err(changed)?;
+        last = poster.send("/api/v1/publish", &mut || Ok(p.body.encode().into()))?.map_err(changed)?;
         record(p.seq);
         published(p.n, i);
         i += 1;
@@ -517,6 +518,7 @@ fn publish_all(
             prev = Some(st);
         }
     }
+    crate::say_unclaimed(&last, &format!("{}/p/{}", s.base, s.pin));
     Ok(())
 }
 

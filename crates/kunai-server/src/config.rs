@@ -136,6 +136,9 @@ pub struct Config {
     /// Passkey keychains one address may create in a day.
     #[arg(long, env = "KUNAI_RATE_IP_NEW_KEYCHAINS_PER_DAY", default_value_t = 50.0)]
     pub rate_ip_new_keychains_per_day: f64,
+    /// Reports of share links per hour from one address.
+    #[arg(long, env = "KUNAI_RATE_REPORTS_PER_HOUR", default_value_t = 10.0)]
+    pub rate_reports_per_hour: f64,
     /// Requests to share links per address: burst, and refill per minute.
     #[arg(long, env = "KUNAI_RATE_LINK_BURST", default_value_t = 300.0)]
     pub rate_link_burst: f64,
@@ -269,6 +272,7 @@ impl Config {
             rate_ip_burst: 1000.0,
             rate_ip_per_min: 1000.0,
             rate_ip_new_keychains_per_day: 1e9,
+            rate_reports_per_hour: 1e9,
             rate_link_burst: 1e9,
             rate_link_per_min: 1e9,
             rate_link_miss_burst: 1e9,

@@ -159,3 +159,15 @@ pub fn within(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+/// The directory with the `kunai` and `git-remote-kunai` binaries.
+pub fn bins() -> PathBuf {
+    static BIN: OnceLock<PathBuf> = OnceLock::new();
+    BIN.get_or_init(|| {
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        assert!(std::process::Command::new(cargo).args(["build", "-q", "-p", "kunai-cli", "--bins"]).status().unwrap().success());
+        let target = std::env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| format!("{}/../../target", env!("CARGO_MANIFEST_DIR")));
+        std::path::Path::new(&target).join("debug")
+    })
+    .clone()
+}

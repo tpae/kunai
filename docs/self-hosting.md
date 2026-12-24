@@ -340,6 +340,13 @@ Run these with `docker compose -f deploy/compose.yaml exec kunai kunai-server <c
 | `allow <pin or CID>` | Takes a pin or CID off the denylist. The deny deleted the blocks, so restore them from a backup and run `resync-kubo` afterwards |
 | `check-block-url [<url>]` | Tests the public block address from outside (see [The CDN rule](#the-cdn-rule)) |
 | `denylist` | Lists denied targets and reasons |
+| `remove <pin or version CID> --reason "..."` | Removes it for good, as its owner could. Whoever opens its address or a link to it reads that the instance removed it; so does its owner |
+| `removals` | The log of everything removed: when, by whom (owner, operator, lifetime), what, whose and why. It only grows |
+| `report list` | The reports people sent from `/report`, with the link and the reason |
+| `report open <n> [--to <dir>]` | Shows what a reported link shows, with the token in the report and nothing else, and saves the files to `<dir>` |
+| `report close <n>` | Deletes a report, and with it the link's token |
+| `block <pin or account> --reason "..."`, `unblock`, `blocked` | A blocked key publishes nothing and makes no links. Blocking an account blocks its pins. What is there stays |
+| `owned <pin or account>` | Every pin claimed to the same account. A pin without an account shows only itself: nothing on the server ties such pins together |
 | `backup <dir>` | See below |
 | `reindex`, `resync-kubo` | Recovery. See below |
 
@@ -358,6 +365,7 @@ protect the server:
 | `KUNAI_STAGED_TTL_SECS` | 86400 | How long uploaded blocks wait for their publish. An interrupted upload can be resumed for this long |
 | `KUNAI_RATE_LINK_BURST` / `_PER_MIN` | 300 / 300 | Requests that use a share link, per client address |
 | `KUNAI_RATE_LINK_MISS_BURST` / `_PER_MIN` | 30 / 10 | Links that do not work, per client address. Over it, all links are refused for that address with 429 |
+| `KUNAI_RATE_REPORTS_PER_HOUR` | 10 | Reports per client address |
 | `KUNAI_LINK_MAX_BYTES` | 1 GiB | A file or folder larger than this is not read out through a share link's own address: it answers with the `kunai get` command that fetches it |
 | `KUNAI_GRANT_SWEEP_SECS` | 60 | How often ended share links are deleted. One that ended is refused, and deleted, before that too |
 | `KUNAI_DISK_HIGH_WATER_PCT` | 90 | Refuse new pins (507, `instance_full`) while the data directory's disk is fuller than this. Updates to existing pins are still accepted. The operator's `/healthz` shows `disk.used_pct` |
@@ -415,7 +423,11 @@ Kubo's own copy. Raise `KUNAI_REPUBLISH_CONCURRENCY` if
 
 ## Removing content
 
-When someone unpins a version or a pin, or you `deny` one:
+`remove` takes a pin or a version away for good. `deny` does the same to its blocks, can
+name any block, and can be lifted with `allow`. Both write to the log that `removals`
+shows, and work beside the running server.
+
+When someone unpins a version or a pin, or you `remove` or `deny` one:
 
 - **It is gone from the instance at once.** Its blocks are refused as soon as
   the request or the command has answered. Removing or denying a pin deletes its

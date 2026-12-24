@@ -127,13 +127,19 @@ struct At {
 fn version(s: &AppState, pin: &str, g: &Grant, n: Option<u64>) -> ApiResult<Option<At>> {
     let Some(row) = s.db.pin(pin)?.filter(|p| !p.removed) else { return Ok(None) };
     let newest = s.db.newest_remaining(pin, row.latest_n + 1)?;
-    let Some(newest) = newest else { return Ok(None) };
+    let Some(newest) = newest else {
+        let last = s.db.version_by_n(pin, row.latest_n)?;
+        return if last.is_some_and(|v| v.by_instance) { Err(ApiError::removed("version", true)) } else { Ok(None) };
+    };
     let latest = newest.n;
     let v = match (&g.version, n) {
         (Some(c), _) => s.db.version_by_cid(&c.to_string())?.filter(|v| v.pin == pin && n.is_none_or(|n| n == v.n)),
         (None, Some(n)) => s.db.version_by_n(pin, n)?,
         (None, None) => Some(newest),
     };
+    if v.as_ref().is_some_and(|v| v.by_instance) {
+        return Err(ApiError::removed("version", true));
+    }
     let Some(v) = v.filter(|v| !v.removed) else { return Ok(None) };
     if s.db.denied(&[pin, &v.cid, &v.content_cid])? {
         return Err(ApiError::denied());
@@ -232,6 +238,8 @@ pub async fn serve(
         Err(e) if page && e.status != StatusCode::TOO_MANY_REQUESTS => {
             if e.code == "link" {
                 pages::dead_link(&s)
+            } else if matches!(e.code, "removed_by_instance" | "denied") {
+                pages::removed(&s, "pin")
             } else {
                 pages::error_page(&s, e.status)
             }
@@ -244,13 +252,13 @@ pub async fn serve(
 
 async fn answer(s: &AppState, ip: &str, req: Option<Req<'_>>, page: bool, query: Option<&str>, headers: &HeaderMap) -> ApiResult<Response> {
     grants::gate(s, ip)?;
-    let found = match req.and_then(|r| Token::parse(r.token).ok().map(|t| (r, t))) {
-        Some((r, t)) => grants::find(s, &t.lookup())?.map(|g| (r, t, g)),
-        None => None,
-    };
-    let Some((r, token, g)) = found else {
+    let Some((r, token)) = req.and_then(|r| Token::parse(r.token).ok().map(|t| (r, t))) else {
         grants::missed(s, ip);
         return Err(grants::dead());
+    };
+    let Some(g) = grants::find(s, &token.lookup())? else {
+        grants::missed(s, ip);
+        return Err(grants::gone(s, &token.lookup()));
     };
     let access = g.open(&token.wrap()).map_err(|_| grants::dead())?;
     let pin = g.pin_id()?.to_string();

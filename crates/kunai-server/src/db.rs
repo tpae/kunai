@@ -232,6 +232,55 @@ const MIGRATIONS: &[&str] = &[
     // 8: claims accepted in the last hour, by the hash of what was signed (D242).
     "CREATE TABLE claims_seen (id TEXT PRIMARY KEY, at INTEGER NOT NULL);
      CREATE INDEX claims_seen_at ON claims_seen(at);",
+    // 9: what an operator needs against abuse (D247 to D250). `removed` in
+    // `pins` and `versions` is 2 where the instance removed it, not its owner.
+    // `opened` is the first use of any share link of the pin. `unclaimed` has
+    // one row, what pins without an account store, kept by triggers.
+    "ALTER TABLE pins ADD COLUMN opened INTEGER;
+     UPDATE pins SET opened = (SELECT min(first_used) FROM grants WHERE grants.pin = pins.id);
+     CREATE INDEX pins_unopened ON pins(updated) WHERE removed = 0 AND opened IS NULL;
+     INSERT OR REPLACE INTO meta (key, value) VALUES ('unclaimed_since', CAST(strftime('%s', 'now') AS TEXT));
+     CREATE TABLE removals (
+        id      INTEGER PRIMARY KEY AUTOINCREMENT,
+        at      INTEGER NOT NULL,
+        pin     TEXT NOT NULL,
+        version TEXT,
+        by      TEXT NOT NULL,
+        reason  TEXT NOT NULL,
+        account TEXT
+     );
+     CREATE TRIGGER removals_stay AFTER DELETE ON removals BEGIN SELECT RAISE(ABORT, 'the log of removals only grows'); END;
+     CREATE TRIGGER removals_say_the_same AFTER UPDATE ON removals BEGIN SELECT RAISE(ABORT, 'the log of removals only grows'); END;
+     CREATE TABLE blocked (id TEXT PRIMARY KEY, reason TEXT NOT NULL, created INTEGER NOT NULL);
+     CREATE TABLE reports (
+        id      INTEGER PRIMARY KEY AUTOINCREMENT,
+        link    TEXT NOT NULL,
+        lookup  BLOB NOT NULL,
+        pin     TEXT NOT NULL,
+        reason  TEXT NOT NULL,
+        created INTEGER NOT NULL
+     );
+     CREATE INDEX reports_lookup ON reports(lookup);
+     CREATE TABLE links_removed (lookup BLOB PRIMARY KEY, at INTEGER NOT NULL);
+     CREATE TABLE unclaimed (one INTEGER PRIMARY KEY CHECK (one = 1), pins INTEGER NOT NULL, bytes INTEGER NOT NULL);
+     INSERT INTO unclaimed SELECT 1, count(*), coalesce(sum(bytes), 0) FROM usage WHERE pin NOT IN (SELECT pin FROM claims);
+     CREATE TRIGGER unclaimed_new AFTER INSERT ON usage WHEN NOT EXISTS (SELECT 1 FROM claims WHERE pin = new.pin) BEGIN
+        UPDATE unclaimed SET pins = pins + 1, bytes = bytes + new.bytes;
+     END;
+     CREATE TRIGGER unclaimed_change AFTER UPDATE OF bytes ON usage WHEN NOT EXISTS (SELECT 1 FROM claims WHERE pin = new.pin) BEGIN
+        UPDATE unclaimed SET bytes = bytes + new.bytes - old.bytes;
+     END;
+     CREATE TRIGGER unclaimed_gone AFTER DELETE ON usage WHEN NOT EXISTS (SELECT 1 FROM claims WHERE pin = old.pin) BEGIN
+        UPDATE unclaimed SET pins = pins - 1, bytes = bytes - old.bytes;
+     END;
+     CREATE TRIGGER unclaimed_claimed AFTER INSERT ON claims BEGIN
+        UPDATE unclaimed SET pins = pins - (SELECT count(*) FROM usage WHERE pin = new.pin),
+            bytes = bytes - coalesce((SELECT bytes FROM usage WHERE pin = new.pin), 0);
+     END;
+     CREATE TRIGGER unclaimed_let_go AFTER DELETE ON claims BEGIN
+        UPDATE unclaimed SET pins = pins + (SELECT count(*) FROM usage WHERE pin = old.pin),
+            bytes = bytes + coalesce((SELECT bytes FROM usage WHERE pin = old.pin), 0);
+     END;",
 ];
 
 pub const SCHEMA_VERSION: i64 = OLDEST + MIGRATIONS.len() as i64;
@@ -353,7 +402,13 @@ pub struct PinRow {
     pub created: u64,
     pub updated: u64,
     pub removed: bool,
+    /// Removed by the instance, not by its owner.
+    pub by_instance: bool,
 }
+
+/// `removed` in `pins` and `versions`: by the owner, or by the instance.
+pub const BY_OWNER: i64 = 1;
+pub const BY_INSTANCE: i64 = 2;
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct VersionRow {
@@ -362,6 +417,9 @@ pub struct VersionRow {
     pub content_cid: String,
     pub created: u64,
     pub removed: bool,
+    /// Removed by the instance, not by its owner.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub by_instance: bool,
     #[serde(skip)]
     pub pin: String,
     /// Whether the version is a repository (`content_cid` is its root tree).
@@ -381,7 +439,8 @@ fn pin_row(r: &rusqlite::Row) -> rusqlite::Result<PinRow> {
         ipns: r.get(5)?,
         created: r.get(6)?,
         updated: r.get(7)?,
-        removed: r.get(8)?,
+        removed: r.get::<_, i64>(8)? != 0,
+        by_instance: r.get::<_, i64>(8)? == BY_INSTANCE,
     })
 }
 
@@ -394,7 +453,8 @@ fn version_row(r: &rusqlite::Row) -> rusqlite::Result<VersionRow> {
         cid: r.get(1)?,
         content_cid: r.get(2)?,
         created: r.get(3)?,
-        removed: r.get(4)?,
+        removed: r.get::<_, i64>(4)? != 0,
+        by_instance: r.get::<_, i64>(4)? == BY_INSTANCE,
         pin: r.get(5)?,
         tree: r.get(6)?,
         files: r.get(7)?,
@@ -479,7 +539,10 @@ impl Db {
 
     /// The pins that hold a block.
     pub fn holders(&self, cid: &str) -> Result<Vec<String>> {
-        let c = self.conn();
+        self.holders_in(&self.conn(), cid)
+    }
+
+    pub fn holders_in(&self, c: &Connection, cid: &str) -> Result<Vec<String>> {
         let mut st = c.prepare("SELECT pin FROM held WHERE cid = ?1")?;
         let rows = st.query_map([cid], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)

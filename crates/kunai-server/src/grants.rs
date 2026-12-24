@@ -155,6 +155,8 @@ pub fn find(s: &AppState, lookup: &[u8; 32]) -> ApiResult<Option<Grant>> {
             minute,
             g.ends(Some(first))
         ])?;
+        // Once opened, a pin has no end of its own (`policy`).
+        tx.prepare_cached("UPDATE pins SET opened = ?2 WHERE id = ?1 AND opened IS NULL")?.execute(params![g.pin_id()?.to_string(), t])?;
         step("grant.use.written");
         tx.commit()?;
         step("grant.use.committed");
@@ -163,6 +165,15 @@ pub fn find(s: &AppState, lookup: &[u8; 32]) -> ApiResult<Option<Grant>> {
         }
     }
     Ok(Some(g))
+}
+
+/// What a link that is not there is answered with: the instance says so if it
+/// removed what the link was for, and nothing otherwise.
+pub fn gone(s: &AppState, lookup: &[u8; 32]) -> ApiError {
+    match crate::removal::took_link(s, lookup) {
+        Ok(true) => ApiError::removed("pin", true),
+        _ => dead(),
+    }
 }
 
 /// Whether a link of this pin would work now. Does not count as a use.
@@ -200,6 +211,7 @@ pub async fn create(State(s): State<AppState>, headers: HeaderMap, addr: Addr, b
     let id = cids::cbor_cid(&body.grant).to_string();
     let answer = |code: StatusCode| no_store((code, Json(json!({ "id": id, "pin": pin, "ends": ends }))));
     let plan = plan_of(&s, &pin)?;
+    crate::policy::blocked(&s, &pin, plan.account.as_deref())?;
     let mut c = s.db.conn();
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let there: Option<Vec<u8>> = tx.query_row("SELECT record FROM grants WHERE lookup = ?1", [&g.lookup], |r| r.get(0)).optional()?;
@@ -213,8 +225,10 @@ pub async fn create(State(s): State<AppState>, headers: HeaderMap, addr: Addr, b
     if denied(&pin)? {
         return Err(ApiError::denied());
     }
-    if !tx.prepare("SELECT 1 FROM pins WHERE id = ?1 AND removed = 0")?.exists([&pin])? {
-        return Err(ApiError::not_found("pin"));
+    match tx.query_row("SELECT removed FROM pins WHERE id = ?1", [&pin], |r| r.get::<_, i64>(0)).optional()? {
+        Some(0) => {}
+        Some(crate::db::BY_INSTANCE) => return Err(ApiError::removed("pin", true)),
+        _ => return Err(ApiError::not_found("pin")),
     }
     let version = g.version.map(|v| v.to_string());
     if let Some(v) = &version {
@@ -298,13 +312,11 @@ pub async fn revoke(State(s): State<AppState>, headers: HeaderMap, addr: Addr, b
 pub async fn lookup(State(s): State<AppState>, headers: HeaderMap, addr: Addr, Path(id): Path<String>) -> ApiResult<Response> {
     let ip = client_ip(&s, &headers, addr.map(|a| (a.0).0));
     gate(&s, &ip)?;
-    let g = match kunai_core::util::key_from_b64url(&id) {
-        Ok(l) if b64url(&l) == id => find(&s, &l)?,
-        _ => None,
-    };
+    let asked = kunai_core::util::key_from_b64url(&id).ok().filter(|l| b64url(l) == id);
+    let g = asked.map(|l| find(&s, &l)).transpose()?.flatten();
     let Some(g) = g else {
         missed(&s, &ip);
-        return Err(dead());
+        return Err(asked.map_or_else(dead, |l| gone(&s, &l)));
     };
     let mut r = no_store(g.encode());
     r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/cbor"));

@@ -116,9 +116,14 @@ async fn release(s: &AppState, id: i64, pin: &str, cid: &str, op: &str) -> Resul
         _ => vec![],
     };
     let mut c = s.db.conn();
-    let tx = c.transaction()?;
+    let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     if tx.execute("DELETE FROM gc_queue WHERE id = ?1", [id])? == 0 {
         return Ok(1);
+    }
+    // An operator's command works on the queue too, in another process.
+    let count: Option<i64> = tx.prepare_cached("SELECT count FROM held WHERE pin = ?1 AND cid = ?2")?.query_row(params![pin, cid], |r| r.get(0)).optional()?;
+    if count != row.map(|r| r.0) {
+        return Ok(1); // rolled back: it stays queued
     }
     match row {
         None => {}

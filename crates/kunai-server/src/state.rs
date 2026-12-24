@@ -101,6 +101,10 @@ impl AppState {
             link_miss: Bucket::new(cfg.rate_link_miss_burst, cfg.rate_link_miss_per_min),
             ip_bytes: Bucket::new(cfg.rate_ip_bytes_burst, cfg.rate_ip_bytes_per_min),
             pin_bytes: Bucket::new(cfg.rate_pin_bytes_burst, cfg.rate_pin_bytes_per_min),
+            unclaimed_pins: plans.unclaimed.pins_per_address_per_day.map(Bucket::daily),
+            unclaimed_bytes: plans.unclaimed.bytes_per_address_per_day.map(Bucket::daily),
+            new_accounts: plans.unclaimed.accounts_per_address_per_day.map(Bucket::daily),
+            reports: Bucket::new(cfg.rate_reports_per_hour, cfg.rate_reports_per_hour / 60.0),
         };
         let proxies = crate::guard::Proxies::new(&cfg)?;
         let body_room = std::sync::Arc::new(tokio::sync::Semaphore::new(cfg.body_buffer_mib.max(1) as usize * (1 << 20) / crate::guard::STEP));
@@ -224,6 +228,17 @@ impl AppState {
     }
 }
 
+/// Take the lock that a serving process holds on its data directory. `None`:
+/// another one has it.
+pub fn serving(data: &str) -> anyhow::Result<Option<std::fs::File>> {
+    let f = std::fs::OpenOptions::new().create(true).append(true).open(format!("{data}/serving.lock"))?;
+    match f.try_lock() {
+        Ok(()) => Ok(Some(f)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
 /// A block address is an origin: IPFS clients ask for `/ipfs/<cid>` there,
 /// and an announced address has no place for a path.
 fn check_block_url(u: &str) -> anyhow::Result<()> {
@@ -249,6 +264,8 @@ pub fn router(state: AppState) -> Router {
         .route("/p/{*rest}", get(serve::private))
         .route("/v/{*rest}", get(serve::private))
         .route("/s/{*rest}", get(crate::link::serve))
+        .route("/report", get(crate::reports::form).post(crate::reports::submit_form))
+        .route("/api/v1/reports", post(crate::reports::submit))
         .route("/api/v1/grants", post(crate::grants::create))
         .route("/api/v1/grants/list", post(crate::grants::list))
         .route("/api/v1/grants/revoke", post(crate::grants::revoke))

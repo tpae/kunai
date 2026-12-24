@@ -472,12 +472,12 @@ fn send(
     draft: &TreeDraft,
     title: Option<String>,
     progress: Progress,
-) -> std::result::Result<(build::Prepared, Sent), PublishError> {
+) -> std::result::Result<(build::Prepared, Sent, Value), PublishError> {
     let o = |e: anyhow::Error| PublishError::Other(e);
     let sent = upload(inst, seed, index, draft, progress).map_err(o)?;
     let p = prepare_publish_tree(seed, index, prev, &draft.root, title, &draft.findings, now()).map_err(|e| o(e.into()))?;
-    inst.publish(&p)?;
-    Ok((p, sent))
+    let answer = inst.publish(&p)?;
+    Ok((p, sent, answer))
 }
 
 /// Publish a new repository pin under the next free index of this seed.
@@ -506,10 +506,10 @@ pub fn publish_tree_new(
             inst.claim(seed, index, "claim")?;
         }
         match send(inst, seed, index, None, &draft, title.clone(), progress) {
-            Ok((p, sent)) => {
+            Ok((p, sent, answer)) => {
                 save_local_state(&st)?;
                 inst.record_seq(&p.pin, p.seq);
-                return Ok(TreePublished { published: published(inst, &p), sent, summary: draft.summary });
+                return Ok(TreePublished { published: published(inst, &p, &answer), sent, summary: draft.summary });
             }
             Err(PublishError::Conflict(_)) => continue,
             Err(PublishError::Other(e)) => return Err(e),
@@ -538,9 +538,9 @@ pub fn update_tree(
             None => kunai_core::verify::open_meta(&state.record, &seed.root_key(index, state.record.enc.epoch))?.title,
         };
         match send(inst, seed, index, Some(&state), &draft, title, progress) {
-            Ok((p, sent)) => {
+            Ok((p, sent, answer)) => {
                 inst.record_seq(pin, p.seq);
-                return Ok(TreePublished { published: published(inst, &p), sent, summary: draft.summary });
+                return Ok(TreePublished { published: published(inst, &p, &answer), sent, summary: draft.summary });
             }
             Err(PublishError::Conflict(_)) => continue,
             Err(PublishError::Other(e)) => return Err(e),

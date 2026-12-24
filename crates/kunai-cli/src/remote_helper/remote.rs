@@ -189,7 +189,7 @@ impl Blocks for InstanceBlocks {
         match get(&self.http, &format!("{}/api/v1/ipns/{pin}", self.base), None, Some(&self.at))? {
             Got::Bytes(b) => Ok(Some(b)),
             Got::Missing => Ok(None),
-            Got::Gone => bail!("the pin {pin} was removed by its author"),
+            Got::Gone => bail!("the pin {pin} was removed by its author or the instance"),
         }
     }
     fn describe(&self) -> String {

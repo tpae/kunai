@@ -3,11 +3,12 @@
 //! | Lost             | Rebuilt by                                   |
 //! | ---------------- | -------------------------------------------- |
 //! | Index database   | `reindex`: version and IPNS records in the block store |
-//! | Block store      | `restore-store`: Kubo's pinned blocks         |
+//! | Block store      | `restore`, from a backup                      |
 //! | Kubo datastore   | `resync-kubo`: re-put every block from the store |
 
 use crate::api::now;
 use crate::config::Config;
+use crate::removal::By;
 use crate::state::AppState;
 use anyhow::{Context, Result, bail};
 use kunai_core::cids;
@@ -15,7 +16,7 @@ use kunai_core::pinid::PinId;
 use kunai_core::verify;
 use rusqlite::params;
 
-fn normalize(target: &str) -> Result<String> {
+pub fn normalize(target: &str) -> Result<String> {
     if let Ok(p) = PinId::parse(target) {
         return Ok(p.to_string());
     }
@@ -80,13 +81,20 @@ pub async fn deny(cfg: Config, target: &str, reason: &str) -> Result<()> {
         }
         // Whatever is still wanted by then keeps its pin.
         if PinId::parse(&t).is_ok() {
+            crate::removal::log(&tx, By::Operator, &t, None, reason)?;
+            crate::removal::keep_links(&tx, By::Operator, "pin", &t)?;
             crate::grants::delete_of_pin(&tx, &t)?;
             crate::kubo_queue::drop_pin(&s, &tx, &t)?;
         } else if let Some(v) = &version {
+            crate::removal::log(&tx, By::Operator, &v.pin, Some(&v.cid), reason)?;
+            crate::removal::keep_links(&tx, By::Operator, "version", &v.cid)?;
             crate::grants::delete_of_version(&tx, &v.cid)?;
             crate::kubo_queue::drop_block(&s, &tx, &v.pin, &v.cid)?;
             crate::kubo_queue::drop_block(&s, &tx, &v.pin, &v.content_cid)?;
         } else {
+            for p in s.db.holders_in(&tx, &t)? {
+                crate::removal::log(&tx, By::Operator, &p, Some(&t), reason)?;
+            }
             crate::kubo_queue::drop_block(&s, &tx, "", &t)?;
         }
         tx.commit()?;
@@ -304,7 +312,7 @@ pub async fn resync_kubo(cfg: Config) -> Result<()> {
             }
             crate::kubo_queue::sync(&tx, pin)?;
             let gone: Vec<String> = tx
-                .prepare_cached("SELECT DISTINCT content_cid FROM versions WHERE pin = ?1 AND tree = 1 AND removed = 1")?
+                .prepare_cached("SELECT DISTINCT content_cid FROM versions WHERE pin = ?1 AND tree = 1 AND removed != 0")?
                 .query_map([pin], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
             for cid in gone {

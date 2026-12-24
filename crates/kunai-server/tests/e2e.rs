@@ -159,6 +159,12 @@ fn code(url: &str) -> u16 {
     text(url).0
 }
 
+/// What it showed was denied: the link says so (session 9).
+fn assert_removed(link: &str) {
+    let (code, said) = text(link);
+    assert!(code == 410 && said.contains("removed by the instance"), "{code} {said}");
+}
+
 fn assert_dead(link: &str) {
     assert_eq!(text(link), (404, DEAD.to_string()));
 }
@@ -355,7 +361,7 @@ fn end_to_end() {
     let d = kunai_cli::publish_new(&inst, &seed, b"to be denied", meta_for("text", None), &[]).unwrap();
     let dl = link(&inst, &seed, &d.pin);
     rt().block_on(kunai_server::admin::deny(srv.cfg.clone(), &d.pin, "test")).unwrap();
-    assert_dead(&dl);
+    assert_removed(&dl);
     assert_eq!(code(&format!("{}/api/v1/pins/{}", srv.base, d.pin)), 451);
     let dpin = PinId::parse(&d.pin).unwrap();
     assert!(kunai_cli::update(&inst, &seed, &dpin, b"again", None, &[]).is_err(), "denied pins cannot be re-published");
@@ -977,7 +983,7 @@ fn denylist_covers_every_path() {
     ] {
         assert_eq!(code(&u), 451, "{u}");
     }
-    assert_dead(&fixed);
+    assert_removed(&fixed);
     assert_eq!(text(&l), (200, "second\n".into()), "version 2 is not denied");
     let info = inst.pin_info(&pin).unwrap();
     let denied: Vec<_> = info["versions"].as_array().unwrap().iter().map(|v| (v["n"].as_u64().unwrap(), v["denied"] == true)).collect();
@@ -997,9 +1003,10 @@ fn denylist_covers_every_path() {
         assert_eq!(code(&u), 451, "{u}");
     }
     for u in [l.clone(), format!("{l}/raw"), format!("{l}/v/1"), format!("{l}/v/2")] {
-        assert_dead(&u);
+        assert_removed(&u);
     }
-    assert_eq!(text(&p1.address), (403, PRIVATE.into()), "the pin's own address does not say");
+    let (code, said) = text(&p1.address);
+    assert!(code == 410 && said.contains("removed by the instance"), "the pin's own address says so: {code} {said}");
     assert!(kunai_cli::update(&inst, &seed, &pin, b"third\n", None, &[]).is_err());
     let r = http().post(format!("{b}/api/v1/grants")).body(kunai_core::grant::grant_body(&early).encode()).send().unwrap();
     assert_eq!(r.status(), 451, "new link for a denied pin");
@@ -1567,8 +1574,17 @@ fn fake_kubo() -> (String, std::sync::Arc<std::sync::Mutex<FakeKuboState>>) {
                 self.0.lock().unwrap().inflight -= 1;
             }
         }
-        let _done = Done(st.clone());
-        tokio::time::sleep(std::time::Duration::from_millis(if hang { 30_000 } else { delay })).await;
+        let done = Done(st.clone());
+        if hang {
+            // The client gives up after a second. When this end learns of it
+            // is a matter of scheduling, and the next put may come first.
+            tokio::time::sleep(std::time::Duration::from_millis(950)).await;
+            drop(done);
+            tokio::time::sleep(std::time::Duration::from_secs(29)).await;
+        } else {
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            drop(done);
+        }
         if fail {
             (axum::http::StatusCode::INTERNAL_SERVER_ERROR, r#"{"Message":"routing: not enough peers","Code":0,"Type":"error"}"#).into_response()
         } else {

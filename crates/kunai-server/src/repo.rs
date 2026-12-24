@@ -11,6 +11,7 @@ use crate::api::{client_ip, disk_status, limit_ip, limit_pin, now};
 use crate::db::{self, Stats};
 use crate::error::{ApiError, ApiResult};
 use crate::plans::{Plan, human, limits_json};
+use crate::policy;
 use crate::state::AppState;
 use axum::Extension;
 use axum::Json;
@@ -214,8 +215,9 @@ fn check_writable(s: &AppState, pin: &str) -> ApiResult<()> {
     if s.db.denied(&[pin])? {
         return Err(ApiError::denied());
     }
+    policy::may_publish(s, pin)?;
     match s.db.pin(pin)? {
-        Some(r) if r.removed => Err(ApiError::gone("this pin was removed by its author")),
+        Some(r) if r.removed => Err(ApiError::removed("pin", r.by_instance)),
         Some(_) => Ok(()),
         None => match disk_status(s) {
             (Some(_), false) => Err(ApiError::new(
@@ -412,6 +414,7 @@ fn declared(s: &AppState, ip: &str, pin: &str, headers: &HeaderMap) -> ApiResult
     // Not all of it is blocks: the list in front, and a CID before each.
     let bytes = length.saturating_sub((MAX_CAR_BLOCKS * 96) as u64);
     has_room(s, pin, &p, 0, bytes)?;
+    policy::check_upload(s, ip, pin, bytes)?;
     let busy = |w| ApiError::too_many("upload_budget", "too many bytes uploaded from this address recently; slow down", w);
     s.limits.ip_upload.peek_n(ip, bytes as f64).map_err(busy)
 }
@@ -588,6 +591,7 @@ async fn store_group(s: &AppState, ip: &str, pin: &str, group: &mut Vec<(Cid, By
 
 /// Take staged bytes from the client address's budget and the pin's.
 fn take_upload(s: &AppState, ip: &str, pin: &str, p: &PlanOf, bytes: u64) -> ApiResult<()> {
+    policy::take_upload(s, ip, pin, bytes)?;
     s.limits
         .ip_upload
         .take_n(ip, bytes as f64)
@@ -1066,9 +1070,8 @@ pub async fn claim(State(s): State<AppState>, headers: HeaderMap, addr: Option<E
     }
     limit_pin(&s, &pin)?;
     let (pin_s, acct) = (pin.to_string(), account.to_string());
-    if pin_s == acct {
-        return Err(ApiError::bad("a pin cannot be its own account"));
-    }
+    // A pin may be its own account: that is how clients keep the account pin
+    // without telling anyone whose it is (D247).
     // The pin's lock keeps its usage still; the account's keeps two claims
     // into one account from both fitting against the same total.
     let _g = s.locks.lock_all([format!("pin:{pin_s}"), format!("account:{acct}")]).await;
@@ -1081,10 +1084,12 @@ pub async fn claim(State(s): State<AppState>, headers: HeaderMap, addr: Option<E
         return Err(ApiError::conflict("this claim was used before, and the pin was changed since; sign a new one", json!(null)));
     }
     let linked = if c.op == "claim" {
-        if s.db.pin(&pin_s)?.is_some_and(|r| r.removed) {
-            return Err(ApiError::gone("this pin was removed by its author"));
+        if let Some(r) = s.db.pin(&pin_s)?.filter(|r| r.removed) {
+            return Err(ApiError::removed("pin", r.by_instance));
         }
+        policy::blocked(&s, &pin_s, Some(&acct))?;
         if current.as_deref() != Some(acct.as_str()) {
+            policy::take_account(&s, &ip, &acct)?;
             let (name, plan) = plan_of_account(&s, Some(&acct))?;
             check_move(
                 &s,
@@ -1174,6 +1179,7 @@ pub fn usage_json(s: &AppState, id: &str) -> ApiResult<Value> {
         "id": id, "kind": "pin", "plan": p.name, "limits": limits_json(&p.plan),
         "usage": { "blocks": blocks, "bytes": bytes, "versions": versions, "staged_blocks": staged_blocks, "staged_bytes": staged_bytes },
         "account": account,
+        "unclaimed": policy::notice(s, id)?,
         // What bulk requests this instance takes, for clients to choose by.
         "transfer": { "stage_car_blocks": MAX_CAR_BLOCKS, "stage_car_bytes": MAX_CAR_BYTES, "batch_versions": s.cfg.max_batch_versions },
         "removed": pin.is_some_and(|r| r.removed),

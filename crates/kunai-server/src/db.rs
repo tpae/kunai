@@ -947,7 +947,7 @@ impl Db {
 
     /// Whether kunai wants `cid` in Kubo: the head record of a live pin, or
     /// the record or root tree of a version one of its names points at, and
-    /// still served. Older versions are found from there (D270). Content never is.
+    /// still served. Older versions are found from there (D275). Content never is.
     pub fn wanted_in_kubo(&self, cid: &str) -> Result<bool> {
         let named = {
             let c = self.read();

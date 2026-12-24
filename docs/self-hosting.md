@@ -382,14 +382,14 @@ protect the server:
 | `KUNAI_LINK_MAX_BYTES` | 1 GiB | A file or folder larger than this is not read out through a share link's own address: it answers with the `kunai get` command that fetches it |
 | `KUNAI_GRANT_SWEEP_SECS` | 60 | How often ended share links are deleted. One that ended is refused, and deleted, before that too |
 | `KUNAI_DISK_HIGH_WATER_PCT` | 90 | Refuse new pins (507, `instance_full`) while the data directory's disk is fuller than this. Updates to existing pins are still accepted. The operator's `/healthz` shows `disk.used_pct` |
-| `KUNAI_MAX_VERSIONS` | 10000 | Versions per pin |
+| `KUNAI_MAX_VERSIONS` | 1000000 | Versions per pin, whatever its plan says |
 | `KUNAI_HEADER_TIMEOUT_SECS` | 15 | Time a client has to send request headers |
 | `KUNAI_REQUEST_TIMEOUT_SECS` | 60 | Time for a whole request, body included |
 | `KUNAI_MAX_STREAMS` | 64 | CAR streams running at once, uploads included; a quarter of them per address |
 | `KUNAI_UPLOAD_BUFFER_MIB` | 192 | MiB of blocks that all uploaded streams together hold in memory before they are stored; a stream that finds none left stores what it has and waits |
 | `KUNAI_STREAM_IDLE_SECS` | 30 | A stream on which nothing moves for this long is ended |
 | `KUNAI_STREAM_TIMEOUT_SECS` | 1800 | Time for one uploaded stream |
-| `KUNAI_MAX_BATCH_VERSIONS` | 100 | Versions one batch publish may hold |
+| `KUNAI_MAX_BATCH_VERSIONS` | 1000 | Versions one batch publish may hold |
 | `KUNAI_OPERATOR_BIND` | none | An address for the operator alone, such as `127.0.0.1:8090`: health in detail, and metrics. It has no password |
 | `KUNAI_LOG_FORMAT` | `text` | `json` writes one JSON object a line |
 | `KUNAI_CONTACT_EMAIL` | none | Who to write to about the instance, shown on its About page |

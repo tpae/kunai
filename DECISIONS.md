@@ -3021,3 +3021,26 @@ The reserved form was an identity CID of the commit among the tree's links, whic
 
 A link to the whole pin could offer every branch to `git clone`. It shows what it follows and nothing else, so that an owner who shares a pin does not share
 their other branches by accident. The key in the link could open them; the spec says so.
+
+### D275: only the tips are announced
+
+Announcing every version of a history of 5,000 commits would cost a small instance hours of provider records for addresses nobody asks the network for.
+The head record and the versions that names point at are announced, each with its root tree; the rest is asked of the same provider, which the walk has found
+by then. What a name leaves behind is unannounced in the same transaction.
+
+### D276: a version says what its parents' commits are when they are under an older key
+
+A git commit's ID covers its parents' IDs. Somebody with a share link made after a re-key cannot open the versions before it, so they could not check the
+first commit they can read, and `git clone` through such a link failed. `meta.git.parents` holds those IDs, only where a parent is under another
+epoch. The clone is shallow there. What it shows beside the new content is the IDs of commits the reader cannot open, as any shallow clone does.
+
+### D277: a branch is brought up to date before it is made the default or shared
+
+After a re-key a branch that has not moved keeps a tip under the old keys. Git pushes build on a raised tree, but the default branch is also read with
+the pin's current keys by share links and changed file by file by the app. So before a branch becomes the default, or a link follows it, its files are published once
+more on it under the current keys, as the re-key itself does for the default branch.
+
+### D278: the default branch of a new pin
+
+`main` if it was pushed, else `master`, else what HEAD is in the repository it is pushed from, else the first branch. HEAD first was the other choice; it makes
+whatever feature branch somebody was on the default of `git push --all`, and the default branch refuses forced pushes and deletion.

@@ -407,7 +407,7 @@ fn plan_graph(s: &AppState, pin: &str, row: Option<&PinRow>, head: &Head, vs: &[
     Ok(Plan { latest_n: at(&head.record.head)?, last_n: names.last, named, old, new: Tips { refs, kept }, parents })
 }
 
-/// What Kubo has to be told when names move (D270).
+/// What Kubo has to be told when names move (D275).
 fn tell_kubo(s: &AppState, tx: &rusqlite::Transaction, pin: &str, head: &str, p: &Plan) -> rusqlite::Result<()> {
     if s.kubo.is_none() {
         return Ok(());

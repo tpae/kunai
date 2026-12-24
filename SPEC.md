@@ -145,7 +145,7 @@ A small DAG-CBOR block, deterministically encoded and signed by the pin key. Its
 | `title` | Title, or null |
 | `mime` | `text/markdown` or `text/plain` for a single file; `inode/directory` for a repository |
 | `lang` | Language hint for code, such as `rust`; null for prose and repositories |
-| `git` | `{id, author, committer, headers, message}`: `id` is the 20-byte SHA-1 commit ID and always written. The other four are the raw bytes of the commit fields when the version came from git, or all null; then they are synthesized (see [Versions as git commits](#versions-as-git-commits)) |
+| `git` | `{id, author, committer, headers, message}`: `id` is the 20-byte SHA-1 commit ID and always written. The other four are the raw bytes of the commit fields when the version came from git, or all null; then they are synthesized (see [Versions as git commits](#versions-as-git-commits)). `parents`, left out unless it is needed: the commit IDs of all parents, when one of them is a version under another epoch |
 
 **Owner's note** (sealed into `enc.own`)
 
@@ -235,7 +235,7 @@ The instance checks: each version's signature and shape; that the numbers contin
 **Nothing is removed by moving a name.** Before a client moves or deletes a name in a way that leaves its old version out of reach, it puts that version in `kept`. Removing versions is only done by:
 
 - **unpin of a version**, as before: its content goes and its record stays;
-- **prune**: `kunai prune <pin>` lists the versions that no name reaches, and on confirmation publishes a head without them in `kept` and sends `POST /api/v1/prune` with `PruneBody {schema, command, versions}`, a command (op `prune`, `target` = the CID of the list) signed by the pin's key. The instance refuses the whole request if a name or `kept` reaches one of them. A pruned version loses its content, its record and the share links that name it. A marker `removed/<pin>/<n>` keeps its number from being given again.
+- **prune**: `kunai prune <pin>` lists the versions that no name reaches, and on confirmation publishes a head without them in `kept` and sends `POST /api/v1/prune` with `PruneBody {schema, command, versions}`, a command (op `prune`, `target` = the CID of the list) signed by the pin's key. The instance refuses the whole request if a name or `kept` reaches one of them. A pruned version loses its content, its record and the share links that name it. The signed `last` of the head record keeps its number from being given again.
 
 **A removed version at the tip** (unpinned by its owner) is skipped as before: readers show the nearest first parent whose content is stored. A push onto that version is a move of the branch like any other, and commit IDs are never changed.
 
@@ -252,9 +252,12 @@ Re-keyed paths belong to the pin and not to a branch: `names.epoch` is the epoch
 - Re-keying a path drops the entries below it from the list. Re-keying the whole pin empties the list, ends every link, and gives the names new handles.
 - A re-key and a push at the same time: one of them gets the 409. A push that finds a changed list builds its trees again before it is sent.
 
+- **A branch that did not move keeps its tip**, which is under the older keys. Its next commit raises it. Before such a branch becomes the default branch or a share link follows it, the client publishes its files once more on it, under the current keys, as the re-key does for the default branch: that is one more commit on the branch, made by kunai.
+- **Git's view of a link made after a re-key.** The link opens no version from before. A version with a parent under another epoch therefore has that parent's commit ID in `meta.git.parents`, so that its own ID can be checked, and `git clone` through the link is shallow there. An owner's clone has everything.
+
 ### Limits
 
-Plans have `names_per_pin` and `versions_per_pin` beside the others. Live and unreachable versions count, pruned ones do not. `KUNAI_MAX_VERSIONS` stays as the instance's own ceiling.
+Plans have `names_per_pin` and `versions_per_pin` beside the others. Every name counts, also one outside `refs/heads` and `refs/tags`. Live and unreachable versions count, pruned ones do not. `KUNAI_MAX_VERSIONS` stays as the instance's own ceiling.
 
 ## Repositories
 

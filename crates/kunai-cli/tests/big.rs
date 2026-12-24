@@ -176,6 +176,24 @@ fn rekeying_a_larger_file_takes_no_more_memory() {
     assert!(three < 3 * BIG as u64 / 2, "{} MiB for a file of {} MiB", three / MIB, 3 * BIG as u64 / MIB);
 }
 
+/// What makes git itself stream a file above the first size, and map no more
+/// of its pack into memory than the others say.
+const GIT: [(&str, &str); 7] = [
+    ("GIT_CONFIG_COUNT", "3"),
+    ("GIT_CONFIG_KEY_0", "core.bigFileThreshold"),
+    ("GIT_CONFIG_VALUE_0", "1m"),
+    ("GIT_CONFIG_KEY_1", "core.packedGitWindowSize"),
+    ("GIT_CONFIG_VALUE_1", "1m"),
+    ("GIT_CONFIG_KEY_2", "core.packedGitLimit"),
+    ("GIT_CONFIG_VALUE_2", "8m"),
+];
+
+#[track_caller]
+fn run(s: &Srv, args: &[&str]) {
+    let o = s.command("owner", "git", args, &GIT).output().unwrap();
+    assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+}
+
 /// The same through git.
 #[test]
 fn git_moves_a_large_file_in_pieces() {
@@ -185,19 +203,8 @@ fn git_moves_a_large_file_in_pieces() {
     let pin = s.line(&["publish", "first"]);
     let id = pin.rsplit('/').next().unwrap().to_string();
     let url = format!("kunai://{}/{id}", s.base.trim_start_matches("http://"));
-    // git itself streams a file above the first size, and maps no more of
-    // its pack into memory than the others say.
-    let set = [("core.bigFileThreshold", "1m"), ("core.packedGitWindowSize", "1m"), ("core.packedGitLimit", "8m")];
-    let names: Vec<(String, String)> = (0..set.len()).map(|i| (format!("GIT_CONFIG_KEY_{i}"), format!("GIT_CONFIG_VALUE_{i}"))).collect();
-    let mut cfg = vec![("GIT_CONFIG_COUNT", "3")];
-    for ((k, v), (name, value)) in names.iter().zip(set) {
-        cfg.extend([(k.as_str(), name), (v.as_str(), value)]);
-    }
-    let git = |args: &[&str]| s.command("owner", "git", args, &cfg);
-    let run = |args: &[&str]| {
-        let o = git(args).output().unwrap();
-        assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
-    };
+    let git = |args: &[&str]| s.command("owner", "git", args, &GIT);
+    let run = |args: &[&str]| run(&s, args);
     run(&["clone", "-q", &url, "work"]);
     std::fs::write(s.at("work/weights.bin"), noise(BIG)).unwrap();
     run(&["-C", "work", "add", "."]);
@@ -205,6 +212,88 @@ fn git_moves_a_large_file_in_pieces() {
     small("git push", peak(git(&["-C", "work", "push", "-q", "origin", "main"])));
     small("git clone", peak(git(&["clone", "-q", &url, "clone"])));
     assert!(same(&s.at("work/weights.bin"), &s.at("clone/weights.bin")));
+}
+
+/// A large file changed in three commits on two branches. Pushing and
+/// cloning hold some pieces of it, a piece that did not change is stored once,
+/// and a shallow clone takes one version of the file.
+/// `KUNAI_TEST_BIG_MIB` is its size.
+#[test]
+fn a_large_file_with_a_history() {
+    let mib: usize = std::env::var("KUNAI_TEST_BIG_MIB").map_or(BIG >> 20, |v| v.parse().unwrap());
+    let size = mib << 20;
+    let s = start(plans);
+    let url = s.line(&["new"]);
+    run(&s, &["init", "-q", "-b", "main", "work"]);
+    let timed = |what: &str, args: &[&str]| {
+        s.counts();
+        let t = Instant::now();
+        let used = peak(s.command("owner", "git", args, &GIT));
+        let asked = s.front.take().len();
+        eprintln!("{what}: {} MiB of memory, {:.1} s, {asked} blocks read", used / MIB, t.elapsed().as_secs_f64());
+        assert!(used < MEMORY, "{what} took {} MiB for a file of {mib} MiB", used / MIB);
+        asked
+    };
+    let commit = |at: usize, name: &str| {
+        // In place: the test does not hold the file either.
+        let f = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(s.at("work/weights.bin")).unwrap();
+        if f.metadata().unwrap().len() == 0 {
+            let mut f = &f;
+            for i in 0..mib {
+                std::io::Write::write_all(&mut f, &piece(i)).unwrap();
+            }
+        }
+        std::os::unix::fs::FileExt::write_all_at(&f, name.as_bytes(), (at * CHUNK) as u64).unwrap();
+        run(&s, &["-C", "work", "add", "."]);
+        run(&s, &["-C", "work", "-c", "user.name=a", "-c", "user.email=a@b.c", "commit", "-qm", name]);
+    };
+    commit(3, "one");
+    commit(50, "two");
+    run(&s, &["-C", "work", "checkout", "-q", "-b", "dev", "HEAD~1"]);
+    commit(100, "three");
+    timed("git push", &["-C", "work", "push", "-q", &url, "main", "dev"]);
+    let stored = du(Path::new(&s.cfg.data));
+    eprintln!("stored: {} MiB", stored / MIB);
+    // The file once and one piece for each change, sealed, with their lists.
+    assert!(stored < (size + size / 50 + (8 << 20)) as u64, "{stored} bytes for {size}");
+    let pieces = size.div_ceil(CHUNK);
+    let shallow = timed("shallow clone", &["clone", "-q", "--depth", "1", &url, "shallow"]);
+    assert!(shallow < pieces + 40, "{shallow} blocks for a file of {pieces}");
+    assert!(same_file(&s.at("work/.git"), "main", &s.at("shallow/weights.bin")));
+    std::fs::remove_dir_all(s.at("shallow")).unwrap();
+    let full = timed("full clone", &["clone", "-q", &url, "clone"]);
+    eprintln!("full clone: {} MiB on disk, {full} blocks", du(&s.at("clone")) / MIB);
+    assert!(same_file(&s.at("work/.git"), "main", &s.at("clone/weights.bin")));
+    run(&s, &["-C", "clone", "checkout", "-q", "dev"]);
+    assert!(same_file(&s.at("work/.git"), "dev", &s.at("clone/weights.bin")));
+}
+
+/// A mebibyte that no other `i` has.
+fn piece(i: usize) -> Vec<u8> {
+    let mut x = (i as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let mut out = Vec::with_capacity(1 << 20);
+    while out.len() < 1 << 20 {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        out.extend_from_slice(&x.to_le_bytes());
+    }
+    out
+}
+
+fn du(p: &Path) -> u64 {
+    let m = std::fs::symlink_metadata(p).unwrap();
+    if m.is_dir() { std::fs::read_dir(p).unwrap().map(|e| du(&e.unwrap().path())).sum() } else { m.len() }
+}
+
+/// Whether `file` has the blob ID that `branch` has for it.
+fn same_file(git: &Path, branch: &str, file: &Path) -> bool {
+    let id = |args: &[&str]| {
+        let o = Command::new("git").arg("--git-dir").arg(git).args(["-c", "core.bigFileThreshold=1m"]).args(args).output().unwrap();
+        assert!(o.status.success());
+        o.stdout
+    };
+    id(&["rev-parse", &format!("{branch}:weights.bin")]) == id(&["hash-object", "--no-filters", file.to_str().unwrap()])
 }
 
 /// Killed in the middle, the same command sends what was not stored yet and

@@ -12,6 +12,7 @@ use kunai_core::cids::{self, Cid};
 use kunai_core::fetch::Source;
 use kunai_core::grant::Token;
 use kunai_core::keys::Seed;
+use kunai_core::links;
 use kunai_core::pinid::PinId;
 use reqwest::blocking::Client;
 use std::collections::{HashMap, HashSet};
@@ -35,15 +36,10 @@ pub struct Url {
     pub name: Name,
 }
 
-fn loopback(host: &str) -> bool {
-    let h = host.rsplit_once(':').map_or(host, |(h, p)| if p.chars().all(|c| c.is_ascii_digit()) { h } else { host });
-    h == "localhost" || h.starts_with("127.") || h == "[::1]"
-}
-
 /// The address of a pin for git, as `parse_url` reads it.
 pub fn address(base: &str, pin: &PinId) -> String {
     let (scheme, host) = base.split_once("://").unwrap_or(("https", base));
-    if (scheme == "http") == loopback(host) {
+    if (scheme == "http") == links::loopback(host) {
         return format!("kunai://{host}/{pin}");
     }
     format!("kunai::{scheme}://{host}/{pin}")
@@ -60,7 +56,7 @@ pub fn parse_url(url: &str) -> Result<Url> {
     }
     let (scheme, rest) = if let Some(r) = url.strip_prefix("kunai://") {
         let host = r.split('/').next().unwrap_or_default();
-        (if loopback(host) { "http" } else { "https" }, r)
+        (if links::loopback(host) { "http" } else { "https" }, r)
     } else if let Some(r) = url.strip_prefix("https://") {
         ("https", r)
     } else if let Some(r) = url.strip_prefix("http://") {

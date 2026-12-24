@@ -125,7 +125,7 @@ export async function ownPage() {
     const shown = view || { full: names.default };
     showHistory({ pin, access: got.access, tip: line, view: shown, names, path, n, rowOf }).catch((e) => { console.warn(e); $('#version-count').textContent = 'not read'; });
   }
-  const more = compare ? () => { setKind('folder'); return comparePage({ pin, access: got.access, names, sides: compare, tip: got.target, rowOf }); } : null;
+  const more = compare ? () => comparePage({ pin, access: got.access, names, sides: compare, tip: got.target, rowOf }) : null;
   await page({ owner: true, index, names, view, d: box.dataset, href: (p) => `${base}${hash(p)}` || base, open: async () => got, old, instead: names ? more : null });
 }
 
@@ -162,7 +162,7 @@ function noName(pin, ref) {
   box.id = 'no-name';
   $('.round', box).replaceChildren(icon('branch', 30));
   $('h1', box).textContent = 'No such branch or tag';
-  $('p', box).replaceChildren(`This pin has no ${kindly(ref)}. It may have been deleted. `, el('a', { href: `/p/${pin}` }, 'Open the default branch'));
+  $('p', box).replaceChildren(`This pin has no ${kindly(ref).replace(' ', ' “')}”. It may have been deleted. `, el('a', { href: `/p/${pin}` }, 'Open the default branch'));
   document.title = 'No such branch or tag · kunai';
   window.addEventListener('hashchange', () => location.reload());
 }

@@ -73,8 +73,28 @@ pub fn decode_name(s: &str) -> Result<String> {
     String::from_utf8(out).map_err(|_| Error::Link("a name that is not UTF-8".into()))
 }
 
+/// Whether this host, with or without a port, is this machine: `kunai://`
+/// means plain HTTP there and HTTPS everywhere else.
+pub fn loopback(host: &str) -> bool {
+    let h = host.rsplit_once(':').map_or(host, |(h, p)| if p.chars().all(|c| c.is_ascii_digit()) { h } else { host });
+    h == "localhost" || h.starts_with("127.") || h == "[::1]"
+}
+
+/// The address git has for a pin or a share link (`kunai://<host>/<pin id>`,
+/// `kunai::https://…`) as the one a browser has.
+fn from_git(s: &str) -> Option<String> {
+    let (scheme, rest) = match s.strip_prefix("kunai://") {
+        Some(r) => (if loopback(r.split('/').next()?) { "http" } else { "https" }, r),
+        None => s.strip_prefix("kunai::")?.split_once("://")?,
+    };
+    let (host, path) = rest.split_once('/')?;
+    let pin = if path.starts_with('k') { "p/" } else { "" };
+    Some(format!("{scheme}://{host}/{pin}{path}"))
+}
+
 pub fn parse(input: &str) -> Result<Link> {
-    let s = input.trim();
+    let git = from_git(input.trim());
+    let s = git.as_deref().unwrap_or(input.trim());
     // A link can hold a token, so errors never repeat it.
     let bad = |m: &str| Error::Link(m.to_string());
     let (s, fragment) = s.split_once('#').map_or((s, None), |(a, f)| (a, Some(f)));

@@ -416,6 +416,18 @@ fn link_forms() {
     let l = links::parse("http://localhost:8080/s/ZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4CBgoM/files").unwrap();
     assert_eq!((l.base.as_deref(), l.path.as_deref()), (Some("http://localhost:8080"), Some("")));
     // Paths inside a version of one's own pin, also behind the #.
+    // What `kunai new` prints and git has for a remote.
+    for (git, base) in
+        [("kunai://kunai.io", "https://kunai.io"), ("kunai://127.0.0.1:8080", "http://127.0.0.1:8080"), ("kunai::http://10.0.0.7:80", "http://10.0.0.7:80")]
+    {
+        let l = links::parse(&format!("{git}/{pin}")).unwrap();
+        assert_eq!((l.target, l.base.as_deref()), (Target::Latest(pin), Some(base)));
+    }
+    let l = links::parse(&format!("kunai://kunai.io/s/{}", t.text())).unwrap();
+    assert_eq!((l.target, l.base.as_deref()), (Target::Share(t.clone(), None), Some("https://kunai.io")));
+    for bad in ["kunai://", "kunai://kunai.io", "kunai:://x/y", "kunai::ftp://kunai.io/kx"] {
+        assert!(links::parse(bad).is_err(), "{bad}");
+    }
     let l = links::parse(&format!("https://kunai.io/v/{c}/files/src/a%20b.rs")).unwrap();
     assert_eq!((l.target.clone(), l.path.as_deref(), l.raw), (Target::Version(c), Some("src/a b.rs"), false));
     assert_eq!(links::parse(&format!("https://kunai.io/p/{pin}#/src/a%20b.rs")).unwrap().path.as_deref(), Some("src/a b.rs"));

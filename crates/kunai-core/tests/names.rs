@@ -150,7 +150,7 @@ fn names_are_sealed_and_bound_to_the_record() {
     let h = names::handle(&root, "refs/heads/very-secret-name");
     assert_eq!(fetch::at(&p, &p.id(), Which::Name(h), NOW).unwrap().version.n, 2);
     let gone = fetch::at(&p, &p.id(), Which::Name([7; 16]), NOW).unwrap_err();
-    assert!(gone.to_string().contains("does not exist"), "{gone}");
+    assert!(gone.to_string().contains("turned off"), "as an ended link: {gone}");
     let folder = root.child("src", 0);
     assert_ne!(names::handle(&folder, "refs/heads/very-secret-name"), h);
     assert!(Names::open(p.state.as_ref().unwrap(), &folder).is_err());

@@ -106,6 +106,27 @@ fn a_pin_is_added_changed_and_removed() {
     assert_eq!(w.rows(&s)[2].name, "é".repeat(100));
 }
 
+/// The list says how many branches and tags a repository has. A file that
+/// says so has a schema of its own; one that does not has the bytes it had.
+#[test]
+fn a_repository_is_listed_with_its_branches_and_tags() {
+    let (s, mut w) = (seed(), World::default());
+    let schema = |w: &World| {
+        let files = opened(w, &s);
+        let f = files.iter().find(|f| f.0.starts_with("index/pins/")).unwrap();
+        let at = f.1.windows(7).position(|x| x == b"\x66schema").unwrap();
+        f.1[at + 7]
+    };
+    w.write(&s, &[put(0, "text", 1, T)]);
+    assert_eq!(schema(&w), 1);
+    w.write(&s, &[Op::Put { row: Row { branches: 3, tags: 2, ..row(1, "repo", 9, T) } }]);
+    assert_eq!(schema(&w), 2);
+    let rows: Vec<_> = w.rows(&s).into_iter().map(|r| (r.i, r.branches, r.tags)).collect();
+    assert_eq!(rows, [(0, 0, 0), (1, 3, 2)]);
+    w.write(&s, &[Op::Gone { i: 1 }]);
+    assert_eq!(schema(&w), 1);
+}
+
 /// Two devices start from the same version. The second to publish fetches,
 /// applies its operations to what the first left, and both are there.
 #[test]
@@ -318,11 +339,11 @@ fn a_broken_index_is_rebuilt_and_a_newer_one_is_not() {
     assert_eq!(a.saved(&mut bad.src()).unwrap()[0].ended, Some(T + 1));
     assert_eq!(a.avatar(&mut bad.src()).unwrap().as_deref(), Some(PNG));
 
-    // {"pins": [], "schema": 2}
-    let newer = spoil(&w, "index/favorites", b"\xa2dpins\x80fschema\x02");
+    // {"pins": [], "schema": 3}
+    let newer = spoil(&w, "index/favorites", b"\xa2dpins\x80fschema\x03");
     let mut a = newer.open(&s);
     let e = a.favorites(&mut newer.src()).unwrap_err();
-    assert!(account::is_newer(&e) && e.to_string().contains("schema 2"), "{e}");
+    assert!(account::is_newer(&e) && e.to_string().contains("schema 3"), "{e}");
     assert!(account::is_newer(&a.rebuild(&mut newer.src(), &[]).unwrap_err()));
     // A block that is only missing breaks nothing.
     let gone = a.rebuild(&mut |_| Err(Error::Invalid("not fetched".into())), &[]).unwrap_err();

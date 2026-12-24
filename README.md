@@ -186,6 +186,8 @@ checks every hash and signature, and decrypts there.
 - A pin's own address (`/p/<pin id>`) answers 403 to everyone but its owner's
   client.
 
+To keep a pin in step with a repository on GitHub, see [docs/mirroring.md](docs/mirroring.md).
+
 ## Self-host
 
 ```bash

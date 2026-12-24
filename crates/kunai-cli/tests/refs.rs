@@ -1176,3 +1176,66 @@ fn modes_that_old_tools_wrote() {
     w.git(&c, &["push", "-q", "origin", "main"]);
     assert_eq!(w.git(&w.clone("c2"), &["rev-parse", "HEAD"]), next);
 }
+
+/// The push of docs/examples/kunai-mirror.yml, as it is written there, from
+/// a checkout as GitHub's action leaves it: branches under `origin`, tags
+/// beside them, and a runner that knows nothing from before.
+#[test]
+fn the_mirroring_example_mirrors() {
+    let yml = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/examples/kunai-mirror.yml")).unwrap();
+    let push = yml.lines().map(str::trim).find(|l| l.starts_with("git push")).unwrap();
+    let w = World::new();
+    let hub = w.init("hub");
+    w.commit(&hub, "a.txt", "1\n");
+    w.git(&hub, &["tag", "-a", "-m", "one", "v1"]);
+    w.git(&hub, &["checkout", "-qb", "dev"]);
+    w.commit(&hub, "b.txt", "1\n");
+    w.git(&hub, &["branch", "old"]);
+    w.git(&hub, &["checkout", "-q", "main"]);
+    let mut runs = 0;
+    let mut mirror = |ok: bool| {
+        runs += 1;
+        let d = w.t.path().join(format!("runner{runs}"));
+        w.git(w.t.path(), &["init", "-q", d.to_str().unwrap()]);
+        w.git(&d, &["remote", "add", "origin", hub.to_str().unwrap()]);
+        w.git(&d, &["fetch", "-q", "origin", "+refs/heads/*:refs/remotes/origin/*", "+refs/tags/*:refs/tags/*"]);
+        // Newer versions of git leave this one too.
+        w.git(&d, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+        let mut c = w.command(true, &d, "bash", &["-e", "-c", push]);
+        let o = c.env("KUNAI_PIN", w.url()).env("KUNAI_CONFIG_DIR", d.join("config")).output().unwrap();
+        assert_eq!(o.status.success(), ok, "{}", String::from_utf8_lossy(&o.stderr));
+    };
+    let names = |of: &str| -> Vec<String> {
+        let o = w.git(&hub, &["ls-remote", of]);
+        o.lines().filter(|l| !l.ends_with("HEAD")).map(Into::into).collect()
+    };
+    let here = hub.to_str().unwrap().to_string();
+    mirror(true);
+    assert_eq!(names(&w.url()), names(&here));
+
+    // More work, a branch rewritten, one deleted, a tag moved and one gone.
+    w.commit(&hub, "a.txt", "2\n");
+    w.git(&hub, &["tag", "-f", "v1"]);
+    w.git(&hub, &["branch", "-D", "old"]);
+    w.git(&hub, &["checkout", "-q", "dev"]);
+    w.git(&hub, &["reset", "-q", "--hard", "HEAD~1"]);
+    w.commit(&hub, "b.txt", "other\n");
+    mirror(true);
+    assert_eq!(names(&w.url()), names(&here));
+
+    // The default branch rewritten: refused, and the rest goes on.
+    w.git(&hub, &["checkout", "-q", "main"]);
+    let before = w.git(&hub, &["rev-parse", "main"]);
+    w.git(&hub, &["reset", "-q", "--hard", "HEAD~1"]);
+    w.commit(&hub, "a.txt", "3\n");
+    w.git(&hub, &["branch", "new"]);
+    mirror(false);
+    assert!(names(&w.url()).contains(&format!("{before}\trefs/heads/main")));
+    assert!(names(&w.url()).iter().any(|l| l.ends_with("refs/heads/new")));
+    // As docs/mirroring.md says to do when it was meant.
+    w.kunai(&["branches", &w.url(), "--default", "new"]);
+    mirror(true);
+    w.kunai(&["branches", &w.url(), "--default", "main"]);
+    mirror(true);
+    assert_eq!(names(&w.url()), names(&here));
+}

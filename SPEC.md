@@ -801,7 +801,7 @@ The body is the exact content bytes. Provenance goes in headers, so nothing is m
 - **What is left out.** A version that is not here, was removed or is denied, and a denied block: the client asks for those on their own and is told why. A `have` of another pin than its version, or one that is not here, leaves nothing out.
 - **Limits.** 1 to 256 versions and at most 4,096 CIDs in all; a body that is anything else is 400. It takes one of the `KUNAI_MAX_STREAMS`, and the idle limit is the same. It is a read: it does not count as a write. `Cache-Control: no-store`.
 - **What the server learns.** That one client reads these versions, which the requests one by one said too. It is given no name of a branch or a tag.
-- **Clients.** `git-remote-kunai` asks for 64 versions a stream, four streams at a time, and begins while it is still walking the history. It reads the walk's records ahead in the same way, up to 2,048 versions. Each block is checked as before. With an instance that has no such request (404 or 405), it uses one stream per version, and without that, single blocks.
+- **Clients.** `git-remote-kunai` asks for 64 versions a stream, four streams at a time, and begins while it is still walking the history. It reads the walk's records ahead in the same way, up to 2,048 versions. Each block is checked as before. When it gets no stream for such a request, as from an older instance, it uses one stream per version, and without that, single blocks.
 
 ## Serving content
 

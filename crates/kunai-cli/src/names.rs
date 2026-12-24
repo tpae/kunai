@@ -207,7 +207,7 @@ pub fn prune(inst: &Instance, seed: &Seed, pin: &PinId, versions: &[Unreached]) 
         let v = inst
             .post_signed("/api/v1/prune", &mut || Ok(build::prepare_prune(seed, index, &inst.base, some, now())?.encode()))
             .map_err(|e| match e {
-                PublishError::Conflict(v) => anyhow!("{}; run the same command again", v["error"].as_str().unwrap_or("the pin changed")),
+                PublishError::Conflict(v) => anyhow!("{}; run the same command again", v["message"].as_str().unwrap_or("the pin changed")),
                 PublishError::Other(e) => e,
             })?;
         done += v["pruned"].as_u64().unwrap_or(0);

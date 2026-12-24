@@ -474,8 +474,9 @@ fn a_branch_whose_base_the_remote_lacks_and_unrelated_ones() {
     // Its base afterwards: nothing to send but the name.
     w.requests();
     w.git(&a, &["push", "-q", "origin", "base"]);
-    let sent = w.requests();
-    assert!(!sent.iter().any(|l| l.contains("/stage") || l.contains("/car")), "{sent:?}");
+    // The account's list follows after the publish.
+    let sent: Vec<_> = w.requests().into_iter().take_while(|l| !l.contains("/publish/batch")).collect();
+    assert!(sent.iter().any(|l| l.contains("/usage")) && !sent.iter().any(|l| l.contains("/stage") || l.contains("/car")), "{sent:?}");
     w.git(&a, &["push", "-q", "bare", "base"]);
     w.same();
     // A history of its own.
@@ -710,10 +711,12 @@ fn a_push_killed_at_any_request() {
             *w.wire.stop.lock().unwrap() = None;
             if done {
                 assert!(cut >= 10, "stopped at {cut} requests only");
+                w.git(&a, &["push", "-q", "bare", &name]);
                 break 'steps;
             }
             cut += 1;
-            let _ = Command::new("kill").args(["-KILL", &format!("-{}", kid.id())]).status();
+            assert!(Command::new("kill").args(["-s", "KILL", "--", &format!("-{}", kid.id())]).status().unwrap().success());
+            // The last request is the account's list, after the push itself.
             kid.wait().unwrap();
             // Whole, for the other clone, which moves another branch meanwhile.
             w.commit(&b, "b.txt", &name);

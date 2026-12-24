@@ -245,9 +245,15 @@ impl Config {
         self
     }
 
-    /// Tests: with an operator's address on a port that is free now.
+    /// Tests: with an operator's address on a port that is free now. It is
+    /// bound later, so it is none of those the system gives to connections
+    /// (32768 and up on Linux), which could take it in between.
     pub fn with_operator(mut self) -> Self {
-        self.operator_bind = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).ok().map(|a| a.to_string());
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        self.operator_bind = (0..12_000)
+            .map(|_| NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+            .map(|n| format!("127.0.0.1:{}", 20_000 + (std::process::id().wrapping_mul(101).wrapping_add(6_000 + n)) % 12_000))
+            .find(|at| std::net::TcpListener::bind(at).is_ok());
         self
     }
 

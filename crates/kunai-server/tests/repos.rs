@@ -340,6 +340,67 @@ fn a_large_pin_is_gone_when_its_unpin_answers() {
     assert_eq!((held(), waiting), (0, 0), "blocks still to be deleted after the answer");
 }
 
+/// An unpin does not answer for what others removed: it waited for every
+/// release in the queue, up to 20 seconds (D258).
+#[test]
+fn an_unpin_waits_for_its_own_blocks_alone() {
+    let srv = start(|_| {});
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let files = BTreeMap::from([("a.txt".to_string(), FileNode::File { data: b"mine".to_vec(), exec: false })]);
+    let p = publish_new(&inst, &seed, &files, false).unwrap();
+    let count = |sql: &str| -> u64 { srv.state.db.conn().query_row(sql, [], |r| r.get(0)).unwrap() };
+    {
+        let mut c = srv.state.db.conn();
+        let tx = c.transaction().unwrap();
+        for i in 0..5000 {
+            tx.execute("INSERT INTO gc_queue (pin, cid, op) VALUES ('another', ?1, 'dec')", [format!("c{i}")]).unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    let pin = PinId::parse(&p.published.pin).unwrap();
+    kunai_cli::unpin(&inst, &seed, &pin, None).unwrap();
+    assert_eq!((count("SELECT count(*) FROM held"), count("SELECT count(*) FROM gc_blocks")), (0, 0), "its own blocks have gone");
+    assert_eq!(count("SELECT count(*) FROM gc_queue"), 5000, "the others' releases were waited for");
+}
+
+/// Many unpins at once share the work of deleting. Each still answers only
+/// when its own blocks have left the store.
+#[test]
+fn unpins_at_once_each_wait_for_their_blocks() {
+    let srv = start(|_| {});
+    let seeds: Vec<Seed> = (0..24).map(|_| Seed::generate()).collect();
+    let store = std::path::Path::new(&srv.state.cfg.data).join("store/ipfs");
+    std::thread::scope(|t| {
+        for (i, seed) in seeds.iter().enumerate() {
+            let (srv, store) = (&srv, &store);
+            t.spawn(move || {
+                let inst = Instance::new(&srv.base);
+                for round in 0..4 {
+                    let files = BTreeMap::from([("a.txt".to_string(), FileNode::File { data: format!("{i} {round}").into_bytes(), exec: false })]);
+                    let p = publish_new(&inst, seed, &files, false).unwrap();
+                    let pin = PinId::parse(&p.published.pin).unwrap();
+                    let c = srv.state.db.read();
+                    let held: Vec<String> = c
+                        .prepare("SELECT cid FROM held WHERE pin = ?1")
+                        .unwrap()
+                        .query_map([pin.to_string()], |r| r.get(0))
+                        .unwrap()
+                        .map(|r| r.unwrap())
+                        .collect();
+                    drop(c);
+                    assert!(held.len() >= 3 && held.iter().all(|c| store.join(c).exists()), "{held:?}");
+                    kunai_cli::unpin(&inst, seed, &pin, None).unwrap();
+                    let left: Vec<_> = held.iter().filter(|c| store.join(c).exists()).collect();
+                    assert!(left.is_empty(), "the unpin answered and {left:?} are still in the store");
+                }
+            });
+        }
+    });
+    let count = |sql: &str| -> u64 { srv.state.db.read().query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!((count("SELECT count(*) FROM gc_queue"), count("SELECT count(*) FROM gc_blocks")), (0, 0));
+}
+
 fn plans_file(dir: &std::path::Path) -> String {
     let p = dir.join("plans.toml");
     std::fs::write(

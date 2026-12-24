@@ -185,6 +185,10 @@ bytes_per_version = "8 GiB"
 live_bytes_per_pin = "64 GiB"
 upload_burst = "64 GiB"
 upload_per_hour = "64 GiB"
+[unclaimed]
+pins_per_address_per_day = "unlimited"
+bytes_per_address_per_day = "unlimited"
+total_bytes = "unlimited"
 """
 
 

@@ -154,9 +154,9 @@ export async function isOpen() {
 /// for what other devices did. Never makes a key.
 export function open() {
   opening ||= (async () => {
-    await kunai.ready;
     const seed = await kunai.getSeed();
     if (!seed) { state.phase = 'closed'; settle(); return; }
+    await kunai.ready;
     state.phase = 'opening';
     const c = await kvGet(CACHE);
     const ops = (await kvGet(QUEUE)) || [];

@@ -91,7 +91,7 @@ pub fn send(s: &AppState, urls: &[String]) -> Result<()> {
 /// For the operator's `/healthz`.
 pub fn status(s: &AppState) -> Result<Value> {
     let (depth, tried, oldest): (u64, u64, Option<u64>) =
-        s.db.conn()
+        s.db.read()
             .prepare_cached("SELECT count(*), coalesce(sum(attempts > 0), 0), min(created) FROM purge_queue")?
             .query_row([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
     Ok(json!({ "depth": depth, "failed_before": tried, "oldest_secs": oldest.map(|a| now().saturating_sub(a)) }))

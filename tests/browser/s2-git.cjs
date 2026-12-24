@@ -43,6 +43,10 @@ run('s2-git', async (browser, ok) => {
   assert.strictEqual(fs.readFileSync(path.join(r, file), 'utf8'), '# From the browser\n\nthird, from the browser\n');
   assert.strictEqual(git(r, ['rev-parse', 'HEAD~1']), pushed);
   ok('a version published in the browser arrives with git pull, on top of the pushed commit');
-  fs.rmSync(work, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  // git's own maintenance may still write there after its command has ended.
+  for (let i = 0; ; i++) {
+    try { fs.rmSync(work, { recursive: true, force: true }); break; } catch (e) { if (i === 100) throw e; }
+    await new Promise((r) => setTimeout(r, 100));
+  }
   clean();
 });

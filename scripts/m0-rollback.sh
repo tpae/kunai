@@ -48,9 +48,11 @@ echo 'secret two' | $BIN/kunai update "$OTHER" - >/dev/null
 [ "$($BIN/kunai get "$ADDR")" = 'version two' ] && [ "$(reader get "$LINK")" = 'version two' ] && pass "the owner and the holder of a link read version 2" || fail "get v2"
 
 # --- 2. The instance is restored from the backup taken at version 1 --------------------------
-# --keep-grants, so that the reader's link is still there to look through.
+# --keep-grants, so that the reader's link is still there to look through, and
+# --exact, as when the store went with the index: by default a restore takes
+# the newer versions the store still has, and there is no rollback to refuse.
 stop_server
-$BIN/kunai-server restore "$WORK/backup" --force --keep-grants >/dev/null
+$BIN/kunai-server restore "$WORK/backup" --force --keep-grants --exact >/dev/null
 start_server
 refuses() { # who, command...: must fail, name the rollback and the way on
   local who=$1 out; shift

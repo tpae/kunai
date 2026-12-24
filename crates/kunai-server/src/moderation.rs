@@ -29,17 +29,17 @@ pub async fn remove(cfg: Config, target: &str, reason: &str) -> Result<()> {
     }
     let s = AppState::open(cfg).await?;
     let t = normalize(target)?;
-    let (what, purge) = if PinId::parse(&t).is_ok() {
+    let (what, pin, purge) = if PinId::parse(&t).is_ok() {
         let r = s.db.pin(&t)?.with_context(|| format!("there is no pin {t} here"))?;
-        ("pin", removal::pin(&s, &r, By::Operator, reason).await?)
+        ("pin", t.clone(), removal::pin(&s, &r, By::Operator, reason).await?)
     } else {
         let v = s.db.version_by_cid(&t)?.with_context(|| format!("{t} is no version of a pin here. A single block can be denied: kunai-server deny"))?;
-        ("version", removal::version(&s, &v, By::Operator, reason).await?)
+        ("version", v.pin.clone(), removal::version(&s, &v, By::Operator, reason).await?)
     };
     if purge.is_none() {
         bail!("the {what} {t} was removed before");
     }
-    removal::finish(&s, &purge.unwrap_or_default()).await?;
+    removal::finish(&s, Some(&pin), &purge.unwrap_or_default()).await?;
     let waiting: u64 = s.db.conn().query_row("SELECT (SELECT count(*) FROM gc_queue) + (SELECT count(*) FROM gc_blocks)", [], |r| r.get(0))?;
     println!("removed the {what} {t}");
     if waiting > 0 {

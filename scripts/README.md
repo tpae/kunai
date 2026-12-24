@@ -24,6 +24,9 @@
 | `make-index-fixture.sh <rev> <dir>` | Anywhere with git and Rust | Builds an older revision in a git worktree and writes an index it made, for migration tests. Only for revisions before protocol 2, whose CLI it drives; its fixtures now test that such an index is refused |
 | `bench.sh <label> [small\|medium\|large]` | Anywhere with Docker | Measures kunai beside git on real repositories, for a pin's owner and through a share link; writes `docs/bench/<label>/`. `bench/tables.py` makes the tables, `bench/unpin_cost.py` times unpins and collections |
 | `many-pins.sh [10000]` | Anywhere with Node and Playwright | Publishes that many pins with one seed and measures the panel, the search and the list's traffic in the browser and the CLI; fails when a target is missed |
+| `load-server.sh <dir> <port>`, `load-index.sh`, `load-kubo.sh` | Anywhere; `load-kubo.sh` with Docker, and 25 GB free for its largest run | What one server carries (`docs/scaling.md`): requests from many clients at once, indexes of millions of blocks, Kubo's queue. `bench/one_server.py` makes the tables |
+| `git-history.sh` | Anywhere with git | Clone, fetch and push of histories of up to 5,000 commits, with a delay to the server if `KUNAI_ROUND_TRIP_MS` is set |
+| `fuzz.sh [secs] [target...]` | Anywhere with a nightly Rust and cargo-fuzz | `docs/fuzzing.md` |
 | `scan-corpus.sh [max%]` | Anywhere (after a build fills the cargo registry) | Secret-scanner false positives: scans every crate source in the cargo registry; fails if more than 0.5% of files are flagged |
 
 ## The real exit test (milestone 1)

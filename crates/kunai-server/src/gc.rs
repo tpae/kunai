@@ -34,31 +34,66 @@ pub fn links(cid: &Cid, bytes: &[u8]) -> Vec<Cid> {
 /// it is deleted, so an answer that comes first would promise too much (D225).
 pub const INLINE: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// Work on the queue until it is empty or `INLINE` has passed. Returns
-/// whether work remains.
-pub async fn run_inline(s: &AppState) -> Result<bool> {
+/// Work on what the queue holds for one pin (for all: `None`) until that is
+/// done or `INLINE` has passed. Returns whether work remains. What others
+/// removed is left to them: whoever waits here waits for their own removal.
+///
+/// The releases need no lock but the pin's. The deletion is one pass over
+/// all freed blocks, whoever freed them: of many who wait for one, the next
+/// to get the lock deletes for all, and the others find it done.
+pub async fn run_inline(s: &AppState, pin: Option<&str>) -> Result<bool> {
+    use std::sync::atomic::Ordering::SeqCst;
     let until = std::time::Instant::now() + INLINE;
-    while run(s, 2000).await? {
-        if std::time::Instant::now() >= until {
+    let late = || std::time::Instant::now() >= until;
+    while releases(s, 2000, pin).await?.1 {
+        if late() {
             return Ok(true);
         }
     }
-    Ok(false)
+    // A pass that begins after this sees what was freed above.
+    let ticket = s.gc_tickets.fetch_add(1, SeqCst) + 1;
+    loop {
+        let _g = s.locks.lock("gc").await;
+        if s.gc_swept.load(SeqCst) >= ticket {
+            return Ok(false);
+        }
+        let covers = s.gc_tickets.load(SeqCst);
+        if !delete_freed(s, 2000).await? {
+            s.gc_swept.fetch_max(covers, SeqCst);
+            return Ok(false);
+        }
+        if late() {
+            return Ok(true);
+        }
+    }
 }
 
 /// Run up to `budget` steps of queued work: releases first, then deletion
 /// of the blocks they freed. Returns whether work remains.
 pub async fn run(s: &AppState, budget: usize) -> Result<bool> {
     let _g = s.locks.lock("gc").await;
+    let (steps, more_queue) = releases(s, budget, None).await?;
+    let more_blocks = delete_freed(s, budget.saturating_sub(steps).max(64)).await?;
+    Ok(more_queue || more_blocks)
+}
+
+/// Up to `budget` steps of releases, of one pin or of all. Returns the steps
+/// and whether more are queued. Several may run at once: each item is worked
+/// on under its pin's lock, and one that is gone by then costs nothing.
+async fn releases(s: &AppState, budget: usize, only: Option<&str>) -> Result<(usize, bool)> {
     let mut steps = 0;
     while steps < budget {
         let batch: Vec<(i64, String, String, String)> = {
-            let c = s.db.conn();
-            let mut st = c.prepare_cached("SELECT id, pin, cid, op FROM gc_queue ORDER BY id LIMIT 256")?;
-            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?
+            let c = s.db.read();
+            let row = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?));
+            let found: rusqlite::Result<_> = match only {
+                Some(p) => c.prepare_cached("SELECT id, pin, cid, op FROM gc_queue WHERE pin = ?1 ORDER BY id LIMIT 256")?.query_map([p], row)?.collect(),
+                None => c.prepare_cached("SELECT id, pin, cid, op FROM gc_queue ORDER BY id LIMIT 256")?.query_map([], row)?.collect(),
+            };
+            found?
         };
         // One pin at a time, under its write lock, in queue order.
-        let Some(pin) = batch.first().map(|b| b.1.clone()) else { break };
+        let Some(pin) = batch.first().map(|b| b.1.clone()) else { return Ok((steps, false)) };
         let _p = s.locks.lock(format!("pin:{pin}")).await;
         for (id, p, cid, op) in batch.into_iter().filter(|b| b.1 == pin) {
             steps += release(s, id, &p, &cid, &op).await?;
@@ -67,9 +102,12 @@ pub async fn run(s: &AppState, budget: usize) -> Result<bool> {
             }
         }
     }
-    let more_queue = s.db.conn().prepare_cached("SELECT 1 FROM gc_queue LIMIT 1")?.exists([])?;
-    let more_blocks = delete_freed(s, budget.saturating_sub(steps).max(64)).await?;
-    Ok(more_queue || more_blocks)
+    let c = s.db.read();
+    let more = match only {
+        Some(p) => c.prepare_cached("SELECT 1 FROM gc_queue WHERE pin = ?1 LIMIT 1")?.exists([p])?,
+        None => c.prepare_cached("SELECT 1 FROM gc_queue LIMIT 1")?.exists([])?,
+    };
+    Ok((steps, more))
 }
 
 /// One queue item. Returns the steps it cost.
@@ -78,7 +116,11 @@ async fn release(s: &AppState, id: i64, pin: &str, cid: &str, op: &str) -> Resul
         // Up to 1000 of the pin's rows per step; the item stays queued
         // until none is left.
         let mut c = s.db.conn();
-        let tx = c.transaction()?;
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // Somebody else was here first.
+        if !tx.prepare_cached("SELECT 1 FROM gc_queue WHERE id = ?1")?.exists([id])? {
+            return Ok(1);
+        }
         let rows: Vec<(String, Option<u64>)> = {
             let mut st = tx.prepare_cached("SELECT cid, size FROM held WHERE pin = ?1 LIMIT 1000")?;
             st.query_map([pin], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
@@ -97,7 +139,7 @@ async fn release(s: &AppState, id: i64, pin: &str, cid: &str, op: &str) -> Resul
     }
     // dec: read the block's links before taking the count to zero.
     let row: Option<(i64, bool, Option<u64>)> =
-        s.db.conn()
+        s.db.read()
             .prepare_cached("SELECT count, data, size FROM held WHERE pin = ?1 AND cid = ?2")?
             .query_row(params![pin, cid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .optional()?;
@@ -151,7 +193,7 @@ const DELETES: usize = 1000;
 /// delete stays queued: the store's public address would go on serving it.
 pub async fn delete_freed(s: &AppState, budget: usize) -> Result<bool> {
     let batch: Vec<String> = {
-        let c = s.db.conn();
+        let c = s.db.read();
         let mut st = c.prepare_cached("SELECT cid FROM gc_blocks LIMIT ?1")?;
         st.query_map([budget as i64], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
     };

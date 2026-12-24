@@ -30,6 +30,8 @@ use std::sync::{Arc, Mutex};
 
 /// Parallel block requests.
 pub const CONCURRENCY: usize = 16;
+/// Versions read ahead at most.
+const AHEAD: usize = 64;
 /// Small files are fetched in batches of at most this many bytes.
 const BATCH_BYTES: u64 = 64 << 20;
 
@@ -69,6 +71,9 @@ pub struct Session {
     pub listed: Option<Listed>,
     /// The body block read last, to see whether a version is still there.
     body: Mutex<Option<(Cid, Vec<u8>)>>,
+    /// Blocks read ahead of the walk back through the history. `None`: the
+    /// source does not have it.
+    ahead: Mutex<HashMap<Cid, Option<Vec<u8>>>>,
     /// Counters for the last fetch.
     pub stats: Stats,
 }
@@ -94,6 +99,7 @@ impl Session {
             progress: false,
             listed: None,
             body: Default::default(),
+            ahead: Default::default(),
             stats: Stats::default(),
         };
         match &url.name {
@@ -137,7 +143,11 @@ impl Session {
     /// The record `v.prev` names, verified, and linked to `v`.
     fn prev_of(&self, v: &Version) -> Result<Option<Version>> {
         let Some(pc) = v.rec.prev else { return Ok(None) };
-        let bytes = kunai_core::fetch::Source::block(&self.src(), &pc)?;
+        let ahead = self.ahead.lock().unwrap().remove(&pc).flatten();
+        let bytes = match ahead {
+            Some(b) => b,
+            None => kunai_core::fetch::Source::block(&self.src(), &pc)?,
+        };
         let prev = verify::verify_version(&self.pin, &pc, &bytes)?;
         verify::verify_link(&v.rec, &pc, &prev)?;
         Ok(Some(self.version(pc, prev)?))
@@ -145,10 +155,36 @@ impl Session {
 
     fn body_present(&self, v: &Version) -> Result<bool> {
         let cid = v.rec.body_cid();
-        let b = self.blocks.block(&cid)?;
+        let ahead = self.ahead.lock().unwrap().remove(&cid);
+        let b = match ahead {
+            Some(b) => b,
+            None => self.blocks.block(&cid)?,
+        };
         let there = b.is_some();
         *self.body.lock().unwrap() = b.map(|b| (cid, b));
         Ok(there)
+    }
+
+    /// Read the records and bodies of the `limit` versions before `v` side by
+    /// side. Each names the one before it, so alone the walk back waits two
+    /// round trips for every version (D259). Returns whether anything came.
+    /// What fails here is asked for again by the walk, which says why.
+    fn read_ahead(&self, v: &Version, limit: usize) -> bool {
+        let Some(list) = self.blocks.versions(&self.pin, v.rec.n, limit) else { return false };
+        let cids: Vec<Cid> = list.into_iter().flatten().collect::<HashSet<_>>().into_iter().collect();
+        let next = AtomicUsize::new(0);
+        std::thread::scope(|sc| {
+            for _ in 0..CONCURRENCY.min(cids.len()) {
+                sc.spawn(|| {
+                    while let Some(c) = cids.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        if let Ok(b) = self.blocks.block(c) {
+                            self.ahead.lock().unwrap().insert(*c, b);
+                        }
+                    }
+                });
+            }
+        });
+        !cids.is_empty()
     }
 
     /// The pin's verified state, or `None` if the source has no such pin
@@ -196,6 +232,7 @@ impl Session {
             progress: false,
             listed: None,
             body: Default::default(),
+            ahead: Default::default(),
             stats: Stats::default(),
         };
         Ok(s.list()?.and_then(|l| l.main.clone()))
@@ -223,7 +260,13 @@ impl Session {
         let mut versions: Vec<(Version, Option<Oid>)> = vec![];
         let mut shallow = vec![];
         let mut cur = main;
+        // A fetch of a few versions reads none too many; then more and more.
+        let (mut left, mut window) = (2, 8);
         loop {
+            if left == 0 && window > 0 {
+                (left, window) = if self.read_ahead(&cur, window) { (window, (window * 2).min(AHEAD)) } else { (0, 0) };
+            }
+            left = left.saturating_sub(1);
             let prev = self.prev_of(&cur)?;
             let parent = prev.as_ref().map(|p| p.commit);
             let stop = match &prev {
@@ -242,6 +285,7 @@ impl Session {
                 _ => break,
             }
         }
+        self.ahead.lock().unwrap().clear();
         self.note(&format!("fetching {} version(s)", versions.len()));
 
         // Streams of a very large version would keep it on disk twice.

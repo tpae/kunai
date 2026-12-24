@@ -56,7 +56,7 @@ pub fn keep_links(tx: &Transaction, by: By, which: &str, id: &str) -> rusqlite::
 
 /// Whether the instance removed what this link was for.
 pub fn took_link(s: &AppState, lookup: &[u8; 32]) -> rusqlite::Result<bool> {
-    s.db.conn().prepare_cached("SELECT 1 FROM links_removed WHERE lookup = ?1")?.exists([&lookup[..]])
+    s.db.read().prepare_cached("SELECT 1 FROM links_removed WHERE lookup = ?1")?.exists([&lookup[..]])
 }
 
 /// Remove a whole pin: its blocks, the IPNS record, its links and its account
@@ -121,12 +121,12 @@ pub async fn version(s: &AppState, v: &VersionRow, by: By, reason: &str) -> Resu
     Ok(Some(purge))
 }
 
-/// Delete the blocks a removal freed, then purge the addresses: a CDN in
+/// Delete the blocks a removal of `pin` freed (of any: `None`), then purge the addresses: a CDN in
 /// front of the store would fetch them again. What is not done in 20 seconds
 /// continues in the background.
-pub async fn finish(s: &AppState, purge: &[String]) -> Result<()> {
+pub async fn finish(s: &AppState, pin: Option<&str>, purge: &[String]) -> Result<()> {
     s.kubo_wake.notify_one();
-    match crate::gc::run_inline(s).await {
+    match crate::gc::run_inline(s, pin).await {
         Ok(true) => s.gc_wake.notify_one(),
         Ok(false) => {}
         Err(e) => {

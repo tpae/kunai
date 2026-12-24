@@ -2875,3 +2875,38 @@ kunai lives in Kubo's network namespace. `docker compose restart` stopped both a
 kunai ignored the signal and took 10 seconds to be killed, Kubo was back first. Now that it stops in
 milliseconds it came back to a namespace that was gone, and stayed down. `depends_on: restart: true`
 puts them in order.
+
+### D256: load is measured by a tool that signs, at many clients at once, on the real binary
+
+`kunai-load` prepares signed requests before it starts the clock, so that the client's own signing does
+not hide the server's ceiling, and drives them at 1 to 256 clients. `kunai-synth` writes indexes with
+millions of held blocks straight into SQLite: publishing them would take days and end in the same rows. What that
+does not show is a store with as many objects. Client and server share the machine; the numbers are a floor.
+
+### D257: one connection writes, several read
+
+Every request took the one lock of the one connection, so a reader waited for a writer's `fsync`. SQLite in
+WAL mode lets readers go on during a write. There are now one writing connection and 4 to 16
+read-only ones, statements are kept prepared, and the log is folded in every 4,000 pages, not 1,000. One
+writer remains: that is SQLite, and it is the ceiling of this design (docs/scaling.md).
+
+### D258: an unpin waits for its own blocks and for nobody else's
+
+An unpin answers when its blocks are gone from the store (session 8). It got there by working through the
+shared queue from the front, so with one large removal ahead every small one waited for it: 3.5 seconds at 256
+clients. It now takes the entries of its own pin (migration 10 adds the index) and the background takes the rest.
+That alone did not help a busy server: each unpin still held one lock through about seven turns at the writer. Releases
+now need only the pin's lock, and the deletion is one pass for everybody who waits: whoever gets the lock next deletes for all,
+and a ticket tells the others that a pass which began after theirs has ended.
+
+### D259: a long history is read ahead
+
+The git helper read one version after another, each a round trip. The list of versions that the
+server gives without a proof is now a hint of what to fetch next, 8 and then 64 versions, 16 at a time. Nothing
+is trusted: each version is still checked against the hash in the one after it. A wrong hint costs a fetch. No
+shallow clone: a full one is linear, and 5,000 commits take 11 seconds plus the network.
+
+### D260: the page starts without WebAssembly
+
+The module is loaded when something first needs it. That is the only part of the page's memory that is
+kunai's and not needed at once; the rest is Chromium's (docs/scaling.md). The editor needs it at once and gains nothing.

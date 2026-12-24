@@ -728,7 +728,7 @@ impl Walker<'_> {
     }
 
     fn known(&self, cid: &Cid) -> ApiResult<bool> {
-        Ok(self.memo.contains_key(cid) || db::stats(&self.s.db.conn(), &cid.to_string())?.is_some())
+        Ok(self.memo.contains_key(cid) || db::stats(&self.s.db.read(), &cid.to_string())?.is_some())
     }
 
     /// Look up the next queued blocks in one go and read, concurrently, the
@@ -914,7 +914,7 @@ impl Walker<'_> {
                 let want = under.min(list.size - i as u64 * under);
                 let new = self.admit(c)?.new;
                 // Held and checked before: only its size matters.
-                if !new && let Some(st) = db::stats(&self.s.db.conn(), &c.to_string())?.filter(|st| st.kind == "chunks") {
+                if !new && let Some(st) = db::stats(&self.s.db.read(), &c.to_string())?.filter(|st| st.kind == "chunks") {
                     if st.bytes != want {
                         return Err(bad(&format!("{c} holds {} bytes where {want} belong", st.bytes)));
                     }
@@ -965,7 +965,7 @@ impl Walker<'_> {
         if let Some(st) = self.memo.get(cid) {
             return Ok(st.clone());
         }
-        if let Some(st) = db::stats(&self.s.db.conn(), &cid.to_string())? {
+        if let Some(st) = db::stats(&self.s.db.read(), &cid.to_string())? {
             return Ok(st);
         }
         // From the blocks at the bottom up, without recursion: how deep it
@@ -982,7 +982,7 @@ impl Walker<'_> {
             let below = match self.memo.get(l) {
                 Some(b) => Some(b.clone()),
                 None if self.trees.contains_key(l) => None,
-                None => Some(db::stats(&self.s.db.conn(), &l.to_string())?.ok_or_else(|| ApiError::internal(format!("tree walk: no stats for {l}")))?),
+                None => Some(db::stats(&self.s.db.read(), &l.to_string())?.ok_or_else(|| ApiError::internal(format!("tree walk: no stats for {l}")))?),
             };
             match below {
                 None => stack.push((*l, 0, Stats { kind: "tree".into(), files: 0, bytes: 0, largest: 0 })),
@@ -1087,7 +1087,7 @@ pub async fn claim(State(s): State<AppState>, headers: HeaderMap, addr: Option<E
     // came after it: sent again later, it would undo that (D242).
     let changes = (c.op == "claim") != (current.as_deref() == Some(acct.as_str()));
     let id = cids::cbor_cid(&b.claim).to_string();
-    if changes && s.db.conn().prepare_cached("SELECT 1 FROM claims_seen WHERE id = ?1")?.exists([&id])? {
+    if changes && s.db.read().prepare_cached("SELECT 1 FROM claims_seen WHERE id = ?1")?.exists([&id])? {
         return Err(ApiError::conflict("this claim was used before, and the pin was changed since; sign a new one", json!(null)));
     }
     let linked = if c.op == "claim" {
@@ -1148,7 +1148,7 @@ pub fn usage_json(s: &AppState, id: &str) -> ApiResult<Value> {
     let pin = s.db.pin(id)?;
     let (staged_blocks, staged_bytes) = s.db.staged_usage(id)?;
     let as_account = {
-        let c = s.db.conn();
+        let c = s.db.read();
         c.prepare_cached("SELECT 1 FROM claims WHERE account = ?1").and_then(|mut st| st.exists([id])).map_err(ApiError::internal)?
             || c.prepare_cached("SELECT 1 FROM accounts WHERE id = ?1").and_then(|mut st| st.exists([id])).map_err(ApiError::internal)?
     };
@@ -1167,7 +1167,7 @@ pub fn usage_json(s: &AppState, id: &str) -> ApiResult<Value> {
     }
     let p = plan_of(s, id)?;
     let (blocks, bytes) = s.db.usage(id)?;
-    let versions = s.db.conn().query_row("SELECT count(*) FROM versions WHERE pin = ?1 AND removed = 0", [id], |r| r.get::<_, u64>(0))?;
+    let versions = s.db.read().query_row("SELECT count(*) FROM versions WHERE pin = ?1 AND removed = 0", [id], |r| r.get::<_, u64>(0))?;
     let mut over = vec![];
     if p.plan.live_bytes_per_pin.is_some_and(|m| bytes > m) {
         over.push("live_bytes_per_pin");

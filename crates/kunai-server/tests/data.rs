@@ -552,8 +552,9 @@ fn ended(s: &mut Server) -> std::process::ExitStatus {
 fn a_server_that_is_stopped_leaves_nothing_half_written() {
     let mut s = Server::start(&[]);
     for round in 0..4u64 {
+        let answered = std::sync::atomic::AtomicUsize::new(0);
         let done: Vec<(Seed, PinId, String)> = std::thread::scope(|scope| {
-            let s = &s;
+            let (s, answered) = (&s, &answered);
             let clients: Vec<_> = (0..8)
                 .map(|n| {
                     scope.spawn(move || {
@@ -566,7 +567,10 @@ fn a_server_that_is_stopped_leaves_nothing_half_written() {
                             let p = build::prepare_publish(&seed, i, None, &d, now()).unwrap();
                             let sent = http().post(s.url("/api/v1/publish")).body(p.body.encode()).send();
                             match sent.and_then(|r| r.error_for_status()) {
-                                Ok(_) => out.push((seed.clone(), p.pin, body)),
+                                Ok(_) => {
+                                    answered.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                    out.push((seed.clone(), p.pin, body))
+                                }
                                 Err(_) => return out,
                             }
                             if i % 3 == 2 {
@@ -588,7 +592,12 @@ fn a_server_that_is_stopped_leaves_nothing_half_written() {
                     })
                 })
                 .collect();
-            std::thread::sleep(Duration::from_millis(700 + 130 * round));
+            // In the middle of the work, however slow this machine is.
+            let t = Instant::now();
+            while answered.load(std::sync::atomic::Ordering::Relaxed) < 24 && t.elapsed() < Duration::from_secs(60) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(130 * round));
             tell(s);
             clients.into_iter().flat_map(|c| c.join().unwrap()).collect()
         });

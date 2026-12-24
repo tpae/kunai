@@ -511,7 +511,7 @@ async fn unpin_signed(s: &AppState, pin_s: String, target: Option<Cid>) -> ApiRe
         }
     };
     drop(pin_lock);
-    removal::finish(s, &purge.unwrap_or_default()).await?;
+    removal::finish(s, Some(&pin_s), &purge.unwrap_or_default()).await?;
     Ok(Json(json!({ "pin": pin_s, "removed": target.map(|c| c.to_string()).unwrap_or_else(|| "pin".into()) })).into_response())
 }
 
@@ -536,11 +536,11 @@ pub async fn pin_info(State(s): State<AppState>, Path(pin): Path<String>, axum::
         }
         _ => None,
     };
+    let denied = s.db.denied_pairs(&page.iter().map(|v| [v.cid.as_str(), v.content_cid.as_str()]).collect::<Vec<_>>())?;
     let mut versions = serde_json::to_value(page).map_err(ApiError::internal)?;
     // A denied version stays in the list (the chain is public).
-    for v in versions.as_array_mut().into_iter().flatten() {
-        let cids = [v["cid"].as_str().unwrap_or_default().to_string(), v["content_cid"].as_str().unwrap_or_default().to_string()];
-        if s.db.denied(&[&cids[0], &cids[1]])? {
+    for (v, denied) in versions.as_array_mut().into_iter().flatten().zip(denied) {
+        if denied {
             v["denied"] = Value::Bool(true);
         }
     }

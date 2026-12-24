@@ -6,7 +6,11 @@ import init, * as K from './kunai_wasm.js';
 import * as book from './book.js';
 
 export { K };
-export const ready = init({ module_or_path: new URL('./kunai_wasm_bg.wasm', import.meta.url) });
+let loading = null;
+/// Await this before using `K`. The module is loaded when somebody first
+/// does: a page that only informs, read by somebody without a key, never
+/// needs it.
+export const ready = { then: (done, failed) => (loading ||= init({ module_or_path: new URL('./kunai_wasm_bg.wasm', import.meta.url) })).then(done, failed) };
 export const now = () => Math.floor(Date.now() / 1000);
 export const GAP_LIMIT = 20;
 

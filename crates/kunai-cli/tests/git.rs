@@ -1314,6 +1314,42 @@ fn clone_and_fetch_by_stream() {
     }
 }
 
+/// The walk back through a long history reads versions ahead, side by side,
+/// and finds what it finds one by one: the same commits, the same end at a
+/// removed version, and no block asked for twice on the way (D259).
+#[test]
+fn a_long_history_is_read_ahead() {
+    let srv = start(true, |_| {});
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let pin = publish(&inst, &seed, &sample(1, 2, "long"));
+    for i in 0..29 {
+        change(&inst, &seed, &pin, "n.txt", format!("{i}\n").as_bytes());
+    }
+    let who = Who::owner(&seed).with("KUNAI_TRANSFER", "stream");
+    let from = url(&srv, &pin);
+    let (blocks, lists) = (requests(&srv, "GET /ipfs/"), requests(&srv, "?before="));
+    let (_a, a) = clone_url(&from, &who);
+    assert_eq!(log(&a).len(), 30);
+    assert!(requests(&srv, "?before=") > lists, "nothing was read ahead");
+    let asked = requests(&srv, "GET /ipfs/") - blocks;
+    assert!(asked <= 2 * 30 + 3, "{asked} blocks asked for, of 30 records, 30 roots and a head");
+    git(&a, &who, &["fsck", "--full", "--strict"]);
+    assert_eq!(rebuilt_tree(&a), git(&a, &who, &["rev-parse", "HEAD^{tree}"]));
+
+    // One new version: nothing is read ahead for it.
+    change(&inst, &seed, &pin, "n.txt", b"new\n");
+    let lists = requests(&srv, "?before=");
+    git(&a, &who, &["pull", "-q", "--ff-only"]);
+    assert_eq!(requests(&srv, "?before="), lists);
+    let full = log(&a);
+
+    kunai_cli::unpin(&inst, &seed, &pin, Some(7)).unwrap();
+    let (_b, b) = clone_url(&from, &who);
+    assert_eq!(log(&b), full[..24].to_vec(), "the history starts after the removed version");
+    assert_eq!(git(&b, &who, &["rev-parse", "--is-shallow-repository"]), "true");
+}
+
 /// A push of several commits is one publish request; one of more commits
 /// than a batch holds is as many as it needs.
 #[test]

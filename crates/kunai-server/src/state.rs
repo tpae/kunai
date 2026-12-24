@@ -38,6 +38,10 @@ pub struct Inner {
     pub official: crate::official::Officials,
     /// Wakes the background garbage collector (see `gc`).
     pub gc_wake: tokio::sync::Notify,
+    /// Drawn by whoever waits for freed blocks to be deleted, and the last
+    /// number that a complete pass over them covers (see `gc::run_inline`).
+    pub gc_tickets: std::sync::atomic::AtomicU64,
+    pub gc_swept: std::sync::atomic::AtomicU64,
     /// Wakes the worker on the Kubo queue (see `kubo_queue`).
     pub kubo_wake: tokio::sync::Notify,
     /// Wakes the worker on the purge queue (see `purge`).
@@ -142,6 +146,8 @@ impl AppState {
             plans,
             official,
             gc_wake: Default::default(),
+            gc_tickets: Default::default(),
+            gc_swept: Default::default(),
             kubo_wake: Default::default(),
             purge_wake: Default::default(),
             health: Default::default(),
@@ -216,12 +222,16 @@ impl AppState {
             }
         };
         let timeout = Duration::from_secs(self.cfg.republish_put_timeout_secs);
-        // A denied pin, or one whose head or latest version is denied, is
-        // not announced again.
-        let pins: Vec<_> = pins.into_iter().filter(|p| !self.db.denied(&[&p.id, &p.head_cid, &p.version_cid]).unwrap_or(true)).collect();
         let results: Vec<Outcome> = futures::stream::iter(pins)
-            .map(|p| async move {
-                match tokio::time::timeout(timeout, kubo.put_ipns(&p.id, &p.ipns)).await {
+            .map(|id| async move {
+                // As it is now, and not as it was when the cycle began. A
+                // denied pin, or one whose head or latest version is denied, is
+                // not announced again.
+                let p = match self.db.pin(&id) {
+                    Ok(Some(p)) if !p.removed && !self.db.denied(&[&p.id, &p.head_cid, &p.version_cid]).unwrap_or(true) => p,
+                    _ => return None,
+                };
+                Some(match tokio::time::timeout(timeout, kubo.put_ipns(&p.id, &p.ipns)).await {
                     Ok(Ok(())) => {
                         if let Err(e) = self.db.ipns_put_ok(&p.id, &p.ipns, api::now()) {
                             tracing::warn!("republish {}: recording the put: {e}", p.id);
@@ -236,9 +246,10 @@ impl AppState {
                         tracing::warn!("republish {}: timed out after {}s", p.id, timeout.as_secs());
                         Outcome::TimedOut
                     }
-                }
+                })
             })
             .buffer_unordered(self.cfg.republish_concurrency.max(1))
+            .filter_map(std::future::ready)
             .collect()
             .await;
         let secs = started.elapsed().as_secs_f64();

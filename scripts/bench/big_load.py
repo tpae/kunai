@@ -112,7 +112,7 @@ def main():
         while left:
             left -= f.write(os.urandom(min(left, 16 * MIB)))
     plans = os.path.join(WORK, "plans.toml")
-    open(plans, "w").write('default = "any"\n[plans.any]\n')
+    open(plans, "w").write('default = "any"\n[plans.any]\n[unclaimed]\nbytes_per_address_per_day = "unlimited"\ntotal_bytes = "unlimited"\n')
     e = env(KUNAI_DATA=DATA, KUNAI_BIND=f"127.0.0.1:{PORT}", KUNAI_PUBLIC_URL=BASE, KUNAI_PLANS=plans, KUNAI_STATS="true", RUST_LOG="warn",
             KUNAI_RATE_IP_UPLOAD_BURST="1e13", KUNAI_RATE_IP_UPLOAD_PER_HOUR="1e13", KUNAI_RATE_IP_BURST="100000", KUNAI_RATE_IP_PER_MIN="100000",
             KUNAI_RATE_IP_BYTES_BURST="1e13", KUNAI_RATE_IP_BYTES_PER_MIN="1e13", KUNAI_RATE_PIN_BYTES_BURST="1e13", KUNAI_RATE_PIN_BYTES_PER_MIN="1e13",

@@ -17,8 +17,10 @@ BIN=$(ls -d fuzz/target/*-unknown-linux-gnu/release | head -1)
 if [ -n "$MIN" ]; then
   for t in "$@"; do
     NEW=$(mktemp -d)
-    ASAN_OPTIONS=detect_leaks=0 "$BIN/$t" -merge=1 -max_len=8192 "$NEW" "fuzz/corpus/$t" >"$LOGS/min-$t" 2>&1 || { tail -5 "$LOGS/min-$t"; exit 1; }
+    ASAN_OPTIONS=detect_leaks=0 "$BIN/$t" -set_cover_merge=1 -max_len=8192 "$NEW" "fuzz/corpus/$t" >"$LOGS/min-$t" 2>&1 || { tail -5 "$LOGS/min-$t"; exit 1; }
     echo "$t: $(find "fuzz/corpus/$t" -type f | wc -l) inputs, now $(find "$NEW" -type f | wc -l)"
+    # Seeds made by hand have names of their own, and stay.
+    find "fuzz/corpus/$t" -type f -regextype posix-extended ! -regex '.*/[0-9a-f]{40}' -exec cp {} "$NEW/" \;
     rm -rf "fuzz/corpus/$t"; mv "$NEW" "fuzz/corpus/$t"; chmod 755 "fuzz/corpus/$t"
   done
   exit

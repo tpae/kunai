@@ -101,7 +101,7 @@ pub fn ipns(s: &AppState, tx: &Connection, pin: &str) -> rusqlite::Result<()> {
 
 /// For `/healthz`.
 pub fn status(s: &AppState) -> Result<Value> {
-    let c = s.db.conn();
+    let c = s.db.read();
     let (depth, puts, oldest): (u64, u64, Option<u64>) = c
         .prepare_cached("SELECT count(*), coalesce(sum(op = 'ipns'), 0), min(created) FROM kubo_queue")?
         .query_row([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
@@ -271,6 +271,9 @@ async fn work(s: &AppState, until: Until) -> Result<()> {
     let mut tasks = tokio::task::JoinSet::new();
     let (mut busy, mut putting) = (HashSet::new(), HashSet::new());
     let mut ready: VecDeque<(String, i64)> = VecDeque::new();
+    let mut due: VecDeque<(String, i64)> = VecDeque::new();
+    // When `due` was last filled, and how long that took.
+    let mut looked = None;
     // Set when something failed: is it Kubo?
     let mut suspect = false;
     let mut down: Option<Instant> = None;
@@ -310,10 +313,13 @@ async fn work(s: &AppState, until: Until) -> Result<()> {
             }
         }
         if ready.is_empty() && busy.len() < PINS {
-            let c = s.db.conn();
-            // The first operation of each pin.
+            let c = s.db.read();
+            // The first operation of each pin, oldest first: it stops at the
+            // 64th and does not read the rest of the queue.
             let mut st = c.prepare_cached(
-                "SELECT pin, id FROM (SELECT pin, min(id) AS id, next FROM kubo_queue WHERE op != 'ipns' GROUP BY pin) WHERE next <= ?1 ORDER BY id LIMIT 64",
+                "SELECT pin, id FROM kubo_queue q WHERE op != 'ipns' AND next <= ?1
+                   AND NOT EXISTS (SELECT 1 FROM kubo_queue b WHERE b.pin = q.pin AND b.op != 'ipns' AND b.id < q.id)
+                 ORDER BY id LIMIT 64",
             )?;
             let rows = st.query_map([now_ms()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
             for r in rows {
@@ -331,19 +337,24 @@ async fn work(s: &AppState, until: Until) -> Result<()> {
             tasks.spawn(async move { Ended::Blocks(pin, finished("an operation", blocks_op(&s, &k, id)).await) });
         }
         if !cli && putting.len() < s.cfg.republish_concurrency.max(1) {
-            let due: Vec<(String, i64)> = {
-                let c = s.db.conn();
+            // Most of a long queue waits for blocks that come first, and to
+            // find that out it is read to its end: not for every put.
+            if due.is_empty() && looked.is_none_or(|(at, took): (Instant, Duration)| at.elapsed() >= took * 10) {
+                let t = Instant::now();
+                let c = s.db.read();
                 let mut st = c.prepare_cached(
-                    "SELECT q.pin, max(q.id) FROM kubo_queue q WHERE q.op = 'ipns' AND q.next <= ?1
+                    "SELECT q.pin, (SELECT max(m.id) FROM kubo_queue m WHERE m.pin = q.pin AND m.op = 'ipns'
+                        AND NOT EXISTS (SELECT 1 FROM kubo_queue b WHERE b.pin = q.pin AND b.op != 'ipns' AND b.id < m.id))
+                     FROM kubo_queue q WHERE q.op = 'ipns' AND q.next <= ?1
                        AND NOT EXISTS (SELECT 1 FROM kubo_queue b WHERE b.pin = q.pin AND b.op != 'ipns' AND b.id < q.id)
-                     GROUP BY q.pin LIMIT 256",
+                     ORDER BY q.id LIMIT 256",
                 )?;
-                st.query_map([now_ms()], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
-            };
-            for (pin, id) in due {
-                if putting.len() >= s.cfg.republish_concurrency.max(1) {
-                    break;
-                }
+                due = st.query_map([now_ms()], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+                looked = Some((Instant::now(), t.elapsed()));
+            }
+            while putting.len() < s.cfg.republish_concurrency.max(1)
+                && let Some((pin, id)) = due.pop_front()
+            {
                 if putting.insert(pin.clone()) {
                     let (s, k) = (s.clone(), k.clone());
                     tasks.spawn(async move {

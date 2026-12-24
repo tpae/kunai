@@ -17,7 +17,7 @@ const DAY: u64 = 86_400;
 
 /// Why a key is blocked, if it or the account of its pin is.
 pub fn blocked(s: &AppState, pin: &str, account: Option<&str>) -> ApiResult<()> {
-    let c = s.db.conn();
+    let c = s.db.read();
     let mut q = c.prepare_cached("SELECT 1 FROM blocked WHERE id = ?1")?;
     if q.exists([pin])? || account.map(|a| q.exists([a])).transpose()?.unwrap_or(false) {
         return Err(ApiError::new(
@@ -59,7 +59,7 @@ fn too_many(what: String, wait: Duration) -> ApiError {
 fn room(s: &AppState, ip: &str, bytes: u64, coming: u64) -> ApiResult<()> {
     let u = &s.plans.unclaimed;
     if let Some(max) = u.total_bytes {
-        let used: i64 = s.db.conn().prepare_cached("SELECT bytes FROM unclaimed")?.query_row([], |r| r.get(0))?;
+        let used: i64 = s.db.read().prepare_cached("SELECT bytes FROM unclaimed")?.query_row([], |r| r.get(0))?;
         if (used.max(0) as u64).saturating_add(bytes).saturating_add(coming) > max {
             return Err(ApiError::new(
                 StatusCode::INSUFFICIENT_STORAGE,
@@ -119,7 +119,7 @@ pub fn take_publish(s: &AppState, ip: &str, pin: &str, new: bool, sent: u64, sta
 /// An account nobody has linked a pin to: one address may start only so many.
 pub fn take_account(s: &AppState, ip: &str, account: &str) -> ApiResult<()> {
     let known = {
-        let c = s.db.conn();
+        let c = s.db.read();
         c.prepare_cached("SELECT 1 FROM claims WHERE account = ?1")?.exists([account])?
             || c.prepare_cached("SELECT 1 FROM accounts WHERE id = ?1")?.exists([account])?
     };
@@ -172,7 +172,7 @@ pub async fn sweep(s: &AppState) -> anyhow::Result<usize> {
     let mut after = (0u64, String::new());
     loop {
         let some: Vec<(String, u64)> = {
-            let c = s.db.conn();
+            let c = s.db.read();
             let mut st = c.prepare_cached(
                 "SELECT id, updated FROM pins WHERE removed = 0 AND opened IS NULL AND updated <= ?1 AND (updated, id) > (?2, ?3)
                  AND NOT EXISTS (SELECT 1 FROM claims WHERE pin = pins.id) ORDER BY updated, id LIMIT 200",
@@ -196,7 +196,7 @@ pub async fn sweep(s: &AppState) -> anyhow::Result<usize> {
                 n += 1;
             }
         }
-        removal::finish(s, &purge).await?;
+        removal::finish(s, None, &purge).await?;
     }
 }
 

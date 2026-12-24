@@ -26,7 +26,7 @@ fn header<'a>(h: &'a HeaderMap, k: &str) -> ApiResult<&'a str> {
 }
 
 fn row(s: &AppState, cred: &str) -> ApiResult<Option<(Vec<u8>, Vec<u8>, u64)>> {
-    s.db.conn()
+    s.db.read()
         .query_row("SELECT auth_key, data, version FROM keychains WHERE credential = ?1", [cred], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .optional()
         .map_err(ApiError::internal)

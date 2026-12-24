@@ -1,0 +1,8 @@
+tree 0101001010101010100303030303030303030303
+author A<a@b+0
+committer C <c@d>d> 2 -0303030303
+author A<a@b> 1 +0000
+cosig x
+ y
+
+message

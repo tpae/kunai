@@ -93,6 +93,12 @@ pub trait Blocks: Send + Sync {
     fn elsewhere(&self) -> bool {
         false
     }
+    /// The records and bodies of up to `limit` versions below number
+    /// `before`, newest first, if this source has a list of them. Nothing
+    /// proves it: it says what to read ahead, never what a history is.
+    fn versions(&self, _pin: &PinId, _before: u64, _limit: usize) -> Option<Vec<[Cid; 2]>> {
+        None
+    }
 }
 
 /// Blocks from streams, and one at a time from `rest` when no stream
@@ -191,6 +197,13 @@ impl Blocks for InstanceBlocks {
             Got::Missing => Ok(None),
             Got::Gone => bail!("the pin {pin} was removed by its author or the instance"),
         }
+    }
+    fn versions(&self, pin: &PinId, before: u64, limit: usize) -> Option<Vec<[Cid; 2]>> {
+        let url = format!("{}/api/v1/pins/{pin}?before={before}&limit={limit}", self.base);
+        let Ok(Got::Bytes(b)) = get(&self.http, &url, None, None) else { return None };
+        let v: serde_json::Value = serde_json::from_slice(&b).ok()?;
+        let cid = |v: &serde_json::Value| cids::parse(v.as_str()?).ok();
+        v["versions"].as_array()?.iter().take(limit).map(|v| Some([cid(&v["cid"])?, cid(&v["content_cid"])?])).collect()
     }
     fn describe(&self) -> String {
         self.base.clone()

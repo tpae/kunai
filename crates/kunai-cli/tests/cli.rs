@@ -56,7 +56,8 @@ fn a_link_is_made_listed_and_revoked() {
     let r = &rows["links"][0];
     assert_eq!((r["label"].as_str(), r["path"].as_str()), (Some("for Ana"), Some("")), "{rows}");
     let left = r["ends"].as_u64().unwrap() - r["created"].as_u64().unwrap();
-    assert_eq!(left, 7 * 86400);
+    // The CLI reads its clock for the end, then for the rest of the record.
+    assert!((7 * 86400 - 5..=7 * 86400).contains(&left), "{left}");
     assert!(r["last_used"].is_u64(), "{rows}");
     let text = m.ok(&["links", &pin]);
     let short = r["short"].as_str().unwrap();

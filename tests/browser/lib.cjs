@@ -39,6 +39,15 @@ async function person(browser, { signedIn = false, theme = null, viewport = { wi
   await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
   const bad = [];
   const me = { ctx, bad, requests: [], sent: [] };
+  // A page that is left while it writes the account's list, and the next one
+  // that writes it too: the later gets a 409, merges and publishes again. So
+  // a refused publish is fine if a later one was taken, and no other 409 is.
+  let refused = null;
+  ctx.on('response', (r) => {
+    if (r.request().method() !== 'POST' || new URL(r.url()).pathname !== '/api/v1/publish') return;
+    if (r.status() === 409) refused = 'a refused publish that was not made again';
+    else if (r.ok()) refused = null;
+  });
   // Playwright does not see a body that is sent as a Blob, which is how a
   // folder goes up: each is handed over here before it is sent.
   if (bodies) {
@@ -74,7 +83,7 @@ async function person(browser, { signedIn = false, theme = null, viewport = { wi
     me.sent.push({ what: `${r.method()} ${rest}`, rest: Buffer.concat([Buffer.from(`${rest} ${JSON.stringify(r.headers())} `), r.postDataBuffer() || Buffer.alloc(0)]) });
   });
   ctx.on('page', (p) => {
-    p.on('console', (m) => { if (m.type() === 'error' && !EXPECTED.test(m.text()) && !(expected && expected.test(m.text()))) bad.push(m.text()); });
+    p.on('console', (m) => { if (m.type() === 'error' && !(/status of 409/.test(m.text()) && m.location().url === `${base}/api/v1/publish`) && !EXPECTED.test(m.text()) && !(expected && expected.test(m.text()))) bad.push(m.text()); });
     p.on('pageerror', (e) => bad.push(String(e.stack || e)));
   });
   await ctx.addInitScript((t) => {
@@ -85,7 +94,7 @@ async function person(browser, { signedIn = false, theme = null, viewport = { wi
   people.push({ page, bad });
   page.setDefaultTimeout(15000);
   const auth = await passkeys(ctx, page);
-  Object.assign(me, { page, auth, clean: (what) => assert.deepStrictEqual([...bad, ...leaks(me.sent)], [], what || 'no console errors, broken policy, foreign requests or tokens in requests') });
+  Object.assign(me, { page, auth, clean: (what) => assert.deepStrictEqual([...bad, ...(refused ? [refused] : []), ...leaks(me.sent)], [], what || 'no console errors, broken policy, foreign requests or tokens in requests') });
   if (signedIn) {
     await go(page, '/signin');
     await page.click('#passkey-new');

@@ -381,10 +381,10 @@ s9() {
   scripts/minio.sh start
   s3store -p kunai-server --test data
   scripts/minio.sh stop
-  step "S9 E: an unpin waits for its own blocks; a long history is read ahead; what the editor costs before any pin"
+  step "S9 E: an unpin waits for its own blocks; a long history is read ahead; what the editor costs before any pin; a page left while it writes"
   t -p kunai-server --test repos -- an_unpin_waits unpins_at_once
   t -p kunai-cli --test git -- a_long_history
-  scripts/browser-test.sh tests/browser/s9-memory.cjs
+  scripts/browser-test.sh tests/browser/s9-memory.cjs tests/browser/s9-left-page.cjs
   step "S9 F: check names every mistake; every route asked, and nothing secret in the log; metrics; the documents name what exists"
   t -p kunai-server --test check --test operator
   scripts/docs-test.sh

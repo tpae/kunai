@@ -469,7 +469,7 @@ fn reserved_kinds_and_fields_are_accepted() {
     let commit = [0xab; 20];
     let mh = ipld_core::cid::multihash::Multihash::<64>::wrap(0x00, &commit).unwrap();
     let sub = Child {
-        entry: tree::Entry { name: "vendor".into(), kind: Kind::Gitlink, size: 0, exec: false, git: commit.to_vec(), epoch: 0 },
+        entry: tree::Entry { name: "vendor".into(), kind: Kind::Gitlink, size: 0, exec: false, git: commit.to_vec(), epoch: 0, mode: None },
         cid: Cid::new_v1(cids::RAW, mh),
         key: rk.child("vendor", 0),
     };

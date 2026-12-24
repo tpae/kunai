@@ -1134,10 +1134,10 @@ fn diff(db: &mut GitDb, old: Option<Oid>, new: Oid, prefix: &str, out: &mut Foun
         if before.is_some_and(|(m, o)| *m == e.mode && *o == e.oid) {
             continue;
         }
-        match e.mode.as_str() {
+        match git::plain_mode(&e.mode) {
             "40000" => {
                 let old_dir = match before {
-                    Some((m, o)) if m == "40000" => Some(*o),
+                    Some((m, o)) if git::plain_mode(m) == "40000" => Some(*o),
                     Some(_) => {
                         out.changes.push(Change::Delete(path.clone()));
                         None
@@ -1145,13 +1145,17 @@ fn diff(db: &mut GitDb, old: Option<Oid>, new: Oid, prefix: &str, out: &mut Foun
                     None => None,
                 };
                 diff(db, old_dir, e.oid, &format!("{path}/"), out)?;
+                // One that is new has the plain mode unless told.
+                if before.map_or(e.mode != "40000", |(m, _)| *m != e.mode) {
+                    out.changes.push(Change::Mode(path, e.mode.clone()));
+                }
             }
             "100644" | "100755" | "120000" => {
                 let blob = db.read_blob(&e.oid, &path, out.spool)?.ok_or_else(|| anyhow!("blob {} of {path} is missing", short(&e.oid)))?;
                 let key = out.keys.key(out.src, &path).map_err(|err| anyhow!("{path}: {err}"))?;
                 // Not a mode change of text that is published already.
                 let known = before.is_some_and(|(m, o)| m.starts_with("100") && *o == e.oid);
-                let c = match blob {
+                let mut c = match blob {
                     Blob::Here(data) => {
                         let (c, b) =
                             if e.mode == "120000" { tree::build_symlink(&n, &data, &key) } else { tree::build_file(&n, &data, e.mode == "100755", &key) }
@@ -1172,6 +1176,7 @@ fn diff(db: &mut GitDb, old: Option<Oid>, new: Oid, prefix: &str, out: &mut Foun
                         c
                     }
                 };
+                c.entry.set_mode(&e.mode);
                 out.changes.push(Change::Put(path, c));
             }
             // A submodule: the commit's ID, and nothing of the other repository.
@@ -1181,7 +1186,7 @@ fn diff(db: &mut GitDb, old: Option<Oid>, new: Oid, prefix: &str, out: &mut Foun
                 out.blocks.extend(b);
                 out.changes.push(Change::Put(path, c));
             }
-            m => bail!("{path} has mode {m}, which kunai cannot store (kunai rule: modes 100644, 100755, 120000, 160000 and 040000)"),
+            m => bail!("{path} has mode {m}, which kunai cannot store (kunai rule: modes 100644, 100755, 120000, 160000 and 40000, and 100664 and 040000 of old tools)"),
         }
     }
     Ok(())
@@ -1209,7 +1214,7 @@ impl TreeStats {
             }
             let entries = read_tree(db, &oid)?;
             for e in &entries {
-                match e.mode.as_str() {
+                match git::plain_mode(&e.mode) {
                     "40000" => {
                         if queued.insert(e.oid) {
                             stack.push(e.oid);
@@ -1236,7 +1241,7 @@ impl TreeStats {
         }
         let mut s = Summary::default();
         for e in trees.get(oid).ok_or_else(|| anyhow!("tree {} was not read", short(oid)))? {
-            match e.mode.as_str() {
+            match git::plain_mode(&e.mode) {
                 "40000" => {
                     let sub = self.sum(trees, &e.oid)?;
                     s.files += sub.files;

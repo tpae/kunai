@@ -1074,3 +1074,51 @@ fn changes_are_against_the_parent() {
     assert_eq!(diff(&[]), "M\tf");
     assert_eq!(diff(&["--from", "2", "--to", "3"]), "M\tf\nA\tg");
 }
+
+/// Trees that old tools wrote: a folder's mode with a zero in front, and a
+/// file its group may write. Many repositories have some in their history.
+#[test]
+fn modes_that_old_tools_wrote() {
+    use std::io::Write;
+    let w = World::new();
+    let a = w.init("a");
+    let object = |kind: &str, body: &[u8]| {
+        let mut p = w.command(true, &a, "git", &["hash-object", "-w", "-t", kind, "--literally", "--stdin"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        p.stdin.take().unwrap().write_all(body).unwrap();
+        String::from_utf8(p.wait_with_output().unwrap().stdout).unwrap().trim().to_string()
+    };
+    let tree = |entries: &[(&str, &str, &str)]| {
+        let mut b = vec![];
+        for (mode, name, id) in entries {
+            b.extend(format!("{mode} {name}\0").bytes());
+            b.extend(kunai_core::git::parse_oid(id).unwrap());
+        }
+        object("tree", &b)
+    };
+    let (f, g) = (object("blob", b"f\n"), object("blob", b"g\n"));
+    let sub = tree(&[("100664", "f", &f)]);
+    let trees = [
+        tree(&[("040000", "d", &sub), ("40000", "e", &sub)]),
+        // The mode stays as something in the folder changes; then only modes change.
+        tree(&[("040000", "d", &tree(&[("100664", "f", &g)])), ("40000", "e", &sub)]),
+        tree(&[("40000", "d", &tree(&[("100664", "f", &g)])), ("040000", "e", &tree(&[("100644", "f", &f)]))]),
+    ];
+    let mut tip = String::new();
+    for t in &trees {
+        let mut args = vec!["commit-tree", t.as_str(), "-m", "x"];
+        if !tip.is_empty() {
+            args.extend(["-p", &tip]);
+        }
+        tip = w.git(&a, &args);
+    }
+    w.push(&a, &[&format!("{tip}:refs/heads/main")]);
+    let c = w.clone("c");
+    assert_eq!(w.git(&c, &["rev-parse", "HEAD"]), tip);
+    assert_eq!(w.git(&c, &["log", "--format=%T", "--reverse"]).lines().collect::<Vec<_>>(), trees);
+    // git's own word on it: a warning about each, and nothing else.
+    w.git(&c, &["fsck", "--full"]);
+    // A commit made with today's git goes on top.
+    let next = w.commit(&c, "d/new", "x");
+    w.git(&c, &["push", "-q", "origin", "main"]);
+    assert_eq!(w.git(&w.clone("c2"), &["rev-parse", "HEAD"]), next);
+}

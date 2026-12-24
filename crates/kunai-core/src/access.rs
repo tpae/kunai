@@ -105,6 +105,7 @@ impl Access {
             exec: false,
             git: git::blob_id(&o.text).to_vec(),
             epoch: key.epoch,
+            mode: None,
         };
         Ok(Some(Child { entry, cid, key }))
     }
@@ -160,5 +161,5 @@ impl Access {
 
 /// The root directory as a child with no name.
 pub fn root_child(cid: Cid, key: NodeKey, size: u64, oid: git::Oid) -> Child {
-    Child { entry: Entry { name: String::new(), kind: Kind::Dir, size, exec: false, git: oid.to_vec(), epoch: key.epoch }, cid, key }
+    Child { entry: Entry { name: String::new(), kind: Kind::Dir, size, exec: false, git: oid.to_vec(), epoch: key.epoch, mode: None }, cid, key }
 }

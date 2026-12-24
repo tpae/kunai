@@ -3065,3 +3065,10 @@ follows, in the server and in every client, so that a link to a branch does not 
 
 The person who opens a link holds one name at most. An option that could only be refused with "there is no such branch" would confirm to them which names do not exist,
 so the CLI says that a link shows what it was made for.
+
+### D283: two old git modes are kept as they are
+
+The first public repository tried for the import, flask, was refused: five trees of its history have folders with the mode `040000`, a zero too many, as some old
+tools wrote. git reads such trees, and servers take them, but the tree's ID covers the mode as written. Refusing them refuses the whole history, as nobody
+rewrites a published one. A tree entry can now say `040000` or `100664` in a `mode` field, left out everywhere else, so that every other block has the
+bytes it had. Names that kunai cannot keep (not UTF-8, equal but for case) are still refused: they could not be written to every reader's disk.

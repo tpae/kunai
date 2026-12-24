@@ -281,6 +281,7 @@ A repository pin's version names a root **tree block**. Every directory is one D
 | `exec` | The executable bit; only files may set it |
 | `git` | The git object ID of the child (blob, tree or commit), 20 bytes. 20 zero bytes for a `part` and for nothing else |
 | `epoch` | The epoch of the child's key: 0 unless the path was re-keyed. For a `part`, 0 |
+| `mode` | Left out, except where an old tool wrote another git mode than the one in the table below: `040000` for a `dir`, `100664` for a file without `exec`. Clients from before session 10 do not open a tree with such an entry |
 
 **Kinds** and the block a link names:
 
@@ -458,7 +459,7 @@ After the publish has answered, Kubo gets the head record and the record and roo
 **Pushing.** A push needs the pin's key (the seed). Each pushed commit the pin does not have becomes one version, parents first; the commit's author, committer, extra headers (such as `gpgsig`) and message are stored as raw bytes in `meta.git`, so the version's commit ID is the pushed commit's ID and a clone gets the same commits back. The version's title is the commit's subject line (at most 200 characters; none if empty); `created` is the time of the publish.
 
 - **Names.** Any ref under `refs/`: made, moved, deleted. A move that is not a fast-forward is refused on the default branch, always, and on the others unless git asks for it (`+` or `--force`). A tag that exists moves only when forced. The default branch cannot be deleted: `kunai branches <pin> --default <name>` makes another one the default first. In a new pin the default is `main` if the push has it, else `master`, else the branch `HEAD` names, else the first one. All refs of one push move in one publish; with some refused, the others go on, as with git (`--atomic` refuses all).
-- **Refused commits,** each with a message naming the rule: any mode other than `100644`, `100755`, `120000`, `160000` and `40000`, a name kunai cannot store (not UTF-8, not NFC, two names equal ignoring case, `.git`), an empty directory below the root, a version record over the record cap, and anything over the pin's plan.
+- **Refused commits,** each with a message naming the rule: any mode other than `100644`, `100755`, `120000`, `160000` and `40000`, or `100664` and `040000`, which old tools wrote, a name kunai cannot store (not UTF-8, not NFC, two names equal ignoring case, `.git`), an empty directory below the root, a version record over the record cap, and anything over the pin's plan.
 - **A long history** goes in pieces: about 1,000 commits or 64 MiB are built, staged and published, then the next. Until the last piece no name moves: each piece's head has the tips so far in `kept`. A push that was cut finds them there and goes on after them. The names move with the last piece. The memory used follows the piece, not the history.
 - **What the pin already has** is known from the names' commit IDs, from a list the helper keeps in `$GIT_DIR/kunai/` (which it checks against the signed records before it uses an entry), and otherwise from walking the history.
 - **Nothing from a refused push is named.** Every commit of a push that fits in one piece is checked and built before the first request that changes anything. In a longer one a refusal can come after pieces were published; no name has moved then, and `kunai prune` removes them.

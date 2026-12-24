@@ -609,7 +609,7 @@ impl Writer<'_> {
                 let entries: Vec<GitEntry> = children
                     .iter()
                     .map(|c| {
-                        let mode = c.entry.kind.git_mode(c.entry.exec).ok_or_else(|| anyhow!("a part inside a directory listing"))?;
+                        let mode = c.entry.git_mode().ok_or_else(|| anyhow!("a part inside a directory listing"))?;
                         Ok(GitEntry { mode, name: c.entry.name.as_bytes(), id: c.entry.oid() })
                     })
                     .collect::<Result<_>>()?;

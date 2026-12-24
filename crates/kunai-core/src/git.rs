@@ -19,6 +19,13 @@ pub const MODE_EXEC: &str = "100755";
 pub const MODE_DIR: &str = "40000";
 pub const MODE_SYMLINK: &str = "120000";
 pub const MODE_GITLINK: &str = "160000";
+/// Modes that old tools wrote and git still reads, with the plain ones.
+pub const OLD_MODES: [(&str, &str); 2] = [("040000", MODE_DIR), ("100664", MODE_FILE)];
+
+/// What git takes a mode for.
+pub fn plain_mode(mode: &str) -> &str {
+    OLD_MODES.iter().find(|m| m.0 == mode).map_or(mode, |m| m.1)
+}
 
 pub fn hex(id: &[u8]) -> String {
     id.iter().map(|b| format!("{b:02x}")).collect()
@@ -70,7 +77,7 @@ impl BlobHasher {
 /// One entry of a git tree object.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitEntry<'a> {
-    pub mode: &'static str,
+    pub mode: &'a str,
     pub name: &'a [u8],
     pub id: Oid,
 }

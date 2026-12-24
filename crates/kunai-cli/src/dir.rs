@@ -210,12 +210,12 @@ fn summarize(d: &mut DirNode) -> Result<(Oid, u64)> {
     for (n, (f, id)) in &d.files {
         let (kind, exec, size) = file_kind(f);
         let git = id.to_vec();
-        children.push(Child { entry: tree::Entry { name: n.clone(), kind, size, exec, git, epoch: 0 }, cid: dummy, key: key.clone() });
+        children.push(Child { entry: tree::Entry { name: n.clone(), kind, size, exec, git, epoch: 0, mode: None }, cid: dummy, key: key.clone() });
     }
     for (n, sub) in d.dirs.iter_mut() {
         let (oid, size) = summarize(sub)?;
         children.push(Child {
-            entry: tree::Entry { name: n.clone(), kind: Kind::Dir, size, exec: false, git: oid.to_vec(), epoch: 0 },
+            entry: tree::Entry { name: n.clone(), kind: Kind::Dir, size, exec: false, git: oid.to_vec(), epoch: 0, mode: None },
             cid: dummy,
             key: key.clone(),
         });

@@ -82,11 +82,23 @@ pub struct Entry {
     pub git: Vec<u8>,
     /// The epoch of the child's key: 0 unless its path was re-keyed.
     pub epoch: u64,
+    /// The git mode, only where an old tool wrote another than the one that
+    /// follows from `kind` and `exec`: one of [`git::OLD_MODES`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
 }
 
 impl Entry {
     pub fn oid(&self) -> Oid {
         self.git.as_slice().try_into().unwrap_or([0; 20])
+    }
+    /// The mode git has for it, or `None` for a part.
+    pub fn git_mode(&self) -> Option<&str> {
+        self.mode.as_deref().or_else(|| self.kind.git_mode(self.exec))
+    }
+    /// With the mode git has: kept when it is an old tool's.
+    pub fn set_mode(&mut self, mode: &str) {
+        self.mode = (git::plain_mode(mode) != mode).then(|| mode.to_string());
     }
 }
 
@@ -248,7 +260,7 @@ pub struct Child {
 
 fn child(name: &str, kind: Kind, size: u64, exec: bool, git: Oid, key: &NodeKey, cid: Cid) -> Child {
     let epoch = if kind == Kind::Part { 0 } else { key.epoch };
-    Child { entry: Entry { name: name.into(), kind, size, exec, git: git.to_vec(), epoch }, cid, key: key.clone() }
+    Child { entry: Entry { name: name.into(), kind, size, exec, git: git.to_vec(), epoch, mode: None }, cid, key: key.clone() }
 }
 
 /// Number of leaves under each child of a chunk list with `n` leaves, or
@@ -353,7 +365,7 @@ pub fn dir_summary(children: &[Child]) -> Result<(Oid, u64)> {
     let mut ge = Vec::with_capacity(children.len());
     let mut size = 0u64;
     for c in children {
-        let mode = c.entry.kind.git_mode(c.entry.exec).ok_or_else(|| Error::Record("a part inside a directory listing".into()))?;
+        let mode = c.entry.git_mode().ok_or_else(|| Error::Record("a part inside a directory listing".into()))?;
         ge.push(GitEntry { mode, name: c.entry.name.as_bytes(), id: c.entry.oid() });
         size = size.saturating_add(c.entry.size);
     }
@@ -656,6 +668,9 @@ fn check_entry(e: &Entry, link: &Cid, parts: bool) -> Result<()> {
     }
     if e.exec && !e.kind.is_file() {
         return bad("only files are executable");
+    }
+    if e.mode.as_ref().is_some_and(|m| git::plain_mode(m) == m || Some(git::plain_mode(m)) != e.kind.git_mode(e.exec)) {
+        return bad("a mode is said only where it is an old one of the kind");
     }
     let codec_ok = match e.kind {
         Kind::File | Kind::Symlink => link.codec() == RAW,
@@ -1115,6 +1130,8 @@ pub fn reseal(io: &mut dyn Resealing, old: &Child, key: &NodeKey) -> Result<Chil
 pub enum Change {
     Put(String, Child),
     Delete(String),
+    /// Give the directory at a path this git mode.
+    Mode(String, String),
 }
 
 /// A new root from an old one and a list of changes. Only the directories
@@ -1133,6 +1150,10 @@ pub fn apply_with(src: &mut Fetch, root: &Child, floors: &Floors, changes: Vec<C
         let (path, put) = match ch {
             Change::Put(p, c) => (p, Some(c)),
             Change::Delete(p) => (p, None),
+            Change::Mode(p, m) => {
+                segments(&p)?.iter().fold(&mut tree, |at, d| at.sub.entry((*d).to_string()).or_default()).mode = Some(m);
+                continue;
+            }
         };
         let segs = segments(&path)?;
         let (last, dirs) = segs.split_last().ok_or_else(|| Error::Invalid("cannot replace the root".into()))?;
@@ -1158,6 +1179,8 @@ pub fn apply_with(src: &mut Fetch, root: &Child, floors: &Floors, changes: Vec<C
 struct Edit {
     leaf: std::collections::BTreeMap<String, Option<Child>>,
     sub: std::collections::BTreeMap<String, Edit>,
+    /// The mode of the directory itself.
+    mode: Option<String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1200,7 +1223,13 @@ fn rebuild(
         let prev = kids.get(n).cloned();
         let k = key.child(n, epoch(&kids, n));
         match rebuild(src, prev.as_ref(), &join(path, n), n, &k, floors, sub, out)? {
-            Some(c) => kids.insert(n.clone(), c),
+            Some(mut c) => {
+                c.entry.mode = prev.filter(|p| p.entry.kind == Kind::Dir).and_then(|p| p.entry.mode);
+                if let Some(m) = &sub.mode {
+                    c.entry.set_mode(m);
+                }
+                kids.insert(n.clone(), c)
+            }
             None => kids.remove(n),
         };
     }

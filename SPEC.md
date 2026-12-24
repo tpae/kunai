@@ -125,14 +125,14 @@ A small DAG-CBOR block, deterministically encoded and signed by the pin key. Its
 
 | Field | Meaning |
 | --- | --- |
-| `schema` | Record format version, `2` |
+| `schema` | Record format version, `3`; `2` before [names](#history-as-a-graph) |
 | `pin` | Pin public key |
-| `n` | Version number, starting at 1 |
+| `n` | Arrival number, starting at 1 |
 | `content` | CID of the content block of a single-file pin, else null |
 | `tree` | CID of the root tree block of a repository, else null. Exactly one of `content` and `tree` is set |
 | `origin` | Reserved: what version 1 was copied from. Only version 1 may set it. Verifiers accept and ignore it; instances refuse records that set it. Null |
-| `parents` | Reserved: further parents of a merge, a non-empty list of distinct version record CIDs not repeating `prev`. Verifiers accept and ignore it; instances refuse records that set it. Null |
-| `prev` | CID of the previous version record, or null for the first |
+| `parents` | The parents of a merge after the first, or null |
+| `prev` | CID of the first parent's version record, or null |
 | `created` | Unix time in seconds, set by the author |
 | `enc` | `{alg, epoch, meta, own}`: the algorithm, the root key's epoch, the sealed metadata, and a sealed note only the owner can open |
 | `author` | Optional profile public key and its signature. Unused |
@@ -157,7 +157,7 @@ A standard IPNS record signed by the pin key. Its value is `/ipfs/<head record C
 
 **Head record**
 
-A small signed DAG-CBOR block that the IPNS record points to: `{schema, pin, seq, head, sig}`. `seq` increases with every head record and is also the IPNS sequence number; `head` is the CID of the latest version record. It holds no keys.
+A small signed DAG-CBOR block that the IPNS record points to: `{schema, pin, seq, head, names, sig}`. `seq` increases with every head record and is also the IPNS sequence number; `head` is the CID of the version the default branch points at; `names` holds every branch and tag (see [History as a graph](#history-as-a-graph)). It holds no keys.
 
 **What verification means**
 
@@ -165,10 +165,10 @@ Given a pin ID, a client can check without any key:
 
 1. The IPNS record is signed by the key in the pin ID.
 2. It points to a head record, and through it a version record, both signed by the same key.
-3. Following `prev` walks the full history, each step signed.
+3. Following `prev` and `parents` walks the full history, each step signed.
 4. Every block matches the CID that names it, from the version record down.
 
-With the pin's root key it also opens the content and checks that `meta.git.id` is the git commit of the version’s files, whose parent is the previous version’s commit. A reader recomputes it whenever it has the data and rejects a mismatch. With the key of one path it checks what [Verifying with one path's key](#verifying-with-one-paths-key) says.
+With the pin's root key it also opens the content and checks that `meta.git.id` is the git commit of the version’s files, whose parents are the commits of the versions it names as parents. A reader recomputes it whenever it has the data and rejects a mismatch. With the key of one path it checks what [Verifying with one path's key](#verifying-with-one-paths-key) says.
 
 **Index database**
 
@@ -182,6 +182,79 @@ Records, request bodies and commands of this protocol have `schema` 2, and every
 - The pin key derivation changed too, so one seed gives different pin IDs in protocol 1 and 2, and a protocol 2 record can never extend a protocol 1 pin.
 - `kunai-server` refuses to start on a protocol 1 index and names the directory; `reindex` refuses a block store that holds protocol 1 records.
 - The seed's text form (`kunai-seed-v1:…`) and the passkey keychain are unchanged: a seed stays valid, and its old pins do not come along.
+
+## History as a graph
+
+A pin is a git repository of one owner: versions with any number of parents, and names (branches, tags, any other ref) that point at them. A pin made before this is the same thing with one branch, `refs/heads/main`.
+
+### Schema 3
+
+| Record | Schema 2 | Schema 3 |
+| --- | --- | --- |
+| Version record | `n` is the place in a line; `prev` is version `n − 1`; `parents` is null | The same fields. `prev` is the first parent (null for a commit without one, whatever its `n`), `parents` the others in git's order, null when there are none; a parent may repeat, as git allows. `n` is an arrival number |
+| Head record | `{schema, pin, seq, head, sig}` | Has `names` too |
+| Grant | `body` is `{key, epoch, name, route}` | `body` has `follow` and `ref` too |
+
+Clients write schema 3. Everything signed under schema 2 stays valid and is read as it was; nothing is signed again. The first change to an old pin puts a schema 3 head on top of its schema 2 versions. After that an instance refuses a schema 2 head for the pin. Domains and derivations of schema 2 stay as they are, since the schema is inside what is signed; new ones begin with `kunai/v3/`. Request bodies, commands, claims, tree blocks and chunk lists have not changed and stay at schema 2.
+
+**Numbers.** `n` counts versions in the order they arrived at the pin, over all branches. Every parent has a lower number than its child. Nothing follows from two numbers being next to each other. A number is never given twice, also after its version was pruned. An address with a number keeps naming the same version for ever.
+
+### The head record's names
+
+`names` is `{replaces, last, epoch, refs, kept, sealed, own}`:
+
+| Field | Meaning |
+| --- | --- |
+| `replaces` | CID of the head record this one replaces, null for the first. An instance takes a head only if it replaces the current one: this is what makes two writers take turns |
+| `last` | The highest number given so far |
+| `epoch` | The epoch of the pin's root key that new versions use, and under which `sealed` is sealed |
+| `refs` | `[[handle, version CID], …]`, one for each name, in order of the handles |
+| `kept` | CIDs of versions that no name reaches and that nothing in this list follows from: the tips of what force pushes, deletions and unfinished pushes left. Everything they reach is kept too |
+| `sealed` | `{default, refs}` sealed under the names key (HKDF of the root key, info `kunai/v3/names`), associated data `kunai/v3/names` ‖ pin ‖ `seq`, random nonce, padded to a multiple of 512 bytes |
+| `own` | `{rekeyed}` sealed under the owner's key, associated data `kunai/v3/names-own` ‖ pin ‖ `seq`, padded the same way |
+
+- `sealed.default` is the full name of the default branch, or null. `sealed.refs` is one entry for each name in order of its bytes: `{name, id, tags, what}`. `name` is the full ref name (`refs/heads/dev`), `id` the object ID git has for the ref, `tags` the raw tag objects from the ref to the commit, the outermost first, and `what` is null. A ref that leads to a tree or a blob and not to a commit has `what` = `tree` or `blob`; its version is one made for it, holding that tree, or one file `blob`.
+- **A name's handle** is the first 16 bytes of HKDF of the root key with info `kunai/v3/ref/<name>`. Nobody without the root key can guess a name from it or test a guess.
+- `head` is the version the default branch points at. When `head` is the version of no entry of `refs`, the pin has no default branch: it holds an unfinished first push, or no name at all. It then names some version of the pin, so that the field is never empty.
+- **A head record is at most 1 MiB**; other records stay at 64 KiB. That is room for about 8,000 names, or about 900 tags each signed with a 1 KB message. More is refused by the client with that reason.
+
+**What the server learns:** how many names there are, which version each points at, that two heads have the same name (by its handle), and which versions are left over. Not a name, not which are branches or tags, and not which is a tag object. It cannot move a name: `refs` and `sealed` are signed by the pin's key.
+
+**What every reader checks:** the pin's signature on the head; that `seq` equals the IPNS record's; that `refs` is ordered and has no handle twice; with the root key, that the names and the handles are the same set, that `default` is one of them and points at `head`, that every tag object hashes to the ID before it and every version's commit is the ID at the end of the chain. The rollback check is as before: a `seq` lower than one seen is refused.
+
+**The holder of one path's key** cannot derive a handle, since handles come from the root key, and cannot open `sealed`. The link's grant carries the one handle it follows (`follow`), and that name (`ref`), sealed under the token. The reader finds the handle in the signed `refs` and takes the version beside it. It sees the other handles, which say nothing. A link that follows the default branch has neither: `head` is in the clear.
+
+### Moving names
+
+A publish carries any number of versions, zero included, one head record and one IPNS record, and is taken as a whole or not at all. So one signed request creates versions and moves, makes and deletes names.
+
+The instance checks: each version's signature and shape; that the numbers continue from the pin's last one without a gap; that each parent is a version of this pin, or an earlier one of the request, with a lower number and not pruned; the trees; that `replaces` is the current head record and `seq` is higher; that `last` is the last number; that every version in `refs` and `kept`, and `head`, is a version of the pin; and the plan's `names_per_pin` and `versions_per_pin`.
+
+**Two writers.** The one that comes second gets 409 with the current head. The client reads that head, and applies its own changes to the new names: each change says "name X goes from A to B". When X still is A, it is applied, the versions get the next free numbers and are signed again (no block is built or sent again), and the publish is sent again. When X is no longer A, the change is refused as git would: "fetch first". When the re-keyed paths changed in between, the trees are built again first (see below).
+
+**Nothing is removed by moving a name.** Before a client moves or deletes a name in a way that leaves its old version out of reach, it puts that version in `kept`. Removing versions is only done by:
+
+- **unpin of a version**, as before: its content goes and its record stays;
+- **prune**: `kunai prune <pin>` lists the versions that no name reaches, and on confirmation publishes a head without them in `kept` and sends `POST /api/v1/prune` with `PruneBody {schema, command, versions}`, a command (op `prune`, `target` = the CID of the list) signed by the pin's key. The instance refuses the whole request if a name or `kept` reaches one of them. A pruned version loses its content, its record and the share links that name it. A marker `removed/<pin>/<n>` keeps its number from being given again.
+
+**A removed version at the tip** (unpinned by its owner) is skipped as before: readers show the nearest first parent whose content is stored. A push onto that version is a move of the branch like any other, and commit IDs are never changed.
+
+**Storage.** The pin holds, and is charged for, everything reachable from `refs` and `kept`. `reindex` finds all of it from the signed head alone.
+
+**Announced to IPFS:** the head record, and the version record and root tree of each version in `refs`. Not older versions, and not what is only `kept`. A node that found a tip asks the same provider for the tip's `prev` and `parents`, over HTTPS (see [Finding a pin](#finding-a-pin-on-the-ipfs-network)), and so walks the history.
+
+### Re-keying with several branches
+
+Re-keyed paths belong to the pin and not to a branch: `names.epoch` is the epoch of the root, and `names.own.rekeyed` the epoch of every path that is not 0. (For a pin whose head is of schema 2 they are read from its latest version, as before.)
+
+- Every client that builds a version, on whatever branch, first raises the tree it starts from: the root to `names.epoch`, and each path of the list that the tree has and whose epoch is lower. Everything below a raised path is sealed again, with epoch 0 below it. So the first commit on each branch after a re-key uploads that path once more, unless another branch already holds the same bytes there: sealing is deterministic.
+- An old key therefore opens no version made afterwards on any branch. It still opens the versions made before, and a name can still point at one.
+- Re-keying a path drops the entries below it from the list. Re-keying the whole pin empties the list, ends every link, and gives the names new handles.
+- A re-key and a push at the same time: one of them gets the 409. A push that finds a changed list builds its trees again before it is sent.
+
+### Limits
+
+Plans have `names_per_pin` and `versions_per_pin` beside the others. Live and unreachable versions count, pruned ones do not. `KUNAI_MAX_VERSIONS` stays as the instance's own ceiling.
 
 ## Repositories
 
@@ -214,7 +287,7 @@ A repository pin's version names a root **tree block**. Every directory is one D
 | `chunked` | A chunk-list block (dag-cbor) | `100644` / `100755` |
 | `dir` | A tree block | `40000` (printed as `040000` by `git ls-tree`) |
 | `symlink` | One raw block holding the target: 1 byte to one chunk, no NUL | `120000` |
-| `gitlink` | Reserved for submodules: not followed (builders write an identity-multihash raw CID of the commit). Verifiers accept and ignore it; clients refuse to publish it | `160000` |
+| `gitlink` | A submodule: one raw block holding the 20 bytes of the commit ID, sealed like a file's. kunai keeps the pointer and never asks for the other repository. (Before schema 3 this kind was reserved, to be linked by an identity CID of the commit; no client ever wrote one, and that would have shown the ID in the clear) | `160000` |
 | `part` | A tree block holding a run of a large directory's entries, sealed under the directory's own key | none |
 
 **Chunks.** The chunk size is 1 MiB − 40 bytes (1,048,536), so that a sealed chunk is one block. A file of at most one chunk is `file`; a larger one is `chunked`. A chunk-list block is `{chunks: [CID], size}`, where `size` is the plaintext bytes beneath it. A list over n ≤ 16384 leaves links the n raw chunks in order; over more, its links are lower chunk lists, each a full subtree of 16384^(h−1) leaves except the last, where h is the least height with 16384^h ≥ n. All chunks are full except the last. The shape follows from the size, so a reader checks it and finds the chunks of any byte range by arithmetic. `size` is in the clear; it says no more than the chunks' own sizes do.
@@ -252,6 +325,7 @@ Everything is sealed with XChaCha20-Poly1305; a sealed value is a 24-byte nonce,
 | --- | --- | --- | --- |
 | File block, chunk, content block of a single-file pin | the node's sealing key | `kunai/v2/file` ‖ pin public key | deterministic |
 | Symlink target | the node's sealing key | `kunai/v2/symlink` ‖ pin | deterministic |
+| A submodule's commit ID | the node's sealing key | `kunai/v3/gitlink` ‖ pin | deterministic |
 | Entries of a tree block | the directory's sealing key | `kunai/v2/tree` ‖ pin | deterministic |
 | `enc.meta` | the metadata key | `kunai/v2/meta` ‖ pin ‖ `n` (u64 BE) | random |
 | `enc.own` | the owner's key | `kunai/v2/own` ‖ pin ‖ `n` (u64 BE) | random |
@@ -294,7 +368,7 @@ A key that somebody kept opens later versions too, because a path keeps its key.
 
 **Order of steps.** (1) Read what is under the path, seal it under the new keys and stage the blocks. (2) Revoke every grant at or below the path. (3) Publish the version. A client that stops before (2) has changed nothing; one that stops between (2) and (3) has ended links and not yet locked anyone out, and says so when it can. Running the command again finishes: sealing is deterministic, so the new blocks are the same and those already staged are not sent twice. The publish itself is one transaction.
 
-**An epoch is never used twice at a path.** An entry's epoch goes with the entry when a path is deleted, and a path made again would start at 0, where an old key opens it. So the owner's note of every version (`enc.own`) has, beside `findings`, a list `rekeyed` of `{path, epoch}`: the epoch a path starts at when it does not exist. It is left out while empty, is carried from version to version, and every builder of a version honours it. Re-keying a path drops the entries below it, whose keys changed with it; re-keying the whole pin empties the list. At most 200 paths are remembered; after that a client asks to re-key a folder above.
+**An epoch is never used twice at a path.** An entry's epoch goes with the entry when a path is deleted, and a path made again would start at 0, where an old key opens it. So the owner's note of every version (`enc.own`) has, beside `findings`, a list `rekeyed` of `{path, epoch}`: the epoch a path starts at when it does not exist. Since schema 3 the list is in the head record's `names.own`, for all branches together (see [Re-keying with several branches](#re-keying-with-several-branches)). Re-keying a path drops the entries below it, whose keys changed with it; re-keying the whole pin empties the list. At most 200 paths are remembered; after that a client asks to re-key a folder above.
 
 Re-keying costs the upload of everything under the path, and the instance stores it twice until older versions are unpinned. A pin that is a single file is re-keyed whole.
 
@@ -304,7 +378,7 @@ Every version is also a git commit, computed by pure functions in `kunai-core::g
 
 - **Blob ID:** SHA-1 of `blob <size>\0` followed by the bytes; for chunked files, streamed over the chunks.
 - **Tree ID:** SHA-1 of `tree <len>\0` followed, for each entry in git order (bytewise by name, a directory compared as if its name ended in `/`), by `<mode> <name>\0<20-byte id>`.
-- **Commit ID:** SHA-1 of `commit <len>\0` followed by `tree <hex>\n`, `parent <hex>\n` for the previous version's `git.id` (none for version 1), `author <author>\n`, `committer <committer>\n`, the `headers` bytes, `\n`, and the `message` bytes.
+- **Commit ID:** SHA-1 of `commit <len>\0` followed by `tree <hex>\n`, `parent <hex>\n` for the `git.id` of each parent, `prev` first, `author <author>\n`, `committer <committer>\n`, the `headers` bytes, `\n`, and the `message` bytes.
 - **Synthesized fields** (when `meta.git` has them null): author and committer are `kunai <PIN@kunai> CREATED +0000`, with PIN the pin ID and CREATED the record's `created` in decimal; headers are empty; the message is the title followed by `\n`, or `kunai\n` when the title is null or empty.
 
 A builder computes IDs only along changed paths: each entry records its child's ID, so an unchanged subtree is never rehashed.
@@ -340,7 +414,7 @@ The index keeps one row per block per pin (`held`) with a count of what keeps th
 
 Publishing a version adds rows for its new blocks, one count on each link of a new block, and one on the root: the writes follow the change. Unpinning a version takes one count off its root; a block whose count reaches zero takes one off each of its links, and so on down. A block is deleted from the block store once no pin holds or stages it; Kubo never has one, but for records and root trees (see Kubo follows). This release work is queued in the index and runs in bounded steps, for up to 20 seconds before the unpin answers and any rest in the background, so it survives a restart. A block shared by two pins, or by two versions of one pin, stays while either uses it. The head record a publish replaces is refused as soon as the publish answers and deleted in the background, within a minute.
 
-After the publish has answered, Kubo gets the version's records and its root tree, each pinned directly. It gets no other block of the repository. When a version is unpinned and no other live version has the same root, the root leaves Kubo.
+After the publish has answered, Kubo gets the head record and the record and root tree of each version a name points at, each pinned directly. It gets no other block of the repository. When no name points at a version any more, or it is unpinned, its blocks leave Kubo.
 
 ## The git bridge
 
@@ -363,28 +437,34 @@ After the publish has answered, Kubo gets the version's records and its root tre
 | `symlink` entry | blob of the target's bytes; mode `120000` |
 | `dir` entry (tree block, with its parts flattened) | tree of its entries in git order; mode `40000` |
 | `gitlink` entry | a `160000` entry naming the commit ID; no object is fetched |
-| version record of a repository | commit: `tree` the root's tree ID, `parent` the previous version's commit ID (none for version 1), then `meta.git`'s author, committer, headers and message, or the synthesized ones |
+| version record of a repository | commit: `tree` the root's tree ID, a `parent` for each parent version's commit ID in order, then `meta.git`'s author, committer, headers and message, or the synthesized ones |
 | version record of a single-file pin | commit whose tree holds one blob named `pin.<ext>`, mode `100644` |
-| the pin's head | `refs/heads/main`, and `HEAD` pointing at it |
+| a name of the head record | the ref of that name, at the object ID it was pushed with, with its tag objects |
+| the default branch | `HEAD` |
 
-**What `refs/heads/main` names.** The newest version whose content the source still stores. A removed latest version is skipped, as in the web client.
+**What is listed.** For the owner: `HEAD`, every branch and every tag (a tag object also with its `^{}` line), and every other ref under `refs/`, as git servers do. git's own refspec takes branches and tags on a clone, and the others when they are asked for. For a share link: the one name it follows, or `refs/heads/main` for a link to one version, and `HEAD` at it. A branch whose tip was removed is listed at its nearest first parent that remains.
 
-**Removed versions.** A version whose content was removed (unpinned) ends the history: its child becomes a shallow commit, listed in `$GIT_DIR/shallow`. A clone made before the removal and one made after it have the same IDs for every commit they share.
+**Removed versions.** A version whose content was removed (unpinned) ends the history: its children become shallow commits, listed in `$GIT_DIR/shallow`. A clone made before the removal and one made after it have the same IDs for every commit they share.
+
+**Shallow.** `--depth`, `--deepen` and `--unshallow` work with no format change: git passes the depth to the helper (`option depth`), the helper stops the walk there and writes the edge to `$GIT_DIR/shallow`, as it does for removed versions. `--shallow-since` and `--shallow-exclude` are refused.
 
 **Verification before writing.** The head is read and checked as everywhere else: the IPNS record's signature, the head record and the version record's pin signature, the link of every `prev`, and the rollback check against the sequences this machine has seen (`KUNAI_ACCEPT_ROLLBACK=1` accepts a rollback). Every block's hash is checked against the CID that named it. Every tree object is computed from the verified entries and must match the git ID and size the parent entry claims; every commit is computed and must match `meta.git.id`; every file must hash to its entry's blob ID. A single-file version's text is checked against its commit as the CLI checks it. A fetch writes nothing unless every check passes: the objects go into one temporary pack, which is indexed (one `git index-pack`) only after the whole fetch verified.
 
-**Fetching.** The helper walks back from `main` to the first version whose commit git already has (or to version 1, or to a removed version). Tree blocks are fetched a level at a time, 16 requests in parallel, for all those versions together; a directory whose tree object git already has is skipped with everything under it, and so is a file git has. Small files are fetched in parallel batches, large files 16 chunks at a time and streamed into the pack. Blocks come from the block address (see Direct reads). Where that is the instance itself, or a gateway that serves CAR, the blocks come on one stream per version (see One-stream fetch), four at a time, each leaving out what the version before it holds; the steps above are the same, reading blocks from the streams as they arrive, and any block a stream did not bring is requested on its own. Existence checks go through one `git cat-file --batch-command` process (git 2.36 or later).
+**Fetching.** The helper walks back from the versions asked for, over all parents, to versions whose commits git already has (or to one with no parent, or to a removed version). It reads the list of versions from the instance to ask for many records at a time; what it accepts is only what it reaches from the signed head. Tree blocks are fetched a level at a time, 16 requests in parallel, for all those versions together; a directory whose tree object git already has is skipped with everything under it, and so is a file git has. Small files are fetched in parallel batches, large files 16 chunks at a time and streamed into the pack. Blocks come from the block address (see Direct reads). Where that is the instance itself, or a gateway that serves CAR, the blocks come on one stream per version (see One-stream fetch), four at a time, each leaving out what the version before it holds; the steps above are the same, reading blocks from the streams as they arrive, and any block a stream did not bring is requested on its own. Existence checks go through one `git cat-file --batch-command` process (git 2.36 or later).
 
-**Pushing.** A push needs the pin's key (the seed). Each pushed commit becomes one version, published in order; the commit's author, committer, extra headers (such as `gpgsig`) and message are stored as raw bytes in `meta.git`, so the version's commit ID is the pushed commit's ID and a clone gets the same commits back. The version's title is the commit's subject line (at most 200 characters; none if empty); `created` is the time of the publish.
+**Pushing.** A push needs the pin's key (the seed). Each pushed commit the pin does not have becomes one version, parents first; the commit's author, committer, extra headers (such as `gpgsig`) and message are stored as raw bytes in `meta.git`, so the version's commit ID is the pushed commit's ID and a clone gets the same commits back. The version's title is the commit's subject line (at most 200 characters; none if empty); `created` is the time of the publish.
 
-- **Rules.** Only `refs/heads/main`, fast-forward only. Refused, each with a message naming the rule: other branches, tags, deleting `main`, a commit that builds neither on the pin's latest version nor, when that was removed, on the newest that remains (a force push included), a merge commit (more than one parent), a submodule (`160000`), any other mode than `100644`, `100755`, `120000` and `40000`, a name kunai cannot store (not UTF-8, not NFC, two names equal ignoring case, `.git`), a tree kunai would not reproduce exactly (an empty directory), a version record over the record cap, and anything over the pin's plan.
-- **Nothing from a refused push is published.** Every commit is parsed, checked and built before the first request that changes anything; the plan check covers every commit and the total bytes the pin lacks. Only then are blocks staged and the versions published.
-- **Building.** The git trees of a commit and its parent are compared by tree ID; only changed files are read from git and built into blocks, and only the directories above them are rebuilt (`tree::apply`). The built root must have the commit's tree ID.
+- **Names.** Any ref under `refs/`: made, moved, deleted. A move that is not a fast-forward is refused on the default branch, always, and on the others unless git asks for it (`+` or `--force`). A tag that exists moves only when forced. The default branch cannot be deleted: `kunai branches <pin> --default <name>` makes another one the default first. In a new pin the default is the branch of the push that `HEAD` names, else `main`, else `master`, else the first one. All refs of one push move in one publish; with some refused, the others go on, as with git (`--atomic` refuses all).
+- **Refused commits,** each with a message naming the rule: any mode other than `100644`, `100755`, `120000`, `160000` and `40000`, a name kunai cannot store (not UTF-8, not NFC, two names equal ignoring case, `.git`), an empty directory below the root, a version record over the record cap, and anything over the pin's plan.
+- **A long history** goes in pieces: about 1,000 commits or 64 MiB are built, staged and published, then the next. Until the last piece no name moves: each piece's head has the tips so far in `kept`. A push that was cut finds them there and goes on after them. The names move with the last piece. The memory used follows the piece, not the history.
+- **What the pin already has** is known from the names' commit IDs, from a list the helper keeps in `$GIT_DIR/kunai/` (which it checks against the signed records before it uses an entry), and otherwise from walking the history.
+- **Nothing from a refused push is named.** Every commit of a push that fits in one piece is checked and built before the first request that changes anything. In a longer one a refusal can come after pieces were published; no name has moved then, and `kunai prune` removes them.
+- **Building.** The git trees of a commit and its first parent are compared by tree ID; only changed files are read from git and built into blocks, and only the directories above them are rebuilt (`tree::apply`). The built root must have the commit's tree ID.
 - **Uploading.** Through the staged upload flow: one `have` for every new block, `stage` in batches of at most 64 blocks and 15 MiB (as CAR streams of up to 64 MiB when there is more than one batch), then the publish: one request for a single commit, and one batch for several (see Batch publish), up to the number the instance takes; a longer push sends several batches.
 - **Pacing and retries.** A rate-limited request (429) is signed anew and sent again after its `Retry-After`, or after a growing pause (0.5 s doubling to 30 s) without one, for up to `KUNAI_PUSH_WAIT` seconds in all (default 900); a wait that would go past that fails at once. A push that stops partway can be run again: staged blocks stay a day, published versions are the new base, and the push continues with the commits after them. A batch is published whole or not at all.
-- **New pins.** A push to a pin that does not exist yet must be a single commit with no parent; the pin ID must be one the seed makes (any index the CLI would find). The push says that nobody else can open the pin until `kunai share` makes a link; it makes none. A longer history is refused: kunai does not import history; publish the files with `kunai publish <dir>` and clone the pin.
-- **After the latest version was removed**, a push still builds on it: its commit ID is in its signed record, which stays. A clone that has that commit pushes as usual. A clone made since then has only the newest version that remains, so `list for-push` names that one, and the helper gives the pushed commits the removed version's commit as their parent. Their IDs change, a signature (`gpgsig`) no longer holds and is dropped with a notice, the new commits are written to the local repository, git's remote-tracking branch names the last one, and the push says to run `git reset --keep <remote>/main`. When every version was removed, one commit with no parent is accepted in the same way.
-- **Single-file pins** (made in the browser or by publishing one file): each pushed commit must hold exactly one file, the pin's `pin.<ext>`, mode `100644`, with text the pin accepts. Its bytes become the version's text; title, media type and language stay as they were.
+- **New pins.** A push to a pin that does not exist yet makes it, with all the history that is pushed. The pin ID must be one the seed makes (any index the CLI would find). The push says that nobody else can open the pin until `kunai share` makes a link; it makes none.
+- **When a version at a tip was removed,** the branch is listed at the nearest one that remains. A push onto either is taken; commit IDs are never changed.
+- **Single-file pins** (made in the browser or by publishing one file) have one branch and a line of versions, and take no other ref: each pushed commit must hold exactly one file, the pin's `pin.<ext>`, mode `100644`, with text the pin accepts. Its bytes become the version's text; title, media type and language stay as they were.
 
 ## Plans and accounts
 
@@ -488,6 +568,7 @@ All files but the profile's are canonical DAG-CBOR with `schema: 1`; a file with
 | `kind` | `text`, `code`, `data`, `html` or `folder` |
 | `size` | Bytes of the latest version |
 | `n` | How many versions it has |
+| `branches`, `tags` | How many of each a repository has; 0 when it is not known. Files with these fields have `schema: 2`, and `schema: 1` is still read |
 | `created`, `updated` | Unix seconds |
 | `gone` | Only when the pin was removed; every other field but `i` and `pin` is then empty or 0 |
 
@@ -549,8 +630,8 @@ A **grant** is a DAG-CBOR record the pin key signs (domain `kunai/v2/grant\0`). 
 | `origin` | The instance's origin; an instance refuses a grant made for another |
 | `pin` | Pin public key |
 | `lookup` | The lookup ID |
-| `version` | A version record's CID, or null to follow the latest version |
-| `body` | `{key, epoch, name, route}` sealed under the wrapping key, with associated data `kunai/v2/grant/body` ‖ pin ‖ lookup ID: the node key of the path, that node's own epoch, its last name (null for the whole pin) and its route (empty for the whole pin) |
+| `version` | A version record's CID, or null to follow a name |
+| `body` | `{key, epoch, name, route, follow, ref}` sealed under the wrapping key, with associated data `kunai/v2/grant/body` ‖ pin ‖ lookup ID: the node key of the path, that node's own epoch, its last name (null for the whole pin) and its route (empty for the whole pin). `follow` is the handle of the branch or tag the link follows and `ref` its name; both null for the default branch, or when `version` is set. A schema 2 grant has neither field and follows the default branch |
 | `own` | `{path, label}` sealed under the owner's key, with associated data `kunai/v2/grant/own` ‖ pin ‖ lookup ID |
 | `expires` | Unix seconds, or null |
 | `window` | Seconds after first use at which the grant ends, or null. At most 30 days |
@@ -559,6 +640,7 @@ A **grant** is a DAG-CBOR record the pin key signs (domain `kunai/v2/grant\0`). 
 
 - `body` and `own` are padded to a multiple of 512 bytes before sealing (a 4-byte big-endian length, the value, zeros), so their size does not give away a path or a label.
 - The path is sealed and not a field in the clear, because file names never appear outside sealed data. A person whose link covers `src/api` learns the name `api` and not `src`.
+- **What a link follows.** A name's version is looked up in the signed head at every read. When the name is gone, the link answers as one that ended. A link shows the version it follows and, by number, versions in that version's history; no others. Whoever holds the whole pin's key could open the other branches' blocks too: what a link shows limits the instance and honest clients, not the key.
 - The server cannot check that a grant's key is right. A grant with a wrong one is a link that does not work.
 - The grant's ID, for revoking it, is the dag-cbor CID of the signed record. People see the first 10 characters of the lookup ID in base64url.
 
@@ -610,7 +692,7 @@ After a revoke or an end, the link answers as if it never existed, on the instan
 | `/p/<pin id>`, `/p/<pin id>/v/<n>`, `/v/<version CID>` and anything below, plain | 403 and `this pin is private. Its owner can create a share link for it.` The same whether or not such a pin exists |
 | The same, `Accept: text/html` | 403 and one fixed page that names nothing. In the owner's browser it opens the pin with the owner's key, on the device |
 
-The owner's page keeps a path inside a repository behind the `#` (`/p/<pin id>#/src/main.rs`), so opening a folder of one's own pin sends no name to the server.
+The owner's page keeps a path inside a repository behind the `#` (`/p/<pin id>#/src/main.rs`), so opening a folder of one's own pin sends no name to the server. A branch or tag goes there too: `/p/<pin id>#@dev/src/main.rs`, with the name percent-encoded as one segment (`#@feature%2Fx/…`), and `#@tags%2Fv1.0/…` for a tag. A browser never sends what follows the `#`, so this address can be bookmarked or sent to one's own other device; there the page derives the key from the seed, opens the names and finds the branch. Without the seed it shows nothing.
 
 Pin IDs and CIDs are not secret and not enough to read anything: blocks, records and IPNS records are ciphertext and signatures that the IPFS network serves too. The API routes for clients (`/api/v1/pins`, `blocks`, `ipns`, `car`) therefore answer to anyone who has the ID.
 
@@ -627,7 +709,8 @@ Writes are authenticated by the signed records themselves, so the API has no ses
 | Method and path | Purpose |
 | --- | --- |
 | `POST /api/v1/publish` | Create a pin or add a version |
-| `POST /api/v1/publish/batch` | Add several versions to a pin in one commit |
+| `POST /api/v1/publish/batch` | Any number of versions and the moves of names, in one commit |
+| `POST /api/v1/prune` | Remove versions that no name reaches |
 | `POST /api/v1/grants` | Create a share link's grant |
 | `POST /api/v1/grants/list` | A pin's grants, for its owner |
 | `POST /api/v1/grants/revoke` | Delete a grant |
@@ -655,17 +738,17 @@ The body carries the signed version record, the signed head record, the signed I
 
 1. Recomputes every CID and rejects any mismatch.
 2. Verifies every signature against the pin key.
-3. Checks that `n` is the current head plus one and that `prev` is the current head.
+3. Checks the numbers, the parents and that the head replaces the current one (see [Moving names](#moving-names)). For a schema 2 head: that `n` is the current head plus one and that `prev` is the current head.
 4. Applies the size cap, rate limits, and denylist.
 5. Checks a repository's tree from its root (only blocks the pin does not hold yet), then the plan's limits.
 6. Writes the blocks to the block store and, in one index transaction, records the version and queues what Kubo has to do: put and pin the records and the root tree, drop the old head, put the IPNS record. No request waits for Kubo.
 7. Updates the index and returns the pin ID and version CID.
 
-Posting the same records twice is a no-op. A stale `prev` returns a conflict with the current head, so the client can rebase.
+Posting the same records twice is a no-op. A stale `replaces` or `prev` returns a conflict with the current head, so the client can rebase.
 
 **Batch publish**
 
-`BatchBody {schema, versions, head, ipns}` in strict DAG-CBOR, where each of `versions` is `{content, version}`: the version records oldest first (with the content block of a single-file version), one head record and one IPNS record for the last of them. The checks are those of a publish, for every version: signature, shape, tree, plan. The first version's `prev` must be the pin's current head and each later one's the version before it in the batch, so a batch adds to a pin's history and cannot bring one from elsewhere; the pin must exist. The head's `seq` need only be higher than the current one, and one batch raises it by one. All versions are committed in one database transaction: all are published or none is. At most `KUNAI_MAX_BATCH_VERSIONS` versions (default 100) and 16 MiB. A batch takes one token from the rate limits, as one publish does; the bytes it adds count in full.
+`BatchBody {schema, versions, head, ipns}` in strict DAG-CBOR, where each of `versions` is `{content, version}`: the version records oldest first (with the content block of a single-file version), one head record and one IPNS record for the last of them. The checks are those of a publish, for every version: signature, shape, tree, plan. With a schema 3 head the versions form a graph and there may be none at all; the pin need not exist. With a schema 2 head they must be a line on top of the current one. The head's `seq` need only be higher than the current one, and one batch raises it by one. All versions are committed in one database transaction: all are published or none is. At most `KUNAI_MAX_BATCH_VERSIONS` versions (default 1,000) and 16 MiB. A batch takes one token from the rate limits, as one publish does; the bytes it adds count in full.
 
 **Rate limits**
 
@@ -792,7 +875,7 @@ The server adds what a plain store cannot: 410 for a removed block and 451 for a
 | **A provider record on the DHT by a pure HTTP server** | A record can only come from a libp2p peer about itself (`handleAddProvider` in [go-libp2p-kad-dht](https://github.com/libp2p/go-libp2p-kad-dht)). Work in progress: [ipfs/specs#496](https://github.com/ipfs/specs/issues/496) | Not today |
 | **Kubo announces on kunai's behalf** | `Addresses.AppendAnnounce` adds the block address to the addresses Kubo announces for itself. `ipfs provide` and `ipfs routing provide` refuse a CID that is not in the local store, so Kubo can announce only what it holds | **Works, with released Kubo on both sides. Built** |
 
-**Why roots and records are enough.** A client walks from the block it asked for. Once it is connected to the provider of that block, it asks the same address for the blocks beneath. So kunai's Kubo holds, pins directly and announces three small blocks of a version: the version record, the head record and the root tree. The file blocks, chunk lists and lower trees are in the store only. (A single-file version's content block is reached from its record.)
+**Why roots and records are enough.** A client walks from the block it asked for. Once it is connected to the provider of that block, it asks the same address for the blocks beneath. So kunai's Kubo holds, pins directly and announces the head record and two small blocks for each version a name points at: the version record and the root tree. Older versions are walked to from there. The file blocks, chunk lists and lower trees are in the store only. (A single-file version's content block is reached from its record.)
 
 **What we tested** with stock nodes on a closed Docker network with its own DHT: node A pins one DAG-CBOR block that links to four raw blocks A does not have and announces `/dns/…/tcp/443/https`; node B, which knows nothing, runs `ipfs refs -r <root>`. With Kubo 0.41.0 and 0.43.2 on either side, B found A in the DHT, got all five blocks over HTTPS, and A sent none.
 
@@ -810,7 +893,7 @@ The server adds what a plain store cannot: 410 for a removed block and 451 for a
 ### Kubo follows
 
 - Publish, update, unpin and deny answer from kunai's own store and index and never wait for Kubo. What Kubo has to be told is written to a queue in the index, in the same transaction as the change. The queue survives a restart or a crash at any point, is applied in order per pin, and is retried until it succeeds.
-- For a new version Kubo gets the records and the root tree (`block/put`, then a direct pin). For a removal it loses the pin and the block (`pin/rm`, `block/rm`). There is nothing left for a garbage collection to find, so kunai starts none.
+- For a new head Kubo gets the head record, and the version record and root tree of each version a name points at (`block/put`, then a direct pin), and loses those no name points at any more. For a removal it loses the pin and the block (`pin/rm`, `block/rm`). There is nothing left for a garbage collection to find, so kunai starts none.
 - **What removal promises.** Removed content is gone from the instance at once: its links are refused as soon as the request has answered, and its blocks are deleted from the store, which is what the block address serves. (An unpin deletes for up to 20 seconds before it answers; only what is left after that is deleted in the background.) Then the CDN is purged. Copies that others have already fetched, and the provider records on the IPFS network, are outside kunai's control.
 
 **IPNS**
@@ -890,6 +973,8 @@ Server-rendered pages, then plain ES modules on top. No framework, no bundler, n
 
 Verification runs in the browser against the raw blocks: the head and version records, then every directory on the shown path against the tree ID its parent names, the root against the version's signed commit, and a shown file against its git blob ID. The server's listing must name exactly the verified entries. For a link to one path the check follows the route (see [Verifying with one path's key](#verifying-with-one-paths-key)). The panel states the result, the signer, the fingerprint, the `kunai verify` line, and that a signature proves which key published, not who holds it.
 
+**Branches, tags and history.** A repository pin's page has a switcher with the branches and the tags, each opened from the sealed names in the browser. The history shows the versions the branch in view reaches, newest first, and marks merges. "Compare" takes two branches, tags or versions and lists the files that differ, with a line diff for text files, skipping equal subtrees; all of it is worked out in the browser from sealed blocks. "New link" offers the branch in view, a tag, or this exact version. The app makes, moves and merges nothing. A reader's page shows only what its link follows. Requests carry pin IDs and CIDs, never a name.
+
 **Rendering.** Markdown through `pulldown-cmark`, sanitized with `ammonia`. Code is coloured by a small lexer in `kunai-render`, in weights and greys. CSV, TSV and JSON rows are a table, sorted in the browser, with the source one click away. HTML shows its source only and is never run. The same crate renders on the server for a share link and in WebAssembly for the owner.
 
 **Versions of files and pins in lists.** "+a −b" beside a version is computed in the browser from the texts of single-file pins. The version beside a file of a repository is found by walking back through at most 20 versions.
@@ -933,7 +1018,8 @@ kunai publish --share 7d notes.md  publishes, then makes a share link
 kunai share <pin> [path]           makes a share link for the pin, or for one file or folder
       --expires 1h|1d|7d|never     default 7d
       --window 10m                 ends this long after it is first used
-      --version <n>                names one version instead of following the latest
+      --branch <name> | --tag <name>   follows that name instead of the default branch
+      --version <n>                names one version instead of following a name
       --label <text>               a note only you can read
 kunai links <pin>                  lists the pin's share links
 kunai unshare <pin> <id>           revokes one (also: kunai unshare <link>)
@@ -946,6 +1032,9 @@ kunai get <link>/files/model.bin --range 0-1023   these bytes, fetching only the
 kunai history <pin or link> [--path src]
 kunai diff <pin or link> [--from N] [--to M] [--path P] [--name-only]
 kunai verify <pin or link> [--gateway <url>]
+kunai branches <pin> [--default <name>]   lists the branches; changes the default one
+kunai tags <pin>                   lists the tags
+kunai prune <pin> [--yes]          lists versions no name reaches; removes them once confirmed
 kunai rekey <pin> [path]           locks out whoever kept a key of the pin, or of one file or folder
 kunai pins [--search words]        lists your pins, from the account pin
            [--favorites] [--rebuild]
@@ -954,6 +1043,7 @@ kunai account | claim | unclaim    your account's plan and usage; link pins to i
 ```
 
 - **`<pin>`** is a pin ID or its address, with `/v/<n>` or `/files/<path>` after it. The owner's seed opens it. Without the seed the CLI says that the pin is private and that its owner can create a share link.
+- **`--branch`, `--tag`, `--version`** say what `get`, `verify`, `history` and `diff` read of one's own pin; without them it is the default branch. `update` adds to the default branch.
 - **`<link>`** is a share link. The CLI sends only its lookup ID and never the token.
 - `get` never trusts the server or the block address. It fetches raw blocks, sixteen at a time, checks them with `kunai-core`, and decrypts on the machine. A file goes to standard output or into `-o` as it arrives and is never held whole: `-o` names it only once all of it was checked, and standard output that ends in an error is not a whole file. For a link that covers one path it checks the route and says that names above it were not checked.
 - `verify --gateway` reads blocks and IPNS records from any public IPFS gateway. For a share link the grant still comes from the instance; the owner needs no instance at all.

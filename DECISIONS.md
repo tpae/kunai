@@ -2945,3 +2945,45 @@ windows. Its peak depended on the machine (119 to 168 MiB) and stood against the
 size. Measured: 120 to 127 and 130 to 134 MiB, on 2 and on 8 cores. With a re-key made to keep every
 block the test fails (419 and 866 MiB). The alternative, one window for both directions, would have
 made re-key slower to please a test.
+
+### D265: names live in the head record, inline
+
+The names are sealed in the head record itself, not in a block it links to. A move of a name then writes one block and needs no new
+kind of block to stage, count, free or announce. The price is a cap (1 MiB) and that a push rewrites all names. Tag objects are kept raw in the
+entry, so signed tags keep their IDs.
+
+### D266: a keyed handle for each name
+
+Somebody with the key of one folder has to find what their link follows, checked against the pin's signature, without the names key. So
+`refs` is in the clear with a handle for each name, derived from the root key, and the grant carries one handle. The server learns that two heads have
+the same name, which it could mostly infer from the versions. A separate signed record for each name was the alternative: more signatures, more blocks, and
+no single point where two writers meet.
+
+### D267: `replaces` makes writers take turns
+
+A `seq` that only has to be higher does not notice a writer who has not seen the last head. `replaces` names it. A strict `seq + 1` would do, but
+a client that comes back after a restore must be able to jump ahead.
+
+### D268: numbers are signed, and a push that lost a race signs again
+
+The instance could have handed out the numbers. Then an address with a number would name whatever the instance says. They stay in the signed record, and
+a push that comes second gives its versions new numbers and signs them again: 5,000 signatures take well under a second, and no block is built or sent again.
+
+### D269: `kept`, so that nothing depends on the index
+
+A version that no name reaches must stay, also when the index is lost. The signed head lists the tips of those. The same list carries an import
+that is not finished, so a cut push goes on from it, and no branch ever points at half a history.
+
+### D270: re-keyed paths belong to the pin
+
+If each branch had its own epochs, the old key would open new versions on every other branch. One list for the pin, honoured by every builder, closes that. Epochs below a
+re-keyed path start again from 0, so that the same path has the same key on every branch, and a link keeps working after a merge.
+
+### D271: a submodule's commit ID is sealed
+
+The reserved form was an identity CID of the commit among the tree's links, which are in the clear. Git object IDs never appear there. It is a sealed block of 20 bytes.
+
+### D272: a link shows one name
+
+A link to the whole pin could offer every branch to `git clone`. It shows what it follows and nothing else, so that an owner who shares a pin does not share
+their other branches by accident. The key in the link could open them; the spec says so.

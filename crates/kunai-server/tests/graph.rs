@@ -136,7 +136,14 @@ fn sound(s: &Server) {
 #[track_caller]
 fn sound_after_a_crash(s: &Server) {
     for l in said(&s.output(&["fsck", "--read"])).lines() {
-        assert!(l.contains("that nothing names") || l.contains("disagreement(s) remain") || l.contains("WARN") || l.contains("no disagreement") || l.starts_with("checked"), "{l}");
+        assert!(
+            l.contains("that nothing names")
+                || l.contains("disagreement(s) remain")
+                || l.contains("WARN")
+                || l.contains("no disagreement")
+                || l.starts_with("checked"),
+            "{l}"
+        );
     }
     s.cli(&["fsck", "--repair"]);
     sound(s);
@@ -149,7 +156,14 @@ fn sound_after_a_crash(s: &Server) {
 #[cfg_attr(not(debug_assertions), ignore = "needs a debug build: a release server has no kill points (cargo test without --release runs it)")]
 fn a_kill_at_any_step_of_a_push() {
     let mut s = Server::start(&[]);
-    for (at, done) in [("stage.stored", false), ("stage.committed", false), ("publish.received", false), ("publish.stored", false), ("publish.written", false), ("publish.committed", true)] {
+    for (at, done) in [
+        ("stage.stored", false),
+        ("stage.committed", false),
+        ("publish.received", false),
+        ("publish.stored", false),
+        ("publish.written", false),
+        ("publish.committed", true),
+    ] {
         let r = Repo::with_history(&s);
         let (before, stored) = (r.seen(), r.stored(&s));
         r.git(&["checkout", "-q", "dev"]);
@@ -202,7 +216,9 @@ fn a_kill_at_any_step_of_a_push() {
 #[cfg_attr(not(debug_assertions), ignore = "needs a debug build: a release server has no kill points (cargo test without --release runs it)")]
 fn a_kill_at_any_step_of_a_prune() {
     let mut s = Server::start(&[]);
-    for (at, done) in [("publish.received", false), ("publish.written", false), ("publish.committed", false), ("prune.written", false), ("prune.committed", true)] {
+    for (at, done) in
+        [("publish.received", false), ("publish.written", false), ("publish.committed", false), ("prune.written", false), ("prune.committed", true)]
+    {
         let r = Repo::with_history(&s);
         let (before, stored) = (r.seen(), r.stored(&s));
         let left = names::unreached(&s.inst(), &r.seed, &r.pin).unwrap();

@@ -5,7 +5,8 @@
 # with no kunai server in the path, and a stock Kubo that is told the pin's
 # name and nothing else. It resolves the name, fetches every block of the
 # version and checks each against its hash; kunai's Kubo sends none and
-# stores none.
+# stores none. A repository with branches is there too: only its tips are
+# announced, and the stranger walks from them to every older version.
 #   scripts/stranger.sh [<image of the stranger>...]
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -29,7 +30,7 @@ cleanup() {
 trap cleanup EXIT
 cleanup; mkdir -p "$WORK/init" "$WORK/data/store"
 pass() { echo "ok   $*"; }
-fail() { echo "FAIL $*"; docker logs "$P-b" 2>&1 | tail -15; exit 1; }
+fail() { echo "FAIL $*"; docker logs "$P-b" 2>&1 | tail -15 || true; exit 1; }
 ipfs() { local c=$1; shift; docker exec -u ipfs "$P-$c" ipfs "$@"; }
 ip() { docker inspect -f "{{(index .NetworkSettings.Networks \"$P\").IPAddress}}" "$P-$1"; }
 up() { # container, peers it must have
@@ -115,17 +116,38 @@ echo "a single text" > "$WORK/text"
 pin() { sed -n 's/.*"pin": "\([^"]*\)".*/\1/p' | head -1; }
 FOLDER=$("$BIN/kunai" --json publish "$WORK/folder" 2>/dev/null | pin)
 TEXT=$("$BIN/kunai" --json publish "$WORK/text" 2>/dev/null | pin)
+# Two branches, a merge and a tag, over a few commits.
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=A GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=A GIT_COMMITTER_EMAIL=a@b
+g() { git -C "$WORK/repo" -c init.defaultBranch=main "$@"; }
+mkdir "$WORK/repo"; g init -q
+for i in 1 2 3 4; do echo "$i" > "$WORK/repo/f$i"; g add -A; g commit -qm "$i"; done
+g checkout -qb dev HEAD~2; echo d > "$WORK/repo/d"; g add -A; g commit -qm d
+g checkout -q main; g merge -q --no-edit dev; g tag v1 HEAD~2
+g checkout -q dev; echo e > "$WORK/repo/d"; g commit -qam e
+REPO=$("$BIN/kunai" new); g remote add origin "$REPO"; REPO=${REPO##*/}
+PATH=$BIN:$PATH g push -q origin main dev v1 2>"$WORK/err" || fail "push: $(cat "$WORK/err")"
 [ -n "$FOLDER" ] && [ -n "$TEXT" ] || fail "publish"
 for _ in $(seq 200); do curl -s "http://$OPERATOR/healthz" | grep -q '"kubo_queue":{"depth":0' && break; sleep 0.2; done
 curl -s "http://$OPERATOR/healthz" | grep -q '"kubo_queue":{"depth":0' || fail "Kubo's queue did not empty: $(curl -s "http://$OPERATOR/healthz")"
 sleep 3 # the provider records
+
+# The tips have provider records and the versions behind them have none: what a
+# stranger gets of those it asks of the provider of a tip. Looked at before
+# there is one, since a node announces what it fetched.
+has() { [ -n "$(docker exec -u ipfs "$P-dht" timeout 10 ipfs routing findprovs -n 1 "$1" 2>/dev/null)" ]; }
+TIPS=$(sql "SELECT DISTINCT v.cid FROM versions v JOIN refs r ON r.pin = v.pin AND r.n = v.n WHERE v.pin = '$REPO'")
+OLD=$(sql "SELECT cid FROM versions v WHERE pin = '$REPO' AND NOT EXISTS (SELECT 1 FROM refs r WHERE r.pin = v.pin AND r.n = v.n)")
+[ "$(echo "$TIPS" | wc -l)" = 3 ] && [ "$(echo "$OLD" | wc -l)" = 4 ] || fail "tips: $TIPS; behind them: $OLD"
+for c in $TIPS; do has "$c" || fail "the tip $c is not announced"; done
+for c in $OLD; do ! has "$c" || fail "$c is announced and is not a tip"; done
+pass "the 3 tips of the repository are announced and the 4 versions behind them are not"
 
 for image in "${STRANGERS[@]}"; do
   docker rm -fv "$P-b" >/dev/null 2>&1 || true
   mkdir -p "$WORK/init-b"; cp "$WORK/init/900-test.sh" "$WORK/init-b/"
   docker run -d --name "$P-b" --network "$P" -v "$WORK/init-b:/container-init.d:ro" -e DHT="$DHT" -e RPC_OPEN= -e STRANGER=1 "$image" >/dev/null
   up b 1
-  for what in FOLDER TEXT; do
+  for what in FOLDER TEXT REPO; do
     name=${!what}
     HEAD=$(ipfs b name resolve --nocache "/ipns/$name" 2>&1) || fail "$image: resolve $what: $HEAD"
     T0=$(date +%s)

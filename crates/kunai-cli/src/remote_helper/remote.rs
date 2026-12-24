@@ -40,6 +40,15 @@ fn loopback(host: &str) -> bool {
     h == "localhost" || h.starts_with("127.") || h == "[::1]"
 }
 
+/// The address of a pin for git, as `parse_url` reads it.
+pub fn address(base: &str, pin: &PinId) -> String {
+    let (scheme, host) = base.split_once("://").unwrap_or(("https", base));
+    if (scheme == "http") == loopback(host) {
+        return format!("kunai://{host}/{pin}");
+    }
+    format!("kunai::{scheme}://{host}/{pin}")
+}
+
 /// `kunai://<host>/<pin id>` or `kunai://<host>/s/<token>`, or, for an
 /// instance at an explicit scheme, `kunai::https://<host>/...` (git passes
 /// the part after `kunai::`). `kunai://` means HTTPS, except for loopback
@@ -371,6 +380,9 @@ mod tests {
         let pin = kunai_core::keys::Seed::from_bytes([1; 32]).pin_key(0).pin_id();
         let u = parse_url(&format!("kunai://kunai.io/{pin}")).unwrap();
         assert_eq!((u.base.as_str(), u.name), ("https://kunai.io", Name::Pin(pin)));
+        for b in ["https://kunai.io", "http://127.0.0.1:8080", "http://localhost", "http://10.0.0.7:80", "https://localhost:8443"] {
+            assert_eq!(parse_url(address(b, &pin).trim_start_matches("kunai::")).unwrap().base, b);
+        }
         let u = parse_url(&format!("kunai://127.0.0.1:8080/{pin}/")).unwrap();
         assert_eq!(u.base, "http://127.0.0.1:8080");
         let u = parse_url(&format!("http://example.test:81/p/{pin}")).unwrap();

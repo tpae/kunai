@@ -173,11 +173,7 @@ fn target(db: &mut GitDb, src: &str, name: &str) -> Result<Target> {
 }
 
 fn is_ancestor(a: &Oid, b: &Oid) -> Result<bool> {
-    let st = Command::new("git")
-        .args(["merge-base", "--is-ancestor", &hex(a), &hex(b)])
-        .stderr(Stdio::null())
-        .status()
-        .context("running git merge-base")?;
+    let st = Command::new("git").args(["merge-base", "--is-ancestor", &hex(a), &hex(b)]).stderr(Stdio::null()).status().context("running git merge-base")?;
     Ok(st.success())
 }
 
@@ -636,15 +632,8 @@ impl<'a> Pusher<'a> {
             },
         };
         let mut keys = PathKeys::new(&base).starting_at(floors.clone());
-        let mut found = Found {
-            src: &mut src,
-            keys: &mut keys,
-            changes: &mut changes,
-            blocks: &mut fresh,
-            pieces: &mut store.large,
-            spool: &mut store.spool,
-            secrets,
-        };
+        let mut found =
+            Found { src: &mut src, keys: &mut keys, changes: &mut changes, blocks: &mut fresh, pieces: &mut store.large, spool: &mut store.spool, secrets };
         diff(&mut self.db, base_tree, want, "", &mut found)?;
         let (root, new) = tree::apply_with(&mut src, &base, &floors, changes)?;
         store.add(fresh);
@@ -748,8 +737,7 @@ impl<'a> Pusher<'a> {
         let candidates: Vec<Cid> = store.blocks.keys().chain(later.into_iter().map(|(c, _)| c)).copied().collect();
         let mut need = vec![];
         for chunk in candidates.chunks(MAX_HAVE) {
-            let v =
-                self.poster.ask("/api/v1/have", &mut || Ok(build::prepare_have(&self.seed, self.index, &self.s.base, chunk, crate::now())?.encode()))?;
+            let v = self.poster.ask("/api/v1/have", &mut || Ok(build::prepare_have(&self.seed, self.index, &self.s.base, chunk, crate::now())?.encode()))?;
             let set: HashSet<&str> = ["held", "staged"].iter().flat_map(|k| v[*k].as_array().into_iter().flatten()).filter_map(Value::as_str).collect();
             need.extend(chunk.iter().filter(|c| !set.contains(&*c.to_string())).copied());
         }
@@ -885,7 +873,9 @@ impl<'a> Pusher<'a> {
                 Err(_) => {
                     // Somebody else came first. Their names, our moves.
                     if t > 2 {
-                        std::thread::sleep(std::time::Duration::from_millis(u64::from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.subsec_micros() % 256) * (t as u64).min(8)));
+                        std::thread::sleep(std::time::Duration::from_millis(
+                            u64::from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.subsec_micros() % 256) * (t as u64).min(8),
+                        ));
                     }
                     let (epoch, rekeyed) = (self.names.epoch, self.names.rekeyed.clone());
                     self.read_head()?;

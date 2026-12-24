@@ -228,11 +228,7 @@ impl World {
             let m = here.join(to);
             let o = self.git(&m, &["fsck", "--full", "--strict"]);
             assert_eq!(o, "", "{to}");
-            all.push((
-                sorted(self.git(&m, &["rev-list", "--all", "--objects"])),
-                self.git(&m, &["for-each-ref"]),
-                self.git(&m, &["symbolic-ref", "HEAD"]),
-            ));
+            all.push((sorted(self.git(&m, &["rev-list", "--all", "--objects"])), self.git(&m, &["for-each-ref"]), self.git(&m, &["symbolic-ref", "HEAD"])));
         }
         assert!(all[0] == all[1], "the mirrors differ:\n{}\n\n{}", all[0].1, all[1].1);
     }
@@ -819,7 +815,8 @@ fn a_default_branch_from_before_a_rekey() {
     kunai_cli::rekey::rekey(&inst, &w.seed, &w.pin, "", quiet).unwrap();
     names::set_default(&inst, &w.seed, &w.pin, "old").unwrap();
     // By the app's way of changing files, not by git.
-    repo::apply_changes(&inst, &w.seed, &w.pin, None, &[("note.txt".into(), Some(repo::FileNode::File { data: b"n\n".to_vec(), exec: false }))], quiet).unwrap();
+    repo::apply_changes(&inst, &w.seed, &w.pin, None, &[("note.txt".into(), Some(repo::FileNode::File { data: b"n\n".to_vec(), exec: false }))], quiet)
+        .unwrap();
     assert!(!opens(&whole) && !opens(&team), "an old key opens a version made after the re-key");
     // And by git, on the same branch, in a clone.
     let b = w.clone("b");
@@ -883,4 +880,26 @@ fn a_single_file_pin_has_one_branch() {
     let s2 = w.t.path().join("s2");
     assert_eq!(w.git(&s2, &["log", "--format=%H"]), w.git(&s, &["log", "--format=%H"]));
     w.git(&s2, &["fsck", "--full", "--strict"]);
+}
+
+/// `kunai new` gives the address to push an existing repository to. It
+/// takes nothing: until something is pushed there it is the same again.
+#[test]
+fn an_existing_repository_goes_to_a_new_pin() {
+    let w = World::new();
+    w.git(w.t.path(), &["init", "-q", "-b", "master", "a"]);
+    let a = w.t.path().join("a");
+    w.commit(&a, "f", "0");
+    w.commit(&a, "f", "1");
+    w.git(&a, &["tag", "v1"]);
+    let to = w.kunai(&["new"]);
+    assert!(to.starts_with(&format!("kunai://{}/k51", w.base.trim_start_matches("http://"))), "{to}");
+    assert_eq!(w.kunai(&["new"]), to);
+    w.git(&a, &["remote", "add", "origin", &to]);
+    w.git(&a, &["push", "-q", "origin", "--all"]);
+    w.git(&a, &["push", "-q", "origin", "--tags"]);
+    assert_ne!(w.kunai(&["new"]), to);
+    let names = |of: &str| w.git(w.t.path(), &["ls-remote", "--heads", "--tags", of]);
+    assert_eq!(names(&to), names(a.to_str().unwrap()));
+    assert!(w.kunai(&["pins"]).contains(to.rsplit('/').next().unwrap()), "it is in the account's list");
 }

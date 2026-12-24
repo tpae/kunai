@@ -708,7 +708,8 @@ impl Db {
     /// The versions names point at whose content was removed.
     pub fn gone_tips(&self, pin: &str) -> Result<Vec<String>> {
         let c = self.read();
-        let mut st = c.prepare_cached("SELECT DISTINCT v.cid FROM refs r JOIN versions v ON v.pin = r.pin AND v.n = r.n WHERE r.pin = ?1 AND v.removed != 0")?;
+        let mut st =
+            c.prepare_cached("SELECT DISTINCT v.cid FROM refs r JOIN versions v ON v.pin = r.pin AND v.n = r.n WHERE r.pin = ?1 AND v.removed != 0")?;
         let rows = st.query_map([pin], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(rows)
     }

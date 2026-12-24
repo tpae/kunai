@@ -3044,3 +3044,9 @@ more on it under the current keys, as the re-key itself does for the default bra
 
 `main` if it was pushed, else `master`, else what HEAD is in the repository it is pushed from, else the first branch. HEAD first was the other choice; it makes
 whatever feature branch somebody was on the default of `git push --all`, and the default branch refuses forced pushes and deletion.
+
+### D279: `kunai new` prints an address and takes nothing
+
+`git push` to a new pin needs the pin's address first. A scan for a seed's pins stops at the first number that is not used, so a number cannot be
+set aside for a repository that may never be pushed. `kunai new` prints the next one. If something else is published first, the pin is that, and the push
+is refused as unrelated history; `kunai new` then prints another.

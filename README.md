@@ -130,13 +130,26 @@ git pull                                         # new versions, every object ve
 git push                                         # your pins only: each commit becomes a version
 ```
 
-A pin's history is one line on `main`. A push is fast-forward only, one
-version per commit, with no merges, tags, other branches or submodules.
-A new pin starts from one commit with no parent: to bring a project with
-history, run `kunai publish <dir>` and clone the pin. Nobody else can open a
-new pin until you make a share link with `kunai share`. A push says which new
-or changed files look like they hold a secret, and goes on, as `kunai publish`
-does.
+A repository with its whole history goes to a new pin in one push:
+
+```bash
+git remote add kunai $(kunai new)                # the address of a new pin
+git push kunai --all && git push kunai --tags
+```
+
+Branches, tags, merge commits, signed commits and tags, submodules, notes and
+any other ref come back with the same IDs. The instance sees which versions are
+tips and how many names there are, never a name. `git push --force` works on
+every branch but the default one, which `kunai branches <pin> --default <name>`
+changes. A push removes nothing: `kunai prune <pin>` lists the versions no
+branch or tag leads to and removes them. `--depth` makes a shallow clone, which
+is the way to take a repository with large files. `kunai branches <pin>` and
+`kunai tags <pin>` list the names.
+
+Nobody else can open a new pin until you make a share link with `kunai share`;
+a clone by share link has the one branch the link follows. A push says which
+new or changed files look like they hold a secret, and goes on, as
+`kunai publish` does.
 
 Your key file or `KUNAI_SEED` opens and signs your pins. git keeps a remote's
 address in `.git/config`, so a clone by share link keeps the token there: do

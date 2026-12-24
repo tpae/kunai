@@ -164,6 +164,10 @@ enum Cmd {
         #[arg(long)]
         accept_rollback: bool,
     },
+    /// Print the address of a new pin, to push a git repository to with all of
+    /// its history: git remote add kunai $(kunai new); git push kunai --all.
+    /// The pin is made by the first push; until then this prints the same one.
+    New,
     /// List the branches of a pin you own. The default one has a star.
     Branches {
         pin: String,
@@ -967,6 +971,13 @@ fn run() -> Result<()> {
                 eprintln!("the link {} to {} still opens it, and so does a key kept from there: re-key that to end both", a.short, covers(&a.path));
             }
             print(json, &r, |r| println!("{}", r.published.permanent))
+        }
+        Cmd::New => {
+            let seed = load_seed(true)?;
+            let inst = Instance::new(&cli.instance);
+            let pin = kunai_cli::new_pin(&inst, &seed)?;
+            let to = kunai_cli::remote_helper::remote::address(&inst.base, &pin);
+            print(json, &serde_json::json!({ "pin": pin.to_string(), "remote": to }), |_| println!("{to}"))
         }
         Cmd::Branches { pin, default } => {
             let (inst, seed, pin) = mine(&pin, &cli.instance)?;

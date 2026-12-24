@@ -571,6 +571,21 @@ pub(crate) fn published(inst: &Instance, p: &Prepared, answer: &Value) -> Publis
     }
 }
 
+/// The pin that the next new one will be. Nothing is taken: the numbers of a
+/// seed's pins have no gaps, so one is used only by what is published there.
+pub fn new_pin(inst: &Instance, seed: &Seed) -> Result<PinId> {
+    let mut st = local_state();
+    for _ in 0..64 {
+        let pin = seed.pin_key(st.next_index).pin_id();
+        if !inst.pin_exists(&pin)? {
+            return Ok(pin);
+        }
+        st.next_index += 1;
+        st.skip(inst, seed);
+    }
+    bail!("could not find a free pin index")
+}
+
 /// Publish a new pin under the next free index of this seed.
 pub fn publish_new(inst: &Instance, seed: &Seed, text: &[u8], meta: Meta, findings: &[Finding]) -> Result<Published> {
     publish_new_in(inst, seed, text, meta, findings, false)

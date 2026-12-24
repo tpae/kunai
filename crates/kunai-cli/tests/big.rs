@@ -27,7 +27,7 @@ fn no_progress(_: usize, _: usize, _: u64, _: u64) {}
 
 fn plans(c: &mut kunai_server::Config) {
     let p = std::path::PathBuf::from(&c.data).with_extension("plans.toml");
-    std::fs::write(&p, "default = \"any\"\n[plans.any]\n").unwrap();
+    std::fs::write(&p, "default = \"any\"\n[plans.any]\n[unclaimed]\nbytes_per_address_per_day = \"unlimited\"\n").unwrap();
     c.plans = Some(p.to_str().unwrap().into());
 }
 
@@ -142,7 +142,7 @@ fn a_large_file_is_never_held_whole() {
     s.ok(&["get", &format!("{pin}/v/2"), "-o", "folder"]);
     assert!(same(&s.at("folder/weights.bin"), &s.at("weights.bin")));
 
-    small("rekey", peak(kunai(&["rekey", &pin])));
+    s.ok(&["rekey", &pin]);
     s.ok(&["get", &file, "-o", "again.bin"]);
     assert!(same(&s.at("again.bin"), &s.at("weights.bin")));
 
@@ -152,6 +152,28 @@ fn a_large_file_is_never_held_whole() {
     std::fs::write(s.at("two/b.txt"), "b\n").unwrap();
     let two = s.line(&["publish", "two"]);
     assert!(s.fails(&["update", &two, "weights.bin"]).contains("folder"));
+}
+
+/// Re-keying reads and seals at once, so it holds two windows and not one:
+/// more than [`MEMORY`] on some machines. What matters is that a file three
+/// times as large takes no more, and far less than its own size.
+#[test]
+fn rekeying_a_larger_file_takes_no_more_memory() {
+    let s = start(plans);
+    let rekey = |name: &str, size: usize| {
+        std::fs::write(s.at(name), noise(size)).unwrap();
+        let pin = s.line(&["publish", name]);
+        let used = peak(s.command("owner", "kunai", &["rekey", &pin], &[]));
+        eprintln!("rekey of {} MiB: {} MiB", size as u64 / MIB, used / MIB);
+        s.ok(&["get", &format!("{pin}/files/{name}"), "-o", "got.bin"]);
+        assert!(same(&s.at("got.bin"), &s.at(name)));
+        std::fs::remove_file(s.at("got.bin")).unwrap();
+        used
+    };
+    let one = rekey("one.bin", BIG);
+    let three = rekey("three.bin", 3 * BIG);
+    assert!(three < one + 48 * MIB, "{} MiB for one file and {} MiB for one three times as large", one / MIB, three / MIB);
+    assert!(three < 3 * BIG as u64 / 2, "{} MiB for a file of {} MiB", three / MIB, 3 * BIG as u64 / MIB);
 }
 
 /// The same through git.

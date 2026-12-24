@@ -2933,3 +2933,15 @@ installer asks for no root, runs nothing until all of it has arrived, and compar
 same place as the archive: it finds a broken download, not a taken-over repository. Signed releases need a key that somebody
 keeps; that is the owner's to decide. The app's command is the script's address on the default branch, so it exists before the first
 release does, and then names the way to build from source.
+
+## Session 10: a pin is a whole git repository
+
+### D264: re-key's memory is checked by growth, not by the limit of the other commands
+
+Re-key reads old blocks ahead and sends new ones at the same time, so it holds two
+windows. Its peak depended on the machine (119 to 168 MiB) and stood against the
+160 MiB that hold for the others. The check now re-keys a file of 192 MiB and one of
+576 MiB: the second may take at most 48 MiB more than the first, and less than half its own
+size. Measured: 120 to 127 and 130 to 134 MiB, on 2 and on 8 cores. With a re-key made to keep every
+block the test fails (419 and 866 MiB). The alternative, one window for both directions, would have
+made re-key slower to please a test.

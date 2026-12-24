@@ -276,23 +276,24 @@ impl Server {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
-    /// What Kubo should hold by the index: the records and tree roots of
-    /// every live version and head, each pinned directly. Everything else
-    /// there is or was, content above all, must not be in Kubo.
+    /// What Kubo should hold by the index: the head record of every live pin,
+    /// and the record and tree root of each version a name points at, pinned
+    /// directly. Everything else there is or was, older versions and
+    /// content above all, must not be in Kubo.
     fn check_kubo(&self) {
         let k = real_kubo();
         let db = self.db();
         let (mut want, mut others): (HashSet<String>, HashSet<String>) = Default::default();
         {
             let c = db.conn();
-            let mut st = c.prepare("SELECT v.cid, v.content_cid, v.tree, v.removed, p.removed FROM versions v JOIN pins p ON p.id = v.pin").unwrap();
+            let mut st = c.prepare("SELECT v.cid, v.content_cid, v.tree, v.removed, p.removed OR NOT EXISTS (SELECT 1 FROM refs r WHERE r.pin = v.pin AND r.n = v.n) FROM versions v JOIN pins p ON p.id = v.pin").unwrap();
             for r in st
                 .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?, r.get::<_, bool>(3)?, r.get::<_, bool>(4)?)))
                 .unwrap()
             {
-                let (v, content, tree, removed, pin_removed) = r.unwrap();
-                if pin_removed { &mut others } else { &mut want }.insert(v);
-                if tree && !removed && !pin_removed { &mut want } else { &mut others }.insert(content);
+                let (v, content, tree, removed, unnamed) = r.unwrap();
+                if unnamed { &mut others } else { &mut want }.insert(v);
+                if tree && !removed && !unnamed { &mut want } else { &mut others }.insert(content);
             }
             let mut st = c.prepare("SELECT head_cid, removed FROM pins").unwrap();
             for r in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))).unwrap() {

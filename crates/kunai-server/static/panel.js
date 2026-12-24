@@ -3,7 +3,7 @@
 // drawn only where it is in view, and read as it is scrolled to.
 import * as kunai from './kunai.js';
 import * as book from './book.js';
-import { $, $$, el, icon, day, KIND_ICON } from './ui.js';
+import { $, $$, el, icon, day, count, KIND_ICON } from './ui.js';
 
 export const pinName = (p) => p.name || (p.kind === 'folder' ? 'Untitled folder' : 'Untitled pin');
 const pinIcon = (p) => KIND_ICON[p.kind] || 'doc';
@@ -120,7 +120,7 @@ export function panel(at) {
     return el('li', { 'data-id': p.pin },
       el('a', { href: `/p/${p.pin}`, 'aria-current': p.pin === here ? 'page' : null, title: pinName(p), onclick: () => kunai.rememberIndex(p.pin, p.index) },
         icon(pinIcon(p), at.large ? 22 : 18),
-        at.large ? el('span', { class: 'words' }, name, el('span', { class: 'sub' }, el('span', {}, `v${p.n || 1}`), el('span', {}, day(p.updated || p.created || 0)))) : name),
+        at.large ? el('span', { class: 'words' }, name, el('span', { class: 'sub' }, el('span', {}, `v${p.n || 1}`), p.branches ? el('span', { class: 'refs' }, `${count(p.branches, 'branch', 'branches')}${p.tags ? `, ${count(p.tags, 'tag')}` : ''}`) : null, el('span', {}, day(p.updated || p.created || 0)))) : name),
       b);
   }
 
@@ -153,7 +153,7 @@ export function panel(at) {
   const long = lane(at.list, at.scroller, {
     height: at.height,
     draw: pinRow,
-    sign: (p) => `${p.n} ${p.updated} ${p.name} ${book.isFavorite(p.index)}`,
+    sign: (p) => `${p.n} ${p.branches} ${p.tags} ${p.updated} ${p.name} ${book.isFavorite(p.index)}`,
     more: (n) => (looking() ? book.all() : book.reach(n)).then(show).catch(console.warn),
   });
   const favorites = at.favorites ? few(at.favorites, at.large ? 5 : 8, pinRow) : () => {};

@@ -1186,7 +1186,9 @@ fn diff(db: &mut GitDb, old: Option<Oid>, new: Oid, prefix: &str, out: &mut Foun
                 out.blocks.extend(b);
                 out.changes.push(Change::Put(path, c));
             }
-            m => bail!("{path} has mode {m}, which kunai cannot store (kunai rule: modes 100644, 100755, 120000, 160000 and 40000, and 100664 and 040000 of old tools)"),
+            m => bail!(
+                "{path} has mode {m}, which kunai cannot store (kunai rule: modes 100644, 100755, 120000, 160000 and 40000, and 100664 and 040000 of old tools)"
+            ),
         }
     }
     Ok(())

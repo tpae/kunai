@@ -29,6 +29,8 @@ pub const RESERVED: u64 = FIRST - 255;
 pub const SHARD: u64 = 64;
 /// The schema of the files in the account pin.
 pub const SCHEMA: u64 = 1;
+/// The schema of one with rows that count branches and tags.
+pub const COUNTED: u64 = 2;
 pub const TITLE: &str = "Kunai account";
 
 pub const MAX_NAME: usize = 200;
@@ -88,6 +90,11 @@ pub struct Row {
     /// How many versions it has.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub n: u64,
+    /// How many branches and tags a repository has; 0 when that is not known.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub branches: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub tags: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub created: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -175,10 +182,15 @@ fn decode<T: DeserializeOwned>(what: &str, bytes: &[u8], json: bool) -> Result<T
     }
     let bad = |e: String| Error::Record(format!("{what} in the account pin: {e}"));
     let p: Probe = parse(bytes, json).map_err(bad)?;
-    if p.schema != SCHEMA {
-        return Err(Error::Record(format!("{what} in the account pin {NEWER} (schema {}, this one reads {SCHEMA})", p.schema)));
+    if !(SCHEMA..=COUNTED).contains(&p.schema) {
+        return Err(Error::Record(format!("{what} in the account pin {NEWER} (schema {}, this one reads up to {COUNTED})", p.schema)));
     }
     parse(bytes, json).map_err(bad)
+}
+
+/// The schema of a file with these rows.
+fn schema_of<'a>(rows: impl IntoIterator<Item = &'a Row>) -> u64 {
+    if rows.into_iter().any(|r| r.branches + r.tags > 0) { COUNTED } else { SCHEMA }
 }
 
 /// One file of the index.
@@ -269,7 +281,7 @@ impl Row {
     /// A row for a pin of this seed.
     #[allow(clippy::too_many_arguments)]
     pub fn new(seed: &Seed, i: u64, name: &str, kind: &str, size: u64, n: u64, created: u64, updated: u64) -> Row {
-        Row { i, pin: seed.pin_key(i).public().to_vec(), name: cut(name.trim(), MAX_NAME), kind: kind.into(), size, n, created, updated, gone: false }
+        Row { i, pin: seed.pin_key(i).public().to_vec(), name: cut(name.trim(), MAX_NAME), kind: kind.into(), size, n, created, updated, ..Default::default() }
     }
     fn gone(seed: &Seed, i: u64) -> Row {
         Row { i, pin: seed.pin_key(i).public().to_vec(), gone: true, ..Default::default() }
@@ -553,7 +565,7 @@ impl Account {
         }
         let new = limited(favorites.into_values().collect(), MAX_FAVORITES, |f| (f.on, f.at), "favorites")?;
         if new != sorted(old, |f| f.row.i) {
-            files.push((FAVORITES.into(), Some(to_cbor(&FavoriteFile { schema: SCHEMA, pins: new }))));
+            files.push((FAVORITES.into(), Some(to_cbor(&FavoriteFile { schema: schema_of(new.iter().map(|f| &f.row)), pins: new }))));
         }
 
         for (s, (rows, was)) in touched {
@@ -562,7 +574,7 @@ impl Account {
                 if let Some(old) = shards.get(&s).filter(|o| o.child.entry.name != name) {
                     files.push((format!("{PINS}/{}", old.child.entry.name), None));
                 }
-                files.push((format!("{PINS}/{name}"), Some(to_cbor(&RowFile { schema: SCHEMA, pins: rows.into_values().collect() }))));
+                files.push((format!("{PINS}/{name}"), Some(to_cbor(&RowFile { schema: schema_of(rows.values()), pins: rows.into_values().collect() }))));
             }
         }
 

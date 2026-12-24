@@ -1083,7 +1083,12 @@ fn modes_that_old_tools_wrote() {
     let w = World::new();
     let a = w.init("a");
     let object = |kind: &str, body: &[u8]| {
-        let mut p = w.command(true, &a, "git", &["hash-object", "-w", "-t", kind, "--literally", "--stdin"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let mut p = w
+            .command(true, &a, "git", &["hash-object", "-w", "-t", kind, "--literally", "--stdin"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
         p.stdin.take().unwrap().write_all(body).unwrap();
         String::from_utf8(p.wait_with_output().unwrap().stdout).unwrap().trim().to_string()
     };

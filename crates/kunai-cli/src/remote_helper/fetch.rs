@@ -94,6 +94,8 @@ pub struct Session {
     pub which: Which,
     pub progress: bool,
     pub listed: Option<Listed>,
+    /// Root keys by epoch.
+    keys: Mutex<HashMap<u64, NodeKey>>,
     /// Counters for the last fetch.
     pub stats: Stats,
 }
@@ -119,6 +121,7 @@ impl Session {
             which,
             progress: false,
             listed: None,
+            keys: Default::default(),
             stats: Stats::default(),
         };
         match &url.name {
@@ -153,12 +156,26 @@ impl Session {
         })
     }
 
-    fn version(&self, cid: Cid, rec: VersionRecord) -> Result<Version> {
-        let access = self.access()?;
-        if self.shared && access.root_key(&rec).is_err() {
-            bail!("the pin was locked with a new key after version {}, and this link opens only what came later: git needs the whole history", rec.n);
+    /// The root key of a version's epoch. Making one from a seed takes longer
+    /// than opening what it opens, so it is made once.
+    fn key(&self, rec: &VersionRecord) -> Result<NodeKey> {
+        let mut keys = self.keys.lock().unwrap();
+        if let Some(k) = keys.get(&rec.enc.epoch).filter(|k| rec.pin == k.pin) {
+            return Ok(k.clone());
         }
-        let meta = access.meta(&rec)?.expect("the whole pin is covered");
+        let k = self.access()?.root_key(rec)?;
+        keys.insert(rec.enc.epoch, k.clone());
+        Ok(k)
+    }
+
+    fn version(&self, cid: Cid, rec: VersionRecord) -> Result<Version> {
+        let key = match self.key(&rec) {
+            Err(_) if self.shared => {
+                bail!("the pin was locked with a new key after version {}, and this link opens only what came later: git needs the whole history", rec.n)
+            }
+            k => k?,
+        };
+        let meta = verify::open_meta(&rec, &key)?;
         let commit = meta.git.id20()?;
         Ok(Version { cid, rec, meta, commit })
     }
@@ -377,10 +394,10 @@ impl Session {
         let coming: HashSet<Oid> = versions.iter().map(|(v, _)| v.commit).collect();
         let mut jobs = vec![];
         for (v, ids) in versions.iter().filter(|(v, _)| v.rec.is_tree()) {
-            let mut have = None;
+            let mut have = vec![];
             for (c, id) in v.rec.all_parents().zip(ids) {
-                if have.is_none() && (coming.contains(id) || db.has(id)?) {
-                    have = Some(*c);
+                if coming.contains(id) || db.has(id)? {
+                    have.push(*c);
                 }
             }
             jobs.push(car::Job { version: v.cid, body: v.rec.body_cid(), have });
@@ -404,7 +421,7 @@ impl Session {
         let result = (|| -> Result<()> {
             let mut w = Writer { blocks, db: &mut db, pack: &mut pack, seen: HashSet::new(), files: vec![], stats: Stats::default() };
             for some in versions.chunks(TOGETHER) {
-                w.versions(&access, &self.pin.to_string(), some)?;
+                w.versions(&|r| self.key(r), &self.pin.to_string(), some)?;
             }
             for (l, rec) in &others {
                 // A name for a tree or a blob: no commit is written.
@@ -531,15 +548,14 @@ impl Writer<'_> {
     }
 
     /// Write these versions: their trees, their commits and their files.
-    fn versions(&mut self, access: &Access, pin: &str, versions: &[(Version, Vec<Oid>)]) -> Result<()> {
+    fn versions(&mut self, key: &dyn Fn(&VersionRecord) -> Result<NodeKey>, pin: &str, versions: &[(Version, Vec<Oid>)]) -> Result<()> {
         // Trees of every repository version first, a level at a time across
         // versions; then their files.
         let roots: Vec<(Cid, NodeKey)> =
-            versions.iter().filter(|(v, _)| v.rec.is_tree()).map(|(v, _)| Ok((v.rec.body_cid(), access.root_key(&v.rec)?))).collect::<Result<_>>()?;
+            versions.iter().filter(|(v, _)| v.rec.is_tree()).map(|(v, _)| Ok((v.rec.body_cid(), key(&v.rec)?))).collect::<Result<_>>()?;
         let mut trees = self.trees(&roots)?.into_iter();
         for (v, parents) in versions {
-            let tree =
-                if v.rec.is_tree() { trees.next().expect("one root per repository version") } else { self.single_file(&access.root_key(&v.rec)?, v, parents)? };
+            let tree = if v.rec.is_tree() { trees.next().expect("one root per repository version") } else { self.single_file(&key(&v.rec)?, v, parents)? };
             let f = git::fields(&v.meta, pin, v.rec.created);
             let body = git::commit_body(&tree, parents, &f.author, &f.committer, &f.headers, &f.message);
             if git::oid_of("commit", &body) != v.commit {

@@ -7,17 +7,13 @@ use crate::repo::{Progress, Sent, Summary, TreeDraft, root_child, upload};
 use crate::share::{self, LinkRow};
 use crate::{Instance, PublishError, Published, index_of, now, published};
 use anyhow::{Result, anyhow, bail};
-use kunai_core::build;
 use kunai_core::cids::Cid;
 use kunai_core::fetch::{self, Source};
-use kunai_core::git;
 use kunai_core::keys::{NodeKey, Seed};
-use kunai_core::names::Ref;
 use kunai_core::pinid::PinId;
 use kunai_core::rekey as core;
 use kunai_core::tree::{self, Child, Floors};
 use kunai_core::verify::{self, PinState};
-use kunai_core::wire::{BatchBody, BatchVersion};
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -138,7 +134,7 @@ pub(crate) type Epochs = (u64, Vec<kunai_core::records::Rekeyed>);
 pub fn catch_up(inst: &Instance, seed: &Seed, pin: &PinId, name: &str) -> Result<Epochs> {
     let index = index_of(seed, pin)?;
     for _ in 0..5 {
-        let (state, mut names) = crate::names::read(inst, seed, pin)?;
+        let (state, names) = crate::names::read(inst, seed, pin)?;
         let at = names.refs.get(name).cloned().ok_or_else(|| anyhow!("the pin has no branch {}", kunai_core::util::shown(name)))?;
         let epochs = (names.epoch, names.rekeyed.clone());
         let rec = verify::verify_version(pin, &at.at, &inst.block(&at.at)?)?;
@@ -159,20 +155,10 @@ pub fn catch_up(inst: &Instance, seed: &Seed, pin: &PinId, name: &str) -> Result
         let (blocks, pieces) = io.done();
         let draft = TreeDraft { root: root.clone(), blocks, pieces, summary, findings: vec![] };
         upload(inst, seed, index, &draft, &|_, _, _, _| {})?;
-        let title = verify::open_meta(&rec, &key)?.title;
-        let now = now();
-        let commit = build::Commit { root, fields: git::synthesize(&pin.to_string(), now, title.as_deref()), title, findings: vec![] };
-        let before = build::found_before(seed, index, &rec);
-        let parent = build::Parent { cid: at.at, id: at.peeled()?, epoch: rec.enc.epoch, findings: &before };
-        names.last += 1;
-        let made = build::prepare_commit(seed, index, names.last, &[parent], &commit, now)?;
-        names.refs.insert(name.into(), Ref::commit(made.cid, made.id));
-        let (_, head, ipns, seq) = build::prepare_head(seed, index, Some(&state), &names, state.version, now)?;
-        let versions = vec![BatchVersion { content: None, version: made.bytes }];
-        let body = BatchBody { schema: kunai_core::SCHEMA, versions, head, ipns }.encode();
-        match inst.post_signed("/api/v1/publish/batch", &mut || Ok(body.clone())) {
+        let up = core::catch_up(seed, index, &state, names, name, &rec, root, now())?;
+        match inst.post_signed("/api/v1/publish/batch", &mut || Ok(up.body.clone())) {
             Ok(_) => {
-                inst.record_seq(pin, seq);
+                inst.record_seq(pin, up.seq);
                 return Ok(epochs);
             }
             Err(PublishError::Conflict(_)) => continue,

@@ -7,6 +7,11 @@
 //! already, and finds that out by walking the two trees side by side, so
 //! the work follows the difference and not the repository.
 //!
+//! `POST /api/v1/car` streams many versions of a history in one answer: every
+//! block once, and for each version what none of its given versions holds
+//! (D284). A walk through a history asks it for the records alone, or for
+//! each record and root.
+//!
 //! The blocks are the stored ones: ciphertext, which does not shrink, so
 //! the stream is not compressed, and no key is read here. A block on the
 //! denylist is left out; a client that asks for it on its own is told why.
@@ -153,7 +158,49 @@ fn fresh(s: &AppState, cids: Vec<Cid>, seen: &mut HashSet<Cid>) -> Result<Vec<Ci
     Ok(if denied.is_empty() { new } else { new.into_iter().filter(|c| !denied.contains(c)).collect() })
 }
 
-/// Send every block under `root` that is not under `have`, if given.
+/// Blocks read for one stream and kept a moment: in a history the older side
+/// of one version is the newer side of the next.
+#[derive(Default)]
+struct Near {
+    kept: HashMap<Cid, Bytes>,
+    size: usize,
+}
+
+/// Bytes [`Near`] keeps at most.
+const NEAR: usize = 4 << 20;
+
+impl Near {
+    fn keep(&mut self, c: Cid, b: &Bytes) {
+        if self.size + b.len() > NEAR {
+            *self = Near::default();
+        }
+        if self.kept.insert(c, b.clone()).is_none() {
+            self.size += b.len();
+        }
+    }
+
+    /// The nodes `cids`, in order. A level of a tree is at most as large as
+    /// one version's directories.
+    async fn read(&mut self, s: &AppState, cids: &[Cid]) -> Result<Vec<(Cid, Option<Bytes>)>, String> {
+        let missing: Vec<Cid> = cids.iter().copied().filter(|c| !self.kept.contains_key(c)).collect();
+        let mut got: HashMap<Cid, Option<Bytes>> = cids.iter().filter_map(|c| Some((*c, Some(self.kept.get(c)?.clone())))).collect();
+        let mut st = std::pin::pin!(read(s, &missing));
+        while let Some(r) = st.next().await {
+            let (c, b) = r?;
+            if let Some(b) = &b {
+                self.keep(c, b);
+            }
+            got.insert(c, b);
+        }
+        Ok(cids.iter().map(|c| (*c, got.get(c).cloned().flatten())).collect())
+    }
+}
+
+/// Nodes of one level read at once.
+const NODES: usize = 256;
+
+/// Send every block under `root` that is not under one of `have`, and not
+/// sent on this stream already (`seen`).
 ///
 /// The two graphs are walked level by level. A CID both have at some level
 /// is dropped from both, unread, so equal subtrees cost nothing. A subtree
@@ -161,10 +208,9 @@ fn fresh(s: &AppState, cids: Vec<Cid>, seen: &mut HashSet<Cid>) -> Result<Vec<Ci
 /// costs bytes and nothing else. The chunks of a file that changed are all
 /// sent: what clients keep of a version is its files, not its blocks, and
 /// a file is rebuilt from all its chunks.
-async fn walk(s: &AppState, root: Cid, have: Option<Cid>, sink: &mut Sink) -> Result<(), String> {
-    let mut seen = HashSet::new();
-    let mut old_seen: HashSet<Cid> = have.into_iter().collect();
-    let mut old: Vec<Cid> = have.into_iter().collect();
+async fn walk(s: &AppState, root: Cid, have: &[Cid], seen: &mut HashSet<Cid>, near: &mut Near, sink: &mut Sink) -> Result<(), String> {
+    let mut old_seen: HashSet<Cid> = have.iter().copied().collect();
+    let mut old: Vec<Cid> = have.to_vec();
     let mut leaves: Vec<Cid> = vec![];
     let mut level = vec![root];
     // Everything under a chunk list is sent, whatever the client has.
@@ -175,28 +221,27 @@ async fn walk(s: &AppState, root: Cid, have: Option<Cid>, sink: &mut Sink) -> Re
         // The other version's next level, of the subtrees that differ.
         let open: Vec<Cid> = old.iter().copied().filter(|c| c.codec() != RAW && !here.contains(c)).collect();
         let mut old_next = vec![];
-        {
-            let mut st = std::pin::pin!(read(s, &open));
-            while let Some(r) = st.next().await {
-                if let (c, Some(b)) = r? {
-                    old_next.extend(car::links(&c, &b).map_err(|e| e.to_string())?.into_vec().into_iter().filter(|l| old_seen.insert(*l)));
-                }
+        for some in open.chunks(NODES) {
+            for (c, b) in near.read(s, some).await? {
+                let Some(b) = b else { continue };
+                old_next.extend(car::links(&c, &b).map_err(|e| e.to_string())?.into_vec().into_iter().filter(|l| old_seen.insert(*l)));
             }
         }
         let (raw, nodes): (Vec<Cid>, Vec<Cid>) = level_new.into_iter().partition(|c| c.codec() == RAW);
         leaves.extend(raw);
-        let nodes = fresh(s, nodes, &mut seen)?;
+        let nodes = fresh(s, nodes, seen)?;
         let mut next = vec![];
-        let mut st = std::pin::pin!(read(s, &nodes));
-        while let Some(r) = st.next().await {
-            let (c, Some(b)) = r? else { continue };
-            sink.block(&c, &b).await?;
-            match car::links(&c, &b).map_err(|e| e.to_string())? {
-                Links::None => {}
-                Links::Tree(l) => next.extend(l),
-                Links::Chunks(l) => {
-                    whole.extend(l.iter().copied());
-                    next.extend(l);
+        for some in nodes.chunks(NODES) {
+            for (c, b) in near.read(s, some).await? {
+                let Some(b) = b else { continue };
+                sink.block(&c, &b).await?;
+                match car::links(&c, &b).map_err(|e| e.to_string())? {
+                    Links::None => {}
+                    Links::Tree(l) => next.extend(l),
+                    Links::Chunks(l) => {
+                        whole.extend(l.iter().copied());
+                        next.extend(l);
+                    }
                 }
             }
         }
@@ -206,7 +251,7 @@ async fn walk(s: &AppState, root: Cid, have: Option<Cid>, sink: &mut Sink) -> Re
     // A file may sit deeper in the other version than in this one.
     leaves.retain(|c| whole.contains(c) || !old_seen.contains(c));
     for some in leaves.chunks(1024) {
-        let some = fresh(s, some.to_vec(), &mut seen)?;
+        let some = fresh(s, some.to_vec(), seen)?;
         let mut st = std::pin::pin!(read(s, &some));
         while let Some(r) = st.next().await {
             if let (c, Some(b)) = r? {
@@ -235,30 +280,142 @@ fn have_of(s: &AppState, pin: &PinRow, query: Option<&str>) -> ApiResult<Option<
 pub async fn serve(s: &AppState, pin: &PinRow, v: &VersionRow, query: Option<&str>, ip: &str) -> ApiResult<Response> {
     let have = have_of(s, pin, query)?;
     let version = cids::parse(&v.cid)?;
-    let root = cids::parse(&v.content_cid)?;
-    let record = s.store.get_block(&v.cid).await?.ok_or_else(|| ApiError::internal("missing version record"))?;
-    let slot = s.streams.open(ip)?;
+    let one = Part { version, body: cids::parse(&v.content_cid)?, have: have.into_iter().collect() };
+    s.store.get_block(&v.cid).await?.ok_or_else(|| ApiError::internal("missing version record"))?;
+    let mut r = stream(s, vec![one], Depth::All, ip)?;
+    let h = r.headers_mut();
+    h.insert(header::CONTENT_DISPOSITION, HeaderValue::from_str(&format!("attachment; filename=\"{version}.car\"")).map_err(ApiError::internal)?);
+    // A purge cannot name every stream a block denied later is in.
+    let cache = if query.is_some() { "no-store" } else { "private, no-cache" };
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    Ok(r)
+}
 
+// ---------------------------------------------------------- many versions
+
+/// A version to send, and the bodies of the versions the client has.
+struct Part {
+    version: Cid,
+    body: Cid,
+    have: Vec<Cid>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Depth {
+    /// The records alone.
+    Records,
+    /// The records, and of each version its content or root tree.
+    Tops,
+    #[default]
+    All,
+}
+
+/// Versions in one request.
+pub const MAX_VERSIONS: usize = 256;
+/// CIDs in one request: a version, and what the client has of its parents.
+const MAX_CIDS: usize = 4096;
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ask {
+    /// Each a version, followed by versions of the same pin that the client
+    /// has or gets on another stream.
+    versions: Vec<Vec<String>>,
+    #[serde(default)]
+    send: Depth,
+}
+
+/// `POST /api/v1/car`. A version that is unknown, removed or denied is left
+/// out, as a denied block is: asking for it alone says why. So is a `have`,
+/// which costs bytes and nothing else.
+pub fn serve_many(s: &AppState, ask: Ask, ip: &str) -> ApiResult<Response> {
+    if ask.versions.is_empty()
+        || ask.versions.len() > MAX_VERSIONS
+        || ask.versions.iter().any(Vec::is_empty)
+        || ask.versions.iter().map(Vec::len).sum::<usize>() > MAX_CIDS
+    {
+        return Err(ApiError::bad(format!("1 to {MAX_VERSIONS} versions, and {MAX_CIDS} CIDs at most")));
+    }
+    let mut pins: HashMap<String, bool> = HashMap::new();
+    let mut known: HashMap<Cid, Option<VersionRow>> = HashMap::new();
+    let mut find = |text: &str| -> ApiResult<Option<VersionRow>> {
+        let c = crate::api::canonical_cid(text)?;
+        if let Some(v) = known.get(&c) {
+            return Ok(v.clone());
+        }
+        let mut v = s.db.version_by_cid(text)?.filter(|v| !v.removed);
+        if let Some(x) = &v {
+            let open = match pins.get(&x.pin) {
+                Some(o) => *o,
+                None => {
+                    let o = s.db.pin(&x.pin)?.is_some_and(|p| !p.removed) && !s.db.denied(&[&x.pin])?;
+                    pins.insert(x.pin.clone(), o);
+                    o
+                }
+            };
+            if !open || s.db.denied(&[&x.cid, &x.content_cid])? {
+                v = None;
+            }
+        }
+        known.insert(c, v.clone());
+        Ok(v)
+    };
+    let mut parts = vec![];
+    for some in &ask.versions {
+        let v = find(&some[0])?;
+        let mut have = vec![];
+        for h in &some[1..] {
+            if let (Some(h), Some(v)) = (find(h)?, &v)
+                && h.pin == v.pin
+            {
+                have.push(cids::parse(&h.content_cid)?);
+            }
+        }
+        if let Some(v) = v {
+            parts.push(Part { version: cids::parse(&v.cid)?, body: cids::parse(&v.content_cid)?, have });
+        }
+    }
+    let mut r = stream(s, parts, ask.send, ip)?;
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(r)
+}
+
+fn stream(s: &AppState, parts: Vec<Part>, depth: Depth, ip: &str) -> ApiResult<Response> {
+    let slot = s.streams.open(ip)?;
+    let roots: Vec<Cid> = parts.iter().map(|p| p.version).collect();
     let (tx, rx) = mpsc::channel(8);
     let st = s.clone();
     tokio::spawn(async move {
-        let mut sink = Sink { tx: tx.clone(), buf: car::header(&[version]), idle: Duration::from_secs(st.cfg.stream_idle_secs) };
+        let mut sink = Sink { tx: tx.clone(), buf: car::header(&roots), idle: Duration::from_secs(st.cfg.stream_idle_secs) };
         let r = async {
-            sink.block(&version, &record).await?;
-            walk(&st, root, have, &mut sink).await?;
+            let (mut seen, mut near) = (HashSet::new(), Near::default());
+            if depth != Depth::All {
+                let cids = parts.iter().flat_map(|p| [Some(p.version), (depth == Depth::Tops).then_some(p.body)]).flatten().collect();
+                let cids = fresh(&st, cids, &mut seen)?;
+                let mut got = std::pin::pin!(read(&st, &cids));
+                while let Some(r) = got.next().await {
+                    if let (c, Some(b)) = r? {
+                        sink.block(&c, &b).await?;
+                    }
+                }
+                return sink.flush().await;
+            }
+            for p in &parts {
+                if !seen.insert(p.version) {
+                    continue;
+                }
+                let Some(record) = st.store.get_block(&p.version.to_string()).await.map_err(|e| e.to_string())? else { continue };
+                sink.block(&p.version, &record).await?;
+                walk(&st, p.body, &p.have, &mut seen, &mut near, &mut sink).await?;
+            }
             sink.flush().await
         }
         .await;
         let _ = tokio::time::timeout(sink.idle, tx.send(r.map(|()| vec![]))).await;
         drop(slot);
     });
-
     let mut r = body(rx).into_response();
-    let h = r.headers_mut();
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/vnd.ipld.car; version=1; order=unk; dups=n"));
-    h.insert(header::CONTENT_DISPOSITION, HeaderValue::from_str(&format!("attachment; filename=\"{version}.car\"")).map_err(ApiError::internal)?);
-    // A purge cannot name every stream a block denied later is in.
-    let cache = if query.is_some() { "no-store" } else { "private, no-cache" };
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/vnd.ipld.car; version=1; order=unk; dups=n"));
     Ok(r)
 }

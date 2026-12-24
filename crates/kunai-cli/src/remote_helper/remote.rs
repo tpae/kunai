@@ -14,7 +14,7 @@ use kunai_core::grant::Token;
 use kunai_core::keys::Seed;
 use kunai_core::pinid::PinId;
 use reqwest::blocking::Client;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -97,6 +97,11 @@ pub trait Blocks: Send + Sync {
     /// The pin's IPNS record, or `None` if the source has no such pin.
     fn ipns(&self, pin: &PinId) -> Result<Option<Vec<u8>>>;
     fn describe(&self) -> String;
+    /// The records of these versions, given with their bodies, and with
+    /// `bodies` those too, as far as this source has them in one stream.
+    fn records(&self, _versions: &[[Cid; 2]], _bodies: bool) -> HashMap<Cid, Vec<u8>> {
+        HashMap::new()
+    }
     /// This source as one of whole-version streams.
     fn car(&self) -> CarSource;
     /// Whether blocks are read somewhere else than where streams are.
@@ -206,6 +211,10 @@ impl Blocks for InstanceBlocks {
     fn elsewhere(&self) -> bool {
         self.at.elsewhere()
     }
+    fn records(&self, versions: &[[Cid; 2]], bodies: bool) -> HashMap<Cid, Vec<u8>> {
+        // The store's own address, if there is one, carries the load.
+        if self.elsewhere() { HashMap::new() } else { self.car().records(versions, bodies) }
+    }
     fn ipns(&self, pin: &PinId) -> Result<Option<Vec<u8>>> {
         match get(&self.http, &format!("{}/api/v1/ipns/{pin}", self.base), None, Some(&self.at))? {
             Got::Bytes(b) => Ok(Some(b)),
@@ -271,6 +280,9 @@ impl Blocks for Once {
     }
     fn elsewhere(&self) -> bool {
         self.inner.elsewhere()
+    }
+    fn records(&self, versions: &[[Cid; 2]], bodies: bool) -> HashMap<Cid, Vec<u8>> {
+        self.inner.records(versions, bodies)
     }
     fn ipns(&self, pin: &PinId) -> Result<Option<Vec<u8>>> {
         self.inner.ipns(pin)

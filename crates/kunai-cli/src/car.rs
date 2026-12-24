@@ -24,6 +24,13 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 /// Streams received at once.
 const PARALLEL: usize = 4;
 
+/// Versions of a history asked for in one stream, and the CIDs in the
+/// request at most: the instance takes 256 and 4096.
+const TOGETHER: usize = 64;
+const MAX_CIDS: usize = 4096;
+/// Versions whose records are asked for in one stream.
+const RECORDS: usize = 256;
+
 /// How blocks are moved: `KUNAI_TRANSFER` is `stream` (streams or an
 /// error), `per-block` (one request per block, batches for uploads), or
 /// unset (streams where the other side offers them).
@@ -52,13 +59,14 @@ pub struct CarSource {
 }
 
 /// One version to fetch.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Job {
     pub version: Cid,
     /// The version's root tree (or content).
     pub body: Cid,
-    /// A version of the same pin whose files the caller has already.
-    pub have: Option<Cid>,
+    /// Versions of the same pin whose files the caller has already or gets
+    /// from another job.
+    pub have: Vec<Cid>,
 }
 
 impl CarSource {
@@ -77,7 +85,7 @@ impl CarSource {
     /// the reason, single block requests then give the exact answer.
     fn open(&self, j: &Job) -> Result<Option<Response>> {
         let rq = if self.gateway {
-            if j.have.is_some() {
+            if !j.have.is_empty() {
                 return Ok(None);
             }
             // From the root tree: from the version record the stream would
@@ -86,15 +94,59 @@ impl CarSource {
                 .get(format!("{}/ipfs/{}?format=car&dag-scope=all", self.base, j.body))
                 .header("Accept", "application/vnd.ipld.car; version=1; order=dfs; dups=n")
         } else {
-            let q = j.have.map(|h| format!("?have={h}")).unwrap_or_default();
+            let q = j.have.first().map(|h| format!("?have={h}")).unwrap_or_default();
             self.http.get(format!("{}/api/v1/car/{}{q}", self.base, j.version)).header("Accept", car::MEDIA_TYPE)
         };
-        // The client's timeout is per read here, so a stream may take as
-        // long as it needs while bytes keep coming.
-        let r = rq.header("Accept-Encoding", "identity").send()?;
-        let is_car = r.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|t| t.starts_with(car::MEDIA_TYPE));
-        Ok((r.status().is_success() && is_car).then_some(r))
+        send(rq)
     }
+
+    /// Many versions as one stream. `None` from a gateway, and from an
+    /// instance that is older or busy.
+    fn ask(&self, versions: Vec<Vec<String>>, what: &str) -> Result<Option<Response>> {
+        if self.gateway {
+            return Ok(None);
+        }
+        send(
+            self.http
+                .post(format!("{}/api/v1/car", self.base))
+                .header("Accept", car::MEDIA_TYPE)
+                .json(&serde_json::json!({ "versions": versions, "send": what })),
+        )
+    }
+
+    /// The records of these versions, given with their bodies, and with
+    /// `bodies` those too (a root tree, not what is below it). What does not
+    /// come is asked for alone by whoever needs it.
+    pub fn records(&self, versions: &[[Cid; 2]], bodies: bool) -> HashMap<Cid, Vec<u8>> {
+        let mut out = HashMap::new();
+        for some in versions.chunks(RECORDS) {
+            let r = self.ask(some.iter().map(|v| vec![v[0].to_string()]).collect(), if bodies { "tops" } else { "records" });
+            let Ok(Some(mut r)) = r else { return out };
+            let want: HashSet<&Cid> = some.iter().flat_map(|v| &v[..if bodies { 2 } else { 1 }]).collect();
+            let mut d = Decoder::new(64 << 10);
+            let mut buf = vec![0u8; 256 << 10];
+            // What came before a stream broke off is good: each is checked.
+            while let Ok(n @ 1..) = r.read(&mut buf) {
+                d.feed(&buf[..n]);
+                loop {
+                    match d.next_block() {
+                        Ok(Some((c, b))) if want.contains(&c) => out.insert(c, b),
+                        Ok(None) => break,
+                        _ => return out,
+                    };
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The answer if it is a stream. The client's timeout is per read, so one
+/// may take as long as it needs while bytes keep coming.
+fn send(rq: reqwest::blocking::RequestBuilder) -> Result<Option<Response>> {
+    let r = rq.header("Accept-Encoding", "identity").send()?;
+    let is_car = r.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|t| t.starts_with(car::MEDIA_TYPE));
+    Ok((r.status().is_success() && is_car).then_some(r))
 }
 
 #[derive(Default)]
@@ -103,6 +155,8 @@ struct State {
     index: HashMap<Cid, (u64, u32)>,
     end: u64,
     jobs: VecDeque<Job>,
+    /// Each version is asked for alone: the source does not take several.
+    alone: bool,
     /// Workers still running.
     open: usize,
     stop: bool,
@@ -129,6 +183,24 @@ struct Shared {
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The jobs of the next stream.
+    fn take(&self) -> Option<Vec<Job>> {
+        let mut s = self.lock();
+        if s.stop {
+            return None;
+        }
+        let mut out = vec![s.jobs.pop_front()?];
+        let mut cids = 1 + out[0].have.len();
+        while !s.alone && out.len() < TOGETHER {
+            cids += match s.jobs.front() {
+                Some(j) if cids + 1 + j.have.len() <= MAX_CIDS => 1 + j.have.len(),
+                _ => break,
+            };
+            out.extend(s.jobs.pop_front());
+        }
+        Some(out)
     }
 }
 
@@ -172,24 +244,29 @@ impl Spool {
                     }
                 }
                 let _done = Done(shared.clone());
-                loop {
-                    let job = {
-                        let mut s = shared.lock();
-                        if s.stop {
+                while let Some(jobs) = shared.take() {
+                    if jobs.len() > 1 {
+                        let ask = jobs.iter().map(|j| std::iter::once(&j.version).chain(&j.have).map(Cid::to_string).collect()).collect();
+                        if let Ok(Some(r)) = src.ask(ask, "all") {
+                            if let Err(e) = receive(&shared, &jobs, r, false) {
+                                shared.lock().failed.get_or_insert(format!("stream of {} versions: {e:#}", jobs.len()));
+                            }
+                            continue;
+                        }
+                        shared.lock().alone = true;
+                    }
+                    for job in &jobs {
+                        if shared.lock().stop {
                             return;
                         }
-                        match s.jobs.pop_front() {
-                            Some(j) => j,
-                            None => return,
+                        let r = match src.open(job) {
+                            Ok(Some(r)) => receive(&shared, std::slice::from_ref(job), r, src.gateway),
+                            Ok(None) => Err(anyhow!("not offered by {}", src.base)),
+                            Err(e) => Err(e),
+                        };
+                        if let Err(e) = r {
+                            shared.lock().failed.get_or_insert(format!("stream of version {}: {e:#}", job.version));
                         }
-                    };
-                    let r = match src.open(&job) {
-                        Ok(Some(r)) => receive(&shared, &job, r, src.gateway),
-                        Ok(None) => Err(anyhow!("not offered by {}", src.base)),
-                        Err(e) => Err(e),
-                    };
-                    if let Err(e) = r {
-                        shared.lock().failed.get_or_insert(format!("stream of version {}: {e:#}", job.version));
                     }
                 }
             });
@@ -236,10 +313,10 @@ impl Drop for Spool {
     }
 }
 
-/// Read one stream to its end. Only blocks that belong to the version are
-/// taken: the first is the one asked for, and each other one must be
+/// Read one stream to its end. Only blocks that belong to the versions are
+/// taken: a record that was asked for, its body after it, and else what is
 /// linked from a block before it, so a source cannot fill the disk.
-fn receive(shared: &Shared, job: &Job, r: Response, gateway: bool) -> Result<()> {
+fn receive(shared: &Shared, jobs: &[Job], r: Response, gateway: bool) -> Result<()> {
     let coding = r.headers().get("content-encoding").and_then(|v| v.to_str().ok()).unwrap_or("identity").to_string();
     let wire = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let mut r = Counted { r, n: wire.clone() };
@@ -247,7 +324,8 @@ fn receive(shared: &Shared, job: &Job, r: Response, gateway: bool) -> Result<()>
         bail!("unknown content encoding {coding:?}");
     }
     let mut d = Decoder::new(64 << 10);
-    let mut expected: HashSet<Cid> = HashSet::from([if gateway { job.body } else { job.version }]);
+    let bodies: HashMap<Cid, Cid> = jobs.iter().map(|j| (j.version, j.body)).collect();
+    let mut expected: HashSet<Cid> = jobs.iter().map(|j| if gateway { j.body } else { j.version }).collect();
     let mut taken: HashSet<Cid> = HashSet::new();
     let mut again = 0u64;
     let mut buf = vec![0u8; 256 << 10];
@@ -272,8 +350,8 @@ fn receive(shared: &Shared, job: &Job, r: Response, gateway: bool) -> Result<()>
                     }
                     continue;
                 }
-                if cid == job.version {
-                    expected.insert(job.body);
+                if let Some(body) = bodies.get(&cid) {
+                    expected.insert(*body);
                 } else {
                     expected.extend(car::links(&cid, &bytes)?.into_vec());
                 }

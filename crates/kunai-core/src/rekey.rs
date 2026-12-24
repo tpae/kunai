@@ -174,3 +174,42 @@ fn next(
     let enc = enc(seed, index, Some(prev), n, key, &meta, &[]);
     finish(seed, index, Some(prev), n, content, cid, is_tree.then_some(cid), enc, &meta, Some(rekeyed), now)
 }
+
+/// A branch brought up to the keys the pin has now, ready to be published once
+/// the blocks of its new tree are staged.
+#[derive(Clone, Debug)]
+pub struct CaughtUp {
+    /// For `POST /api/v1/publish/batch`.
+    pub body: Vec<u8>,
+    pub seq: u64,
+    pub version: crate::cids::Cid,
+    pub n: u64,
+}
+
+/// The version that puts [`raise`]'s tree on the branch or tag `name`: the
+/// same files, on top of `rec`, the version it is at.
+#[allow(clippy::too_many_arguments)]
+pub fn catch_up(
+    seed: &Seed,
+    index: u64,
+    prev: &PinState,
+    mut names: crate::names::Names,
+    name: &str,
+    rec: &crate::records::VersionRecord,
+    root: Child,
+    now: u64,
+) -> Result<CaughtUp> {
+    use crate::build;
+    use crate::wire::{BatchBody, BatchVersion};
+    let at = names.refs.get(name).cloned().ok_or_else(|| Error::Invalid("the pin has no such branch".into()))?;
+    let title = verify::open_meta(rec, &seed.root_key(index, rec.enc.epoch))?.title;
+    let fields = git::synthesize(&prev.pin.to_string(), now, title.as_deref());
+    let before = build::found_before(seed, index, rec);
+    let parent = build::Parent { cid: at.at, id: at.peeled()?, epoch: rec.enc.epoch, findings: &before };
+    names.last += 1;
+    let made = build::prepare_commit(seed, index, names.last, &[parent], &build::Commit { root, fields, title, findings: vec![] }, now)?;
+    names.refs.insert(name.into(), crate::names::Ref::commit(made.cid, made.id));
+    let (_, head, ipns, seq) = build::prepare_head(seed, index, Some(prev), &names, prev.version, now)?;
+    let versions = vec![BatchVersion { content: None, version: made.bytes }];
+    Ok(CaughtUp { body: BatchBody { schema: crate::SCHEMA, versions, head, ipns }.encode(), seq, version: made.cid, n: names.last })
+}

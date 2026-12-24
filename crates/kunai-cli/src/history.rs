@@ -114,9 +114,14 @@ impl<'a> Walk<'a> {
     fn read_ahead(&mut self, n: u64, limit: usize) -> bool {
         let Some(list) = self.blocks.versions(&self.pin, n, limit) else { return false };
         let take = if self.bodies { 2 } else { 1 };
-        let cids: HashSet<Cid> = list.into_iter().flat_map(|v| v.into_iter().take(take)).filter(|c| !self.records.contains_key(c)).collect();
+        let mut cids: HashSet<Cid> = list.iter().flat_map(|v| v.iter().take(take)).filter(|c| !self.records.contains_key(c)).copied().collect();
         let any = !cids.is_empty();
-        self.ahead = read_all(self.blocks, &cids.into_iter().collect::<Vec<_>>());
+        // In one stream; what it leaves out, one by one.
+        if cids.len() > 8 {
+            self.ahead = self.blocks.records(&list, self.bodies).into_iter().map(|(c, b)| (c, Some(b))).collect();
+            cids.retain(|c| !self.ahead.contains_key(c));
+        }
+        self.ahead.extend(read_all(self.blocks, &cids.into_iter().collect::<Vec<_>>()));
         any
     }
 }

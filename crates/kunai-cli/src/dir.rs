@@ -395,7 +395,7 @@ pub fn write_tree(src: &dyn Source, inst: Option<&Instance>, rv: &RepoVersion, p
         Some(i) if rv.whole() && tree::segments(path)?.is_empty() => {
             let near = tmp.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
             let size = node.children.iter().map(|c| c.entry.size).fold(0, u64::saturating_add);
-            Some(Whole::start(&i.blocks, &i.car(), Job { version: rv.cid, body: rv.record.body_cid(), have: None }, &below, size, near, i.getter())?)
+            Some(Whole::start(&i.blocks, &i.car(), Job { version: rv.cid, body: rv.record.body_cid(), have: vec![] }, &below, size, near, i.getter())?)
         }
         Some(i) => Some(Whole::Ahead(Ahead::below(&below, i.getter()))),
         None => None,
@@ -675,37 +675,4 @@ fn side(src: &mut tree::Fetch, c: &Child, p: &str, out: &mut Vec<Change>, delete
         out.push(Change::Added(p.to_string(), c.clone()));
     }
     Ok(())
-}
-
-/// Unified-diff hunks (three lines of context) between two texts.
-pub fn hunks(old: &str, new: &str) -> Vec<String> {
-    let lines = kunai_core::diff::line_diff(old, new);
-    let changed: Vec<usize> = lines.iter().enumerate().filter(|(_, l)| l.op != ' ').map(|(i, _)| i).collect();
-    let mut out = vec![];
-    let mut i = 0;
-    while i < changed.len() {
-        let start = changed[i].saturating_sub(3);
-        let mut end = (changed[i] + 4).min(lines.len());
-        while i + 1 < changed.len() && changed[i + 1] <= end + 2 {
-            i += 1;
-            end = (changed[i] + 4).min(lines.len());
-        }
-        let (mut o0, mut n0) = (1, 1);
-        for l in &lines[..start] {
-            if l.op != '+' {
-                o0 += 1;
-            }
-            if l.op != '-' {
-                n0 += 1;
-            }
-        }
-        let on = lines[start..end].iter().filter(|l| l.op != '+').count();
-        let nn = lines[start..end].iter().filter(|l| l.op != '-').count();
-        out.push(format!("@@ -{o0},{on} +{n0},{nn} @@"));
-        for l in &lines[start..end] {
-            out.push(format!("{}{}", l.op, l.text));
-        }
-        i += 1;
-    }
-    out
 }

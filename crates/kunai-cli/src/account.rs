@@ -156,7 +156,9 @@ fn describe(inst: &Instance, seed: &Seed, i: u64) -> Result<Option<Op>> {
     }
     let n = |k: &str| info[k].as_u64().unwrap_or(0);
     let mut row = Row::new(seed, i, "", "text", 0, n("latest"), n("created"), n("updated"));
-    let newest = info["versions"].as_array().into_iter().flatten().find(|v| v["removed"] != true && v["denied"] != true);
+    // That of the default branch, or the newest that remains.
+    let there: Vec<_> = info["versions"].as_array().into_iter().flatten().filter(|v| v["removed"] != true && v["denied"] != true).collect();
+    let newest = there.iter().find(|v| v["n"] == info["latest"]).or(there.first());
     let read = |cid: &str| -> Result<(String, &'static str, u64)> {
         let cid = cids::parse(cid)?;
         let record = kunai_core::verify::verify_version(&pin, &cid, &inst.block(&cid)?)?;
@@ -170,6 +172,11 @@ fn describe(inst: &Instance, seed: &Seed, i: u64) -> Result<Option<Op>> {
     // One that does not open is listed without a name.
     if let Some(Ok((name, kind, size))) = newest.and_then(|v| v["cid"].as_str()).map(read) {
         row = Row::new(seed, i, &name, kind, size, row.n, row.created, row.updated);
+    }
+    if row.kind == "folder"
+        && let Ok((_, names)) = crate::names::read(inst, seed, &pin)
+    {
+        (row.branches, row.tags) = (names.branches().count() as u64, names.tags().count() as u64);
     }
     Ok(Some(Op::Put { row }))
 }

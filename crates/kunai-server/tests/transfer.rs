@@ -297,6 +297,77 @@ fn streams_follow_the_rules_of_other_routes() {
     assert_eq!(status(format!("api/v1/car/{v2}")), 451);
 }
 
+/// Many versions in one stream: every block once, and of each version what
+/// none of the versions named with it holds. By the rules of the other routes.
+#[test]
+fn many_versions_are_one_stream() {
+    let srv = start(|_| {});
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let mut files = sample(4, 6, "v1");
+    let pin = publish(&inst, &seed, &files);
+    let k = key(&seed, &pin);
+    let mut all = vec![draft(&files, &k)];
+    for i in 2..=5 {
+        files.insert(format!("d1/sub/new{i}.txt"), file(format!("version {i}\n")));
+        update(&inst, &seed, &pin, &files);
+        all.push(draft(&files, &k));
+    }
+    let other = publish(&inst, &seed, &sample(1, 1, "other"));
+    let v: Vec<(Cid, Cid)> = (1..=5).map(|n| version(&inst, &pin, n)).collect();
+    let (w1, _) = version(&inst, &other, 1);
+    let ask = |body: serde_json::Value| http().post(format!("{}/api/v1/car", srv.base)).json(&body).send().unwrap();
+    let got = |body: serde_json::Value| {
+        let r = ask(body);
+        assert_eq!((r.status().as_u16(), r.headers()["cache-control"].to_str().unwrap()), (200, "no-store"));
+        decode(&r.bytes().unwrap())
+    };
+    let c = |i: usize| v[i].0.to_string();
+    let blocks = |i: usize| all[i].blocks.keys().copied().collect::<HashSet<Cid>>();
+
+    // Newest first, each but the last with its parent.
+    let (roots, sent) = got(serde_json::json!({"versions": [[c(4), c(3)], [c(3), c(2)], [c(2), c(1)], [c(1), c(0)], [c(0)]]}));
+    assert_eq!(roots, v.iter().rev().map(|x| x.0).collect::<Vec<_>>());
+    let want: HashSet<Cid> = (0..5).flat_map(blocks).chain(v.iter().map(|x| x.0)).collect();
+    assert_eq!((sent.len(), set(&sent)), (want.len(), want), "every block of every version, once");
+
+    // Two versions named with one: nothing that either holds.
+    let (_, sent) = got(serde_json::json!({"versions": [[c(4), c(0), c(3)]]}));
+    let new: HashSet<Cid> = blocks(4).into_iter().filter(|b| !blocks(0).contains(b) && !blocks(3).contains(b)).chain([v[4].0]).collect();
+    assert_eq!(set(&sent), new);
+
+    // The records alone, and with the roots.
+    let two = serde_json::json!([[c(1)], [c(2)]]);
+    assert_eq!(set(&got(serde_json::json!({"versions": two, "send": "records"})).1), HashSet::from([v[1].0, v[2].0]));
+    assert_eq!(set(&got(serde_json::json!({"versions": two, "send": "tops"})).1), HashSet::from([v[1].0, v[1].1, v[2].0, v[2].1]));
+
+    // What is no version is left out; a version of another pin helps nobody.
+    let (_, sent) = got(serde_json::json!({"versions": [[v[0].1.to_string()], [w1.to_string(), c(0)]], "send": "records"}));
+    assert_eq!(set(&sent), HashSet::from([w1]));
+    for bad in [
+        serde_json::json!({"versions": []}),
+        serde_json::json!({"versions": [[]]}),
+        serde_json::json!({"versions": [["nonsense"]]}),
+        serde_json::json!({"versions": vec![[c(0)]; 257]}),
+        serde_json::json!({"versions": [vec![c(0); 5000]]}),
+        serde_json::json!({"versions": [[c(0)]], "send": "keys"}),
+        serde_json::json!({"versions": [[c(0)]], "more": 1}),
+    ] {
+        assert_eq!(ask(bad).status(), 400);
+    }
+
+    // A removed version is left out, and as one the client has it leaves
+    // nothing out; so with a denied one.
+    kunai_cli::unpin(&inst, &seed, &pin, Some(1)).unwrap();
+    let (_, sent) = got(serde_json::json!({"versions": [[c(1), c(0)], [c(0)]]}));
+    assert_eq!(set(&sent), blocks(1).into_iter().chain([v[1].0]).collect());
+    rt().block_on(kunai_server::admin::deny(srv.cfg.clone(), &c(1), "test")).unwrap();
+    let (_, sent) = got(serde_json::json!({"versions": [[c(2), c(1)], [c(1)]]}));
+    assert_eq!(set(&sent), blocks(2).into_iter().chain([v[2].0]).collect());
+    rt().block_on(kunai_server::admin::deny(srv.cfg.clone(), &pin.to_string(), "test")).unwrap();
+    assert_eq!(got(serde_json::json!({"versions": [[c(2)]]})).1.len(), 0);
+}
+
 /// A stream is ciphertext: no file name or text is in it,
 /// the server takes no key, and the owner decrypts what arrives.
 #[test]
@@ -318,7 +389,7 @@ fn streams_are_ciphertext() {
     }
 
     let dir = tempfile::tempdir().unwrap();
-    let spool = Spool::start(&inst.car(), vec![Job { version: v, body: root, have: None }], dir.path(), true).unwrap();
+    let spool = Spool::start(&inst.car(), vec![Job { version: v, body: root, have: vec![] }], dir.path(), true).unwrap();
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "nothing named is left on disk");
     let record = fetch::latest(&inst, &pin, kunai_cli::now()).unwrap().2;
     let access = Access::Owner { seed: seed.clone(), index: kunai_cli::index_of(&seed, &pin).unwrap() };
@@ -343,8 +414,8 @@ fn streams_are_limited() {
     assert!(r.headers().contains_key("retry-after"));
     assert_eq!(code(r).0, 503);
     let dir = tempfile::tempdir().unwrap();
-    let job = Job { version: v, body: root, have: None };
-    let spool = Spool::start(&inst.car(), vec![job], dir.path(), false).unwrap();
+    let job = Job { version: v, body: root, have: vec![] };
+    let spool = Spool::start(&inst.car(), vec![job.clone()], dir.path(), false).unwrap();
     assert!(spool.block(&root).unwrap().is_none(), "the caller falls back to single blocks");
     let spool = Spool::start(&inst.car(), vec![job], dir.path(), true).unwrap();
     assert!(spool.block(&root).is_err(), "unless streams were demanded");
@@ -404,7 +475,7 @@ fn a_bad_stream_brings_nothing_bad() {
     };
     let run = |base: &str, want: &Cid| {
         let dir = tempfile::tempdir().unwrap();
-        let s = Spool::start(&CarSource::instance(base, http()), vec![Job { version: v, body: root, have: None }], dir.path(), false).unwrap();
+        let s = Spool::start(&CarSource::instance(base, http()), vec![Job { version: v, body: root, have: vec![] }], dir.path(), false).unwrap();
         (s.block(want).unwrap(), s.block(&root).unwrap(), s.failed())
     };
     let ct = "application/vnd.ipld.car; version=1";
@@ -474,7 +545,7 @@ fn kubo_gateway_streams() {
     let (v, root) = version(&inst, &pin, 2);
     let want = set(&decode(&get(&format!("{}/api/v1/car/{v}", srv.base), "").bytes().unwrap()).1);
     let dir = tempfile::tempdir().unwrap();
-    let s = Spool::start(&CarSource::gateway(&gw, http()), vec![Job { version: v, body: root, have: None }], dir.path(), true).unwrap();
+    let s = Spool::start(&CarSource::gateway(&gw, http()), vec![Job { version: v, body: root, have: vec![] }], dir.path(), true).unwrap();
     for c in want.iter().filter(|c| **c != v) {
         assert!(s.block(c).unwrap().is_some(), "{c} is not in the gateway's stream");
     }

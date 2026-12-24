@@ -759,6 +759,13 @@ pub async fn car(
     crate::car::serve(&s, &pin, &v, q.as_deref(), &ip).await
 }
 
+/// `POST /api/v1/car`: many versions of a history as one stream.
+pub async fn cars(State(s): State<AppState>, headers: HeaderMap, addr: Option<Extension<ConnectInfo<SocketAddr>>>, body: Bytes) -> ApiResult<Response> {
+    let ask = serde_json::from_slice(&body).map_err(|e| ApiError::bad(format!("the versions to send: {e}")))?;
+    let ip = client_ip(&s, &headers, addr.map(|a| (a.0).0));
+    crate::car::serve_many(&s, ask, &ip)
+}
+
 /// `GET /api/v1/ipns/<pin id>`: the signed record, as fresh as a client can get it.
 pub async fn ipns(State(s): State<AppState>, Path(pin): Path<String>) -> ApiResult<Response> {
     ipns_record(&s, &pin, Some("public, max-age=5"))

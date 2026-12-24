@@ -39,12 +39,25 @@ struct RowOut {
     kind: String,
     size: u64,
     n: u64,
+    branches: u64,
+    tags: u64,
     created: u64,
     updated: u64,
 }
 
 fn row_out(r: Row) -> kunai_core::Result<RowOut> {
-    Ok(RowOut { index: r.i, pin: r.pin_id()?.to_string(), name: r.name, kind: r.kind, size: r.size, n: r.n, created: r.created, updated: r.updated })
+    Ok(RowOut {
+        index: r.i,
+        pin: r.pin_id()?.to_string(),
+        name: r.name,
+        kind: r.kind,
+        size: r.size,
+        n: r.n,
+        branches: r.branches,
+        tags: r.tags,
+        created: r.created,
+        updated: r.updated,
+    })
 }
 
 #[derive(Serialize)]

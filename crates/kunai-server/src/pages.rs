@@ -39,6 +39,7 @@ fn assets() -> &'static (HashMap<&'static str, Asset>, String) {
             ("account.js", Asset { bytes: include_bytes!("../static/account.js"), ctype: JS }),
             ("book.js", Asset { bytes: include_bytes!("../static/book.js"), ctype: JS }),
             ("panel.js", Asset { bytes: include_bytes!("../static/panel.js"), ctype: JS }),
+            ("repo.js", Asset { bytes: include_bytes!("../static/repo.js"), ctype: JS }),
             ("kunai.js", Asset { bytes: include_bytes!("../static/kunai.js"), ctype: JS }),
             ("kunai_wasm.js", Asset { bytes: include_bytes!("../static/kunai_wasm.js"), ctype: JS }),
             ("kunai_render_wasm.js", Asset { bytes: include_bytes!("../static/kunai_render_wasm.js"), ctype: JS }),
@@ -613,6 +614,7 @@ pub fn own_page(s: &AppState) -> Response {
                             div { (icon("term", 18)) span.mono #clone-line { "git clone " span #clone-url data-base=(crate::official::clone_base(&s.cfg.public_url)) {} } button.js #copy-clone type="button" aria-label="Copy the clone command" { span { "Copy" } (icon("link", 18)) } }
                             p { span { "This address opens with your key. Anyone else clones with a share link." } a href="/cli" { "How it works" } }
                         }
+                        div.refbar #refbar hidden {}
                         div.box #files hidden { nav #crumbs aria-label="Path" {} div #at-path {} }
                     }
                 }

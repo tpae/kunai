@@ -575,7 +575,7 @@ fn diff_cmd(json: bool, inst: &Instance, r: &Reader, from: Option<u64>, to: Opti
         // Single-file pins: a line diff of the two texts.
         let a = get(inst, &inst.base, &r.at(Which::Version(old.cid)))?;
         let b = get(inst, &inst.base, &r.at(Which::Version(new.cid)))?;
-        let h = dir::hunks(&a.text, &b.text);
+        let h = kunai_core::diff::hunks(&a.text, &b.text);
         return print(json, &h, |h| {
             println!("--- v{from_n}\n+++ v{}", new.record.n);
             for x in h {
@@ -617,7 +617,7 @@ fn diff_cmd(json: bool, inst: &Instance, r: &Reader, from: Option<u64>, to: Opti
                 dir::Change::Modified(_, x, y) => (text(x)?, text(y)?),
             };
             v["hunks"] = match (a, b) {
-                (Some(a), Some(b)) => serde_json::json!(dir::hunks(&a, &b)),
+                (Some(a), Some(b)) => serde_json::json!(kunai_core::diff::hunks(&a, &b)),
                 _ => serde_json::Value::Null,
             };
         }

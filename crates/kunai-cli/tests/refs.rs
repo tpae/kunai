@@ -745,6 +745,7 @@ fn prune_removes_what_no_name_leads_to_and_nothing_else_does() {
     }
     w.git(&a, &["checkout", "-q", "-b", "gone", "main"]);
     w.commit(&a, "gone.txt", "g");
+    w.git(&a, &["checkout", "-q", "main"]);
     w.push(&a, &["main", "dev", "gone"]);
     let pin = w.pin.to_string();
     assert_eq!(w.kunai(&["prune", &pin]), "");

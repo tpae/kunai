@@ -21,7 +21,7 @@ Then, in this order:
    milliseconds: at 30 s and 32 at once, 92,000 pins fill a day, and records die after 48 hours. **This may well be
    the first limit of a real instance**, and nobody has measured it (`scripts/ipns-measure.sh`).
 3. **The disk**, with local blocks.
-4. **Memory of uploads**, which is bounded by settings: 64 uploads at once took 281 MiB.
+4. **Memory of uploads**, which is bounded by settings: 64 uploads at once took 273 MiB.
 
 ## The numbers
 
@@ -56,7 +56,7 @@ worked through everybody's removals before it answered (D257, D258). Making a li
 database's log. Up to 64 clients that is a tenth of a second; with 256 at once, when the server is saturated, half of the unpins
 take over 1.7 seconds. The server used up to 90 MiB in all these runs and answered every request.
 
-**Uploads** of 1 MiB files: 92 a second from one client, 326 from 8, 345 from 64, with 94, 123 and 281 MiB of memory.
+**Uploads** of 1 MB files: 125 a second from one client, 424 from 8, 415 from 64, with 37, 75 and 273 MiB of memory.
 Beyond `KUNAI_MAX_STREAMS` clients are told to wait.
 
 **The index by its size**, made synthetically (`kunai-synth`):

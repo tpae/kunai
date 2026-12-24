@@ -4,7 +4,8 @@
 #   scripts/fuzz.sh --minimize [target...]   keep the smallest set of inputs
 # Needs a nightly compiler and cargo-fuzz. New inputs go to fuzz/corpus; a
 # crash is kept in fuzz/artifacts and fails the run. KUNAI_FUZZ_JOBS targets
-# run side by side. KUNAI_FUZZ_LOGS keeps the logs.
+# run side by side. KUNAI_FUZZ_LOGS keeps the logs. KUNAI_FUZZ_NEW is another
+# directory for new inputs, for a run that shall not change the repository.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 MIN=; [ "${1:-}" = --minimize ] && { MIN=1; shift; set -- 0 "$@"; }
@@ -29,9 +30,10 @@ one() {
   # A server that lives on between inputs looks like a leak; growth shows in
   # the peak all the same.
   local leaks=1; [ "$1" = http ] && leaks=0
+  local new=(); [ -n "${KUNAI_FUZZ_NEW:-}" ] && { new=("$KUNAI_FUZZ_NEW/$1"); mkdir -p "${new[@]}"; }
   mkdir -p "fuzz/corpus/$1" "fuzz/artifacts/$1"
   if ASAN_OPTIONS=detect_leaks=$leaks "$BIN/$1" -max_total_time="$SECS" -timeout=10 -rss_limit_mb=2560 -max_len=8192 -print_final_stats=1 -detect_leaks=$leaks \
-    -artifact_prefix="fuzz/artifacts/$1/" "fuzz/corpus/$1" >"$LOGS/$1" 2>&1; then
+    -artifact_prefix="fuzz/artifacts/$1/" "${new[@]}" "fuzz/corpus/$1" >"$LOGS/$1" 2>&1; then
     echo "ok   $1: $(sed -n 's/^stat::number_of_executed_units: *//p' "$LOGS/$1") inputs in $SECS s, coverage $(grep -o 'cov: [0-9]*' "$LOGS/$1" | tail -1 | cut -c6-), peak $(sed -n 's/^stat::peak_rss_mb: *//p' "$LOGS/$1") MiB"
   else
     echo "FAIL $1"; grep -E "panicked|ERROR|SUMMARY|Test unit" -A2 "$LOGS/$1" | head -20; return 1

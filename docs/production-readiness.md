@@ -67,6 +67,7 @@ here. *Deferred*: known and left. `scripts/docs-test.sh` checks that each test n
 | **One writer**: about 850 publishes a second here | medium | Deferred: group commit is next | [scaling.md](scaling.md) |
 | Readers waited for writers | medium | Fixed, measured | [bench/one-server](bench/one-server): links at 16 clients from 2,558 to 5,215 a second |
 | A small unpin waited for everybody's removals | medium | Fixed and tested | `an_unpin_waits_for_its_own_blocks_alone`, `unpins_at_once_each_wait_for_their_blocks` |
+| **An unpin is still slow on a saturated server**: half take over 1.7 s with 256 clients at once | low | Deferred: it answers only when the blocks are gone, and waits for the one writer | [scaling.md](scaling.md) |
 | Kubo falls behind a long burst | medium | Deferred: it catches up at 300 versions a second | [scaling.md](scaling.md) |
 | **Nobody knows how long IPNS puts take on the public network.** If 30 s, 92,000 pins are the limit | high | Needs a server | `scripts/ipns-measure.sh` |
 | Long histories cloned slowly over a real distance | medium | Fixed and tested | `a_long_history_is_read_ahead` |

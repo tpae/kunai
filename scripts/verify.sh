@@ -392,7 +392,7 @@ s9() {
 # Every input the fuzzers kept (docs/fuzzing.md).
 corpus() { (cd fuzz && t --no-default-features --test corpus); }
 # A short run of each target. Needs a nightly compiler and cargo-fuzz.
-fuzz() { step "Fuzzing: 30 seconds for each target"; scripts/fuzz.sh "${KUNAI_FUZZ_SECS:-30}"; }
+fuzz() { step "Fuzzing: 30 seconds for each target"; KUNAI_FUZZ_NEW=$(mktemp -d) scripts/fuzz.sh "${KUNAI_FUZZ_SECS:-30}"; }
 # The same with the blocks in the S3 store that scripts/minio.sh started.
 s3store() { (eval "$(scripts/minio.sh env)"; t "$@"); }
 

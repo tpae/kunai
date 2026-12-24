@@ -370,8 +370,10 @@ fn an_unpin_waits_for_its_own_blocks_alone() {
 fn unpins_at_once_each_wait_for_their_blocks() {
     let srv = start(|_| {});
     let seeds: Vec<Seed> = (0..24).map(|_| Seed::generate()).collect();
-    // Asked of the store itself, which may be a local one or an S3 one.
-    let there = |cid: &str| rt().block_on(srv.state.store.get_block(cid)).unwrap().is_some();
+    // Asked of the store itself, which may be a local one or an S3 one, on
+    // connections that no other runtime has made or uses.
+    let (asks, store) = (rt(), kunai_server::store::Store::open(&srv.state.cfg).unwrap());
+    let there = |cid: &str| asks.block_on(store.get_block(cid)).unwrap().is_some();
     std::thread::scope(|t| {
         for (i, seed) in seeds.iter().enumerate() {
             let (srv, there) = (&srv, &there);

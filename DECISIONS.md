@@ -2784,7 +2784,7 @@ that opens to two texts, so two share links could have shown different contents 
 signed version, although kunai says a version cannot change. The nonce is already an HMAC of
 key and text by the format; a reader now computes it again and refuses any other. No block
 that kunai ever wrote is affected, and no format changes. It costs one HMAC-SHA256 over what is
-read.
+read: opening 1 KiB went from 3.1 to 4.5 µs, 64 KiB from 71 to 157, 1 MiB from 1.6 to 2.5 ms.
 
 ### D245: names from a pin are written out for a terminal, not sent to it
 

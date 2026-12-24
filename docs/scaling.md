@@ -9,7 +9,7 @@ disk, S3's latency or the DHT. The samples are in [bench/one-server](bench/one-s
 ## What gives out first
 
 **One database file with one writer.** Everything that changes something commits to SQLite, one after the other,
-and each commit waits for the disk. That ends at about 850 publishes a second with 2 cores busy; more clients
+and each commit waits for the disk. That ends at about 780 publishes a second with 2 cores busy; more clients
 add waiting and no work. A publish is one small pin. Reading is not held up by it.
 
 Then, in this order:
@@ -21,7 +21,7 @@ Then, in this order:
    milliseconds: at 30 s and 32 at once, 92,000 pins fill a day, and records die after 48 hours. **This may well be
    the first limit of a real instance**, and nobody has measured it (`scripts/ipns-measure.sh`).
 3. **The disk**, with local blocks.
-4. **Memory of uploads**, which is bounded by settings: 64 uploads at once took 273 MiB.
+4. **Memory of uploads**, which is bounded by settings: 64 uploads at once took 291 MiB.
 
 ## The numbers
 
@@ -30,33 +30,33 @@ Requests a second (and what 95 of 100 waited for at most), before and after this
 | | 1 client | | 16 clients | | 128 clients | |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | | before | after | before | after | before | after |
-| Publish | 165 (8 ms) | 179 (6 ms) | 619 (42 ms) | 873 (32 ms) | 637 (307 ms) | 766 (252 ms) |
-| Update | 108 (15 ms) | 187 (6 ms) | 559 (45 ms) | 756 (38 ms) | 595 (349 ms) | 785 (228 ms) |
-| Read by link | 620 (2 ms) | 771 (2 ms) | 2,558 (10 ms) | 5,215 (5 ms) | 2,684 (82 ms) | 5,633 (40 ms) |
-| Read a block | 2,802 (1 ms) | 4,304 (0 ms) | 13,005 (2 ms) | 18,762 (1 ms) | 12,701 (19 ms) | 19,675 (11 ms) |
-| A pin's versions | 5,874 (0 ms) | 7,991 (0 ms) | 5,983 (4 ms) | 14,265 (2 ms) | 5,498 (40 ms) | 15,157 (14 ms) |
-| Make a link | 421 (3 ms) | 626 (2 ms) | 892 (37 ms) | 1,230 (28 ms) | 1,346 (176 ms) | 1,671 (139 ms) |
-| Unpin | 82 (8 ms) | 90 (7 ms) | 181 (102 ms) | 244 (58 ms) | 198 (792 ms) | 242 (597 ms) |
+| Publish | 165 (8 ms) | 202 (6 ms) | 619 (42 ms) | 786 (30 ms) | 637 (307 ms) | 778 (233 ms) |
+| Update | 108 (15 ms) | 166 (7 ms) | 559 (45 ms) | 597 (40 ms) | 595 (349 ms) | 644 (290 ms) |
+| Read by link | 620 (2 ms) | 725 (2 ms) | 2,558 (10 ms) | 5,428 (5 ms) | 2,684 (82 ms) | 4,953 (45 ms) |
+| Read a block | 2,802 (1 ms) | 4,105 (0 ms) | 13,005 (2 ms) | 18,549 (1 ms) | 12,701 (19 ms) | 19,042 (12 ms) |
+| A pin's versions | 5,874 (0 ms) | 7,532 (0 ms) | 5,983 (4 ms) | 13,595 (2 ms) | 5,498 (40 ms) | 12,917 (17 ms) |
+| Make a link | 421 (3 ms) | 613 (2 ms) | 892 (37 ms) | 1,240 (29 ms) | 1,346 (176 ms) | 1,632 (134 ms) |
+| Unpin | 82 (8 ms) | 84 (8 ms) | 181 (102 ms) | 223 (66 ms) | 198 (792 ms) | 227 (647 ms) |
 
 | Everything mixed | before | after |
 | --- | ---: | ---: |
-| 1 clients | 464 (6 ms) | 493 (6 ms) |
-| of these, unpin | 9 (14 ms) | 10 (13 ms) |
-| 16 clients | 1,475 (23 ms) | 2,584 (18 ms) |
-| of these, unpin | 31 (29 ms) | 53 (31 ms) |
-| 64 clients | 1,423 (77 ms) | 2,683 (45 ms) |
-| of these, unpin | 27 (131 ms) | 54 (78 ms) |
-| 256 clients | 1,424 (310 ms) | 2,274 (178 ms) |
-| of these, unpin | 25 (5,446 ms) | 45 (3,406 ms) |
+| 1 clients | 464 (6 ms) | 483 (6 ms) |
+| of these, unpin | 9 (14 ms) | 10 (14 ms) |
+| 16 clients | 1,475 (23 ms) | 2,439 (20 ms) |
+| of these, unpin | 31 (29 ms) | 53 (36 ms) |
+| 64 clients | 1,423 (77 ms) | 2,370 (55 ms) |
+| of these, unpin | 27 (131 ms) | 46 (106 ms) |
+| 256 clients | 1,424 (310 ms) | 2,480 (194 ms) |
+| of these, unpin | 25 (5,446 ms) | 47 (1,643 ms) |
 
 Before, every request shared one connection to the database, so readers waited for writers; and an unpin
 worked through everybody's removals before it answered (D257, D258). Making a link and unpinning write more than once.
 
 **An unpin is the slowest thing a client can ask for**, because it answers only when the blocks have left the store and the
 database's log. Up to 64 clients that is a tenth of a second; with 256 at once, when the server is saturated, half of the unpins
-take over 1.7 seconds. The server used up to 90 MiB in all these runs and answered every request.
+take over 0.9 seconds. The server used up to 90 MiB in all these runs and answered every request.
 
-**Uploads** of 1 MB files: 125 a second from one client, 424 from 8, 415 from 64, with 37, 75 and 273 MiB of memory.
+**Uploads** of 1 MB files: 111 a second from one client, 334 from 8, 403 from 64, with 97, 123 and 291 MiB of memory.
 Beyond `KUNAI_MAX_STREAMS` clients are told to wait.
 
 **The index by its size**, made synthetically (`kunai-synth`):
@@ -67,6 +67,7 @@ Beyond `KUNAI_MAX_STREAMS` clients are told to wait.
 | 10 million | 4.8 GiB | 192 ms | 123 / 401 | 731 / 4,957 | 12,703 | 191 | the same |
 | 50 million | 24.1 GiB | 81 ms | 139 / 332 | 537 / 5,071 | 15,358 | 168 | the same |
 
+This table was measured with a write-ahead log of up to 16 MiB; with today's 4 MiB, writes are up to an eighth slower (D257).
 Reads do not feel the size. Writes halve from 1 to 50 million, because the pages they touch are no longer in memory. What does grow with
 the size is what reads all of it: `fsck` took 77 s for 1 million blocks (about an hour for 50, if it stays linear), and `backup` copies the file.
 The block store did not hold those blocks: 50 million files in one directory were not tried, and an S3 store has no such limit.
@@ -118,7 +119,7 @@ which is a feature.
 
 ## What was cheap, and is done
 
-Read connections, cached statements and a longer write-ahead log (D257); an unpin that waits for itself alone (D258); an index
+Read connections and cached statements (D257); an unpin that waits for itself alone (D258); an index
 for it; the republisher and `/healthz` no longer read whole tables into memory; histories are read ahead (D259).
 
 ## What is not cheap

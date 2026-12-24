@@ -25,9 +25,6 @@ struct Conns {
 /// KiB of the database each connection keeps in memory. SQLite's own 2 MiB
 /// is not enough to walk down an index of tens of millions of rows.
 const CACHE_KIB: i64 = 16 << 10;
-/// Pages (of 4 KiB) the write-ahead log may grow to before they are moved
-/// into the database, which every commit of that moment waits for.
-const CHECKPOINT_PAGES: i64 = 4000;
 /// Statements each connection keeps ready.
 const STATEMENTS: usize = 128;
 
@@ -498,7 +495,7 @@ impl Db {
         // Deleted rows are overwritten: a revoked grant leaves no bytes.
         c.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
         migrate(&mut c)?;
-        c.execute_batch(&format!("PRAGMA cache_size = -{CACHE_KIB}; PRAGMA wal_autocheckpoint = {CHECKPOINT_PAGES};"))?;
+        c.execute_batch(&format!("PRAGMA cache_size = -{CACHE_KIB};"))?;
         c.set_prepared_statement_cache_capacity(STATEMENTS);
         let readers = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(4, 16);
         let read = (0..readers)

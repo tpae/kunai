@@ -12,6 +12,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo build --release --locked -q -p kunai-server -p kunai-cli
+if [ "${2:-s3}" = s3 ] && ! python3 -c 'import socket; socket.gethostbyname("big.localhost")' 2>/dev/null; then
+  echo "big.localhost does not resolve here (systemd-resolved would do it): add \"127.0.0.1 big.localhost\" to /etc/hosts" >&2; exit 1
+fi
 WORK=${KUNAI_BIG_DIR:-$(mktemp -d)}
 mkdir -p "$WORK"
 STORE=${2:-s3}

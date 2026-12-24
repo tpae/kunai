@@ -2887,7 +2887,9 @@ does not show is a store with as many objects. Client and server share the machi
 
 Every request took the one lock of the one connection, so a reader waited for a writer's `fsync`. SQLite in
 WAL mode lets readers go on during a write. There are now one writing connection and 4 to 16
-read-only ones, statements are kept prepared, and the log is folded in every 4,000 pages, not 1,000. One
+read-only ones, and statements are kept prepared. A log of 4,000 pages, not SQLite's
+1,000, gave an eighth more publishes and grew the server's disk by 1.3% of a file of 1 GiB, over the 1% that
+docs/performance.md promises; it was taken back. One
 writer remains: that is SQLite, and it is the ceiling of this design (docs/scaling.md).
 
 ### D258: an unpin waits for its own blocks and for nobody else's

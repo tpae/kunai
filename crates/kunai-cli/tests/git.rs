@@ -1625,3 +1625,40 @@ fn a_push_after_a_rekey_does_not_bring_an_old_key_back() {
     assert_eq!(std::fs::read(d.join("note.txt")).unwrap(), b"2\n");
     git(&d, &Who::reader(), &["fsck", "--full"]);
 }
+
+/// An everyday push starts git once, to read objects. Each more would cost
+/// it as much as a round trip.
+#[test]
+fn an_everyday_push_starts_few_programs() {
+    let srv = start(false, |_| {});
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let pin = publish(&inst, &seed, &sample(2, 2, "few"));
+    let me = Who::owner(&seed);
+    let (t, d) = clone(&srv, &pin, &me);
+    let trace = t.path().join("trace");
+    for (n, merge) in [(1, false), (3, false), (1, true)] {
+        if merge {
+            git(&d, &me, &["checkout", "-qb", "side"]);
+            write(&d, "side.txt", b"side\n");
+            git(&d, &me, &["add", "-A"]);
+            git(&d, &me, &["commit", "-qm", "side"]);
+            git(&d, &me, &["checkout", "-q", "main"]);
+        }
+        for i in 0..n {
+            write(&d, "n.txt", format!("{n} {i} {merge}\n").as_bytes());
+            git(&d, &me, &["add", "-A"]);
+            git(&d, &me, &["commit", "-qm", "more"]);
+        }
+        if merge {
+            git(&d, &me, &["merge", "-q", "--no-ff", "-m", "merge", "side"]);
+        }
+        let _ = std::fs::remove_file(&trace);
+        git(&d, &me.clone().with("GIT_TRACE", trace.to_str().unwrap()), &["push", "-q", "origin", "main"]);
+        let trace = std::fs::read_to_string(&trace).unwrap();
+        let ran: Vec<&str> = trace.lines().filter(|l| l.contains("trace: built-in: git") && !l.contains("git push")).collect();
+        assert_eq!(ran.len(), 1, "{ran:#?}");
+    }
+    let (_b, e) = clone(&srv, &pin, &me);
+    assert_eq!(git(&d, &me, &["rev-list", "main"]), git(&e, &me, &["rev-list", "main"]));
+}

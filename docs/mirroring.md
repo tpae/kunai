@@ -40,9 +40,10 @@ until you prune them.
 5. **Back up `~/kunai-mirror/seed`.** GitHub never shows a secret again, and without the seed nobody can
    push to the pin or open it.
 
-`KUNAI_VERSION` must be a release that knows branches. **There is none yet.** Until there is, replace the
-install step by a build from a commit you have looked at:
-`cargo install --git https://github.com/tpae/kunai --rev <commit> --locked kunai-cli`.
+`KUNAI_VERSION` must be a release that knows branches. **There is none yet, and kunai's repository is private,** so for now
+a runner can fetch neither the installer nor the source, and this workflow has not run on GitHub. Its push has a test
+(`the_mirroring_example_mirrors`). Once the repository is public, and until there is a release, replace the install step by a
+build from a commit you have looked at: `cargo install --git https://github.com/tpae/kunai --rev <commit> --locked kunai-cli`.
 It takes minutes on every run unless you cache `~/.cargo/bin`.
 
 To let others read the mirror, make share links: `kunai share <pin id> --expires never`. A link follows the pin's

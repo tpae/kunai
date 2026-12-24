@@ -366,9 +366,10 @@ pub fn serve_many(s: &AppState, ask: Ask, ip: &str) -> ApiResult<Response> {
     };
     let mut parts = vec![];
     for some in &ask.versions {
-        let v = find(&some[0])?;
+        let Some((version, holds)) = some.split_first() else { continue };
+        let v = find(version)?;
         let mut have = vec![];
-        for h in &some[1..] {
+        for h in holds {
             if let (Some(h), Some(v)) = (find(h)?, &v)
                 && h.pin == v.pin
             {

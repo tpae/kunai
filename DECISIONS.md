@@ -3078,7 +3078,7 @@ bytes it had. Names that kunai cannot keep (not UTF-8, equal but for case) are s
 A clone of flask (5,607 commits) took 9.5 seconds, and git's own clone of a local bare repository 0.7. Most of the time went into one request per version, and into
 blocks that two streams both brought, as each knew only one version before it: 301 MiB on the wire for 198 MiB stored. `POST /api/v1/car` takes many versions with all their
 parents and sends each block once, 199.5 MiB. The client reads the records of a history the same way, begins the streams while it walks, and opens
-directories and compresses files in parallel. The clone takes 4.2 seconds. The target was five times git's time, 3.3 to 3.7 seconds, and is missed.
+directories and compresses files in parallel. The clone takes 4.2 to 5 seconds, six to seven times git's. The target was five times, and is missed.
 
 What is left is work git does not do: opening and checking 26,600 blocks, compressing what kunai stores uncompressed, and git's own `index-pack` over the result, which alone takes
 1.4 seconds. Two ways were looked at and not taken. Writing the pack's index ourselves would save that time and take away git's own check of what we give it. Running the
@@ -3093,3 +3093,9 @@ gets such an address sees that the pin is private, and the name, if the owner se
 
 A name is one percent-encoded segment, so that `a/b` as a branch and `b` in the branch `a` differ. A tag is `@tags%2F…`, and a branch whose own name begins with
 `tags/` or `heads/` is `@heads%2F…`. The switcher, the compare page and the choice of what a link follows are lists made from the opened record; no list is asked for.
+
+### D286: a push reads near commits itself
+
+`git push` asked git whether a move is a fast-forward, which commits are new, and whether a name still leads to what it left, each with a program of its own: 11 ms of a push that
+takes 90. If every way back from the pushed commits comes to one known commit within 64 steps, reading them through the `cat-file` that is open anyway answers all three, and
+exactly: everything found builds on that commit, so that commit reaches none of it. In every other case git is asked as before.

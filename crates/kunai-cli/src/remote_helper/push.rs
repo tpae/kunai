@@ -82,12 +82,12 @@ pub fn push(s: &mut Session, opts: &Options, specs: &[String]) -> Vec<(String, P
     let mut out: Vec<(String, Pushed)> = vec![];
     let mut moves = vec![];
     match prepare(s, specs, &mut moves, &mut out) {
-        Ok(()) if moves.is_empty() || opts.atomic && out.iter().any(|(_, r)| r.is_err()) => {
+        Ok(_) if moves.is_empty() || opts.atomic && out.iter().any(|(_, r)| r.is_err()) => {
             out.extend(moves.into_iter().map(|m| (m.name, Err("refused with the others (--atomic)".into()))));
         }
-        Ok(()) => {
+        Ok(db) => {
             let all: Vec<String> = moves.iter().map(|m| m.name.clone()).collect();
-            match send(s, opts, moves) {
+            match send(s, opts, moves, db) {
                 Ok(mut refused) => {
                     let one = opts.atomic && !refused.is_empty();
                     for n in all {
@@ -117,7 +117,7 @@ fn dst(spec: &str) -> &str {
 }
 
 /// What each spec asks for, and what can be refused without the instance.
-fn prepare(s: &mut Session, specs: &[String], moves: &mut Vec<Move>, out: &mut Vec<(String, Pushed)>) -> Result<()> {
+fn prepare(s: &mut Session, specs: &[String], moves: &mut Vec<Move>, out: &mut Vec<(String, Pushed)>) -> Result<GitDb> {
     let pin = s.pin;
     let Some((seed, _)) = s.owner.clone() else {
         if s.shared {
@@ -149,13 +149,12 @@ fn prepare(s: &mut Session, specs: &[String], moves: &mut Vec<Move>, out: &mut V
             Err(e) => out.push((name.into(), Err(format!("{e:#}")))),
         }
     }
-    Ok(())
+    Ok(db)
 }
 
 /// The object `src` names, through its tag objects.
 fn target(db: &mut GitDb, src: &str, name: &str) -> Result<Target> {
-    let out = Command::new("git").args(["rev-parse", "--verify", "--quiet", "--end-of-options", src]).output().context("running git rev-parse")?;
-    let id = parse_oid(String::from_utf8_lossy(&out.stdout).trim()).filter(|_| out.status.success()).ok_or_else(|| anyhow!("{src} names nothing here"))?;
+    let id = db.resolve(src)?.ok_or_else(|| anyhow!("{src} names nothing here"))?;
     let (mut end, mut tags) = (id, vec![]);
     let kind = loop {
         let kind = db.kind(&end)?.ok_or_else(|| anyhow!("object {} is missing from this repository", short(&end)))?;
@@ -172,7 +171,39 @@ fn target(db: &mut GitDb, src: &str, name: &str) -> Result<Target> {
     Ok(Target { id, tags, end, what: (kind != "commit").then_some(kind) })
 }
 
-fn is_ancestor(a: &Oid, b: &Oid) -> Result<bool> {
+/// How far back a push looks for what is there before it asks git to.
+const NEAR: usize = 64;
+
+/// The commits between `wants` and `base`, parents first, if every way back
+/// from `wants` comes to `base` within [`NEAR`] commits. Then all of them
+/// build on `base`, so it reaches none of them. Anything else is `None`,
+/// and git finds out: starting it takes longer than reading a few commits.
+fn above(db: &mut GitDb, wants: &[Oid], base: &Oid) -> Result<Option<Vec<Oid>>> {
+    let (mut out, mut seen) = (vec![], HashSet::from([*base]));
+    let mut todo: Vec<(Oid, bool)> = wants.iter().rev().map(|w| (*w, false)).collect();
+    while let Some((id, done)) = todo.pop() {
+        if done {
+            out.push(id);
+            continue;
+        }
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some((_, body)) = db.read(&id)?.filter(|(kind, _)| kind == "commit") else { return Ok(None) };
+        let Ok(c) = git::parse_commit(&body) else { return Ok(None) };
+        if c.parents.is_empty() || seen.len() > NEAR {
+            return Ok(None);
+        }
+        todo.push((id, true));
+        todo.extend(c.parents.iter().rev().map(|p| (*p, false)));
+    }
+    Ok(Some(out))
+}
+
+fn is_ancestor(db: &mut GitDb, a: &Oid, b: &Oid) -> Result<bool> {
+    if above(db, &[*b], a)?.is_some() {
+        return Ok(true);
+    }
     let st = Command::new("git").args(["merge-base", "--is-ancestor", &hex(a), &hex(b)]).stderr(Stdio::null()).status().context("running git merge-base")?;
     Ok(st.success())
 }
@@ -190,7 +221,7 @@ fn refuse(db: &mut GitDb, m: &Move, is_default: bool) -> Result<Option<String>> 
         return Ok((!m.force).then(|| "already exists: a tag moves only when forced".into()));
     }
     let commits = to.what.is_none() && to.tags.is_empty() && db.kind(old)?.is_some_and(|k| k == "commit");
-    let forward = commits && is_ancestor(old, &to.end)?;
+    let forward = commits && is_ancestor(db, old, &to.end)?;
     Ok(if forward {
         None
     } else if is_default {
@@ -275,14 +306,16 @@ struct Pusher<'a> {
 }
 
 /// Push these moves. Returns the names that were refused, and why.
-fn send(s: &mut Session, opts: &Options, moves: Vec<Move>) -> Result<HashMap<String, String>> {
+fn send(s: &mut Session, opts: &Options, moves: Vec<Move>, db: GitDb) -> Result<HashMap<String, String>> {
     let (seed, index) = s.owner.clone().expect("checked before");
     let then: Rc<HashMap<String, Oid>> = Rc::new(match &s.listed {
         Some(l) => Names::of_owner(&seed, index, &l.state)?.refs.into_iter().map(|(n, r)| (n, r.id)).collect(),
         None => HashMap::new(),
     });
+    let mut db = Some(db);
     for _ in 0..5 {
-        let mut p = Pusher::open(s, opts, &seed, index, moves.clone(), then.clone())?;
+        let db = db.take().map_or_else(GitDb::open, Ok)?;
+        let mut p = Pusher::open(s, opts, (&seed, index), moves.clone(), then.clone(), db)?;
         match p.run() {
             Ok(()) => {
                 let refused = std::mem::take(&mut p.refused);
@@ -307,7 +340,7 @@ fn send(s: &mut Session, opts: &Options, moves: Vec<Move>) -> Result<HashMap<Str
 }
 
 impl<'a> Pusher<'a> {
-    fn open(s: &'a Session, opts: &Options, seed: &Seed, index: u64, moves: Vec<Move>, then: Rc<HashMap<String, Oid>>) -> Result<Self> {
+    fn open(s: &'a Session, opts: &Options, (seed, index): (&Seed, u64), moves: Vec<Move>, then: Rc<HashMap<String, Oid>>, db: GitDb) -> Result<Self> {
         // Pushes go to the instance even when reads come from a gateway.
         let blocks = Arc::new(Once::new(Arc::new(InstanceBlocks::new(&s.base))));
         let poster = Poster::new(&s.base);
@@ -321,7 +354,7 @@ impl<'a> Pusher<'a> {
             blocks,
             poster,
             usage,
-            db: GitDb::open()?,
+            db,
             state: None,
             names: Names::default(),
             then,
@@ -472,7 +505,7 @@ impl<'a> Pusher<'a> {
                 have.push(*w);
             }
         }
-        let mut new = rev_list(&wants, &have)?;
+        let mut new = rev_list(&mut self.db, &wants, &have)?;
         // Names whose commits this repository lacks: walk back from those
         // to what both have.
         if !new.is_empty() && !away.is_empty() {
@@ -494,7 +527,7 @@ impl<'a> Pusher<'a> {
                 }
             }
             if more {
-                new = rev_list(&wants, &have)?;
+                new = rev_list(&mut self.db, &wants, &have)?;
             }
         }
         // Each parent is one of them, or a version the pin has.
@@ -942,7 +975,12 @@ impl<'a> Pusher<'a> {
                 tips.push(c);
             }
         }
-        Ok(rev_list(&[id], &tips)?.is_empty())
+        for t in &tips {
+            if above(&mut self.db, &[*t], &id)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(rev_list(&mut self.db, &[id], &tips)?.is_empty())
     }
 
     /// The default branch of a pin that has none: `main` or `master` if it is
@@ -957,7 +995,13 @@ impl<'a> Pusher<'a> {
 }
 
 /// Commits that `wants` reach and `have` do not, parents first.
-fn rev_list(wants: &[Oid], have: &[Oid]) -> Result<Vec<Oid>> {
+fn rev_list(db: &mut GitDb, wants: &[Oid], have: &[Oid]) -> Result<Vec<Oid>> {
+    if let Some(base) = have.first()
+        && have.iter().all(|h| h == base)
+        && let Some(new) = above(db, wants, base)?
+    {
+        return Ok(new);
+    }
     let mut child = Command::new("git")
         .args(["rev-list", "--topo-order", "--reverse", "--stdin"])
         .stdin(Stdio::piped())

@@ -4,7 +4,7 @@
 
 use crate::pieces::{self, Content};
 use anyhow::{Context, Result, bail};
-use kunai_core::git::{Oid, hex};
+use kunai_core::git::{Oid, hex, parse_oid};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
@@ -106,6 +106,21 @@ impl GitDb {
             [_, kind, _] => Ok(Some(kind.to_string())),
             _ => bail!("git cat-file: unexpected answer {line:?}"),
         }
+    }
+
+    /// The object that a ref or an ID names here.
+    pub fn resolve(&mut self, name: &str) -> Result<Option<Oid>> {
+        if name.contains('\n') {
+            return Ok(None);
+        }
+        writeln!(self.input, "info {name}")?;
+        self.input.flush()?;
+        let mut line = String::new();
+        self.output.read_line(&mut line)?;
+        // "<name> missing" has no ID in front, whatever the name is.
+        let mut parts = line.trim_end().split(' ');
+        let (id, kind, size) = (parts.next().and_then(parse_oid), parts.next(), parts.next());
+        Ok(id.filter(|_| kind.is_some() && size.is_some_and(|s| s.parse::<u64>().is_ok())))
     }
 
     /// The bytes of a blob: kept if there are few, else written to `spool`.

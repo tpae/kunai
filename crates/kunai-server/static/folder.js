@@ -34,31 +34,6 @@ function sealer() {
   };
 }
 
-// --- What was dropped ----------------------------------------------------------------------
-
-/// Every file under what was dropped, with its path. The handles must be
-/// taken before the first wait: the browser empties the list after that.
-export async function dropped(transfer) {
-  const roots = [...transfer.items].map((i) => (i.webkitGetAsEntry ? i.webkitGetAsEntry() : null)).filter(Boolean);
-  if (!roots.length) return [...transfer.files].map((file) => ({ path: file.name, file }));
-  const out = [];
-  const walk = async (e, at) => {
-    const path = at ? `${at}/${e.name}` : e.name;
-    if (e.isFile) {
-      out.push({ path, file: await new Promise((resolve, reject) => { e.file(resolve, reject); }) });
-      return;
-    }
-    const reader = e.createReader();
-    for (;;) {
-      const some = await new Promise((resolve, reject) => { reader.readEntries(resolve, reject); });
-      if (!some.length) return;
-      for (const x of some) await walk(x, path);
-    }
-  };
-  for (const r of roots) await walk(r, '');
-  return out;
-}
-
 // --- The chooser -----------------------------------------------------------------------------
 
 const isGit = (p) => /(^|\/)\.git(\/|$)/i.test(p);
@@ -414,6 +389,5 @@ export async function chooser(list, ui) {
     });
   }
 
-  draw();
-  return { name, type: one || files.length > 1 ? 'Folder' : 'File', submit };
+  return { name, type: one || files.length > 1 ? 'Folder' : 'File', submit, draw };
 }

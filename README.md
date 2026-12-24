@@ -35,14 +35,24 @@ are not read: see "Schema versions" in the spec.
 
 ## Run it locally
 
-You need Rust 1.97 or newer.
+The whole site with its own IPFS node, on http://localhost:8080. You need Docker:
+
+```bash
+scripts/local.sh
+```
+
+The node is online: pins are announced to the public IPFS network. `scripts/local.sh status`
+says how it is connected, `scripts/local.sh stop` stops it and keeps your pins.
+
+To work on the server itself, run it from source. You need Rust 1.97 or newer.
 
 ```bash
 cargo run -p kunai-server -- serve
 ```
 
 This serves on http://localhost:8080, with data in `./data`. Without
-`KUNAI_KUBO_API` it stores blocks but does not pin them on IPFS. To run with
+`KUNAI_KUBO_API` it stores blocks but does not pin them on IPFS. On a disk
+that is over 90% full it refuses new pins (`KUNAI_DISK_HIGH_WATER_PCT`). To run with
 Kubo offline in Docker:
 
 ```bash

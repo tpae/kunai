@@ -737,6 +737,13 @@ fn verify_report(src: &dyn Source, r: &Reader, source: String) -> Result<Report>
 }
 
 fn main() -> std::process::ExitCode {
+    // `kunai links | head -1`: end when the reader has gone, as other commands
+    // do. Rust ignores the signal, and printing then panics.
+    #[cfg(unix)]
+    // SAFETY: the first statement of the program, before any other thread.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {

@@ -6,7 +6,6 @@ const book = (page) => page.evaluateHandle(() => import(document.querySelector('
 const synced = async (page) => { await (await book(page)).evaluate((b) => b.sync(true)); };
 const names = (page, list) => page.$$eval(`${list} li:not(.wait) .name`, (l) => l.map((x) => x.textContent));
 const has = (page, list, want) => page.waitForFunction(([l, w]) => JSON.stringify([...document.querySelectorAll(`${l} li:not(.wait) .name`)].map((x) => x.textContent)) === JSON.stringify(w), [list, want]);
-const open = async (page) => { if (!(await page.isVisible('#sidebar'))) await page.click('.side.shut [data-do="side"]'); };
 
 run('s7-panel', async (browser, ok) => {
   const u = await person(browser, { signedIn: true });
@@ -16,7 +15,6 @@ run('s7-panel', async (browser, ok) => {
   await publish(page, 'gamma.md', '# c\n', { share: false });
 
   // --- Favorites
-  await open(page);
   assert.strictEqual(await page.isVisible('#favorites'), false);
   await go(page, a.own);
   await synced(page);
@@ -51,7 +49,6 @@ run('s7-panel', async (browser, ok) => {
   await r.page.fill('#save-name', "Ada's notes");
   await r.page.click('#save-it');
   await r.page.waitForSelector('#save-link[aria-pressed="true"]');
-  await open(r.page);
   await has(r.page, '#saved', ["Ada's notes"]);
   await synced(r.page);
   const token = link.split('/s/')[1];
@@ -126,10 +123,9 @@ run('s7-panel', async (browser, ok) => {
   await p.page.setInputFiles('#seed-import', { name: 'k.txt', mimeType: 'text/plain', buffer: Buffer.from(seed) });
   await p.page.waitForURL(`${base}/pins`);
   await go(p.page, '/');
-  await open(p.page);
   await p.page.waitForSelector('#mine-list li:not(.wait)');
   assert.deepStrictEqual((await names(p.page, '#mine-list')).slice(0, 4), ['gamma.md', 'beta.md', 'alpha.md', 'note 699']);
-  assert.match(await p.page.textContent('#mine-count'), /703/);
+  assert.match(await p.page.textContent('#to-mine .count'), /703/);
   const drawn = () => p.page.locator('#mine-list li').count();
   assert(await drawn() < 60, `${await drawn()} rows are drawn`);
   const files = () => book(p.page).then((b) => b.evaluate((x) => x.seen().shards.filter((s) => s.read).length));
@@ -143,14 +139,20 @@ run('s7-panel', async (browser, ok) => {
   ok(`700 pins: ${first} of 12 files are read at first and the rest as the list is scrolled; at most 60 rows are drawn`);
 
   await go(p.page, '/');
-  await p.page.click('#q');
+  await p.page.click('#open-search');
   await p.page.waitForFunction(() => document.querySelector('#q').dataset.ready === 'true');
   const before = p.requests.length;
   await p.page.type('#q', 'note 12');
-  await has(p.page, '#mine-list', Array.from({ length: 700 }, (_, i) => `note ${String(699 - i).padStart(3, '0')}`).filter((n) => n.includes('12')));
+  const want = Array.from({ length: 700 }, (_, i) => `note ${String(699 - i).padStart(3, '0')}`).filter((n) => n.includes('12'));
+  await p.page.waitForSelector(`#found li[aria-setsize="${want.length}"]`);
+  const top = await names(p.page, '#found');
+  assert(top.length >= 9, `${top.length} rows are drawn`);
+  assert.deepStrictEqual(top, want.slice(0, top.length));
+  await p.page.$eval('#find .results', (e) => { e.scrollTop = e.scrollHeight; });
+  await p.page.waitForFunction((last) => [...document.querySelectorAll('#found .name')].some((x) => x.textContent === last), want[want.length - 1]);
   assert.strictEqual(p.requests.length, before);
   await p.page.fill('#q', 'NOTE gamma');
-  await p.page.waitForSelector('#mine-none:not([hidden])');
+  await p.page.waitForSelector('#found-none:not([hidden])');
   ok('search finds pins by name in all of the list, in the browser, with nothing sent');
 
   // --- Pins as a page, on a phone

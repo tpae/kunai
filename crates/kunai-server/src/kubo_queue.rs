@@ -1,7 +1,7 @@
 //! What Kubo still has to be told (D122). kunai answers from its own store
 //! and index; Kubo follows. Kubo holds no content (D207): only each pin's
 //! head record and, of each version a branch or tag points at, the signed
-//! record and the root block (D268), which it announces to the IPFS network together with the block address. What
+//! record and the root block (D270), which it announces to the IPFS network together with the block address. What
 //! they link to is read from there.
 //!
 //! A change that concerns Kubo puts a row in `kubo_queue` in the same

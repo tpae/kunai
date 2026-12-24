@@ -10,7 +10,6 @@ run('official', async (browser, ok) => {
   const { page } = u;
   assert.strictEqual(Object.keys(pins).length, 4);
   await go(page, '/');
-  await page.click('.side.shut [data-do="side"]');
   const listed = await page.$$eval('#official a', (as) => as.map((a) => [a.querySelector('.name').textContent, a.getAttribute('href')]));
   assert.deepStrictEqual(listed, Object.entries(pins).map(([n, p]) => [n, p.link]));
   assert.strictEqual(await page.locator('#official .official-badge').count(), 4);

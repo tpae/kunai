@@ -2452,10 +2452,30 @@ are the choices behind it.
   again after 200 old pins changed, which spreads the newest rows over most
   files.
 
+### D193. The sidebars leave the canvas
+- On the canvas the sidebar starts narrow, and its Search and Pins icons only
+  widen it; the strip on the right has two buttons for the one details panel.
+  Buttons that look different did the same thing.
+- Now each does what it shows: Search opens a box over the page, Pins is
+  `/pins`, and the theme, CLI, About and source are in the account's menu. The
+  sidebar starts open on a wide screen. The strip on the right is gone, and the
+  button in the bar says "Details".
+- Favorites, saved links and the long list are in the sidebar as before, but it
+  has no field of its own: the box searches, and reads all of the list before
+  the first letter (D190).
+- `docs/design` still shows the canvas as it was drawn.
+
+### D194. One content width
+- The canvas has six: 680 px of text, 796 for folders and the editor, 896 for
+  data and HTML, 620 for the account, and the whole window for code and pins.
+  Going from one pin to the next moved everything. All pages now have 796 px,
+  and code has the box that HTML has. Notices and sign-in stay centred, and the
+  phone is as it was.
+
 ## Session 8: one block store
 
-Numbers start at D200: D193 and D194 are taken by the branch
-`claude/local-ui-and-setup`, which is not merged yet.
+Numbers start at D200: D193 and D194 were taken by the branch
+`claude/local-ui-and-setup`, which was merged after session 9.
 
 ### D200. The store's object names are the gateway's paths
 - Blocks are `ipfs/<cid>` and IPNS records `ipns/<pin id>`, with the content
@@ -2934,9 +2954,23 @@ same place as the archive: it finds a broken download, not a taken-over reposito
 keeps; that is the owner's to decide. The app's command is the script's address on the default branch, so it exists before the first
 release does, and then names the way to build from source.
 
+### D264: `kunai` ends quietly when its reader has gone
+
+`kunai links | head -1` could end in a panic message: Rust ignores SIGPIPE, and printing to a closed pipe then
+panics. The command now takes the signal as other commands do. `git-remote-kunai` does not: it writes to git
+processes of its own, and has to be able to say what went wrong. Two scripts piped the CLI into `grep -q`, which
+leaves at its first match, and so failed now and then; they read the whole answer first.
+
+### D265: tests look for a free port by connecting, not by listening
+
+A listener that a test opens to see whether a port is free is inherited, until `exec`, by a process that another
+thread starts at that moment. The test then connected to it, took it for its own server, and found nobody there a
+moment later (seen once). With three threads starting processes, 792 of 490,505
+ports had such a listener; found by connecting, none of 315,208. A test that fails now prints what its server wrote.
+
 ## Session 10: a pin is a whole git repository
 
-### D264: re-key's memory is checked by growth, not by the limit of the other commands
+### D266: re-key's memory is checked by growth, not by the limit of the other commands
 
 Re-key reads old blocks ahead and sends new ones at the same time, so it holds two
 windows. Its peak depended on the machine (119 to 168 MiB) and stood against the
@@ -2946,44 +2980,44 @@ size. Measured: 120 to 127 and 130 to 134 MiB, on 2 and on 8 cores. With a re-ke
 block the test fails (419 and 866 MiB). The alternative, one window for both directions, would have
 made re-key slower to please a test.
 
-### D265: names live in the head record, inline
+### D267: names live in the head record, inline
 
 The names are sealed in the head record itself, not in a block it links to. A move of a name then writes one block and needs no new
 kind of block to stage, count, free or announce. The price is a cap (1 MiB) and that a push rewrites all names. Tag objects are kept raw in the
 entry, so signed tags keep their IDs.
 
-### D266: a keyed handle for each name
+### D268: a keyed handle for each name
 
 Somebody with the key of one folder has to find what their link follows, checked against the pin's signature, without the names key. So
 `refs` is in the clear with a handle for each name, derived from the root key, and the grant carries one handle. The server learns that two heads have
 the same name, which it could mostly infer from the versions. A separate signed record for each name was the alternative: more signatures, more blocks, and
 no single point where two writers meet.
 
-### D267: `replaces` makes writers take turns
+### D269: `replaces` makes writers take turns
 
 A `seq` that only has to be higher does not notice a writer who has not seen the last head. `replaces` names it. A strict `seq + 1` would do, but
 a client that comes back after a restore must be able to jump ahead.
 
-### D268: numbers are signed, and a push that lost a race signs again
+### D270: numbers are signed, and a push that lost a race signs again
 
 The instance could have handed out the numbers. Then an address with a number would name whatever the instance says. They stay in the signed record, and
 a push that comes second gives its versions new numbers and signs them again: 5,000 signatures take well under a second, and no block is built or sent again.
 
-### D269: `kept`, so that nothing depends on the index
+### D271: `kept`, so that nothing depends on the index
 
 A version that no name reaches must stay, also when the index is lost. The signed head lists the tips of those. The same list carries an import
 that is not finished, so a cut push goes on from it, and no branch ever points at half a history.
 
-### D270: re-keyed paths belong to the pin
+### D272: re-keyed paths belong to the pin
 
 If each branch had its own epochs, the old key would open new versions on every other branch. One list for the pin, honoured by every builder, closes that. Epochs below a
 re-keyed path start again from 0, so that the same path has the same key on every branch, and a link keeps working after a merge.
 
-### D271: a submodule's commit ID is sealed
+### D273: a submodule's commit ID is sealed
 
 The reserved form was an identity CID of the commit among the tree's links, which are in the clear. Git object IDs never appear there. It is a sealed block of 20 bytes.
 
-### D272: a link shows one name
+### D274: a link shows one name
 
 A link to the whole pin could offer every branch to `git clone`. It shows what it follows and nothing else, so that an owner who shares a pin does not share
 their other branches by accident. The key in the link could open them; the spec says so.

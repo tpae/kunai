@@ -148,7 +148,6 @@ function blanks({ pin, n, cid, v, name, old, info, latest, before, path }) {
   $('#fingerprint').textContent = v.content;
   $('#newer').hidden = !old;
   $('#newer').href = `/p/${pin}${hash}`;
-  $('#rail-n').textContent = `v${n}`;
   $('#mnav-n').textContent = `v${n}`;
   $('#version-count').textContent = String(info.latest);
   $('#permalink span').textContent = short(cid);
@@ -165,7 +164,7 @@ function blanks({ pin, n, cid, v, name, old, info, latest, before, path }) {
   $('#older-page').hidden = !info.page.next;
   if (info.page.next) $('#older-versions').href = `/p/${pin}?before=${info.versions[info.versions.length - 1].n}`;
   $('#private-pin').remove();
-  for (const x of ['#view', '.rail.shut', '.rail.open', '.mnav']) $(x).hidden = false;
+  for (const x of ['#view', '#details', '.mnav']) $(x).hidden = false;
 }
 
 async function page({ owner, index, d, href, open, old }) {
@@ -274,6 +273,12 @@ async function page({ owner, index, d, href, open, old }) {
     lastChanged(at.entries, path).catch((e) => console.warn(e));
   }
 
+  /// The order a directory is shown in, here and by the server
+  /// (`folders_first`): folders, then everything else, each by name.
+  function foldersFirst(entries) {
+    return [...entries.filter((e) => e.kind === 'dir'), ...entries.filter((e) => e.kind !== 'dir')];
+  }
+
   function crumbs(path, file) {
     const segs = path.split('/').filter(Boolean);
     $('#crumbs').replaceChildren(el('a', { id: 'root-crumb', href: segs.length ? href('') : d.base, 'aria-current': segs.length ? null : 'page' }, d.name),
@@ -281,7 +286,8 @@ async function page({ owner, index, d, href, open, old }) {
       el('span', { class: 'filemeta', id: 'file-meta', hidden: !file }));
   }
 
-  async function showDirectory(entries, path) {
+  async function showDirectory(signed, path) {
+    const entries = foldersFirst(signed);
     if (!owner) {
       const shown = $$('#listing > li').map((li) => `${li.dataset.name} ${li.dataset.cid}`);
       if (shown.join('\n') !== entries.map((e) => `${e.name} ${e.cid}`).join('\n')) throw new Error('the server listed different entries than the verified directory');
@@ -680,7 +686,6 @@ function linkPanel({ index, d, version, old }) {
       const { links, limit } = await kunai.shareLinks(index);
       rows = links;
       $('#link-count').textContent = limit === null ? String(rows.length) : `${rows.length} of ${limit}`;
-      $('#rail-links').textContent = rows.length ? String(rows.length) : '';
       $('#links-none').hidden = rows.length > 0;
       $('#links').replaceChildren(...rows.map(row));
       note.textContent = '';

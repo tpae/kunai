@@ -103,7 +103,7 @@ run('m6-links', async (browser, ok) => {
   const f = await landed(page, false);
   await go(page, `${f.own}#/shared`);
   assert.strictEqual((await verdict(page)).state, 'verified');
-  assert.deepStrictEqual(await page.$$eval('#listing > li', (l) => l.map((x) => x.dataset.name)), ['a.md', 'deep']);
+  assert.deepStrictEqual(await page.$$eval('#listing > li', (l) => l.map((x) => x.dataset.name)), ['deep', 'a.md']);
   const part = await newLink(page, { label: 'Just this' });
   assert.match(await words(), /^Just this Revoke shared Ends in/);
   await go(B.page, part);

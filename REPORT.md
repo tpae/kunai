@@ -6,6 +6,18 @@ writer. It added limits, tools for the operator, migrations, backup and restore,
 things most likely to hurt in the first month. Branch `claude/vibrant-goldberg-u165s5`, from the end of session 8. No protocol or
 record format changed. Choices are D227 to D263 in [DECISIONS.md](DECISIONS.md).
 
+## After the session: the new frame is merged
+
+The branch `claude/local-ui-and-setup` (PR #3: one sidebar, a search box over the page, dropped files, `scripts/local.sh`) is merged
+with this session's work, and its pictures in `docs/screens` are new. Two things were found on the way:
+
+- `kunai links | head` could end in a panic message. It ends quietly now (D264; `cli`: `a_reader_that_leaves_ends_the_command_quietly`,
+  seen failing first).
+- Tests that start a server could take another process's listener for it (D265). Only tests were affected.
+
+Every gate passed on Linux, and not as one run of `verify.sh all`: all but s9 on `67095b2`, where s9 failed on the second point.
+That was fixed in `3ee1618`, which changes only code that tests use, and there lint, debug, s4, s6 and s9 passed. CI has checked none of it.
+
 ## How to check it
 
 ```bash

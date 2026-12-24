@@ -25,6 +25,11 @@ pub struct Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
+        // What the server said goes with its directory.
+        if std::thread::panicking() {
+            let ended = self.child.as_mut().and_then(|c| c.try_wait().ok().flatten());
+            eprintln!("the server on port {} (ended: {ended:?}) wrote:\n{}", self.port, self.log());
+        }
         self.kill();
     }
 }
@@ -34,7 +39,9 @@ pub fn own_port() -> u16 {
     loop {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let port = 20_000 + ((std::process::id() * 101 + 3_000 + n) % 12_000) as u16;
-        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+        // Not by listening: a process that another thread starts just then holds
+        // the listener for a moment, and looks like the server of this test.
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
             return port;
         }
     }

@@ -2,7 +2,7 @@
 //!
 //! Capabilities: `fetch` (objects are made here from verified blocks and
 //! written into the repository), `push` (each pushed commit becomes one
-//! version) and `option`. See DECISIONS.md, D99 and D272.
+//! version) and `option`. See DECISIONS.md, D99 and D274.
 
 pub mod fetch;
 pub mod gitdb;

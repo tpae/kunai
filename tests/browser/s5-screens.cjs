@@ -8,8 +8,9 @@ const zlib = require('zlib');
 const OUT = process.env.KUNAI_SCREENS;
 const THEMES = process.argv[3] ? [process.argv[3]] : ['dark', 'light'];
 
-/// Screens of sessions 6 and 7 that the canvas has no artboard for.
-const NO_BOARD = ['AppFavorites', 'AppLandedLink', 'AppProfile', 'AppProfileEdit', 'AppRekey', 'AppSaveLink', 'AppSavedOff', 'AppShare', 'AppShareSecret', 'MFavorites', 'MLinks', 'MProfile', 'MProfileEdit', 'MSaveLink', 'MShare'];
+/// Screens of sessions 6 and 7, and of the one sidebar (DECISIONS D193),
+/// that the canvas has no artboard for.
+const NO_BOARD = ['AppFavorites', 'AppLandedLink', 'AppMenu', 'AppNarrow', 'AppProfile', 'AppProfileEdit', 'AppRekey', 'AppSaveLink', 'AppSavedOff', 'AppSearch', 'AppShare', 'AppShareSecret', 'MFavorites', 'MLinks', 'MProfile', 'MProfileEdit', 'MSaveLink', 'MShare'];
 
 const SPEC = (more) => `# Kunai v1 spec
 
@@ -188,12 +189,20 @@ run('s5-screens', async (browser, ok) => {
 
     await go(q, spec); await verdict(q);
     await shot('App', '#rendered h1');
-    await q.click('.side.shut [data-do="side"]');
     await q.click('#details-toggle');
     await q.waitForFunction(() => document.querySelector('#history .diff').textContent !== '' && document.querySelectorAll('#links li').length === 2);
     await shot('AppOpen');
     await q.click('#new-link');
     await shot('AppShare', '#make-link');
+    await q.click('#details-toggle');
+    await q.click('#account');
+    await shot('AppMenu', '#side-menu:popover-open');
+    await q.keyboard.press('Escape');
+    await q.click('#side-toggle');
+    await shot('AppNarrow');
+    await q.click('#open-search');
+    await shot('AppSearch', '#find[open]');
+    await q.keyboard.press('Escape');
     await q.evaluate(() => { localStorage.removeItem('kunai-side'); localStorage.removeItem('kunai-rail'); });
     await go(q, code); await verdict(q);
     await shot('AppCode', '#rendered .ln');
@@ -231,7 +240,6 @@ run('s5-screens', async (browser, ok) => {
     // Signed in, nothing pinned.
     const none = await person(browser, { ...desk, signedIn: true });
     await go(none.page, '/');
-    await none.page.click('.side.shut [data-do="side"]');
     await at(none)('AppEmpty', '#mine-empty:not([hidden])');
     none.clean(theme);
     await none.ctx.close();
@@ -288,7 +296,6 @@ run('s5-screens', async (browser, ok) => {
     const its = at(kept);
     await assume(k, fanState);
     await go(k, fans['reading.md'].own); await verdict(k);
-    await k.click('.side.shut [data-do="side"]');
     await its('AppFavorites', '#saved li.ended');
     await k.click('#details-toggle');
     await k.click('#links .lockout');

@@ -1349,6 +1349,7 @@ dependencies = [
  "clap",
  "flate2",
  "kunai-core",
+ "libc",
  "reqwest",
  "serde",
  "serde_json",

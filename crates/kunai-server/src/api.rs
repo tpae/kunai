@@ -407,7 +407,7 @@ fn plan_graph(s: &AppState, pin: &str, row: Option<&PinRow>, head: &Head, vs: &[
     Ok(Plan { latest_n: at(&head.record.head)?, last_n: names.last, named, old, new: Tips { refs, kept }, parents })
 }
 
-/// What Kubo has to be told when names move (D268).
+/// What Kubo has to be told when names move (D270).
 fn tell_kubo(s: &AppState, tx: &rusqlite::Transaction, pin: &str, head: &str, p: &Plan) -> rusqlite::Result<()> {
     if s.kubo.is_none() {
         return Ok(());
@@ -617,7 +617,7 @@ fn published(s: &AppState, pin: &str, last: Option<&(String, String)>, head: &st
 }
 
 /// `POST /api/v1/prune`: remove versions that no name of the pin reaches.
-/// Nothing else does (D269).
+/// Nothing else does (D271).
 pub async fn prune(State(s): State<AppState>, headers: HeaderMap, addr: Option<Extension<ConnectInfo<SocketAddr>>>, body: Bytes) -> ApiResult<Response> {
     let ip = client_ip(&s, &headers, addr.map(|a| (a.0).0));
     limit_ip(&s, &ip)?;

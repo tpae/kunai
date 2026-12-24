@@ -21,6 +21,7 @@ struct Srv {
     cfg: Config,
     state: AppState,
     _dir: tempfile::TempDir,
+    _turn: Option<Turn>,
 }
 
 fn config_dir() {
@@ -30,7 +31,33 @@ fn config_dir() {
     unsafe { std::env::set_var("KUNAI_CONFIG_DIR", d.path()) };
 }
 
+/// Every server in this file shares the one Kubo that KUNAI_TEST_KUBO names,
+/// and one server's garbage collection there deletes blocks another has put
+/// but not pinned yet. An instance has its node to itself, so tests that use
+/// Kubo take turns; without it they run side by side.
+struct Turn(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+thread_local!(static MY_TURN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+/// `None` without Kubo, and for a second server of the test whose turn it is.
+fn turn() -> Option<Turn> {
+    static KUBO: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    if std::env::var_os("KUNAI_TEST_KUBO").is_none() || MY_TURN.get() {
+        return None;
+    }
+    let guard = KUBO.lock().unwrap_or_else(|e| e.into_inner());
+    MY_TURN.set(true);
+    Some(Turn(guard))
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        MY_TURN.set(false);
+    }
+}
+
 fn start(tweak: impl FnOnce(&mut Config)) -> Srv {
+    let _turn = turn();
     config_dir();
     let _ = tracing_subscriber::fmt().with_test_writer().with_max_level(tracing::Level::WARN).try_init();
     let dir = tempfile::tempdir().unwrap();
@@ -52,7 +79,7 @@ fn start(tweak: impl FnOnce(&mut Config)) -> Srv {
         });
     });
     let state = rx.recv().unwrap();
-    Srv { base, cfg, state, _dir: dir }
+    Srv { base, cfg, state, _dir: dir, _turn }
 }
 
 fn rt() -> tokio::runtime::Runtime {
@@ -1247,7 +1274,8 @@ fn own_port() -> u16 {
     loop {
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let port = 20_000 + ((std::process::id() * 101 + n) % 12_000) as u16;
-        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+        // Not by listening: see common/mod.rs.
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
             return port;
         }
     }

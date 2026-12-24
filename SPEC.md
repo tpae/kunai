@@ -992,6 +992,8 @@ author = "Kunai"          # the default
 
 These pins are listed for signed-out visitors and carry a badge. Only this file gives the badge, to the pin it names; nothing in a pin, a title or a request can. They are ordinary pins signed by a key the operator holds, and the server never has it. The links in this file are the one place where an operator writes tokens down, and they are meant to be read by everyone. `kunai-server guides <dir>` writes the guides from `docs/official/`, filled in for the instance, and `scripts/official-pins.sh` publishes them, makes the links and writes the file.
 
+**The frame.** On a wide screen a sidebar holds New pin, Search, Pins, favorites, saved links, the list of pins with the last changed first, and a menu with the account, theme, CLI, About and source. It narrows to its icons, and only its own button does that. Search is a box over the page, for pins and saved links. A pin's versions, links and Unpin are in one panel behind the "Details" button. Both panels stay as they were left.
+
 **Accessibility and themes.** Dark and light, following the system until switched. Every control is a button or a link with a visible focus and is reached by keyboard; text contrast is at least 4.5 to 1. New pin is Alt+N and search is Ctrl+K or ⌘K, because browsers keep ⌘N and Ctrl+N for themselves.
 
 **Not built:** showing an HTML pin as a page, and counting views.

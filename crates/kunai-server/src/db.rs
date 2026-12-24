@@ -298,7 +298,7 @@ const MIGRATIONS: &[&str] = &[
      END;",
     // 10: a removal looks for its own pin's releases in a long queue (D258).
     "CREATE INDEX gc_queue_pin ON gc_queue(pin, id);",
-    // 11: history is a graph and a pin has names (D265 to D268). `latest_n`
+    // 11: history is a graph and a pin has names (D267 to D270). `latest_n`
     // and `version_cid` are what the pin's head names, `last_n` is the highest
     // number given. `named` is 0 while no branch is the default. `refs` has a
     // row per name, by its handle; a pin whose head is of schema 2 has one, with
@@ -947,7 +947,7 @@ impl Db {
 
     /// Whether kunai wants `cid` in Kubo: the head record of a live pin, or
     /// the record or root tree of a version one of its names points at, and
-    /// still served. Older versions are found from there (D268). Content never is.
+    /// still served. Older versions are found from there (D270). Content never is.
     pub fn wanted_in_kubo(&self, cid: &str) -> Result<bool> {
         let named = {
             let c = self.read();

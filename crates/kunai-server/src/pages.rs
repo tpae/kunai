@@ -169,8 +169,8 @@ pub fn shell(s: &AppState, title: &str, page: &str, main: Markup) -> Markup {
             body data-page=(page) data-plan=(plan) data-accounts=(if s.plans.accounts == crate::plans::Accounts::Optional { "optional" } else { "required" }) data-limits=(crate::plans::limits_json(&limits).to_string()) data-install=(s.cfg.install_command) {
                 (Markup::from_already_escaped(SPRITE.into()))
                 a.skip href="#main" { "Skip to the content" }
-                (side_shut())
-                (side_open(s))
+                (side(s, page))
+                (find())
                 header.mtop {
                     a.home href="/" aria-label="kunai, home" { (icon("mk", 30)) }
                     a.mnew href="/" aria-label="New pin" { (icon("plus", 20)) }
@@ -182,59 +182,30 @@ pub fn shell(s: &AppState, title: &str, page: &str, main: Markup) -> Markup {
     }
 }
 
-fn side_shut() -> Markup {
+/// The way around: one column that narrows to its icons. Each entry does the
+/// same thing at either width; only the first button changes the width.
+fn side(s: &AppState, page: &str) -> Markup {
     html! {
-        nav.side.shut aria-label="Kunai" {
-            a.ib.home href="/" aria-label="kunai, home" title="Home" { (icon("mk", 28)) }
-            button.ib.js type="button" data-do="side" aria-label="Open sidebar" title="Open sidebar" { (icon("panell", 18)) }
-            a.ib.new href="/" data-do="new" aria-label="New pin" title="New pin" { (icon("plus", 20)) }
-            button.ib.js type="button" data-do="search" aria-label="Search" title="Search" { (icon("search", 18)) }
-            button.ib.js #rail-pins type="button" data-do="side" aria-label="Pins" title="Pins" { (icon("grid", 18)) span.badge aria-hidden="true" hidden {} }
-            span.grow {}
-            (theme_button())
-            a.ib href="/cli" aria-label="Get the CLI" title="Get the CLI" { (icon("term", 18)) }
-            a.ib href="/about" aria-label="About Kunai" title="About Kunai" { (icon("info", 18)) }
-            a.ib href=(SOURCE_URL) aria-label="Open source on GitHub" title="Open source on GitHub" { (icon("branch", 18)) }
-            a.ib.out href="/signin" aria-label="Sign in" title="Sign in" data-when="out" { (icon("key", 18)) }
-            a.ib href="/me" aria-label="Account" title="Account" data-when="in" hidden { span.disc { (icon("key", 17)) } }
-        }
-    }
-}
-
-/// A few rows that the browser fills in, with a button for the others.
-fn short_list(id: &str, title: &str) -> Markup {
-    html! { section id=(id) hidden { h2.cap { (title) span {} } ul {} button.all.linkish type="button" hidden {} } }
-}
-
-fn theme_button() -> Markup {
-    html! {
-        button.ib.js type="button" data-do="theme" aria-label="Switch theme" title="Switch theme" {
-            span.to-light { (icon("sun", 18)) } span.to-dark { (icon("moon", 18)) }
-        }
-    }
-}
-
-fn side_open(s: &AppState) -> Markup {
-    html! {
-        aside.side.open #sidebar aria-label="Your pins" {
+        nav.side #sidebar aria-label="Kunai" {
             div.top {
-                a.logo href="/" aria-label="kunai, home" { svg width="96" height="24" aria-hidden="true" { use href="#i-lk" {} } }
-                (theme_button())
-                button.ib.js type="button" data-do="side" aria-label="Collapse sidebar" title="Collapse sidebar" { (icon("panell", 18)) }
+                a.logo href="/" aria-label="kunai, home" title="Home" {
+                    svg width="96" height="24" aria-hidden="true" { use href="#i-lk" {} }
+                }
+                button.ib.js #side-toggle type="button" data-do="side" aria-controls="sidebar" aria-label="Collapse sidebar" title="Collapse sidebar" { (icon("panell", 18)) }
             }
             div.tools {
-                a.newpin href="/" data-do="new" { (icon("mk", 20)) "New pin" kbd data-key="new" {} }
-                div.search { (icon("search", 16)) label.vh for="q" { "Search pins" } input #q type="search" placeholder="Search" autocomplete="off" spellcheck="false"; kbd data-key="search" {} }
+                a.newpin href="/" data-do="new" title="New pin" { (icon("plus", 18)) span.word { "New pin" } kbd data-key="new" aria-hidden="true" {} }
+                button.item.js #open-search type="button" data-do="search" title="Search" { (icon("search", 18)) span.word { "Search" } kbd data-key="search" aria-hidden="true" {} }
+                a.item #to-mine href="/pins" title="Pins" aria-current=[(page == "pins").then_some("page")] { (icon("grid", 18)) span.word { "Pins" } span.count aria-hidden="true" {} }
             }
             div.lists {
                 p.rebuilding role="status" hidden {}
                 (short_list("favorites", "Favorites"))
                 (short_list("saved", "Saved links"))
                 section #mine hidden {
-                    h2.cap { "Your pins" span #mine-count {} }
+                    h2.cap { "Your pins" }
                     ul.lane #mine-list {}
                     p #mine-empty hidden { "Nothing pinned yet. Your pins will show up here." }
-                    p #mine-none hidden { (icon_labelled("search", 22, "Nothing found")) }
                 }
                 @if !s.official.pins.is_empty() {
                     section #official data-when="out" {
@@ -248,14 +219,43 @@ fn side_open(s: &AppState) -> Markup {
                 }
             }
             div.foot {
+                a.signin href="/signin" title="Sign in with a passkey" data-when="keyless" { (icon("key", 18)) span.word { "Sign in with a passkey" } }
+                button.account #account type="button" popovertarget="side-menu" title="More" {
+                    span.more data-when="out" { (icon("dots", 18)) span.word { "More" } }
+                    span.holder data-when="in" hidden {
+                        span.disc { (icon("key", 17)) }
+                        span.who { span.key {} span.usage { span.meter aria-hidden="true" { span {} } span.words {} } }
+                    }
+                }
+            }
+            div.sidemenu #side-menu popover {
+                a href="/me" data-when="in" hidden { (icon("key", 18)) "Account and plan" }
+                button.js type="button" data-do="theme" { span.to-light { (icon("sun", 18)) } span.to-dark { (icon("moon", 18)) } span.word { "Switch theme" } }
                 a href="/cli" { (icon("term", 18)) "Get the CLI" }
                 a href="/about" { (icon("info", 18)) "About Kunai" }
                 a href=(SOURCE_URL) { (icon("branch", 18)) "Open source on GitHub" }
-                a.account href="/me" data-when="in" hidden aria-label="Account" {
-                    span.disc { (icon("key", 18)) }
-                    span.who { span.key {} span.usage { span.meter aria-hidden="true" { span {} } span.words {} } }
-                }
-                a.signin href="/signin" data-when="keyless" { (icon("key", 18)) "Sign in with a passkey" }
+            }
+        }
+    }
+}
+
+/// A few rows that the browser fills in, with a button for the others.
+fn short_list(id: &str, title: &str) -> Markup {
+    html! { section id=(id) hidden { h2.cap { (title) span {} } ul {} button.all.linkish type="button" hidden {} } }
+}
+
+/// Search, over whatever page is open.
+fn find() -> Markup {
+    html! {
+        dialog.find #find aria-label="Search your pins" {
+            div.search { (icon("search", 18)) label.vh for="q" { "Search your pins" } input #q type="search" placeholder="Search your pins" autocomplete="off" spellcheck="false"; kbd aria-hidden="true" { "Esc" } }
+            div.results {
+                (short_list("found-saved", "Saved links"))
+                ul.lane #found {}
+            }
+            div role="status" {
+                p #found-none hidden { "No pin has that name." }
+                p #found-empty hidden { "Nothing pinned yet. Your pins will show up here." }
             }
         }
     }
@@ -710,7 +710,7 @@ impl Frame<'_> {
                         button.copylink.js #copy-link type="button" { (icon("link", 16)) span { "Copy link" } }
                         @if let Some(d) = &self.download { a.ib #raw-link href=(d) download aria-label="Download" title="Download" { (icon("down", 18)) } }
                     }
-                    button.ib.js #details-toggle type="button" data-do="rail" aria-label="Details" title="Details" aria-pressed="false" { (icon("panel", 18)) }
+                    button.showdetails.js #details-toggle type="button" data-do="rail" aria-controls="details" aria-expanded="false" title="Versions, link and unpin" { (icon("panel", 18)) span { "Details" } }
                 }
             }
         }
@@ -751,12 +751,8 @@ impl Frame<'_> {
         let mut history: Vec<&VersionRow> = self.versions.iter().collect();
         history.sort_by_key(|v| std::cmp::Reverse(v.n));
         html! {
-            aside.rail.shut.js aria-label="Details" hidden[self.owner] {
-                button #rail-versions type="button" data-do="rail" aria-label="Versions" title="Versions" { (icon("hist", 18)) span #rail-n { "v" (self.n) } }
-                button #rail-link type="button" data-do="rail" aria-label=(if self.owner { "Links" } else { "Link" }) title=(if self.owner { "Links" } else { "Link" }) { (icon("link", 18)) span #rail-links { @if !self.owner { "link" } } }
-            }
             button.scrim.js type="button" data-do="sheet-close" aria-label="Close" {}
-            aside.rail.open #details aria-label="Details" hidden[self.owner] {
+            aside.rail #details aria-label="Details" hidden[self.owner] {
                 span.grip aria-hidden="true" {}
                 section #history {
                     h2.cap { "Versions" span #version-count { @if !self.owner && !self.fixed { (self.latest) } } }
@@ -889,7 +885,7 @@ pub fn link_page(s: &AppState, c: LinkPage) -> Response {
                         @match &c.view {
                             View::Dir(children, _) => {
                                 @if children.is_empty() { p.none { "This folder is empty." } }
-                                @else { ul.listing #listing { @for ch in children { (entry_row(ch, &file_url(&join(&ch.entry.name)))) } } }
+                                @else { ul.listing #listing { @for ch in folders_first(children) { (entry_row(ch, &file_url(&join(&ch.entry.name)))) } } }
                             },
                             View::File { child, text } => {
                                 @match (child.entry.kind, text) {
@@ -954,6 +950,14 @@ fn no_preview(s: &AppState, base: &str, path: &str, name: &str, bytes: u64) -> M
             a.solid #download-big href=(href) download=(name) { (icon("dwn", 18)) "Download " (size(bytes)) }
         }
     }
+}
+
+/// A directory as it is shown: folders, then everything else, each in the
+/// signed order (by name). `foldersFirst` in pin.js does the same: the browser
+/// compares the rows with the verified directory.
+fn folders_first(children: &[Child]) -> impl Iterator<Item = &Child> {
+    let dir = |c: &&Child| c.entry.kind == Kind::Dir;
+    children.iter().filter(dir).chain(children.iter().filter(move |c| !dir(c)))
 }
 
 /// The icon of a file in a listing, by its name.

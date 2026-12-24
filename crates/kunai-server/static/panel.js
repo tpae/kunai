@@ -104,7 +104,8 @@ function few(box, max, draw) {
 
 /// Wire one panel. `at` has its elements: `root`, `scroller`, `search`,
 /// `list`, `count`, `empty`, `none`, `favorites`, `saved`; `height` of a
-/// row, and whether it is `large`, with version and date.
+/// row, and whether it is `large`, with version and date. The sidebar has no
+/// `search` and no `none`; the search box has no `count` and no `favorites`.
 export function panel(at) {
   const here = $('#pin')?.dataset.pin;
   const at0 = location.origin + location.pathname;
@@ -155,30 +156,30 @@ export function panel(at) {
     sign: (p) => `${p.n} ${p.updated} ${p.name} ${book.isFavorite(p.index)}`,
     more: (n) => (looking() ? book.all() : book.reach(n)).then(show).catch(console.warn),
   });
-  const favorites = few(at.favorites, at.large ? 5 : 8, pinRow);
+  const favorites = at.favorites ? few(at.favorites, at.large ? 5 : 8, pinRow) : () => {};
   const saved = few(at.saved, 5, savedRow);
-  const looking = () => at.search.value.trim() !== '' || type !== '';
+  const words = () => (at.search ? at.search.value : '');
+  const looking = () => words().trim() !== '' || type !== '';
 
   function show() {
     const top = book.seen();
     const { rows, total, whole } = book.list();
-    const words = at.search.value;
     const kind = (l) => (type ? l.filter((p) => (p.kind || 'text') === type) : l);
-    const some = kind(matching(rows, words));
+    const some = kind(matching(rows, words()));
     // While it searches, only what was found so far is there to show.
     long(some, looking() ? some.length : total);
-    favorites(kind(matching(top?.favorites || [], words)));
-    saved(type ? [] : matching(top?.saved || [], words));
-    at.count.textContent = total.toLocaleString('en-US');
+    favorites(kind(matching(top?.favorites || [], words())));
+    saved(type ? [] : matching(top?.saved || [], words()));
+    if (at.count) at.count.textContent = total || at.large ? total.toLocaleString('en-US') : '';
     at.empty.hidden = total > 0;
-    at.none.hidden = !(total && !some.length && whole);
+    if (at.none) at.none.hidden = !(total && !some.length && whole);
     if (looking() && !whole) book.all().then(show).catch(console.warn);
   }
 
-  at.search.addEventListener('input', show);
+  if (at.search) at.search.addEventListener('input', show);
   // Read all of the list before the first letter, so that what is asked of
   // the server cannot depend on what is typed.
-  at.search.addEventListener('focus', () => book.all().then(() => { at.search.dataset.ready = 'true'; }).catch(console.warn));
+  if (at.search) at.search.addEventListener('focus', () => book.all().then(() => { at.search.dataset.ready = 'true'; }).catch(console.warn));
   document.addEventListener('book-changed', show);
-  return { show, only(t) { type = t; show(); }, first: () => $('a', at.list) || $('a', at.favorites.hidden ? at.saved : at.favorites) };
+  return { show, only(t) { type = t; show(); }, first: () => $('a', at.list) || [at.favorites, at.saved].filter((x) => x && !x.hidden).map((x) => $('a', x)).find(Boolean) };
 }

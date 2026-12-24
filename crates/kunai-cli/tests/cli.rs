@@ -264,3 +264,23 @@ fn a_rekey_says_what_it_does_and_does_not() {
     assert!(m.err(&["rekey", &pin, "nope"]).contains("no such path"));
     assert!(other.err(&["rekey", &pin]).contains("no key file"));
 }
+
+/// `kunai links | head -1`: a reader that has enough ends the command, which
+/// says nothing about it.
+#[cfg(unix)]
+#[test]
+fn a_reader_that_leaves_ends_the_command_quietly() {
+    use std::os::unix::process::ExitStatusExt;
+    let dir = tempfile::tempdir().unwrap();
+    let kunai = |args: &[&str]| {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_kunai"));
+        c.args(args).env("KUNAI_CONFIG_DIR", dir.path()).env_remove("KUNAI_SEED");
+        c
+    };
+    assert!(kunai(&["key", "init"]).output().unwrap().status.success());
+    let (gone, out) = std::io::pipe().unwrap();
+    drop(gone);
+    let o = kunai(&["key", "export"]).stdout(out).stderr(std::process::Stdio::piped()).spawn().unwrap().wait_with_output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stderr), "");
+    assert_eq!(o.status.signal(), Some(libc::SIGPIPE));
+}

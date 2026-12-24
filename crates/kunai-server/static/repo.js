@@ -11,7 +11,7 @@ const isTag = (full) => full.startsWith(TAGS);
 /// As it is said to a person.
 export const said = (full) => (isTag(full) ? full.slice(TAGS.length) : full.replace(BRANCHES, ''));
 /// `branch dev`, `tag v1.0`.
-export const kindly = (full) => `${isTag(full) ? 'tag' : 'branch'} ${said(full)}`;
+export const kindly = (full) => `${isTag(full) ? 'tag' : 'branch'} “${said(full)}”`;
 
 const encodePath = (p) => p.split('/').filter(Boolean).map(encodeURIComponent).join('/');
 

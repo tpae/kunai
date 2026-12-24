@@ -125,7 +125,7 @@ export async function ownPage() {
     const shown = view || { full: names.default };
     showHistory({ pin, access: got.access, tip: line, view: shown, names, path, n, rowOf }).catch((e) => { console.warn(e); $('#version-count').textContent = 'not read'; });
   }
-  const more = compare ? () => comparePage({ pin, access: got.access, names, sides: compare, tip: got.target, rowOf }) : null;
+  const more = compare ? () => { setKind('folder'); return comparePage({ pin, access: got.access, names, sides: compare, tip: got.target, rowOf }); } : null;
   await page({ owner: true, index, names, view, d: box.dataset, href: (p) => `${base}${hash(p)}` || base, open: async () => got, old, instead: names ? more : null });
 }
 
@@ -887,8 +887,8 @@ function linkPanel({ index, names, view, d, version, old }) {
 
   add.addEventListener('click', () => showForm(true));
   $('#share-link').addEventListener('click', () => { openRail(true); showForm(true); });
-  let said = null;
-  try { said = sessionStorage.getItem('kunai-note'); sessionStorage.removeItem('kunai-note'); } catch (_) { /* nothing was left */ }
-  if (said) openRail(true);
-  refresh().then(() => { if (said) note.textContent = said; });
+  let left = null;
+  try { left = sessionStorage.getItem('kunai-note'); sessionStorage.removeItem('kunai-note'); } catch (_) { /* nothing was left */ }
+  if (left) openRail(true);
+  refresh().then(() => { if (left) note.textContent = left; });
 }

@@ -51,7 +51,8 @@ run('s10-refs', async (browser, ok) => {
   const listed = () => page.$$eval('#listing > li', (ls) => ls.map((l) => l.dataset.name));
   const history = () => page.$$eval('#history li', (ls) => ls.map((l) => [Number(l.dataset.parents), l.querySelector('.subject').textContent]));
   const older = () => page.waitForFunction(() => /^\d+$/.test(document.querySelector('#version-count').textContent));
-  const reach = async (to) => { await page.waitForURL(to); await ready(page); const v = await verdict(page); assert.equal(v.state, 'verified', v.problem); };
+  // What `act` does leads to `to`, which loads the page anew.
+  const reach = async (to, act) => { await page.evaluate(() => { window.before = true; }); await act(); await page.waitForURL(to); await page.waitForFunction(() => !window.before); await ready(page); const v = await verdict(page); assert.equal(v.state, 'verified', v.problem); };
 
   await go(page, `/p/${pin}`);
   let v = await verdict(page);
@@ -75,8 +76,7 @@ run('s10-refs', async (browser, ok) => {
   assert.ok(await page.evaluate(() => document.activeElement.id === 'ref-button'), 'the button has the focus again');
   await page.click('#ref-button');
   await page.fill('#ref-find', 'zebra');
-  await page.keyboard.press('Enter');
-  await reach(`${base}/p/${pin}#@zebra%2Fdev-line/`);
+  await reach(`${base}/p/${pin}#@zebra%2Fdev-line/`, () => page.keyboard.press('Enter'));
   assert.deepEqual((await listed()).includes('side.txt'), false);
   await older();
   assert.deepEqual((await history())[0], [1, 'Rework main']);
@@ -133,6 +133,7 @@ run('s10-refs', async (browser, ok) => {
   const changes = () => page.$$eval('#changes > li', (ls) => ls.map((l) => [l.dataset.change, l.dataset.path]).sort());
   assert.deepEqual(await changes(), [['added', 'src/extra file.txt'], ['deleted', 'side.txt'], ['modified', 'src/main.rs']]);
   assert.match(await page.textContent('#compare-total'), /3 files: 1 added, 1 changed, 1 deleted/);
+  assert.equal(await page.getAttribute('#content', 'data-kind'), 'folder');
   const diff = page.locator('#changes [data-path="src/main.rs"]');
   await diff.locator('.add').waitFor();
   assert.deepEqual([await diff.locator('.del').allTextContents(), await diff.locator('.add').allTextContents()], [['-    old();\n'], ['+    new();\n']]);
@@ -151,8 +152,10 @@ run('s10-refs', async (browser, ok) => {
     await page.click('#new-link');
     if (value !== undefined) await page.selectOption('#link-follows', value);
     if (whole && await page.locator('#link-what').count()) await page.click('#link-what button >> nth=0');
+    // The link made before stays in view until this one is there.
+    const before = await page.locator('#made-text').count() ? await page.textContent('#made-text') : '';
     await page.click('#make-link');
-    await page.waitForSelector('#made-text');
+    await page.waitForFunction((x) => { const m = document.querySelector('#made-text'); return m && m.textContent !== x; }, before);
     const link = await page.textContent('#made-text');
     learn(link);
     return link;
@@ -232,9 +235,10 @@ run('s10-refs', async (browser, ok) => {
       await shot('BranchSwitch');
       await p.page.keyboard.press('Escape');
       await p.page.waitForFunction(() => document.querySelector('#history li'));
-      await details(p.page);
+      if (phone) await p.page.click('[data-do="sheet-versions"]'); else await details(p.page);
       await p.page.waitForTimeout(300);
       await shot('BranchHistory');
+      if (phone) { await p.page.keyboard.press('Escape'); await p.page.click('[data-do="sheet-links"]'); }
       await p.page.click('#new-link');
       await p.page.locator('#link-follows').scrollIntoViewIfNeeded();
       await shot('LinkFollows');

@@ -2926,7 +2926,7 @@ and a ticket tells the others that a pass which began after theirs has ended.
 The git helper read one version after another, each a round trip. The list of versions that the
 server gives without a proof is now a hint of what to fetch next, 8 and then 64 versions, 16 at a time. Nothing
 is trusted: each version is still checked against the hash in the one after it. A wrong hint costs a fetch. No
-shallow clone: a full one is linear, and 5,000 commits take 11 seconds plus the network.
+shallow clone: a full one is linear, and 5,000 commits take 11 seconds plus the network. (Session 10: D284 reads further ahead, and there are shallow clones.)
 
 ### D260: the page starts without WebAssembly
 
@@ -3072,3 +3072,24 @@ The first public repository tried for the import, flask, was refused: five trees
 tools wrote. git reads such trees, and servers take them, but the tree's ID covers the mode as written. Refusing them refuses the whole history, as nobody
 rewrites a published one. A tree entry can now say `040000` or `100664` in a `mode` field, left out everywhere else, so that every other block has the
 bytes it had. Names that kunai cannot keep (not UTF-8, equal but for case) are still refused: they could not be written to every reader's disk.
+
+### D284: many versions of a history come in one stream
+
+A clone of flask (5,607 commits) took 9.5 seconds, and git's own clone of a local bare repository 0.7. Most of the time went into one request per version, and into
+blocks that two streams both brought, as each knew only one version before it: 301 MiB on the wire for 198 MiB stored. `POST /api/v1/car` takes many versions with all their
+parents and sends each block once, 199.5 MiB. The client reads the records of a history the same way, begins the streams while it walks, and opens
+directories and compresses files in parallel. The clone takes 4.2 seconds. The target was five times git's time, 3.3 to 3.7 seconds, and is missed.
+
+What is left is work git does not do: opening and checking 26,600 blocks, compressing what kunai stores uncompressed, and git's own `index-pack` over the result, which alone takes
+1.4 seconds. Two ways were looked at and not taken. Writing the pack's index ourselves would save that time and take away git's own check of what we give it. Running the
+walk beside the writing was built, and hung on this repository: the writer waited for blocks of versions the walk had not handed over, and the walk for the writer.
+It was taken out again.
+
+### D285: names in the browser stay behind the `#`
+
+The address of a file on a branch is `/p/<pin id>#@<name>/<path>`, of a comparison `#compare/@<name>/v<n>`. A browser sends nothing after the `#`, so the address can be kept, sent to
+one's own other device or opened there, and the server sees a request for the pin. The device resolves the name from the head record that it opens with its own key. Whoever else
+gets such an address sees that the pin is private, and the name, if the owner sent them the address: it is a link to send to oneself.
+
+A name is one percent-encoded segment, so that `a/b` as a branch and `b` in the branch `a` differ. A tag is `@tags%2F…`, and a branch whose own name begins with
+`tags/` or `heads/` is `@heads%2F…`. The switcher, the compare page and the choice of what a link follows are lists made from the opened record; no list is asked for.

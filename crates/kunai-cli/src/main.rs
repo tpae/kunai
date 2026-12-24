@@ -108,6 +108,8 @@ enum Cmd {
     /// changed (only under --path, or the link's path) and their text diffs.
     Diff {
         link: String,
+        #[command(flatten)]
+        of: Of,
         #[arg(long)]
         from: Option<u64>,
         #[arg(long)]
@@ -561,16 +563,18 @@ fn get_repo(json: bool, inst: &Instance, rv: &dir::RepoVersion, path: &str, outp
 #[allow(clippy::too_many_arguments)]
 fn diff_cmd(json: bool, inst: &Instance, r: &Reader, from: Option<u64>, to: Option<u64>, path: &str, name_only: bool) -> Result<()> {
     let new = dir::open_version(inst, &to.map_or(r.clone(), |n| r.at(Which::Number(n))))?;
-    let from_n = match from {
-        Some(n) => n,
-        None if new.record.n > 1 => new.record.n - 1,
-        None => bail!("version 1 has no previous version; pass --from"),
+    // The version it was built on: the first parent of a merge.
+    let old = match (from, new.record.prev) {
+        (Some(n), _) => r.at(Which::Number(n)),
+        (None, Some(c)) => r.at(Which::Version(c)),
+        (None, None) => bail!("version {} has no previous version; pass --from", new.record.n),
     };
-    let old = dir::open_version(inst, &r.at(Which::Number(from_n)))?;
+    let old = dir::open_version(inst, &old)?;
+    let from_n = old.record.n;
     if !new.record.is_tree() || !old.record.is_tree() {
         // Single-file pins: a line diff of the two texts.
-        let a = get(inst, &inst.base, &r.at(Which::Number(from_n)))?;
-        let b = get(inst, &inst.base, &r.at(Which::Number(new.record.n)))?;
+        let a = get(inst, &inst.base, &r.at(Which::Version(old.cid)))?;
+        let b = get(inst, &inst.base, &r.at(Which::Version(new.cid)))?;
         let h = dir::hunks(&a.text, &b.text);
         return print(json, &h, |h| {
             println!("--- v{from_n}\n+++ v{}", new.record.n);
@@ -915,10 +919,10 @@ fn run() -> Result<()> {
             }
             print(json, &g, |g| print!("{}", g.text))
         }
-        Cmd::Diff { link, from, to, path, name_only, accept_rollback } => {
+        Cmd::Diff { link, of, from, to, path, name_only, accept_rollback } => {
             let (l, inst) = parse_link(&link, &cli.instance)?;
             let inst = inst.with_fresh(fresh(accept_rollback));
-            let r = open(&inst, &l)?;
+            let r = of.of(&inst, open(&inst, &l)?)?;
             let path = path.or(l.path.clone()).unwrap_or_default();
             diff_cmd(json, &inst, &r, from, to, &path, name_only)
         }

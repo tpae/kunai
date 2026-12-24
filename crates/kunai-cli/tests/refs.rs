@@ -1046,3 +1046,31 @@ fn a_link_to_a_branch_from_before_a_rekey() {
     assert_eq!(read(), ((200, "3".into()), (200, "3".into())));
     w.git(&w.clone("c"), &["fsck", "--full", "--strict"]);
 }
+
+/// What a version changed is told against its parents, not against the
+/// number before its own.
+#[test]
+fn changes_are_against_the_parent() {
+    let w = World::new();
+    let a = w.init("a");
+    w.commit(&a, "f", "1");
+    w.push(&a, &["main"]);
+    w.git(&a, &["checkout", "-q", "-b", "topic"]);
+    w.commit(&a, "f", "2");
+    w.push(&a, &["topic"]);
+    w.git(&a, &["checkout", "-q", "main"]);
+    w.commit(&a, "g", "3");
+    w.push(&a, &["main"]);
+    w.git(&a, &["merge", "-q", "--no-edit", "topic"]);
+    w.push(&a, &["main"]);
+    let pin = w.pin.to_string();
+    let h: serde_json::Value = w.kunai(&["--json", "history", &pin, "--path", "f"]).parse().unwrap();
+    let h: Vec<_> = h.as_array().unwrap().iter().map(|e| (e["n"].as_u64().unwrap(), e["change"].as_str().unwrap())).collect();
+    assert_eq!(h, [(1, "added"), (2, "modified"), (3, "unchanged"), (4, "unchanged")]);
+    let diff = |args: &[&str]| w.kunai(&[&["diff", &pin, "--name-only"][..], args].concat());
+    assert_eq!(diff(&["--version", "3"]), "A\tg");
+    assert_eq!(diff(&["--branch", "topic"]), "M\tf");
+    // A merge against its first parent, as git shows it with -m.
+    assert_eq!(diff(&[]), "M\tf");
+    assert_eq!(diff(&["--from", "2", "--to", "3"]), "M\tf\nA\tg");
+}

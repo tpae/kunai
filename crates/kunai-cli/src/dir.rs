@@ -533,7 +533,9 @@ pub struct PathEntry {
     pub git: Option<String>,
 }
 
-/// What one path was in every version, oldest first. Each version costs
+/// What one path was in every version, oldest first, and what each version
+/// did to it. A merge changed it only if it is as in none of its parents;
+/// what it was in the parents is told by them. Each version costs
 /// the blocks on that path, whatever the size of the repository. For a link
 /// to one path, `path` is below what it covers.
 pub fn path_history(src: &dyn Source, r: &Reader, path: &str) -> Result<Vec<PathEntry>> {
@@ -541,7 +543,8 @@ pub fn path_history(src: &dyn Source, r: &Reader, path: &str) -> Result<Vec<Path
     let mut chain = fetch::walk(src, &r.pin, (last.cid, last.record), None)?;
     chain.reverse();
     let mut out = vec![];
-    let mut prev: Option<(Kind, Vec<u8>, bool)> = None;
+    // What it was in each version; of a removed one, in its first parent.
+    let mut was: std::collections::HashMap<Cid, Option<(Kind, Vec<u8>, bool)>> = Default::default();
     for (cid, record) in chain {
         let rv = RepoVersion { pin: r.pin, cid, record, latest_n: last.latest_n, access: r.access.clone() };
         let base = |change, c: Option<&Child>| PathEntry {
@@ -556,21 +559,24 @@ pub fn path_history(src: &dyn Source, r: &Reader, path: &str) -> Result<Vec<Path
         let Some(root) = rv.record.tree else {
             bail!("version {} is a single file; paths exist only in repository versions", rv.record.n);
         };
+        let parents: Vec<_> = rv.record.all_parents().map(|p| was.get(p).cloned().flatten()).collect();
+        let prev = parents.first().cloned().flatten();
         if src.block(&root).is_err() {
+            was.insert(cid, prev);
             out.push(base("removed", None));
             continue;
         }
         let found = find(src, &rv, path)?;
         let now_key = found.as_ref().map(|c| (c.entry.kind, c.entry.git.clone(), c.entry.exec));
         let change = match (&prev, &now_key) {
+            (_, Some(k)) if parents.iter().flatten().any(|p| p == k) => "unchanged",
             (None, None) => "absent",
             (None, Some(_)) => "added",
             (Some(_), None) => "deleted",
-            (Some(a), Some(b)) if a == b => "unchanged",
             _ => "modified",
         };
         out.push(base(change, found.as_ref()));
-        prev = now_key;
+        was.insert(cid, now_key);
     }
     Ok(out)
 }

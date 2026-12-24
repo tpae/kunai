@@ -629,7 +629,7 @@ A **grant** is a DAG-CBOR record the pin key signs (domain `kunai/v2/grant\0`). 
 
 | Field | Meaning |
 | --- | --- |
-| `schema` | `2` |
+| `schema` | `3`; `2` in a grant from before names, which follows the default branch or shows one version |
 | `origin` | The instance's origin; an instance refuses a grant made for another |
 | `pin` | Pin public key |
 | `lookup` | The lookup ID |
@@ -1037,6 +1037,7 @@ kunai get <link>/files/model.bin --range 0-1023   these bytes, fetching only the
 kunai history <pin or link> [--path src]
 kunai diff <pin or link> [--from N] [--to M] [--path P] [--name-only]
 kunai verify <pin or link> [--gateway <url>]
+kunai new                          prints the address of a new pin, to push a repository to
 kunai branches <pin> [--default <name>]   lists the branches; changes the default one
 kunai tags <pin>                   lists the tags
 kunai prune <pin> [--yes]          lists versions no name reaches; removes them once confirmed
@@ -1057,8 +1058,8 @@ kunai account | claim | unclaim    your account's plan and usage; link pins to i
 - **Uploads** go as in Uploading a repository: `have` from the root down, then four parallel staging requests of up to 64 blocks and 15 MiB, or, when there is more than one, CAR streams of up to 10,000 blocks and 64 MiB each. Progress is shown on a terminal. An interrupted upload resumes when the same command runs again: staged blocks are kept for a day and are not sent twice. Before uploading, the CLI asks the instance for the pin's plan and usage and refuses early what the plan would refuse.
 - **Updates** compare the directory with the current version by git IDs: a file or directory whose git ID, size and mode match keeps its entry and blocks unread, so an update reads, builds and uploads in proportion to what changed.
 - **`get -o <dir>`** writes into a new directory next to `<dir>` and renames it into place only after every block, directory git ID, file git blob ID and the commit have been checked. It refuses an existing directory.
-- **`history --path`** resolves the path in each version (the blocks on that path only) and prints `added`, `modified`, `deleted`, `unchanged`, `absent` or `removed`, with kind, size and git ID.
-- **`diff`** compares two versions (by default the one named and the one before), skipping every subtree whose block is the same, and prints `A`, `M` or `D` per file with unified hunks for text files of one block. A single-file pin gets a line diff.
+- **`history --path`** resolves the path in each version (the blocks on that path only), compares it with the version's parents (a merge changed it only if none of them has it so), and prints `added`, `modified`, `deleted`, `unchanged`, `absent` or `removed`, with kind, size and git ID.
+- **`diff`** compares two versions (by default the one named and its first parent), skipping every subtree whose block is the same, and prints `A`, `M` or `D` per file with unified hunks for text files of one block. A single-file pin gets a line diff.
 - **Secret scanning** covers every file that is UTF-8 without NUL bytes, whatever its size; findings name the path and line. `publish`, `update` and `git push` warn and go on, since nobody else can open the pin, and record the findings in the owner's note. `share` refuses a link that reaches a finding; `--allow-secrets` makes it anyway.
 - `--instance <url>` points the CLI at a self-hosted instance. The default is `kunai.io`.
 - Output is plain text by default and JSON with `--json`, so agents can parse it.

@@ -3050,3 +3050,18 @@ whatever feature branch somebody was on the default of `git push --all`, and the
 `git push` to a new pin needs the pin's address first. A scan for a seed's pins stops at the first number that is not used, so a number cannot be
 set aside for a repository that may never be pushed. `kunai new` prints the next one. If something else is published first, the pin is that, and the push
 is refused as unrelated history; `kunai new` then prints another.
+
+### D280: a number is looked for on every branch by the owner, behind the followed name by a link
+
+An owner's `/v/<n>` finds version `n` from any tip the head record names or keeps. A share link's `/v/<n>` finds it only behind what the link
+follows, in the server and in every client, so that a link to a branch does not become one to the others by counting.
+
+### D281: a change is told against a version's parents
+
+`history --path` and `diff` compared a version with the number before its own, which may now be on another branch. `diff` takes the first parent, as
+`git show -m --first-parent` does. `history --path` says a merge changed a path only if it is as in none of the parents, as `git log <path>` does.
+
+### D282: a share link never takes `--branch` or `--tag`
+
+The person who opens a link holds one name at most. An option that could only be refused with "there is no such branch" would confirm to them which names do not exist,
+so the CLI says that a link shows what it was made for.

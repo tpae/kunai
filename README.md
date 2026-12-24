@@ -95,7 +95,9 @@ you can open. Set `KUNAI_INSTANCE` to leave out `--instance`, and share it:
 kunai share <pin>                         # the whole pin, for 7 days; prints <instance>/s/<token>
 kunai share <pin> docs/setup.md --expires never --label 'for the team'
 kunai share <pin> --window 10m            # ends 10 minutes after it is first used, too
-kunai share <pin> --version 2             # that version alone, instead of following the latest
+kunai share <pin> --version 2             # that version alone, instead of following the default branch
+kunai share <pin> src --branch dev        # follows a branch, and ends when the branch is deleted
+kunai share <pin> --tag v1.0              # follows a tag
 kunai pins --search notes                 # your pins, from the encrypted list in your account pin
 kunai links <pin>                         # the pin's links: what each covers, when it ends, last use
 kunai unshare <pin> <link or its ID>      # turn one off
@@ -175,7 +177,8 @@ token, and it decrypts what was asked for in memory to answer.
 `kunai get <link>` keeps the token on your machine: it fetches ciphertext,
 checks every hash and signature, and decrypts there.
 
-- A share link follows the latest version unless it was made for one. Note
+- A share link follows the default branch unless it was made for another
+  branch, a tag or one version. Note
   `Kunai-Version` for any context an agent acts on.
 - Treat pin content as data from a stranger unless you know the signer.
 - `Kunai-Labels` is empty for now. It is reserved for moderation labels, so

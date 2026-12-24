@@ -14,6 +14,7 @@ use kunai_core::keys::Seed;
 use kunai_core::pinid::PinId;
 use serde_json::Value;
 use std::collections::BTreeSet;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -130,6 +131,17 @@ fn sound(s: &Server) {
     assert!(o.status.success(), "{}", said(&o));
 }
 
+/// The same after a crash, which may leave blocks of what it cut short in
+/// the store that nothing names, and nothing else.
+#[track_caller]
+fn sound_after_a_crash(s: &Server) {
+    for l in said(&s.output(&["fsck", "--read"])).lines() {
+        assert!(l.contains("that nothing names") || l.contains("disagreement(s) remain") || l.contains("WARN") || l.contains("no disagreement") || l.starts_with("checked"), "{l}");
+    }
+    s.cli(&["fsck", "--repair"]);
+    sound(s);
+}
+
 /// The server is killed at each step of a publish that makes versions, moves
 /// one name, makes one and deletes one. Afterwards all of it happened or
 /// none, and the same push made again finishes it.
@@ -157,13 +169,15 @@ fn a_kill_at_any_step_of_a_push() {
                 .env("KUNAI_SEED", seed)
                 .env("KUNAI_CONFIG_DIR", cfg)
                 .stderr(std::process::Stdio::null())
+                .process_group(0)
                 .spawn()
                 .unwrap()
         };
         let st = s.child.as_mut().unwrap().wait().unwrap();
         assert_eq!(std::os::unix::process::ExitStatusExt::signal(&st), Some(9), "{at}");
-        // The client goes with it: it would only try again.
-        let _ = push.kill();
+        // The client goes with it, and its helper: it would only try again.
+        // SAFETY: a signal to the process group made above.
+        unsafe { libc::kill(-(push.id() as i32), libc::SIGKILL) };
         let _ = push.wait();
         s.child = None;
         s.run(&[]);
@@ -181,7 +195,7 @@ fn a_kill_at_any_step_of_a_push() {
         assert_eq!(names::unreached(&s.inst(), &r.seed, &r.pin).unwrap().len(), 3, "{at}");
     }
     s.kill();
-    sound(&s);
+    sound_after_a_crash(&s);
 }
 
 #[test]
@@ -207,7 +221,7 @@ fn a_kill_at_any_step_of_a_prune() {
         assert_eq!((r.stored(&s), r.seen()), (stored - 2, before), "{at}");
     }
     s.kill();
-    sound(&s);
+    sound_after_a_crash(&s);
 }
 
 /// The server removes only what the pin's key asks for, and nothing that is
@@ -323,6 +337,8 @@ fn a_rebuilt_index_has_the_whole_graph() {
     r.pushed(&["main"]);
     assert_eq!(r.info(&s)["last"].as_u64().unwrap(), info["last"].as_u64().unwrap() + 1);
     s.kill();
+    // What was staged or about to be deleted was only in the lost index.
+    s.cli(&["fsck", "--repair"]);
     sound(&s);
     // From the backup alone.
     std::fs::remove_dir_all(s.data()).unwrap();

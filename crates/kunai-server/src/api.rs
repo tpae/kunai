@@ -271,6 +271,7 @@ pub async fn publish_batch(
     {
         return Err(ApiError::bad("a batch adds versions to an existing pin: publish its first version on its own"));
     }
+    crate::grants::step("publish.received");
     let st = s.clone();
     s.whole(async move { commit(&st, &ip, head, body.versions, size).await }).await
 }

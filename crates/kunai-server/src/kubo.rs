@@ -34,7 +34,7 @@ impl Kubo {
         Kubo {
             url: url.trim_end_matches('/').to_string(),
             // Notices a node that vanished in the middle of a long call.
-            http: reqwest::Client::builder().tcp_keepalive(Duration::from_secs(30)).build().expect("http client"),
+            http: reqwest::Client::builder().connect_timeout(Duration::from_secs(5)).tcp_keepalive(Duration::from_secs(30)).build().expect("http client"),
             offline,
             timeout: Duration::from_secs(120),
             timings: Default::default(),

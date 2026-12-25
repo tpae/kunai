@@ -24,6 +24,33 @@ pub fn seconds(var: &str, default: u64) -> Duration {
     Duration::from_secs(std::env::var(var).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(default))
 }
 
+/// The last answer to an instance that asks for proof of work (D307). It goes
+/// with every write, and does until the instance asks anew.
+static WORK: Mutex<Option<String>> = Mutex::new(None);
+
+fn worked() -> Option<String> {
+    WORK.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Do what a 428 asks for. `had` went with the request.
+fn work(v: &serde_json::Value, had: &Option<String>) -> Result<()> {
+    let (Some(challenge), Some(bits)) = (v["work"]["challenge"].as_str(), v["work"]["bits"].as_u64()) else {
+        bail!("the instance asks for work and does not say which")
+    };
+    let mut w = WORK.lock().unwrap_or_else(|e| e.into_inner());
+    // Another request did it while this one waited.
+    let pin = challenge.split('.').next().unwrap_or(challenge);
+    if *w != *had && w.as_ref().is_some_and(|a| a.split('.').next() == Some(pin)) {
+        return Ok(());
+    }
+    let t = Instant::now();
+    *w = Some(kunai_core::work::solve(challenge, bits.try_into().unwrap_or(u32::MAX))?);
+    if t.elapsed() > Duration::from_secs(2) {
+        eprintln!("kunai: the server asks for some computing before it takes a pin without an account; that took {} s", t.elapsed().as_secs());
+    }
+    Ok(())
+}
+
 impl Patience {
     /// `KUNAI_WAIT` seconds (default 900); failures are not retried.
     pub fn cli() -> Self {
@@ -57,7 +84,9 @@ impl Patience {
         let start = Instant::now();
         let mut pause = Duration::from_millis(500);
         let mut failures = 0;
+        let mut works = 0;
         loop {
+            let had = worked();
             let (asked, refused) = match build()?.send() {
                 Err(e) => {
                     failures += 1;
@@ -83,6 +112,11 @@ impl Patience {
                         );
                     }
                     (asked, Some(why))
+                }
+                Ok(r) if r.status().as_u16() == 428 && works < 3 => {
+                    works += 1;
+                    work(&json(r)?, &had)?;
+                    continue;
                 }
                 Ok(r) if r.status().is_server_error() && failures < self.retries => {
                     failures += 1;
@@ -182,6 +216,9 @@ impl Body {
     pub fn on(self, mut rq: RequestBuilder) -> RequestBuilder {
         for (k, v) in self.headers {
             rq = rq.header(k, v);
+        }
+        if let Some(w) = worked() {
+            rq = rq.header(kunai_core::work::HEADER, w);
         }
         let len = match &self.payload {
             Payload::Here(b) => b.len() as u64,

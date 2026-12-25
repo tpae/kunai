@@ -9,11 +9,13 @@ pub struct Bucket {
     burst: f64,
     per_sec: f64,
     map: Mutex<HashMap<String, (f64, Instant)>>,
+    /// Keys that are never charged.
+    free: std::sync::Arc<crate::canary::Free>,
 }
 
 impl Bucket {
     pub fn new(burst: f64, per_min: f64) -> Self {
-        Bucket { burst, per_sec: per_min / 60.0, map: Mutex::new(HashMap::new()) }
+        Bucket { burst, per_sec: per_min / 60.0, map: Mutex::new(HashMap::new()), free: Default::default() }
     }
 
     /// `n` a day, all of which may come at once.
@@ -33,6 +35,9 @@ impl Bucket {
 
     /// Whether `key` has `n` tokens, or as many as the bucket holds.
     pub fn peek_n(&self, key: &str, n: f64) -> Result<(), Duration> {
+        if self.free.has(key) {
+            return Ok(());
+        }
         let n = n.min(self.burst);
         let m = self.map.lock().unwrap_or_else(|e| e.into_inner());
         let Some((t, at)) = m.get(key) else { return Ok(()) };
@@ -43,6 +48,9 @@ impl Bucket {
     /// Take `n` tokens for `key`, or none if fewer are left: then the
     /// error is the time until the bucket holds enough.
     pub fn take_n(&self, key: &str, n: f64) -> Result<(), Duration> {
+        if self.free.has(key) {
+            return Ok(());
+        }
         let now = Instant::now();
         let mut m = self.map.lock().unwrap_or_else(|e| e.into_inner());
         if m.len() > 100_000 {
@@ -124,15 +132,62 @@ pub struct Limits {
     pub reports: Bucket,
 }
 
-/// Percentage of the filesystem holding `path` that is in use, counting
-/// the space reserved for root as used (what an unprivileged process can
-/// still write is what matters).
+impl Limits {
+    /// Never charge these keys.
+    pub fn spare(&mut self, free: &std::sync::Arc<crate::canary::Free>) {
+        let all = [
+            &mut self.ip_upload,
+            &mut self.ip,
+            &mut self.new_keychains,
+            &mut self.pin,
+            &mut self.link,
+            &mut self.link_miss,
+            &mut self.ip_bytes,
+            &mut self.pin_bytes,
+            &mut self.reports,
+        ];
+        let some = [&mut self.unclaimed_pins, &mut self.unclaimed_bytes, &mut self.new_accounts].into_iter().flatten();
+        for b in all.into_iter().chain(some) {
+            b.free = free.clone();
+        }
+    }
+}
+
+/// How full the filesystem holding `path` is for this process, in percent.
 pub fn disk_used_pct(path: &str) -> Option<f64> {
     let c = std::ffi::CString::new(path).ok()?;
     let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
     // SAFETY: `c` is a valid NUL-terminated path and `st` a writable statvfs.
-    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 || st.f_blocks == 0 {
+    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
         return None;
     }
-    Some(100.0 * (1.0 - st.f_bavail as f64 / st.f_blocks as f64))
+    used_pct(st.f_blocks as f64, st.f_bfree as f64, st.f_bavail as f64)
+}
+
+/// What is taken, of what is taken and what can still be written. Space that
+/// is neither (the reserve for root, or what a container's allowance leaves
+/// out) is no part of it: it can never be filled, so it says nothing about
+/// how close the end is (D288). `df` counts the same way.
+fn used_pct(blocks: f64, free: f64, available: f64) -> Option<f64> {
+    let used = blocks - free;
+    (used + available > 0.0).then(|| 100.0 * used / (used + available))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::used_pct;
+
+    /// The container of session 10: 252 GB, of which it may use 60. It had
+    /// written 35 and had 25 left, and was called 90% full.
+    #[test]
+    fn space_that_can_never_be_used_is_not_taken() {
+        let near = |a: Option<f64>, b: f64| assert!(a.is_some_and(|a| (a - b).abs() < 0.1), "{a:?}, not {b}");
+        near(used_pct(252.0, 252.0 - 35.0, 25.0), 100.0 * 35.0 / 60.0);
+        // An ordinary disk with 5% for root: full when an ordinary process
+        // can write nothing more.
+        near(used_pct(100.0, 5.0, 0.0), 100.0);
+        near(used_pct(100.0, 52.5, 47.5), 50.0);
+        near(used_pct(100.0, 100.0, 95.0), 0.0);
+        assert_eq!(used_pct(0.0, 0.0, 0.0), None);
+    }
 }

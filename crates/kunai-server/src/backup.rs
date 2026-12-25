@@ -47,15 +47,17 @@ impl Place {
     fn open(cfg: &Config, target: &str, create: bool) -> Result<Place> {
         let var = |n: &str| std::env::var(n).ok().filter(|v| !v.is_empty());
         let objects: Arc<dyn ObjectStore> = if let Some(at) = target.strip_prefix("s3://") {
+            let mut http = false;
             let (bucket, prefix) = at.split_once('/').unwrap_or((at, ""));
             let mut b = object_store::aws::AmazonS3Builder::from_env().with_bucket_name(bucket);
             if let (Some(id), Some(secret)) = (var("KUNAI_BACKUP_ACCESS_KEY_ID"), var("KUNAI_BACKUP_SECRET_ACCESS_KEY")) {
                 b = b.with_access_key_id(id).with_secret_access_key(secret);
             }
             if let Some(e) = var("KUNAI_BACKUP_S3_ENDPOINT").or(cfg.s3_endpoint.clone()) {
-                let http = e.starts_with("http://");
-                b = b.with_endpoint(e).with_allow_http(http);
+                http = e.starts_with("http://");
+                b = b.with_endpoint(e);
             }
+            b = crate::steady::patient(b, http);
             Arc::new(object_store::prefix::PrefixStore::new(b.build()?, prefix.trim_end_matches('/')))
         } else {
             if create {
@@ -310,6 +312,16 @@ pub struct Restore {
     pub index: Option<String>,
 }
 
+/// Where an index comes back from.
+#[derive(Clone, Copy, Debug)]
+pub enum Source<'a> {
+    /// What `backup` made: a directory or a prefix of a bucket.
+    Backup(&'a str),
+    /// A file with the index as it was moments before it was lost. The blocks
+    /// are not in it: they are in the store, which survived (D303).
+    Replica(&'a str),
+}
+
 /// Restore a backup into the data directory and the block store, with the
 /// server stopped. The index is replaced last: cut short, this leaves the old
 /// one and can be run again.
@@ -317,23 +329,35 @@ pub struct Restore {
 /// The store may have survived the index (a bucket does). Then it knows more
 /// than the backup: pins and versions published since are taken from it, and
 /// what was removed since stays removed.
-pub async fn restore(cfg: Config, target: &str, how: &Restore) -> Result<()> {
+pub async fn restore(cfg: Config, from: Source<'_>, how: &Restore) -> Result<()> {
     std::fs::create_dir_all(&cfg.data)?;
     let _lock = crate::state::serving(&cfg.data)?.with_context(|| format!("a kunai-server is running on {}: stop it first", cfg.data))?;
-    let from = Place::open(&cfg, target, false)?;
+    let (target, from) = match from {
+        Source::Backup(t) => (t, Some(Place::open(&cfg, t, false)?)),
+        Source::Replica(f) => (f, None),
+    };
     let dst = std::path::Path::new(&cfg.data).join("kunai.db");
     if dst.exists() && !how.force {
         bail!("{} exists; pass --force to replace it", dst.display());
     }
     let new = Scratch::new(&cfg, "restore");
     let src = how.index.as_ref().map_or("kunai.db".into(), |i| format!("older/{i}"));
-    from.download(&src, &new.0).await?;
-    let old = crate::db::version_of(&new.0).with_context(|| format!("the backup in {target}"))?;
+    match &from {
+        Some(from) => from.download(&src, &new.0).await?,
+        None => {
+            std::fs::copy(target, &new.0).with_context(|| format!("reading {target}"))?;
+        }
+    }
+    let old = crate::db::version_of(&new.0).with_context(|| format!("the index in {target}"))?;
     tracing::debug!("the backup has index schema {old}");
     drop(crate::db::Db::open(new.0.to_str().context("KUNAI_DATA is not UTF-8")?)?); // brought up to date
     let store = Store::open(&cfg)?;
     let layout = store.layout().await?;
     let c = Connection::open(&new.0)?;
+
+    if from.is_none() && layout == 0 {
+        bail!("the block store is empty: a copy of the index is of no use without the blocks. Restore a backup (kunai-server restore <target>)");
+    }
 
     // What was removed since, as far as the store remembers it.
     let mut removals: Vec<Tombstone> = if how.exact { vec![] } else { store.list_tombstones().await? };
@@ -344,7 +368,7 @@ pub async fn restore(cfg: Config, target: &str, how: &Restore) -> Result<()> {
 
     // 1. Blocks.
     let (mut blocks, mut missing, mut after) = (0u64, vec![], String::new());
-    loop {
+    while let Some(from) = &from {
         let part = page(
             &c,
             "SELECT DISTINCT cid FROM held WHERE cid > ?1 AND pin NOT IN (SELECT pin FROM gone) AND pin NOT IN (SELECT target FROM denylist)
@@ -355,7 +379,7 @@ pub async fn restore(cfg: Config, target: &str, how: &Restore) -> Result<()> {
         after = last.clone();
         let got: Vec<(String, bool)> = futures::stream::iter(part)
             .map(|cid| {
-                let (store, from) = (&store, &from);
+                let (store, from) = (&store, from);
                 async move {
                     let Some(b) = from.get(&format!("store/ipfs/{cid}")).await? else { return Ok((cid, false)) };
                     cids::check(&cids::parse(&cid)?, &b).with_context(|| format!("{cid} in the backup is corrupt"))?;
@@ -374,7 +398,10 @@ pub async fn restore(cfg: Config, target: &str, how: &Restore) -> Result<()> {
     crate::grants::step("restore.blocks");
 
     // 2. Removals the backup knows.
-    let known: Vec<_> = from.objects.list(Some(&Path::from("store/removed"))).try_collect().await?;
+    let known: Vec<_> = match &from {
+        Some(from) => from.objects.list(Some(&Path::from("store/removed"))).try_collect().await?,
+        None => vec![],
+    };
     for t in known.iter().filter_map(|m| Tombstone::parse(m.location.as_ref(), m.size)) {
         store.put_tombstone(&t).await?;
         // A backup lists removals up to the time it was made, its index up to
@@ -419,15 +446,28 @@ pub async fn restore(cfg: Config, target: &str, how: &Restore) -> Result<()> {
     }
 
     // 4. The index.
-    let grants = if how.keep_grants { 0 } else { c.execute("DELETE FROM grants", [])? };
+    // A replica was seconds behind, not a day: a link that was turned off in
+    // the last of them is the exception, and the output says so.
+    let grants = if how.keep_grants || from.is_none() { 0 } else { c.execute("DELETE FROM grants", [])? };
     c.execute_batch("DELETE FROM grants_gone; DELETE FROM claims_seen;")?;
     drop(c);
     crate::db::Db::open(new.0.to_str().unwrap_or_default())?.conn().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
     std::fs::File::open(&new.0)?.sync_all()?;
+    // The old index takes in its log before that goes: until the rename it is
+    // the one that counts. (One that cannot be opened is being replaced.)
+    if dst.exists()
+        && let Ok(c) = Connection::open(&dst)
+    {
+        let _ = c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    }
     for ext in ["-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{ext}", dst.display()));
     }
+    // The old log must not come back beside the new index: SQLite would play
+    // it into that.
+    crate::store::sync_dir(std::path::Path::new(&cfg.data))?;
     std::fs::rename(&new.0, &dst)?;
+    crate::store::sync_dir(std::path::Path::new(&cfg.data))?;
     crate::grants::step("restore.index");
     if layout < crate::store::LAYOUT {
         crate::layout::migrate(&crate::db::Db::open(dst.to_str().unwrap_or_default())?, &store, layout.max(1)).await?;
@@ -454,6 +494,12 @@ pub async fn restore(cfg: Config, target: &str, how: &Restore) -> Result<()> {
     }
     if taken > 0 {
         println!("{taken} pin(s) published or updated since the backup were in the store and are in the index again");
+    }
+    if from.is_none() {
+        println!(
+            "restored the index from its replica, and {ipns} IPNS records. Share links that were made in the last seconds are gone, and any that were turned off then work again: tell your users to look"
+        );
+        return Ok(());
     }
     println!("restored the index, {blocks} blocks and {ipns} IPNS records; run resync-kubo to pin them in Kubo again");
     if let Some(first) = missing.first() {

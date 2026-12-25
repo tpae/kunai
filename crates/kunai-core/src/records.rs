@@ -299,7 +299,8 @@ impl HeadRecord {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Command {
     pub schema: u64,
-    /// `unpin`, `unshare`, `grants`, `stage`, `have` or `usage`.
+    /// `unpin`, `unshare`, `grants`, `stage`, `have`, `usage`, `prune`, and of
+    /// an account `passkeys`, `passkey-add` and `passkey-remove`.
     pub op: String,
     /// The origin of the instance the command is for, as
     /// [`crate::util::origin`] writes it. An instance refuses a command

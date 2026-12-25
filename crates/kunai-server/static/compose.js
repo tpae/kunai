@@ -1,7 +1,7 @@
 // A new pin, a new version of one, and the moment after. Keys, sealing and
 // signing happen in this browser; the server gets sealed blocks.
 import * as kunai from './kunai.js';
-import { $, $$, el, icon, copy, size, human, count, day, limits, planName, wireView, secretsIn, KIND_ICON } from './ui.js';
+import { $, $$, el, icon, copy, size, human, count, day, limits, planName, wireView, secretsIn, KIND_ICON, trusted } from './ui.js';
 import { addPasskey, saveKeyFile } from './account.js';
 
 const EXT = {
@@ -96,6 +96,12 @@ export async function editorPage() {
     text.focus();
   });
   // Nothing leaves the page by the form itself, however early Enter comes.
+  document.addEventListener('kunai-work', ({ detail: on }) => {
+    // The account pin's work, after the pin has landed, holds nobody up.
+    if (on && $('#landed').hidden) say('work', 'A moment of work first', 'This instance asks your device for a little computing before it takes a pin without an account.');
+    else quiet('work');
+  });
+
   $('#publish-form').addEventListener('submit', (ev) => ev.preventDefault());
   if (!target) text.focus();
 
@@ -300,7 +306,7 @@ export async function editorPage() {
     if (!on) { text.focus(); return; }
     const box = $('#preview');
     const r = await kunai.renderer();
-    box.innerHTML = r.view(name.value.trim(), lang(), text.value)[1]; // sanitized by kunai-render
+    box.innerHTML = trusted.createHTML(r.view(name.value.trim(), lang(), text.value)[1]); // sanitized by kunai-render
     wireView(box);
   }
   $('#write').addEventListener('click', () => preview(false));
@@ -361,7 +367,7 @@ export async function editorPage() {
   }
 
   async function choose(list, stopped = () => false) {
-    const { chooser } = await import('./folder.js');
+    const { chooser } = await kunai.part('folder.js');
     quiet();
     const made = await chooser(list, {
       say,
@@ -583,8 +589,9 @@ export async function editorPage() {
   /// Until there is a passkey or a key file, this browser holds the only key.
   function keepIt() {
     const can = kunai.passkeySupported();
+    const paper = el('div', { class: 'phrasebox', id: 'phrase-box', hidden: true });
     const words = el('span', { role: 'status' }, el('strong', {}, 'Keep this pin yours'),
-      el('span', {}, `Right now only this browser can edit it. ${can ? 'Add a passkey to reach it from your other devices.' : 'Save your key as a file to reach it from elsewhere.'}`));
+      el('span', {}, `Right now only this browser can edit it. ${can ? 'Add a passkey to reach it from your other devices, or write down a recovery phrase.' : 'Save your key as a file, or write down a recovery phrase, to reach it from elsewhere.'}`));
     const b = el('button', { type: 'button', class: 'ghost strong', id: can ? 'keep-passkey' : 'keep-file' }, icon('key', 16), can ? 'Add a passkey' : 'Save the key file');
     b.addEventListener('click', async () => {
       b.disabled = true;
@@ -594,7 +601,19 @@ export async function editorPage() {
       words.replaceChildren(el('strong', {}, 'This pin is yours'), el('span', {}, can ? 'Your key is kept with your passkey. Sign in with it on any device.' : 'Your key is in the file. Keep it secret.'));
       b.remove();
     });
-    return el('div', { class: 'keepit', id: 'keep-it' }, words, b);
+    // The phrase is the same key on paper, with or without a passkey.
+    const p = el('button', { type: 'button', class: 'ghost strong', id: 'keep-phrase' }, icon('pen', 16), 'Recovery phrase');
+    p.addEventListener('click', async () => {
+      const { phraseIn } = await kunai.part('phrase.js');
+      p.hidden = true;
+      await phraseIn(paper, (kept) => {
+        p.hidden = kept;
+        if (!kept) { p.focus(); return; }
+        words.replaceChildren(el('strong', {}, 'This pin is yours'), el('span', {}, 'Your key is on paper. With those 24 words you can sign in on any device.'));
+        document.dispatchEvent(new Event('pins-changed'));
+      });
+    });
+    return el('div', { class: 'keepit', id: 'keep-it' }, words, b, p, paper);
   }
 
   // --- Ready ---------------------------------------------------------------------------------------------

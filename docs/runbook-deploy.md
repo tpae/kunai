@@ -40,7 +40,7 @@ The reasons behind each step are in [self-hosting.md](self-hosting.md). `dc` sta
    429 too, `KUNAI_TRUSTED_PROXIES` is wrong.
 7. **Backups** before the first stranger: a nightly `scripts/backup.sh`, off the box, and
    one [restore](runbook-restore.md) on another machine.
-8. **Watch it.** Point Prometheus at `127.0.0.1:8090/metrics`, and use the alerts in
+8. **Watch it.** Point Prometheus at `127.0.0.1:8090/metrics`, and load `deploy/alerts.yml`, see
    [self-hosting.md](self-hosting.md#metrics). Read `kunai-server report list` daily.
 9. **Write down, away from the box:** where the backups are and their key, who can reach
    the box, the CDN, the bucket, the DNS and the repository ([the list](runbook-operator-key.md)).

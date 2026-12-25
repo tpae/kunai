@@ -12,6 +12,7 @@ axum.workspace = true
 tokio.workspace = true
 rusqlite.workspace = true
 object_store.workspace = true
+thiserror.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "multipart", "json", "query"] }
 serde.workspace = true
 serde_bytes.workspace = true
@@ -21,9 +22,11 @@ tracing-subscriber.workspace = true
 futures.workspace = true
 bytes.workspace = true
 clap.workspace = true
+async-trait = "0.1"
 maud = "0.28"
 kunai-render.workspace = true
 sha2.workspace = true
+base64.workspace = true
 hyper = { version = "1", features = ["server", "http1"] }
 http-body-util = "0.1"
 hyper-util = { version = "0.1", features = ["tokio", "service"] }

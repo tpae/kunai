@@ -3,7 +3,7 @@
 // this reads one file at a time, moves the finished streams to the server
 // and says how far it is. Neither side ever holds the whole folder.
 import * as kunai from './kunai.js';
-import { $, $$, el, icon, size, human, count, limits, planName, fileIcon } from './ui.js';
+import { $, $$, el, icon, size, human, count, limits, planName, fileIcon, trusted } from './ui.js';
 
 /// Bytes of blocks in one stream, and streams on their way at once.
 const STREAM = 6 * 1024 * 1024;
@@ -14,23 +14,43 @@ const PATIENCE = 5 * 60 * 1000;
 /// Rows drawn at a time while a large folder uploads.
 const WINDOW = 200;
 
+/// What the worker runs: kunai_wasm.js and seal.js as one script. No browser
+/// checks the hash of what a worker's address leads to, and the worker is given
+/// the seed. So the two files are fetched here, where the hash is checked, and
+/// the worker gets those bytes.
+let made = null;
+const script = () => (made ||= Promise.all(['kunai_wasm.js', 'seal.js'].map((f) => kunai.own(f).then((r) => r.text())))
+  .then((files) => trusted.createScriptURL(URL.createObjectURL(new Blob([files.join('\n')], { type: 'text/javascript' })))));
+
 /// The worker in seal.js: `ask('add', path, file)` answers with a promise.
 /// Closing it ends whatever it is doing at once, and frees its memory.
 function sealer() {
-  const w = new Worker(new URL('./seal.js', import.meta.url), { type: 'module' });
+  let w = null;
+  let closed = false;
+  const started = Promise.all([script(), kunai.core()]).then(([url, code]) => {
+    if (closed) return;
+    w = new Worker(url, { type: 'module' });
+    w.addEventListener('message', heard);
+    w.addEventListener('error', () => end(Object.assign(new Error('The folder could not be prepared in this browser'), { fatal: true })));
+    w.postMessage(code);
+  });
   const open = new Map();
   let n = 0;
   const end = (e) => { for (const [, no] of open.values()) no(e); open.clear(); };
-  w.addEventListener('message', (ev) => {
+  const heard = (ev) => {
     const [id, problem, value] = ev.data;
     const [yes, no] = open.get(id);
     open.delete(id);
     if (problem) no(Object.assign(new Error(problem), { fatal: true })); else yes(value);
-  });
-  w.addEventListener('error', () => end(Object.assign(new Error('The folder could not be prepared in this browser'), { fatal: true })));
+  };
+  started.catch((e) => end(Object.assign(e, { fatal: true })));
   return {
-    ask: (what, ...args) => new Promise((yes, no) => { open.set(++n, [yes, no]); w.postMessage([n, what, args]); }),
-    close: () => { w.terminate(); end(new DOMException('cancelled', 'AbortError')); },
+    ask: (what, ...args) => new Promise((yes, no) => {
+      const id = ++n;
+      open.set(id, [yes, no]);
+      started.then(() => w?.postMessage([id, what, args]), () => no(new Error('The folder could not be prepared in this browser')));
+    }),
+    close: () => { closed = true; w?.terminate(); end(new DOMException('cancelled', 'AbortError')); },
   };
 }
 
@@ -318,7 +338,7 @@ export async function chooser(list, ui) {
       let problem;
       try {
         const { command, body } = await j.seal.ask('stream', s.id, location.origin, kunai.now());
-        r = await fetch('/api/v1/stage/car', { method: 'POST', body, signal: j.stop.signal, headers: { 'Content-Type': 'application/vnd.ipld.car', 'Kunai-Command': command, 'Kunai-Upload': declared(j) } });
+        r = await kunai.send('/api/v1/stage/car', { method: 'POST', body, signal: j.stop.signal, headers: { 'Content-Type': 'application/vnd.ipld.car', 'Kunai-Command': command, 'Kunai-Upload': declared(j) } });
         if (r.ok) { await r.arrayBuffer(); return; } // read out, so the browser lets go of what was sent
         problem = new Error((await r.json().catch(() => ({}))).message || `the server answered ${r.status}`);
       } catch (e) {

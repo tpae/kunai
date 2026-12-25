@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Milestone gates. Each gate must pass before work on the next milestone
-# starts. Usage: scripts/verify.sh lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|s10|all
+# starts. Usage: scripts/verify.sh lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|all
 # Requires Docker (offline Kubo), the wasm32 target, wasm-bindgen-cli, Node
 # with Playwright, and the Python venv for the reference vectors
 # (KUNAI_VECTOR_PYTHON, see crates/kunai-core/vectors/gen_vectors.py).
@@ -397,7 +397,45 @@ fuzz() { step "Fuzzing: 30 seconds for each target"; KUNAI_FUZZ_NEW=$(mktemp -d)
 s3store() { (eval "$(scripts/minio.sh env)"; t "$@"); }
 
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"; scripts/minio.sh stop; scripts/kubo-offline.sh stop >/dev/null 2>&1 || true' EXIT
+# Everything a gate puts into a temporary directory goes into this one, which
+# is emptied after each gate, however its tests ended.
+mkdir "$TMP/run"; export TMPDIR=$TMP/run
+stopped() { [ -z "${WATCH:-}" ] || kill "$WATCH" 2>/dev/null || true; scripts/minio.sh stop; scripts/kubo-offline.sh stop >/dev/null 2>&1 || true; rm -rf "$TMP"; }
+trap stopped EXIT
+
+# The disk `all` needs with an empty target/ (scripts/README.md says how it was measured).
+NEEDS_GB=25
+free_mb() { df -Pm . | awk 'NR == 2 { print $4 }'; }
+# What a gate leaves and no later one reads: its temporary files, the state of
+# incremental builds, and the builds that one gate alone uses.
+tidy() {
+  rm -rf "${TMP:?}/run"; mkdir "$TMP/run"
+  rm -rf target/debug/incremental target/release/incremental
+  case "$1" in
+    fuzz) rm -rf fuzz/target ;;
+    s5) rm -rf target/install-test ;;
+  esac
+}
+all() {
+  local have start least g
+  # Said now, and not by gate s8 after two hours.
+  python3 -c 'import socket; socket.gethostbyname("big.localhost")' 2>/dev/null || {
+    echo 'big.localhost does not resolve here (systemd-resolved would do it): add "127.0.0.1 big.localhost" to /etc/hosts' >&2; exit 1; }
+  have=$({ du -sm target fuzz/target 2>/dev/null || true; } | awk '{ n += $1 } END { print n + 0 }')
+  start=$(free_mb)
+  if [ $((start + have)) -lt $((NEEDS_GB * 1024)) ]; then
+    echo "verify all needs $NEEDS_GB GB, and there are $((start / 1024)) GB free beside $((have / 1024)) GB of earlier builds" >&2; exit 1
+  fi
+  echo "$start" > "$TMP/least"
+  (while sleep 5; do n=$(free_mb); [ "$n" -ge "$(cat "$TMP/least")" ] || echo "$n" > "$TMP/least"; done) & WATCH=$!
+  for g in "$@"; do
+    "$g"
+    tidy "$g"
+    echo "done $g: $(($(free_mb) / 1024)) GB free, $((SECONDS / 60)) min so far"
+  done
+  least=$(cat "$TMP/least")
+  echo; echo "disk: $(((start - least) / 1024)) GB more than at the start at the most, beside $((have / 1024)) GB of earlier builds"
+}
 s10() {
   step "S10 A: versions with any parents, sealed names, two pushes at once, a kill at every request, prune, re-keying over branches,"
   step "    limits by plan, pins from before, and what a stranger's node walks"
@@ -419,11 +457,36 @@ s10() {
   scripts/docs-test.sh
 }
 
+s11() {
+  step "S11 A: the app's files, their hashes and headers; check-app and release signatures; the CLI's own files; the sealed seed"
+  t -p kunai-server --test app
+  t -p kunai-cli --test app
+  scripts/browser-test.sh tests/browser/s11-app.cjs
+  step "S11 B: the recovery phrase, several passkeys, the ways back, in both themes and at phone width"
+  t -p kunai-core --lib -- phrase
+  t -p kunai-server --test passkeys
+  t -p kunai-cli --test keys
+  scripts/browser-test.sh "tests/browser/s11-ways.cjs dark" "tests/browser/s11-ways.cjs light"
+  step "S11 C: a store that stalls; the order of every flush; the disk lost under load, with the replica and the blocks in MinIO; the same in Compose"
+  t -p kunai-server --test stall --test durable
+  scripts/minio.sh start
+  (export KUNAI_LITESTREAM_BIN; KUNAI_LITESTREAM_BIN=$(scripts/litestream.sh); s3store -p kunai-server --test replica)
+  scripts/minio.sh stop
+  docker image inspect kunai:local >/dev/null 2>&1 || scripts/docker-build.sh
+  scripts/s11-replica-compose.sh
+  step "S11 D: the canary; the index against the store; the alerts in a real Prometheus; proof of work"
+  t -p kunai-server --test canary --test work
+  t -p kunai-cli --test work
+  scripts/s11-alerts.sh
+  scripts/browser-test.sh "tests/browser/s11-work.cjs dark" "tests/browser/s11-work.cjs light"
+  scripts/docs-test.sh
+}
+
 case "${1:-all}" in
-  i2m0) i2m0 ;; i2b) i2b ;; i2c) i2c ;; s2) s2 ;; s3) s3 ;; s4) s4 ;; s5) s5 ;; s6) s6 ;; s7) s7 ;; s8) s8 ;; s9) s9 ;; s10) s10 ;;
+  i2m0) i2m0 ;; i2b) i2b ;; i2c) i2c ;; s2) s2 ;; s3) s3 ;; s4) s4 ;; s5) s5 ;; s6) s6 ;; s7) s7 ;; s8) s8 ;; s9) s9 ;; s10) s10 ;; s11) s11 ;;
   fuzz) fuzz ;; lint) lint ;; deps) deps ;; debug) debug ;; release) release ;; web) web ;;
   1) m1 ;; 2) m2 ;; 3) m3 ;; 4) m4 ;; 5) m5 ;; 6) m6 ;; 7) m7 ;; fixes) fixes ;;
-  all) lint; deps; debug; release; web; fuzz; m1; m2; m3; m4; m5; m6; m7; fixes; i2m0; i2b; i2c; s2; s3; s4; s5; s6; s7; s8; s9; s10 ;;
-  *) echo "usage: $0 lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|s10|all" >&2; exit 2 ;;
+  all) all lint deps debug release web fuzz m1 m2 m3 m4 m5 m6 m7 fixes i2m0 i2b i2c s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 ;;
+  *) echo "usage: $0 lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|all" >&2; exit 2 ;;
 esac
 echo; echo "verify ${1:-all}: passed"

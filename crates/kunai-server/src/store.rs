@@ -64,7 +64,26 @@ pub struct Store {
     headers: bool,
     /// The folder of a store on local disk.
     dir: Option<std::path::PathBuf>,
+    /// Its changes are written through (KUNAI_STORE_FSYNC).
+    fsync: bool,
+    /// The store has said once that it is kunai's: `meta/layout` was there.
+    /// From then on it must be (see [`Store::present`]).
+    known: Arc<std::sync::atomic::AtomicBool>,
+    /// When it last was, for a store that is asked over a network.
+    seen_at: Arc<std::sync::Mutex<Option<std::time::Instant>>>,
+    /// What stands between here and a store over a network.
+    steady: Option<crate::steady::Steady>,
 }
+
+/// The block store as a whole does not answer, or is not the one it was: its
+/// directory was moved, its disk is not mounted, its bucket is gone. Readers
+/// get a 503 for this and never the 404 of a block that does not exist (D289).
+#[derive(Debug, thiserror::Error)]
+#[error("the block store is not available: {0}")]
+pub struct Unavailable(pub String);
+
+/// How long a store over a network is taken to be there after it was.
+const SEEN: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Block reads, writes and deletes since start, for tests that check an
 /// operation's cost follows the change and not the repository.
@@ -88,6 +107,16 @@ impl Counters {
     }
 }
 
+/// Write a folder itself to the disk: the names in it. A folder that is not
+/// there has none.
+pub fn sync_dir(d: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::File::open(d) {
+        Ok(f) => f.sync_all(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 fn bump(c: &std::sync::atomic::AtomicU64) {
     c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 }
@@ -95,6 +124,7 @@ fn bump(c: &std::sync::atomic::AtomicU64) {
 impl Store {
     pub fn open(cfg: &Config) -> Result<Self> {
         let dir = (cfg.blockstore == "local").then(|| std::path::Path::new(&cfg.data).join("store"));
+        let mut steady = None;
         let s: Arc<dyn ObjectStore> = match cfg.blockstore.as_str() {
             "local" => {
                 let dir = std::path::Path::new(&cfg.data).join("store");
@@ -107,14 +137,33 @@ impl Store {
                 let mut b =
                     object_store::aws::AmazonS3Builder::from_env().with_bucket_name(cfg.s3_bucket.clone().context("KUNAI_S3_BUCKET is required for s3")?);
                 if let Some(e) = &cfg.s3_endpoint {
-                    // A store on the same machine or network has no TLS.
-                    b = b.with_endpoint(e).with_allow_http(e.starts_with("http://"));
+                    b = b.with_endpoint(e);
                 }
-                Arc::new(b.build()?)
+                let limit = std::time::Duration::from_secs(cfg.store_timeout_secs);
+                // A store on the same machine or network has no TLS.
+                b = crate::steady::client(b, limit, cfg.s3_endpoint.as_ref().is_some_and(|e| e.starts_with("http://")));
+                let s = crate::steady::Steady::new(Arc::new(b.build()?), limit);
+                steady = Some(s.clone());
+                Arc::new(s)
             }
             other => bail!("unknown block store {other}"),
         };
-        Ok(Store { objects: s, counters: Default::default(), headers: cfg.blockstore == "s3", dir })
+        Ok(Store {
+            objects: s,
+            counters: Default::default(),
+            headers: cfg.blockstore == "s3",
+            dir,
+            fsync: cfg.store_fsync,
+            known: Default::default(),
+            seen_at: Default::default(),
+            steady,
+        })
+    }
+
+    /// Whether the store answered when it was last asked. One on local disk
+    /// always does.
+    pub fn answers(&self) -> bool {
+        self.steady.as_ref().is_none_or(|s| s.answers())
     }
 
     /// Count an operation that failed. Not finding something is no failure.
@@ -123,6 +172,51 @@ impl Store {
             && !matches!(e, object_store::Error::NotFound { .. })
         {
             self.counters.errors.add(op);
+        }
+        r
+    }
+
+    /// From now on an answer of "not found" is checked against the store's own
+    /// mark. Called once the store has it.
+    pub fn is_known(&self) {
+        self.known.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether the store is there at all. Something that is not found is
+    /// missing only in a store that is. Costs a look at one file, or, in a
+    /// store over a network, a request now and then.
+    async fn present(&self) -> Result<()> {
+        if !self.known.load(std::sync::atomic::Ordering::Relaxed) {
+            return Ok(());
+        }
+        let why = match &self.dir {
+            Some(d) => match std::fs::symlink_metadata(d.join(LAYOUT_AT)) {
+                Ok(_) => return Ok(()),
+                Err(e) => format!("{} cannot be read ({e}). Is its disk mounted?", d.join(LAYOUT_AT).display()),
+            },
+            None => {
+                let recent = |t: std::time::Instant| t.elapsed() < SEEN;
+                if self.seen_at.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(recent) {
+                    return Ok(());
+                }
+                match self.objects.head(&Path::from(LAYOUT_AT)).await {
+                    Ok(_) => {
+                        *self.seen_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+                        return Ok(());
+                    }
+                    Err(e) => format!("{LAYOUT_AT} cannot be read: {e}"),
+                }
+            }
+        };
+        Err(Unavailable(why).into())
+    }
+
+    /// [`Store::present`], counted as a failure of `op` and logged.
+    async fn or_gone(&self, op: &'static str) -> Result<()> {
+        let r = self.present().await;
+        if let Err(e) = &r {
+            self.counters.errors.add(op);
+            tracing::error!("{e}");
         }
         r
     }
@@ -214,8 +308,26 @@ impl Store {
 
     async fn put(&self, cid: &str, bytes: Bytes) -> Result<()> {
         bump(&self.counters.writes);
+        self.for_writing().await?;
         let o = self.options(RAW, IMMUTABLE.into(), format!("{cid}.bin"));
         self.seen("write", self.objects.put_opts(&Self::block_path(cid), PutPayload::from(bytes), o).await)?;
+        Ok(())
+    }
+
+    /// A store on local disk makes the directories it needs, and would so
+    /// begin a new store where the old one is not mounted.
+    async fn for_writing(&self) -> Result<()> {
+        if self.dir.is_some() { self.or_gone("write").await } else { Ok(()) }
+    }
+
+    /// Files were deleted from a folder of a store on local disk: make that
+    /// last. Else a power cut brings them back when the index has forgotten
+    /// that they were to go. (object_store does this for writes alone.)
+    async fn deleted_from(&self, folder: &'static str) -> Result<()> {
+        if let (Some(d), true) = (&self.dir, self.fsync) {
+            let d = d.join(folder);
+            tokio::task::spawn_blocking(move || sync_dir(&d)).await??;
+        }
         Ok(())
     }
 
@@ -235,7 +347,7 @@ impl Store {
         bump(&self.counters.reads);
         match self.seen("read", self.objects.get(&Self::block_path(cid)).await) {
             Ok(r) => Ok(Some(self.seen("read", r.bytes().await)?)),
-            Err(object_store::Error::NotFound { .. }) => Ok(None),
+            Err(object_store::Error::NotFound { .. }) => self.or_gone("read").await.map(|()| None),
             Err(e) => Err(e.into()),
         }
     }
@@ -253,7 +365,13 @@ impl Store {
         let dir = self.dir.as_ref().context("the block store is not on this disk")?;
         match std::fs::read(dir.join("ipfs").join(cid.to_string())) {
             Ok(b) => Ok(Some(b.into())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => match std::fs::symlink_metadata(dir.join(LAYOUT_AT)) {
+                Err(e) if self.known.load(std::sync::atomic::Ordering::Relaxed) => {
+                    self.counters.errors.add("read");
+                    Err(Unavailable(format!("{}: {e}", dir.join(LAYOUT_AT).display())).into())
+                }
+                _ => Ok(None),
+            },
             Err(e) => {
                 self.counters.errors.add("read");
                 Err(e.into())
@@ -265,7 +383,7 @@ impl Store {
     pub async fn block_size(&self, cid: &str) -> Result<Option<u64>> {
         match self.seen("read", self.objects.head(&Self::block_path(cid)).await) {
             Ok(m) => Ok(Some(m.size)),
-            Err(object_store::Error::NotFound { .. }) => Ok(None),
+            Err(object_store::Error::NotFound { .. }) => self.or_gone("read").await.map(|()| None),
             Err(e) => Err(e.into()),
         }
     }
@@ -298,11 +416,15 @@ impl Store {
         for _ in &failed {
             self.counters.errors.add("delete");
         }
+        if let Err(e) = self.deleted_from("ipfs").await {
+            return cids.iter().map(|c| (c.clone(), anyhow::anyhow!("flushing the store's folder: {e}"))).collect();
+        }
         failed.extend(cids.iter().skip(answered).map(|c| (c.clone(), anyhow::anyhow!("the store did not answer for it"))));
         failed
     }
 
     pub async fn put_ipns(&self, pin: &str, record: &[u8]) -> Result<()> {
+        self.for_writing().await?;
         let o = self.options(IPNS_RECORD, record_cache(record), format!("{pin}.ipns-record"));
         self.seen("write", self.objects.put_opts(&Self::ipns_path(pin), PutPayload::from(Bytes::copy_from_slice(record)), o).await)?;
         Ok(())
@@ -311,7 +433,7 @@ impl Store {
     pub async fn get_ipns(&self, pin: &str) -> Result<Option<Bytes>> {
         match self.seen("read", self.objects.get(&Self::ipns_path(pin)).await) {
             Ok(r) => Ok(Some(self.seen("read", r.bytes().await)?)),
-            Err(object_store::Error::NotFound { .. }) => Ok(None),
+            Err(object_store::Error::NotFound { .. }) => self.or_gone("read").await.map(|()| None),
             Err(e) => Err(e.into()),
         }
     }
@@ -324,7 +446,7 @@ impl Store {
 
     pub async fn delete_ipns(&self, pin: &str) -> Result<()> {
         match self.seen("delete", self.objects.delete(&Self::ipns_path(pin)).await) {
-            Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
+            Ok(()) | Err(object_store::Error::NotFound { .. }) => self.deleted_from("ipns").await,
             Err(e) => Err(e.into()),
         }
     }
@@ -345,8 +467,23 @@ impl Store {
     /// from, and a removed version's content can still be present when another
     /// version or pin shares it, so the removal itself is recorded.
     pub async fn put_tombstone(&self, t: &Tombstone) -> Result<()> {
+        self.for_writing().await?;
         let bytes: &'static [u8] = if t.by_instance { b"instance" } else { b"" };
         self.seen("write", self.objects.put(&Path::from(t.path()), PutPayload::from_static(bytes)).await)?;
+        Ok(())
+    }
+
+    /// Forget that a pin was removed: only for one that nobody ever knew of.
+    pub async fn delete_tombstone(&self, pin: &str) -> Result<()> {
+        let at = Path::from(Tombstone { pin: pin.into(), n: None, by_instance: false }.path());
+        match self.seen("delete", self.objects.delete(&at).await) {
+            Ok(()) | Err(object_store::Error::NotFound { .. }) => {}
+            Err(e) => return Err(e.into()),
+        }
+        // Its folder in a local store.
+        if let Some(d) = &self.dir {
+            let _ = std::fs::remove_dir(d.join("removed").join(pin));
+        }
         Ok(())
     }
 
@@ -371,6 +508,6 @@ impl Store {
     }
 
     pub async fn healthy(&self) -> bool {
-        self.seen("list", self.objects.list(Some(&Path::from("ipns"))).try_next().await).is_ok()
+        self.or_gone("list").await.is_ok() && self.seen("list", self.objects.list(Some(&Path::from("ipns"))).try_next().await).is_ok()
     }
 }

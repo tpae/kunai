@@ -1785,6 +1785,72 @@ export function prepare_grants(s, index, origin, now) {
 }
 
 /**
+ * A signed `passkey-add` or `passkey-remove`.
+ * @param {Uint8Array | number[]} s
+ * @param {string} op
+ * @param {Uint8Array | number[]} credential
+ * @param {string} origin
+ * @param {number} now
+ * @returns {Uint8Array}
+ */
+export function prepare_passkey(s, op, credential, origin, now) {
+    const val5 = +now;
+    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+    try {
+        ptr0 = passArray8ToWasm0(s, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passStringToWasm0(op, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passArray8ToWasm0(credential, wasm.__wbindgen_malloc);
+        len2 = WASM_VECTOR_LEN;
+        ptr3 = passStringToWasm0(origin, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len3 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.prepare_passkey(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, val5);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v6 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v6;
+}
+
+/**
+ * A signed question for the account's passkeys.
+ * @param {Uint8Array | number[]} s
+ * @param {string} origin
+ * @param {number} now
+ * @returns {Uint8Array}
+ */
+export function prepare_passkeys(s, origin, now) {
+    const val3 = +now;
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArray8ToWasm0(s, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passStringToWasm0(origin, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.prepare_passkeys(ptr0, len0, ptr1, len1, val3);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v4 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v4;
+}
+
+/**
  * Build a publish. For a new version, pass the pin's current IPNS record,
  * head record and latest version record: they are verified here before
  * anything is signed on top of them. For a new pin pass empty arrays.
@@ -2023,6 +2089,7 @@ export function scan_secrets(text) {
 }
 
 /**
+ * The seed of a key file's text or of a recovery phrase.
  * @param {string} t
  * @returns {Uint8Array}
  */
@@ -2046,6 +2113,32 @@ export function seed_new() {
     var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
     return v1;
+}
+
+/**
+ * The seed as the 24 words of its recovery phrase.
+ * @param {Uint8Array | number[]} s
+ * @returns {string}
+ */
+export function seed_to_phrase(s) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passArray8ToWasm0(s, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.seed_to_phrase(ptr0, len0);
+        var ptr2 = ret[0];
+        var len2 = ret[1];
+        if (ret[3]) {
+            ptr2 = 0; len2 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred3_0 = ptr2;
+        deferred3_1 = len2;
+        return getStringFromWasm0(ptr2, len2);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
 }
 
 /**
@@ -2273,6 +2366,33 @@ export function verify_version(pin_id, cid_s, bytes) {
         throw takeFromExternrefTable0(ret[1]);
     }
     return takeFromExternrefTable0(ret[0]);
+}
+
+/**
+ * Try `count` numbers from `from` on for an instance that asks for proof of
+ * work; the answer, if one is right.
+ * @param {string} challenge
+ * @param {number} bits
+ * @param {number} from
+ * @param {number} count
+ * @returns {string | undefined}
+ */
+export function work_attempt(challenge, bits, from, count) {
+    const val2 = +bits;
+    const val3 = +from;
+    const val4 = +count;
+    const ptr0 = passStringToWasm0(challenge, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.work_attempt(ptr0, len0, val2, val3, val4);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    let v5;
+    if (ret[0] !== 0) {
+        v5 = getStringFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v5;
 }
 function __wbg_get_imports() {
     const import0 = {

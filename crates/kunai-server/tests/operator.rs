@@ -230,3 +230,51 @@ fn made_up_methods_share_one_counter() {
     assert_eq!(m[r#"kunai_requests_total{method="other",route="/plans",status="405"}"#], 50.0, "{m:#?}");
     assert!(!m.keys().any(|k| k.contains("SECRET")) && !s.log().contains("SECRET"));
 }
+
+/// A block store whose directory is gone (a disk that was not mounted, a
+/// folder that was moved) is a failure that the operator sees and readers can
+/// tell from a block that never was. Nothing is written into its place.
+#[test]
+fn a_store_that_is_gone_is_an_error_and_not_a_missing_block() {
+    if std::env::var_os("KUNAI_TEST_S3").is_some() {
+        return; // The directory is a local store's.
+    }
+    let mut s = Server::start(&[]);
+    let seed = Seed::generate();
+    let (_, p) = s.publish(&seed, "here\n");
+    let block = s.url(&format!("/ipfs/{}", p.content));
+    let never = s.url(&format!("/ipfs/{}", kunai_core::cids::raw_cid(b"never here")));
+    assert_eq!((get(&block).status(), get(&never).status()), (reqwest::StatusCode::OK, reqwest::StatusCode::NOT_FOUND));
+
+    let (at, away) = (s.data().join("store"), s.data().join("away"));
+    std::fs::rename(&at, &away).unwrap();
+    let r = get(&block);
+    assert_eq!(r.status(), 503, "{:?}", r.text());
+    let said = r.text().unwrap();
+    assert!(said.contains("store_unavailable"), "{said}");
+    assert_eq!(common::http().head(&block).send().unwrap().status(), 503);
+    assert_eq!(get(&never).status(), 404, "the index still knows what it never had");
+    let h = s.health();
+    assert_eq!((&h["status"], &h["blockstore"]), (&"down".into(), &"down".into()), "{h}");
+    assert!(s.operator("/metrics").text().unwrap().contains("kunai_store_errors_total{op=\"read\"} "));
+    assert!(s.log().contains("the block store"), "{}", s.log());
+    kunai_cli::publish_new(&s.inst(), &seed, b"not now\n", kunai_core::lang::meta_for("text", None), &[]).unwrap_err();
+    assert!(!at.exists(), "a new store took the place of the one that is gone");
+
+    // Nor does a start take an empty directory for the store of these pins.
+    s.kill();
+    let o = s.output(&["check"]);
+    let said = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(!o.status.success() && said.contains("empty"), "{said}");
+    let o = common::ended(s.command().arg("serve").stderr(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap(), 20)
+        .expect("it started on an empty store");
+    assert!(!o.status.success());
+    let said = [o.stdout, o.stderr].concat();
+    assert!(String::from_utf8_lossy(&said).contains("block store is empty"), "{}", String::from_utf8_lossy(&said));
+
+    let _ = std::fs::remove_dir_all(&at);
+    std::fs::rename(&away, &at).unwrap();
+    s.run(&[]);
+    assert_eq!(get(&block).status(), 200);
+    assert_eq!(s.health()["status"], "ok");
+}

@@ -427,7 +427,7 @@ pub const KEEP: usize = 7;
 
 /// `restore` of the newest index in a backup.
 pub async fn restore(cfg: Config, dir: &str, force: bool, keep_grants: bool) -> Result<()> {
-    crate::backup::restore(cfg, dir, &crate::backup::Restore { force, keep_grants, ..Default::default() }).await
+    crate::backup::restore(cfg, crate::backup::Source::Backup(dir), &crate::backup::Restore { force, keep_grants, ..Default::default() }).await
 }
 
 /// `plan set <account> <plan>`: assign a plan to an account. Its linked

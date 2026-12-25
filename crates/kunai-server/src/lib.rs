@@ -25,7 +25,9 @@
 
 pub mod admin;
 pub mod api;
+pub mod assets;
 pub mod backup;
+pub mod canary;
 pub mod car;
 pub mod check;
 pub mod config;
@@ -55,10 +57,13 @@ pub mod purge;
 pub mod removal;
 pub mod repo;
 pub mod reports;
+pub mod sample;
 pub mod serve;
 pub mod state;
 pub mod stats;
+pub mod steady;
 pub mod store;
+pub mod work;
 
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -154,6 +159,8 @@ pub async fn serve_until(listener: tokio::net::TcpListener, state: AppState, mut
     use tower::ServiceExt;
 
     let cfg = state.cfg.clone();
+    canary::spawn(&state);
+    sample::spawn(&state);
     gc::spawn(&state);
     grants::spawn(&state);
     kubo_queue::spawn(&state);
@@ -212,7 +219,7 @@ pub async fn serve_until(listener: tokio::net::TcpListener, state: AppState, mut
         let (mut told, open) = (told.clone(), Open::new(&state));
         tokio::spawn(async move {
             let mut b = Builder::new();
-            b.timer(TokioTimer::new()).header_read_timeout(header_timeout);
+            b.timer(TokioTimer::new()).header_read_timeout(header_timeout).max_buf_size(guard::READ_BUFFER);
             let mut conn = std::pin::pin!(b.serve_connection(TokioIo::new(guard::Stall::new(sock, idle)), TowerToHyperService::new(svc)));
             tokio::select! {
                 _ = conn.as_mut() => {}
@@ -233,7 +240,7 @@ pub async fn serve_until(listener: tokio::net::TcpListener, state: AppState, mut
     if tokio::time::timeout(Duration::from_secs(10), state.writing.write()).await.is_err() {
         tracing::warn!("a write did not end: kunai-server fsck finds what it left");
     }
-    state.db.conn().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    grants::erase(&state.db.conn());
     tracing::info!("stopped");
     Ok(())
 }

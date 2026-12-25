@@ -1345,6 +1345,7 @@ name = "kunai-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64",
  "bytes",
  "clap",
  "flate2",
@@ -1354,6 +1355,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1",
+ "sha2",
+ "zeroize",
 ]
 
 [[package]]
@@ -1414,7 +1417,9 @@ name = "kunai-server"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "axum",
+ "base64",
  "bytes",
  "clap",
  "futures",
@@ -1432,6 +1437,7 @@ dependencies = [
  "serde_bytes",
  "serde_json",
  "sha2",
+ "thiserror",
  "tokio",
  "toml",
  "tower",

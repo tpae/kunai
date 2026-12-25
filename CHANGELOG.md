@@ -28,6 +28,12 @@ The first release that is meant to be installed. Protocol 2, and records of sche
 - Long histories clone and fetch several times faster over a slow connection.
 - The app's page loads the WebAssembly module when something needs it.
 - `kunai links | head` and the like end quietly.
+- `kunai check-app <instance>` says whether an instance serves exactly a signed release of the app, and which one. The app shows its build under "More".
+- Releases are signed. The installer checks the signature and installs nothing without it.
+- **A recovery phrase:** your key as 24 words to write on paper. The app offers it at the first pin, the CLI with `kunai key new` (or `kunai key phrase` for a key you have). `kunai key restore` and the app's sign-in take it.
+- Several passkeys for one key. The account page lists them, removes one, also a lost one from another device, and says how many ways lead back into the account.
+- The key in your browser is sealed under a key that the browser does not hand out.
+- The CLI's configuration directory and its files are readable by you alone; existing ones are put right.
 - The app has one sidebar, a search box over the page (Ctrl K), and one Details
   button for versions, share links and Unpin.
 - Files and folders can be dropped on the page as soon as it shows; reading
@@ -37,6 +43,8 @@ The first release that is meant to be installed. Protocol 2, and records of sche
 
 - **Upgrade the server before the clients.** Once a pin has a head of schema 3, older clients cannot push to it.
 - Plans have `names_per_pin` and `versions_per_pin`.
+- New headers: HSTS when the public address is https, `Permissions-Policy`, `Cross-Origin-Resource-Policy`, `Integrity-Policy`, Trusted Types. A `robots.txt`. Request headers over 16 KiB answer 431.
+- A "disk full" refusal counts what the server can really use; a block store that is not there answers 503, not 404.
 - IPFS is told of the versions that branches and tags point at, and no longer of every version.
 - **Before you upgrade:** back up, then read `docs/runbook-upgrade.md`. The index and the
   block store are brought to their new versions when the server starts.
@@ -47,6 +55,12 @@ The first release that is meant to be installed. Protocol 2, and records of sche
   and `/metrics` for Prometheus, are at `KUNAI_OPERATOR_BIND`.
 - `KUNAI_LOG_FORMAT=json`. No format logs an address, a token, or a path.
 - `kunai-server check` looks at the whole configuration; `serve` refuses a wrong one.
+- **Losing the disk loses seconds, not a day**, with Litestream beside the server (the compose profile `replica`): `docs/self-hosting.md`. The nightly backup stays as it is.
+- A block store that hangs is given up on after `KUNAI_STORE_TIMEOUT_SECS` (10), and requests fail at once with 503 until it is back.
+- `docs/durability.md` says what a power cut can lose. Four missing flushes were added.
+- **A canary** (`KUNAI_CANARY_SECS`, off): the server publishes, reads, re-keys and unpins a pin of its own and says in its metrics whether that worked. Each hour a sample of the index is compared with the store.
+- `deploy/alerts.yml` has alert rules for Prometheus.
+- `KUNAI_WORK_BITS` (off) asks for a little computing before a pin without an account is taken, against a flood from many addresses. The CLI and the app do it by themselves; older ones cannot.
 - Limits for pins without an account, reports of share links, and the
   commands `remove`, `removals`, `report`, `block`, `unblock`, `blocked` and `owned`.
 - `scripts/backup.sh` and `scripts/restore.sh`, and `kunai-server fsck`.

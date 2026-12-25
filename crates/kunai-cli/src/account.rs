@@ -3,7 +3,7 @@
 //! and brings the account pin up to date; when that fails, the note stays
 //! and the next command tries again.
 
-use crate::{Instance, PublishError, config_dir, now, par, repo, write_secret};
+use crate::{Instance, PublishError, config_dir, now, par, private, repo, write_secret};
 use anyhow::{Context, Result, anyhow, bail};
 use kunai_core::account::{self, Account, Op, Row, Shard};
 use kunai_core::cids::{self, Cid};
@@ -62,14 +62,12 @@ impl Kept {
 
     /// Change the file, one process at a time.
     fn change(&self, f: impl FnOnce(&mut State)) -> Result<State> {
-        std::fs::create_dir_all(config_dir())?;
-        let lock = std::fs::File::create(self.path.with_extension("lock"))?;
+        private::dir(&config_dir())?;
+        let lock = private::options().create(true).truncate(true).open(self.path.with_extension("lock"))?;
         lock.lock()?;
         let mut s = self.read();
         f(&mut s);
-        let tmp = self.path.with_extension(format!("tmp{}", std::process::id()));
-        std::fs::write(&tmp, serde_json::to_string(&s)?)?;
-        std::fs::rename(&tmp, &self.path)?;
+        private::write(&self.path, &serde_json::to_string(&s)?)?;
         Ok(s)
     }
 }

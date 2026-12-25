@@ -29,6 +29,9 @@ enum Outcome {
 }
 
 pub struct Inner {
+    pub canary: crate::canary::Canary,
+    pub sample: crate::sample::Sample,
+    pub work: crate::work::Work,
     pub cfg: Config,
     pub db: Db,
     pub store: Store,
@@ -114,9 +117,19 @@ impl AppState {
             }
         }
         let db = Db::open(&path)?;
+        // An index that names pins beside a store with nothing in it: the
+        // store is somewhere else. Taking it for a new one would hide that.
+        if layout == 0 && db.conn().query_row("SELECT EXISTS (SELECT 1 FROM held)", [], |r| r.get::<_, bool>(0))? {
+            anyhow::bail!(
+                "the block store is empty, and the index in {} names blocks in it. Is the store's disk mounted, or its bucket the right one? \
+                 If the blocks are lost, `kunai-server restore --force <backup>` brings them back",
+                cfg.data
+            );
+        }
         if layout < crate::store::LAYOUT {
             crate::layout::migrate(&db, &store, layout).await?;
         }
+        store.is_known();
         drop(lock);
         let kubo = cfg.kubo_api.as_deref().map(|u| Kubo::new(u, cfg.kubo_offline));
         if kubo.is_none() {
@@ -124,7 +137,8 @@ impl AppState {
         }
         let plans = crate::plans::Plans::load(cfg.plans.as_deref())?;
         let official = crate::official::Officials::load(cfg.official.as_deref())?;
-        let limits = Limits {
+        let canary = crate::canary::Canary::default();
+        let mut limits = Limits {
             pin_upload: Default::default(),
             ip_upload: Bucket::new(cfg.rate_ip_upload_burst, cfg.rate_ip_upload_per_hour / 60.0),
             ip: Bucket::new(cfg.rate_ip_burst, cfg.rate_ip_per_min),
@@ -139,6 +153,7 @@ impl AppState {
             new_accounts: plans.unclaimed.accounts_per_address_per_day.map(Bucket::daily),
             reports: Bucket::new(cfg.rate_reports_per_hour, cfg.rate_reports_per_hour / 60.0),
         };
+        limits.spare(&canary.free);
         let proxies = crate::guard::Proxies::new(&cfg)?;
         let body_room = std::sync::Arc::new(tokio::sync::Semaphore::new(cfg.body_buffer_mib.max(1) as usize * (1 << 20) / crate::guard::STEP));
         let (streams, link_streams) = (crate::car::Streams::new(cfg.max_streams), crate::car::Streams::new(cfg.max_streams));
@@ -171,6 +186,9 @@ impl AppState {
             body_room,
             body_counts: Default::default(),
             writing: Default::default(),
+            canary,
+            sample: Default::default(),
+            work: Default::default(),
         }));
         crate::kubo_queue::trim_all(&s)?;
         Ok(s)
@@ -324,8 +342,9 @@ pub fn router(state: AppState) -> Router {
         .route("/welcome", get(pages::guide))
         .route("/cli", get(pages::guide))
         .route("/about", get(pages::guide))
-        .route("/static/{build}/{file}", get(pages::asset))
-        .route("/static/{file}", get(pages::asset_unversioned))
+        .route("/static/{build}/{file}", get(crate::assets::versioned))
+        .route("/static/{file}", get(crate::assets::unversioned))
+        .route("/robots.txt", get(crate::assets::robots))
         .route("/p/{*rest}", get(serve::private))
         .route("/v/{*rest}", get(serve::private))
         .route("/s/{*rest}", get(crate::link::serve))
@@ -348,6 +367,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/car", post(api::cars))
         .route("/api/v1/ipns/{pin}", get(api::ipns))
         .route("/api/v1/keychain", get(keychain::get).put(keychain::put))
+        .route("/api/v1/passkeys", post(keychain::list))
+        .route("/api/v1/passkeys/add", post(keychain::add))
+        .route("/api/v1/passkeys/remove", post(keychain::remove))
         .route("/healthz", get(crate::operator::public_healthz))
         .route("/api/v1/stats", get(crate::stats::get))
         .layer(DefaultBodyLimit::max(kunai_core::wire::MAX_BODY))
@@ -359,6 +381,7 @@ pub fn router(state: AppState) -> Router {
         .layer(axum::middleware::from_fn(crate::guard::catch))
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::guard::bodies))
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::stats::count))
+        .layer(axum::middleware::from_fn(crate::guard::heads))
         .layer(axum::middleware::from_fn_with_state(std::sync::Arc::new(headers::Addresses::new(&state)), headers::security))
         .with_state(state)
 }

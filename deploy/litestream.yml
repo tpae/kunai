@@ -1,0 +1,23 @@
+# Continuous replication of kunai's index (docs/self-hosting.md, "Losing the
+# disk loses seconds"). Litestream reads this beside the server; the values
+# come from deploy/.env.
+#
+# What was deleted from the index stays in the replica for `retention`, as it
+# does in a nightly backup.
+# Its metrics, for the alert rules (deploy/alerts.yml). Empty: none.
+addr: "${KUNAI_REPLICA_METRICS}"
+snapshot:
+  interval: 6h
+  retention: 24h
+dbs:
+  - path: ${KUNAI_DB}
+    replica:
+      type: s3
+      bucket: ${KUNAI_REPLICA_BUCKET}
+      path: ${KUNAI_REPLICA_PATH}
+      endpoint: ${KUNAI_REPLICA_ENDPOINT}
+      region: ${AWS_REGION}
+      access-key-id: ${KUNAI_REPLICA_ACCESS_KEY_ID}
+      secret-access-key: ${KUNAI_REPLICA_SECRET_ACCESS_KEY}
+      # How much a lost disk may cost.
+      sync-interval: 1s

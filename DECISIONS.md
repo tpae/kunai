@@ -3099,3 +3099,178 @@ A name is one percent-encoded segment, so that `a/b` as a branch and `b` in the 
 `git push` asked git whether a move is a fast-forward, which commits are new, and whether a name still leads to what it left, each with a program of its own: 11 ms of a push that
 takes 90. If every way back from the pushed commits comes to one known commit within 64 steps, reading them through the `cat-file` that is open anyway answers all three, and
 exactly: everything found builds on that commit, so that commit reaches none of it. In every other case git is asked as before.
+
+## Session 11: gaps that need no server and no change of format
+
+### D287: freed blocks go back to the system
+
+Re-key held no more than its 16 MiB budget, and still grew with the file: 130 MiB for 192 MiB, 139 for 576, and up to 176 by hand for 960. What grew was the allocator. glibc
+serves a large block with `mmap` and gives it back on `free`, until the first such `free`: that raises its threshold to the block's size, and from then on every 1 MiB
+block comes from the arena of the thread that asked. Work moves over many threads, each arena keeps what it had at its fullest, and the sum depends on which threads ran, so it differs by machine
+and by run. `MALLOC_MMAP_THRESHOLD_=131072` made it flat at 91 MiB, which shows the cause.
+
+The binaries now set that threshold themselves (`mallopt`, on glibc only), as their first act. After it: 89 MiB for 192 MiB and 90 MiB for 576. The cost is a system call and fresh pages for each
+large block, which is small beside hashing and sealing it. A pool of buffers was the other way; it would have to be threaded through every caller, `reqwest` included, and the allocator does it already.
+
+The test runs the child on two cores, whatever the machine has, as that is where it failed. It allows 24 MiB of growth and 124 MiB in all. With a re-key made to hold every block it
+measures 404 and 861 MiB and fails.
+
+### D288: how full a disk is, as df says it
+
+The refusal at `KUNAI_DISK_HIGH_WATER_PCT` took used space as total minus what is available. Space that the process may never use, such as the blocks reserved for root or the rest of a container's
+allowance, counted as taken, and a machine with 25 GB free was "90% full". It is now used / (used + available), which is what `df` prints and what can still change by writing.
+
+### D289: a store that is gone is an error
+
+A block that is not found is a 404 only in a store that is there. When something is not found, the server looks for the store's own mark, `meta/layout`, and answers 503 `store_unavailable` with
+`Retry-After` when that is gone too; the operator's health and metrics count it. It costs one look at a file, or, in S3, one request in ten seconds, and only on a miss. Writes to a local
+store look first, because the library makes the directories it needs: a publish while the disk is not mounted would begin a second store in the mount point. At start, an index that names blocks beside an empty store is refused, and `check` says so.
+
+### D290: what kunai commits says that kunai did
+
+After a re-key a branch gets one more version, with the same files under the new keys. Its author and committer were the pin's owner, and nobody was told: `git pull` brought a commit that nobody had made.
+Now the author is `kunai (automatic) <PIN@kunai>`, the message says that kunai made it, that no file changed and why, and the CLI and the app say it when it happens. The fields were always
+free text that the publisher seals; no format changes. Versions made before keep what they say.
+
+### D291: verify all in one run, on a normal disk
+
+The gate could not finish on the disk of the machine it was run on. Builds carry debug information that no test reads, and each gate left its temporary files to the next. The dev profile now keeps line tables only: backtraces still have
+file and line, and a debugger shows no variables (`CARGO_PROFILE_DEV_DEBUG=2` brings them back). `verify.sh` gives every gate one directory for its temporary files, empties it after the gate, and removes builds that
+only one gate uses. It refuses to start with too little disk and prints the most it took, so the number in scripts/README.md can be checked by every run.
+
+### D292: a manifest that a release signs
+
+The server sends the code that handles the seed, so whoever holds the server can take seeds. That cannot be prevented while the app is a web page. It can be made visible: `/static/manifest.txt` lists the version
+and the SHA-256 of every file under `/static/`, the owner of the release key signs that text, and `kunai check-app` holds an instance to it. The build ID that the app shows is the hash of the manifest,
+so one short number names all of it. The signature is embedded in the program: an operator cannot forget to deploy it, and one who builds from changed source has a manifest whose signature does not fit.
+
+`check-app` looks at the pages too, since a page can load something the manifest does not name. It knows the exact script and style tags a release writes and the exact policy, and calls everything else wrong.
+It ends with 1 for an unsigned build. What a page says in words is not checked: an operator's plans, guides and official pins are their own.
+
+### D293: hashes on every load, and what enforces them
+
+Script and style tags have `integrity`. Modules that modules import get theirs from an import map with an `integrity` table, which is the one inline block a page has; its own hash is in the policy, so no other can run.
+WebAssembly is fetched with `integrity` read from that map, compiled once and handed over as a module. The folder worker, which is given the seed, was the gap: no browser checks what `new Worker(url)` loads.
+The page now fetches its two scripts with `integrity`, and starts the worker from a `blob:` of exactly those bytes; the policy allows workers from `blob:` alone.
+
+The instructions ask that the policy require the hashes. `require-sri-for` was removed from every browser. What ships in its place is the header `Integrity-Policy: blocked-destinations=(script)`, and that is sent. Browsers
+without it still check every hash that is there.
+
+A page that was open while the instance was upgraded may ask for a file of the older build and get the newer one, which its hash now refuses. It says so and asks for a reload.
+Before, it ran a mix of two builds.
+
+### D294: signatures by ssh-keygen
+
+Releases are signed with `ssh-keygen -Y sign`, Ed25519, under the purpose `kunai-release`. Whoever uses git has `ssh-keygen` on every system the installer supports, the owner keeps one file with a passphrase, and
+no service takes part. Looked at and not taken: Sigstore, whose identity would be GitHub's own, the party a signature is to be independent of; minisign, which nearly nobody has installed; GPG, for its weight.
+The CLI checks the same format itself, about sixty lines over the Ed25519 check that records use, tested with signatures that `ssh-keygen` made.
+
+CI cannot sign, so it leaves a draft. The signed list of sums begins with the version, or an old release could stand in for the one that was asked for. The source holds a placeholder, with which the installer installs nothing: an installer that
+skips the check until there is a key would go on skipping it. No setting replaces the key; the test puts its own into a copy of the script.
+
+### D295: Trusted Types
+
+The app runs under `require-trusted-types-for 'script'` with one policy, `kunai`, in `ui.js`. It passes HTML from kunai-render only, at four places, and script addresses that begin with `blob:` only, for the folder worker.
+Nothing changed in behaviour. Browsers without Trusted Types get the plain strings.
+
+### D296: the seed in a browser is wrapped
+
+IndexedDB held the seed as 32 bytes. It now holds it sealed with AES-GCM under a `CryptoKey` that WebCrypto made and will not export. A seed that is there in the old form is wrapped the next time it is read.
+This stops who gets a copy of the storage without the browser's own key store: a synced profile, a backup, malware that greps files. **It does not stop** a script in the page, which can ask for the key to be used, or
+somebody at the unlocked device. How well the browser guards the key on disk is the browser's matter: Chrome and Firefox keep it in the same profile directory, in another form, so a copy of the whole profile, opened in the same browser, still has both.
+
+WebCrypto exists only on https and on localhost. On an instance at a plain `http://` address in a home network the seed stays raw, as before.
+
+This is storage, not one of kunai's constructions: no record, key derivation or keychain changes, and nothing leaves the browser in this form.
+
+### D297: the CLI's directory is the owner's alone
+
+`~/.config/kunai` is made with mode 0700 and every file in it with 0600, from the first byte: opened with that mode, not changed after. Both programs put right what is there when they start, and follow no symbolic link.
+Where `KUNAI_CONFIG_DIR` names another directory, which may hold other people's files or be somebody's home, only kunai's files are closed, and the directory itself only if it holds nothing else.
+What cannot be changed is said and stops nothing.
+
+### D298: headers
+
+- HSTS for one year, without `includeSubDomains` or `preload`: those bind other hosts of the owner, which is the owner's to decide. Sent only when `KUNAI_PUBLIC_URL` is https.
+- `Permissions-Policy` denies what the app does not use, and leaves out features that Chromium says it does not know, each of which is a warning in every visitor's console.
+- `Cross-Origin-Resource-Policy` is `same-origin`, `cross-origin` at the block address (which is for anybody), and unset for `/s/`, whose files a person may embed.
+- robots.txt disallows the addresses of pins, links, blocks, the API and reports. A link that a crawler finds elsewhere stays out of an index only as far as the crawler obeys; `noindex` was there before.
+- A request's headers may take 16 KiB, else 431. hyper alone would close the connection above its buffer without an answer, so its buffer is larger and the limit is ours.
+
+## Session 11, milestone B: losing a key
+
+### D299: the recovery phrase
+
+- **BIP 39's encoding and its English list, 24 words.** It is the list people and paper forms know, its words differ in four letters, and its test vectors check ours. Only the encoding is used: 256 bits of the seed and 8 of its hash. The PBKDF2 step
+  of BIP 39 makes a wallet's seed *from* the words, which would be another secret; here the words *are* the seed. So nothing about kunai's keys changes, and a phrase can be written for every key there is.
+- The check of 8 bits finds a wrong word or order in 255 of 256 cases. A word that is not on the list is named, with its place.
+- Shown once means: gone from the page (and the terminal) before three words, at random places, are asked for. It can be started over, since the browser holds the seed anyway; a phrase that nobody wrote down is worse than one that was seen twice.
+- `kunai key init` is now `kunai key new`, and the old name goes on working. Without a terminal nothing is asked, so scripts do not hang; `--phrase` asks on stdin all the same.
+- `kunai key restore` reads stdin alone, so the words are in no list of processes and no shell history, and never replaces another key.
+- **Not done:** the secret scanner does not know a phrase. A pasted key file is found by its prefix; 24 ordinary words have none, and looking up every word of every file would slow the scan. Whoever pins their phrase is not warned.
+
+### D300: several passkeys
+
+What there was: a passkey could be made while the account had none, and that was all. Two devices with the key could each make one, but nothing listed them, and none could be removed.
+
+- **The instance keeps the list**, as a column beside each sealed keychain. The other place would have been the account pin, whose format would change. The price is named in the threat model: the instance learns which keychains belong to one account key. It knew the account key
+  already (usage and claims are signed with it).
+- To be tied to an account a passkey must be used: its own signature and the account's are both needed. So nobody can tie, and then delete, somebody else's passkey by knowing its ID. A passkey from before is tied at its next sign-in; until then the page shows it as one that cannot be removed yet.
+- Removing deletes the keychain. It is for a lost device, and does not help against someone who used the passkey before and has the seed: the page says that. The last one asks twice, and the second question says what is left.
+- One device makes one passkey for an account (`excludeCredentials`). A second in the same place would be no second way back.
+
+### D301: "ways back"
+
+The number is passkeys that the instance lists, plus a key file and a phrase *that this browser saw being kept*. Another browser cannot know of the paper, and the page says that only the person knows whether they still have it. The browser itself is not counted: it is what gets lost. With one or none there is a warning.
+
+## Session 11, milestone C: losing the disk
+
+### D302: a store that does not answer
+
+- `object_store` tried ten times over three minutes, so every reader of a store that hangs waited for the request's own limit and the server filled with them. Now every operation ends within `KUNAI_STORE_TIMEOUT_SECS`, two attempts of half of it each, and after three failures in a row nothing is
+  asked for until a look (once a second, by kunai itself and not by a reader) finds the store well. Three, so that one lost packet closes nothing.
+- Reads and writes are judged apart. A store that is full refuses writes; readers should not notice.
+- An answer that says no (not found, forbidden) is an answer. Only silence and errors of the store itself count.
+- A body counts only when it came whole: a store whose headers come and whose bodies stop would look well otherwise.
+- Local disk: no limit. See docs/durability.md.
+
+### D303: Litestream
+
+- **Why it:** it is maintained (v0.5.21), Apache 2.0, one static binary, works on SQLite's log from outside the process, and speaks S3. LiteFS is a file system with a leader election for several nodes; rqlite and dqlite are other databases; a copy loop of our own (`backup` every few seconds) would read the whole index
+  each time; the session API or the update hook would put replication into the write path, which this session must not touch.
+- It runs from its image, pinned by digest, as the server's user, without capabilities, behind a compose profile.
+- **What it cost:** it always holds a read of the index, so `wal_checkpoint(TRUNCATE)`, which a removal used to wipe the deleted grant from the log, waited its full 5 s with the only writing connection in hand: every unpin stood the whole instance still. Found by the drill. The server now waits a quarter of a second, and not at all
+  after it was in vain once; the sweep tries again. The price: beside a replica, deleted rows stay in the log until it starts over. docs/self-hosting.md says so.
+- `restore --replica` is the restore there was, with the index from a file and the blocks left where they are. Share links are kept, unlike after a backup: a day of revoked links that work again is a danger, half a second of them is a sentence in the runbook, and killing every link of an instance for it is not in proportion.
+- **Not done:** revoking a link could leave a note in the store, as a removal does, and then even those seconds would be safe. That is a new kind of object in the store's layout.
+
+### D304: the audit of writes
+
+docs/durability.md has the table. Four flushes were missing (folders after a delete; restore; evidence copies; the CLI's replaced files). The test reads the order out of `strace`: killing the process, as `tests/data.rs` does, cannot show a missing flush, because the kernel still has the pages. A
+simulated power cut (a scratch ext4 image that is shut down without its journal) was not run: this session's sandbox does not permit mounting one.
+
+## Session 11, milestone D: knowing it works
+
+### D305: the canary
+
+- **A new key each run, in memory only.** A stored one would be a seed on the server, which nothing else here has, and would tie the runs together. The price is that a crash in the middle leaves a pin nobody can unpin; its ID is kept in the index until the run is over, and the next run removes it by that.
+- **In process.** The requests go through the whole router, so through every check, limit and lock, but not through the listener, TLS or a proxy. Asking the public address from inside would test the host's hairpin routing as often as kunai. The block address is asked for over the network when it is one of its own, because that is the part an operator gets wrong.
+- **No limit counts it:** its address is made up at each start in a range that no network carries, and that address and the pin of the run are let through by every bucket. Nobody can be taken for it, since the address of a request comes from its socket or a trusted proxy.
+- It is not sent to Kubo: its record would stay in the DHT for two days. Its removal is not logged, because that log cannot be shortened and would grow by a hundred thousand lines a year.
+
+### D306: the hourly sample
+
+A cursor through the index and not a random draw: after n hours it has seen everything once, and what it found is looked at again until it is right, so the gauge goes down by itself after a repair. A block that is being removed is looked at twice, half a second apart. When the store does not answer, the run
+ends and counts nothing: that is another alert. The size is asked for with one HEAD per block; one in 20 is read, which costs about as much as one reader.
+
+### D307: proof of work
+
+- SHA-256 because every client has it; a memory-hard function would be fairer to phones and would cost the server as much to check as the client to make, or a table of its own. It is a brake for an operator in trouble, not a wall, and the documentation says so.
+- **Bound to the pin, for an hour.** One answer covers a folder's many streams. Bound to the address it would do for any number of pins; for a single request, an upload of 60 streams would take 60.
+- **A new account needs it too.** Otherwise one free account per address is the way around.
+- The challenge carries a mark only this process can make, so nothing is stored; a restart makes old ones void and the client is asked again. Clients refuse more than 26 bits, or an instance could burn their battery.
+- It is a request header and an error, no record and no change of what a client without it sends: with the setting off, nothing differs. Pins without an account from older clients are refused while it is on, with a message that says why.
+
+### D308: Litestream does not count its errors
+
+With the bucket gone, `litestream_sync_error_count` stayed 0 and no error series appeared. `KunaiReplicaBehind` therefore compares what the index did (`litestream_txid`) with what was sent (`PUT` operations). An alert on the error counters would never have fired.

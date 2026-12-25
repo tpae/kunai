@@ -78,13 +78,32 @@ pub fn delete_of_version(c: &Connection, cid: &str) -> rusqlite::Result<usize> {
     delete(c, "version = ?1", &[&cid])
 }
 
+/// The log could not be emptied when it was last tried.
+static LEFT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Take deleted rows out of the write-ahead log too. `secure_delete` has
 /// overwritten them in the pages; this writes those pages to the database
 /// and empties the log, which still held the old ones.
+///
+/// That needs a moment in which nobody reads. A reader of ours is done in a
+/// moment; a replica of the index (Litestream) never is, and the one
+/// connection that writes must not stand still for it at every unpin. So it
+/// waits a little, and not at all if the last time was in vain. `sweep` tries
+/// again.
 pub fn erase(c: &Connection) {
-    match c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get::<_, i64>(0)) {
-        Ok(0) => {}
-        Ok(_) => tracing::warn!("the index is busy: a deleted grant stays in its log until the next checkpoint"),
+    use std::sync::atomic::Ordering::Relaxed;
+    let before = LEFT.load(Relaxed);
+    let _ = c.busy_timeout(std::time::Duration::from_millis(if before { 0 } else { 250 }));
+    let r = c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get::<_, i64>(0));
+    let _ = c.busy_timeout(crate::db::BUSY);
+    match r {
+        Ok(0) => LEFT.store(false, Relaxed),
+        Ok(_) => {
+            LEFT.store(true, Relaxed);
+            if !before {
+                tracing::warn!("something reads the index all the time (a replica does): what is deleted stays in its log until that starts over");
+            }
+        }
         Err(e) => tracing::warn!("emptying the index's log: {e}"),
     }
 }
@@ -92,6 +111,9 @@ pub fn erase(c: &Connection) {
 /// Delete every ended grant.
 pub fn sweep(s: &AppState) -> anyhow::Result<usize> {
     let c = s.db.conn();
+    if LEFT.load(std::sync::atomic::Ordering::Relaxed) {
+        erase(&c);
+    }
     if !c.prepare_cached("SELECT 1 FROM grants WHERE ends <= ?1 LIMIT 1")?.exists([now()])? {
         return Ok(0);
     }

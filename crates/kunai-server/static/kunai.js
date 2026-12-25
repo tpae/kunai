@@ -6,11 +6,40 @@ import init, * as K from './kunai_wasm.js';
 import * as book from './book.js';
 
 export { K };
+
+// --- The app's own files --------------------------------------------------------
+
+/// The hashes of this build's files, from the page: the same table by which
+/// the browser checks the modules that modules import.
+const HASHES = JSON.parse(document.querySelector('script[type=importmap]').textContent).integrity;
+const stale = () => { throw Object.assign(new Error('A part of this page could not be loaded, or this instance was updated since you opened it. Reload the page'), { tell: true }); };
+
+/// Fetch a file of this build. The browser refuses one with another hash.
+export async function own(name) {
+  const url = new URL(`./${name}`, import.meta.url);
+  const integrity = HASHES[url.pathname];
+  if (!integrity) throw new Error(`${name} is not a part of this build`);
+  const r = await fetch(url, { integrity }).catch(stale);
+  return r.ok ? r : stale();
+}
+
+/// The compiled module of `<name>_bg.wasm`.
+export async function module(name) {
+  const r = await own(`${name}_bg.wasm`);
+  return WebAssembly.compileStreaming ? WebAssembly.compileStreaming(r) : WebAssembly.compile(await r.arrayBuffer());
+}
+
+/// A script that is loaded when something first needs it.
+export const part = (name) => import(`./${name}`).catch(stale);
+
 let loading = null;
+let compiled = null;
+/// The module with everything but the renderer, once: the folder worker runs it too.
+export const core = () => (compiled ||= module('kunai_wasm'));
 /// Await this before using `K`. The module is loaded when somebody first
 /// does: a page that only informs, read by somebody without a key, never
 /// needs it.
-export const ready = { then: (done, failed) => (loading ||= init({ module_or_path: new URL('./kunai_wasm_bg.wasm', import.meta.url) })).then(done, failed) };
+export const ready = { then: (done, failed) => (loading ||= core().then((m) => init({ module_or_path: m }))).then(done, failed) };
 export const now = () => Math.floor(Date.now() / 1000);
 export const GAP_LIMIT = 20;
 
@@ -85,11 +114,51 @@ export async function getJSON(path) {
   return (await ok(await fetch(path, { cache: 'no-store' }))).json();
 }
 
+/// The last answer to an instance that asks for proof of work before it
+/// takes a pin without an account.
+let worked = null;
+let working = null;
+
+/// Work in short pieces, so that the page goes on. `document` hears
+/// `kunai-work` with whether it is under way.
+async function work({ challenge, bits }) {
+  await ready;
+  const { port1, port2 } = new MessageChannel(); // unlike a timer, not held back in a tab behind another
+  const tell = (on) => document.dispatchEvent(new CustomEvent('kunai-work', { detail: on }));
+  tell(true);
+  try {
+    for (let from = 0, count = 5000; ;) {
+      const t = performance.now();
+      const a = K.work_attempt(challenge, bits, from, count);
+      if (a) { worked = a; return; }
+      from += count;
+      count = Math.max(1000, Math.min(200000, Math.round(count * 25 / Math.max(1, performance.now() - t))));
+      await new Promise((next) => { port1.onmessage = next; port2.postMessage(0); });
+    }
+  } finally { port1.close(); tell(false); }
+}
+
+/// A write that adds to a pin: `fetch`, with the work done that the instance asks for.
+export async function send(path, init) {
+  for (let tries = 0; ; tries++) {
+    const had = worked;
+    const r = await fetch(path, had ? { ...init, headers: { ...init.headers, 'Kunai-Work': had } } : init);
+    if (r.status !== 428 || tries >= 3) return r;
+    const asked = (await r.json()).work;
+    // Several streams of one folder are asked at once; one works for all.
+    const pin = asked.challenge.split('.')[0];
+    while (working) await working;
+    if (worked !== had && worked && worked.split('.')[0] === pin) continue;
+    working = work(asked).finally(() => { working = null; });
+    await working;
+  }
+}
+
 export async function postCBOR(path, body) {
   // A write refused for coming too soon did nothing: when the wait the
   // server names is short, sit it out rather than hand it to a person.
   for (let tries = 0; ; tries++) {
-    const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/cbor' }, body });
+    const r = await send(path, { method: 'POST', headers: { 'Content-Type': 'application/cbor' }, body });
     const wait = r.status === 429 ? Number(r.headers.get('Retry-After')) : 0;
     if (!(wait > 0 && wait <= 10) || tries >= 3) return (await ok(r)).json();
     await new Promise((done) => setTimeout(done, wait * 1000));
@@ -105,16 +174,67 @@ export async function pinExists(pin) {
 
 // --- Seed and pins on this device ------------------------------------------------
 
+// The seed is kept sealed under a key that the browser holds and gives to
+// nobody, this page included: it can ask for the key to be used, and that is
+// all (D296). WebCrypto is there on https and on localhost; at a plain http
+// address in somebody's own network the seed is kept as it is.
+
+const sealing = (iv) => ({ name: 'AES-GCM', iv, additionalData: new TextEncoder().encode('kunai seed') });
+
+/// Keep `seed`. With `was`, only if that is what is there: another tab may
+/// have signed out or changed the key.
+async function keepSeed(seed, was = null) {
+  let kept = seed;
+  let key = null;
+  if (crypto.subtle) {
+    key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+    const iv = random(12);
+    kept = { iv, sealed: new Uint8Array(await crypto.subtle.encrypt(sealing(iv), key, seed)) };
+  }
+  const db = await idb();
+  await new Promise((resolve, reject) => {
+    const t = db.transaction('kv', 'readwrite');
+    const store = t.objectStore('kv');
+    store.get('seed').onsuccess = (ev) => {
+      const now = ev.target.result;
+      if (was && !(now instanceof Uint8Array && now.every((b, i) => b === was[i]))) return;
+      store.put(kept, 'seed');
+      if (key) store.put(key, 'seed-key');
+    };
+    t.oncomplete = () => resolve();
+    t.onerror = () => reject(t.error);
+  });
+}
+
 export async function getSeed() {
-  return kvGet('seed');
+  const db = await idb();
+  // Both in one step, or another tab could change them in between.
+  const [kept, key] = await new Promise((resolve, reject) => {
+    const store = db.transaction('kv').objectStore('kv');
+    const seed = store.get('seed');
+    const by = store.get('seed-key');
+    by.onsuccess = () => resolve([seed.result, by.result]);
+    by.onerror = () => reject(by.error);
+  });
+  if (!kept) return kept;
+  if (kept instanceof Uint8Array) {
+    // From before it was sealed, or from a place that cannot.
+    if (crypto.subtle) await keepSeed(kept, kept);
+    return kept;
+  }
+  try {
+    return new Uint8Array(await crypto.subtle.decrypt(sealing(kept.iv), key, kept.sealed));
+  } catch (_) {
+    throw Object.assign(new Error('The key in this browser cannot be opened any more. Sign out, and sign in with your passkey, key file or recovery phrase'), { tell: true, locked: true });
+  }
 }
 
 export async function ensureSeed() {
   await ready;
-  let seed = await kvGet('seed');
+  let seed = await getSeed();
   if (!seed) {
     seed = K.seed_new();
-    await kvSet('seed', seed);
+    await keepSeed(seed);
     await book.madeHere();
     await book.reopen();
     // Ask the browser not to evict this origin's storage (Safari deletes
@@ -432,7 +552,7 @@ export async function stage(from) {
     for (let failures = 0; ;) {
       let r = null;
       try {
-        r = await fetch('/api/v1/stage/car', { method: 'POST', body, headers: { 'Content-Type': 'application/vnd.ipld.car', 'Kunai-Command': from.command(id, location.origin, now()) } });
+        r = await send('/api/v1/stage/car', { method: 'POST', body, headers: { 'Content-Type': 'application/vnd.ipld.car', 'Kunai-Command': from.command(id, location.origin, now()) } });
       } catch (e) { if (failures >= 3) throw e; }
       if (r && r.ok) { await r.arrayBuffer(); break; }
       if (r && r.status === 429 && Number(r.headers.get('Retry-After')) <= 60) {
@@ -489,7 +609,8 @@ export async function namesOf(index, state) {
 }
 
 /// The version that the branch or tag `full` is at, a branch's under the
-/// keys the pin has now, and the epoch of those: `{at, epoch}`. A branch that has not moved since a re-key is not: its files are
+/// keys the pin has now, and the epoch of those: `{at, epoch, added}`, `added` the number of
+/// the version that this had to publish, if it did. A branch that has not moved since a re-key is not: its files are
 /// sealed again and published on it, so that a link to it is worth its name.
 export async function caughtUp(index, full) {
   const seed = await getSeed();
@@ -512,7 +633,7 @@ export async function caughtUp(index, full) {
       if (!next) return { at, epoch };
       await postCBOR('/api/v1/publish/batch', next.body);
       recordSeq(pin, next.seq);
-      return { at: next.version, epoch };
+      return { at: next.version, epoch, added: next.n };
     } catch (e) {
       if (e.status !== 409) throw e; // someone published in between
     } finally {
@@ -649,8 +770,8 @@ export async function ownedIndex(pin) {
 const loaded = {};
 function lazily(name) {
   loaded[name] ||= (async () => {
-    const m = await import(`./${name}.js`);
-    await m.default({ module_or_path: new URL(`./${name}_bg.wasm`, import.meta.url) });
+    const [m, code] = await Promise.all([part(`${name}.js`), module(name)]);
+    await m.default({ module_or_path: code });
     return m;
   })();
   return loaded[name];
@@ -801,11 +922,15 @@ async function prfFor(credId) {
 export async function passkeyCreate() {
   await ready;
   // A key made for this passkey is kept only once the passkey holds it.
-  const seed = (await kvGet('seed')) || K.seed_new();
+  const seed = (await getSeed()) || K.seed_new();
+  // The browser refuses a second one on a device that has one already.
+  const has = (await waysBack()).passkeys.map((p) => ({ type: 'public-key', id: K.b64url_decode(p.credential) }));
+  const name = `kunai key, ${new Date().toISOString().slice(0, 10)}`;
   const cred = await navigator.credentials.create({
     publicKey: {
       rp: { name: 'kunai' },
-      user: { id: random(16), name: 'kunai key', displayName: 'kunai key' },
+      user: { id: random(16), name, displayName: name },
+      excludeCredentials: has,
       challenge: random(32),
       pubKeyCredParams: [{ type: 'public-key', alg: -8 }, { type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
       authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
@@ -822,12 +947,12 @@ export async function passkeyCreate() {
   const body = K.keychain_put(prf, id, seed, 0, now());
   const r = await ok(await fetch('/api/v1/keychain', { method: 'PUT', body }));
   const { version } = await r.json();
-  if (!(await kvGet('seed'))) {
-    await kvSet('seed', seed);
+  if (!(await getSeed())) {
+    await keepSeed(seed);
     await book.madeHere();
   }
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-  await kvSet('passkey', { credential: K.b64url_encode(id), version, created: now() });
+  await kvSet('passkey', { credential: K.b64url_encode(id), version, created: now(), listed: await passkeyTell(id, prf, seed) });
   await book.reopen();
   return { credential: K.b64url_encode(id) };
 }
@@ -835,29 +960,80 @@ export async function passkeyCreate() {
 /// On a new device: pick a passkey, fetch the keychain, unwrap the seed.
 export async function passkeyRestore() {
   const { id, prf } = await prfFor(null);
-  const ts = now();
-  const r = await fetch('/api/v1/keychain', {
-    cache: 'no-store',
-    headers: {
-      'Kunai-Credential': K.b64url_encode(id),
-      'Kunai-Time': String(ts),
-      'Kunai-Signature': K.keychain_get_signature(prf, id, ts),
-    },
-  });
+  const r = await fetch('/api/v1/keychain', { cache: 'no-store', headers: passkeyProof(id, prf) });
   if (r.status === 401) throw new Error('No kunai key is stored with this passkey on this instance.');
   await ok(r);
   const { data, version } = await r.json();
   const kc = K.keychain_open(prf, id, K.b64url_decode(data));
   await replaceable(kc.seed);
-  await kvSet('seed', kc.seed);
-  await kvSet('passkey', { credential: K.b64url_encode(id), version, restored: now() });
+  await keepSeed(kc.seed);
+  await kvSet('passkey', { credential: K.b64url_encode(id), version, restored: now(), listed: await passkeyTell(id, prf, kc.seed) });
   await kvSet('usage', null);
   return arrive();
 }
 
+function passkeyProof(id, prf) {
+  const ts = now();
+  return { 'Kunai-Credential': K.b64url_encode(id), 'Kunai-Time': String(ts), 'Kunai-Signature': K.keychain_get_signature(prf, id, ts) };
+}
+
+/// Tell the instance that this passkey holds this account's key, so that it
+/// can be listed and removed from another device. Whether that worked: the
+/// passkey is as good without, and is told of again at the next sign-in.
+async function passkeyTell(id, prf, seed) {
+  try {
+    const body = K.prepare_passkey(seed, 'passkey-add', id, location.origin, now());
+    await ok(await fetch('/api/v1/passkeys/add', { method: 'POST', headers: passkeyProof(id, prf), body }));
+    return true;
+  } catch (e) {
+    console.warn(e);
+    return false;
+  }
+}
+
+/// Every way back into this account that is known here: the passkeys that the
+/// instance lists, this browser's, and whether a key file or the phrase was
+/// kept, which only the browser it was done in knows. `asked` is false when
+/// the instance did not say.
+export async function waysBack() {
+  await ready;
+  const [seed, here, file, phrase] = await Promise.all([getSeed(), kvGet('passkey'), kvGet('keyfile'), kvGet('phrase')]);
+  if (!seed) return { passkeys: [], file: false, phrase: false, count: 0, asked: true };
+  let passkeys = [];
+  let asked = true;
+  try {
+    ({ passkeys } = await postCBOR('/api/v1/passkeys', K.prepare_passkeys(seed, location.origin, now())));
+  } catch (e) {
+    console.warn(e);
+    asked = false;
+  }
+  for (const p of passkeys) p.here = p.credential === here?.credential;
+  if (here && !passkeys.some((p) => p.here)) {
+    // Removed from another device; or never told of, by an older app.
+    if (asked && here.listed) await kvSet('passkey', null);
+    else passkeys.push({ credential: here.credential, created: here.created || here.restored, here: true, unlisted: true });
+  }
+  return { passkeys, file: !!file, phrase: !!phrase, count: passkeys.length + (file ? 1 : 0) + (phrase ? 1 : 0), asked };
+}
+
+/// Take a passkey off this account: the instance forgets the key sealed under it.
+export async function passkeyRemove(credential) {
+  await ready;
+  const body = K.prepare_passkey(await getSeed(), 'passkey-remove', K.b64url_decode(credential), location.origin, now());
+  await ok(await fetch('/api/v1/passkeys/remove', { method: 'POST', body }));
+  if ((await kvGet('passkey'))?.credential === credential) await kvSet('passkey', null);
+}
+
+/// The key as 24 words, and that somebody has them on paper.
+export async function phrase() {
+  await ready;
+  return K.seed_to_phrase(await ensureSeed());
+}
+export const phraseKept = () => kvSet('phrase', now());
+
 /// Refuse to replace a key that has pins here.
 async function replaceable(seed) {
-  const existing = await kvGet('seed');
+  const existing = await getSeed();
   if (!existing || K.seed_to_text(existing) === K.seed_to_text(seed)) return;
   await book.open();
   if (book.seen()?.live || ((await kvGet(TAKEN)) || 0) > 0) throw new Error('This browser already holds a different key with pins. Save its key file and sign out before using another one.');
@@ -872,12 +1048,13 @@ async function arrive() {
 }
 
 export async function ownership() {
-  const [seed, passkey] = await Promise.all([kvGet('seed'), kvGet('passkey')]);
+  const [seed, passkey] = await Promise.all([getSeed(), kvGet('passkey')]);
   if (!seed) return { state: 'none', pins: 0 };
   await book.open();
   const pins = book.seen()?.live || 0;
-  // `device`: only this browser holds the key. `file`: there is a key file.
-  const file = await kvGet('keyfile');
+  // `device`: only this browser holds the key. `file`: there is a key file, or
+  // the phrase is on paper.
+  const file = (await kvGet('keyfile')) || (await kvGet('phrase'));
   return { state: passkey ? 'secured' : file ? 'file' : 'device', passkey, pins };
 }
 
@@ -908,8 +1085,8 @@ export async function importSeed(text) {
   await ready;
   const seed = K.seed_from_text(text.trim());
   await replaceable(seed);
-  await kvSet('seed', seed);
-  await kvSet('keyfile', now());
+  await keepSeed(seed);
+  await kvSet(/\s/.test(text.trim()) ? 'phrase' : 'keyfile', now());
   await kvSet('usage', null);
   return arrive();
 }

@@ -745,6 +745,38 @@ ul.rows{display:block;min-width:0;font-family:inherit;border-bottom:1px solid va
 :root[data-theme="light"] .to-dark{display:flex}
 @media (prefers-color-scheme:light){:root[data-theme="auto"] .to-light{display:none}:root[data-theme="auto"] .to-dark{display:flex}}
 
+/* The recovery phrase, and the ways back into an account */
+.phrasebox{width:100%;max-width:560px;display:flex;flex-direction:column;gap:12px;text-align:left}
+.phrasebox[hidden]{display:none}
+.rows .phrasebox{padding:6px 20px 22px 56px;max-width:640px}
+.phrasebox h3{font-size:16px;font-weight:600}
+.phrasebox p{font-size:14px;line-height:1.55;color:var(--ga8)}
+.phrase{margin:0;padding:14px 16px;display:grid;grid-template-columns:repeat(auto-fill,minmax(126px,1fr));gap:8px 14px;border:1px solid var(--g3a);border-radius:12px;background:var(--g10);counter-reset:w;list-style:none}
+.phrase li{counter-increment:w;font-family:var(--mono);font-size:14px;color:var(--gff)}
+.phrase li::before{content:counter(w) ". ";display:inline-block;min-width:30px;color:var(--g8f)}
+.phrasebox form{display:flex;flex-direction:column;gap:12px}
+.phrasebox label{display:flex;align-items:center;gap:12px;font-size:14px;color:var(--ga8)}
+.phrasebox label span{min-width:64px}
+.phrasebox input,.phrasebox textarea{flex:1;min-width:0;border:1px solid var(--g3a);border-radius:10px;background:var(--g10);padding:11px 12px;font-family:var(--mono);font-size:16px;line-height:1.5}
+.phrasebox .strong{color:var(--gff);font-weight:600}
+.phrasebox .strong:empty{display:none}
+.phrasebox .two{display:flex;flex-wrap:wrap;gap:8px}
+.phrasebox .two>.solid,.phrasebox form>.solid{justify-content:center;background:var(--gff);color:var(--g11);border:0}
+.phrasebox .two>*{height:44px;justify-content:center}
+.solid.wide-text{padding:0 18px}
+.ways{margin:0 auto 24px;padding:16px 20px;border:1px solid var(--g26);border-radius:14px}
+.ways[hidden]{display:none}
+.ways[data-few="true"]{border-color:var(--gf2);border-width:2px}
+.ways h2{font-size:16px;font-weight:600}
+.ways p{margin-top:6px;font-size:14px;line-height:1.55;color:var(--ga8)}
+.ways[data-few="true"] p{color:var(--gf2)}
+.ways ul{list-style:none;margin:8px 0 0;padding:0}
+.ways li{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;min-height:52px;border-top:1px solid var(--g1a);font-size:14px}
+.ways li>span{flex:1 1 180px;min-width:0}
+.ways li>svg{color:var(--g8f)}
+
+@media (max-width:760px){.accountpage>.ways{margin:0 16px 24px}}
+
 /* Reporting a link */
 .report{width:100%;max-width:500px;display:flex;flex-direction:column;gap:8px;text-align:left}
 .report label{font-size:13px;color:var(--ga8);margin-top:8px}

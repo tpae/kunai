@@ -22,6 +22,9 @@ struct Conns {
     turn: std::sync::atomic::AtomicUsize,
 }
 
+/// How long a connection waits for a lock of another process.
+pub const BUSY: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// KiB of the database each connection keeps in memory. SQLite's own 2 MiB
 /// is not enough to walk down an index of tens of millions of rows.
 const CACHE_KIB: i64 = 16 << 10;
@@ -319,6 +322,12 @@ const MIGRATIONS: &[&str] = &[
      CREATE INDEX refs_n ON refs(pin, n);
      INSERT INTO refs SELECT id, x'', latest_n FROM pins WHERE latest_n > 0;
      CREATE TABLE kept (pin TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (pin, n)) WITHOUT ROWID;",
+    // 12: which passkeys hold one account's seed (D300). Null for one that has
+    // not been used since; `created` is then when it last changed.
+    "ALTER TABLE keychains ADD COLUMN account TEXT;
+     ALTER TABLE keychains ADD COLUMN created INTEGER NOT NULL DEFAULT 0;
+     UPDATE keychains SET created = updated;
+     CREATE INDEX keychains_account ON keychains(account) WHERE account IS NOT NULL;",
 ];
 
 pub const SCHEMA_VERSION: i64 = OLDEST + MIGRATIONS.len() as i64;
@@ -579,7 +588,10 @@ impl Db {
         let mut c = Connection::open(path)?;
         check_version(&c)?;
         // Deleted rows are overwritten: a revoked grant leaves no bytes.
-        c.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
+        // FULL: the log is on the disk before a commit returns. It is SQLite's
+        // default, which a build option can change, and what a client is told
+        // rests on it (docs/durability.md).
+        c.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
         migrate(&mut c)?;
         c.execute_batch(&format!("PRAGMA cache_size = -{CACHE_KIB};"))?;
         c.set_prepared_statement_cache_capacity(STATEMENTS);
@@ -619,7 +631,7 @@ impl Db {
         let _ = c.busy_timeout(std::time::Duration::from_secs(1));
         let r = c.execute_batch("BEGIN IMMEDIATE; INSERT OR REPLACE INTO meta (key, value) VALUES ('health', '');");
         let _ = c.execute_batch("ROLLBACK");
-        let _ = c.busy_timeout(std::time::Duration::from_secs(5));
+        let _ = c.busy_timeout(BUSY);
         r.is_ok()
     }
 

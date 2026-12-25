@@ -28,11 +28,27 @@ pub mod names;
 pub mod open;
 pub mod pace;
 pub mod par;
+pub mod phrase;
 pub mod pieces;
+pub mod private;
 pub mod rekey;
+pub mod release;
 pub mod remote_helper;
 pub mod repo;
 pub mod share;
+
+/// Give freed blocks back to the system at once. glibc raises the size from
+/// which it does so each time a larger piece is freed. After the first block of
+/// 1 MiB every later one then stays in the arena of the thread that freed it, and a
+/// program that hands blocks from thread to thread grows with what has passed
+/// through it (D287). The first thing a program does; a size that is set stays.
+pub fn return_freed_blocks() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: a plain call that changes a number of the allocator.
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 << 10);
+    }
+}
 
 pub use open::{Reader, open, own_pin};
 
@@ -78,7 +94,7 @@ pub fn load_seed(create: bool) -> Result<Seed> {
             let seed = Seed::generate();
             write_secret(&path, &seed.to_text())?;
             account::remember_made(&seed);
-            eprintln!("created a new key file at {} (back it up: it is the only way to update your pins)", path.display());
+            eprintln!("created a new key file at {} (back it up, or write down `kunai key phrase`: it is the only way to update your pins)", path.display());
             Ok(seed)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -88,20 +104,19 @@ pub fn load_seed(create: bool) -> Result<Seed> {
     }
 }
 
+/// Write a file that is not there yet, for its owner alone, and on the disk
+/// when this returns: a key must not be lost to a power cut a moment later.
 pub fn write_secret(path: &std::path::Path, text: &str) -> Result<()> {
     if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    let mut o = std::fs::OpenOptions::new();
-    o.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.mode(0o600);
+        private::dir(d)?;
     }
     use std::io::Write;
-    let mut f = o.open(path).with_context(|| format!("creating {}", path.display()))?;
+    let mut f = private::options().create_new(true).open(path).with_context(|| format!("creating {}", path.display()))?;
     writeln!(f, "{text}")?;
+    f.sync_all()?;
+    if let Some(d) = path.parent() {
+        private::sync_dir(d);
+    }
     Ok(())
 }
 
@@ -130,9 +145,8 @@ pub(crate) fn local_state() -> LocalState {
 }
 
 pub(crate) fn save_local_state(s: &LocalState) -> Result<()> {
-    let p = config_dir().join("state.json");
-    std::fs::create_dir_all(config_dir())?;
-    std::fs::write(p, serde_json::to_string(s)?)?;
+    private::dir(&config_dir())?;
+    private::write(&config_dir().join("state.json"), &serde_json::to_string(s)?)?;
     Ok(())
 }
 
@@ -207,13 +221,10 @@ impl SeenSeqs {
 
     fn save(&self, m: &std::collections::BTreeMap<String, u64>) {
         if let Some(d) = self.path.parent() {
-            let _ = std::fs::create_dir_all(d);
+            let _ = private::dir(d);
         }
         // Best effort: failing to remember is not a reason to refuse a read.
-        let tmp = self.path.with_extension(format!("tmp{}", std::process::id()));
-        if std::fs::write(&tmp, serde_json::to_string(m).unwrap_or_default()).is_ok() {
-            let _ = std::fs::rename(&tmp, &self.path);
-        }
+        let _ = private::write(&self.path, &serde_json::to_string(m).unwrap_or_default());
     }
 }
 

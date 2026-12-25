@@ -79,7 +79,9 @@ pub async fn pin(s: &AppState, r: &PinRow, by: By, reason: &str) -> Result<Optio
     if tx.execute("UPDATE pins SET removed = ?3, updated = ?2 WHERE id = ?1 AND removed = 0", params![id, now(), by.mark()])? == 0 {
         return Ok(None);
     }
-    log(&tx, by, id, None, reason)?;
+    if !s.canary.is(id) {
+        log(&tx, by, id, None, reason)?;
+    }
     keep_links(&tx, by, "pin", id)?;
     crate::db::enqueue(&tx, id, "*", "drop")?;
     kubo_queue::drop_pin(s, &tx, id)?;

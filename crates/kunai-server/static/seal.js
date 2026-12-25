@@ -1,9 +1,8 @@
 // Building and locking a folder, off the page's own thread, so that the
 // page answers while megabytes are hashed and sealed. All byte work is
 // kunai-core's; this reads the files and hands over finished streams.
-import init, * as K from './kunai_wasm.js';
-
-const ready = init({ module_or_path: new URL('./kunai_wasm_bg.wasm', import.meta.url) });
+// folder.js puts this behind kunai_wasm.js, in one script: `Folder`,
+// `scan_file` and `initSync` are from there. The first message is the module.
 let folder = null;
 
 const waiting = () => ({ bytes: folder.waiting(), blocks: folder.waiting_blocks() });
@@ -39,8 +38,8 @@ function stream(id, origin, now) {
 }
 
 const DO = {
-  scan: (path, file) => using(path, file, (bytes) => K.scan_file(path, bytes)),
-  open: (seed, index) => { folder = new K.Folder(seed, index); },
+  scan: (path, file) => using(path, file, (bytes) => scan_file(path, bytes)),
+  open: (seed, index) => { folder = new Folder(seed, index); },
   add: (path, file) => using(path, file, (bytes) => { folder.add(path, bytes); return waiting(); }),
   finish: () => { folder.finish(); return waiting(); },
   pack: (max) => { const [id, bytes] = folder.pack(max); return { id, bytes, waiting: waiting() }; },
@@ -50,8 +49,12 @@ const DO = {
 };
 
 // One thing at a time, in the order asked.
-let last = ready;
+let last = Promise.resolve();
 addEventListener('message', (ev) => {
+  if (ev.data instanceof WebAssembly.Module) {
+    initSync({ module: ev.data });
+    return;
+  }
   const [n, what, args] = ev.data;
   last = last.then(async () => {
     try {

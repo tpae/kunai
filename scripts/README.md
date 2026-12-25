@@ -8,7 +8,7 @@
 | `exit-test.sh` | **A server with a public IP** | The real exit test against public IPFS gateways |
 | `ipns-measure.sh` | **A server with a public IP**, for a week | Milestone 2: how fast and how reliably IPNS resolves from outside |
 | `m2-check.sh` | Anywhere with Docker | Milestone 2 offline: checks the measurement tool against a fake gateway with known faults, and runs `ipns-measure.sh` end to end |
-| `verify.sh 1\|2\|3\|4\|5\|6\|7\|fixes\|i2m0\|i2b\|i2c\|s2\|s3\|s4\|s5\|s6\|s7\|s8\|s9\|s10\|lint\|deps\|debug\|release\|web\|fuzz\|all` | Anywhere with Docker, Node and Playwright | The milestone gates: every automated check for a milestone. A milestone is done only when its gate passes. A test filter that matches no test fails its gate |
+| `verify.sh 1\|2\|3\|4\|5\|6\|7\|fixes\|i2m0\|i2b\|i2c\|s2\|s3\|s4\|s5\|s6\|s7\|s8\|s9\|s10\|s11\|lint\|deps\|debug\|release\|web\|fuzz\|all` | Anywhere with Docker, Node and Playwright | The milestone gates: every automated check for a milestone. A milestone is done only when its gate passes. A test filter that matches no test fails its gate. `all` is one run of every gate: about three hours on 4 cores, and 25 GB of disk (22 at the most in session 11, from an empty `target/`; each run prints what it took). It cleans up after each gate |
 | `browser-test.sh` | Anywhere with Node and Playwright | Headless Chromium tests against a fresh kunai-server |
 | `scale-test.sh` | Anywhere | Iteration 2's repository scale test (10,000 files, ~200 MiB), release build; writes `target/scale-report.json` |
 | `git-scale-test.sh` | Anywhere with git 2.36+ | The same repository through plain git: clone, push and fetch times, written to `target/git-scale-report.json` |
@@ -30,8 +30,12 @@
 | `import-test.sh <bare repository>` | Anywhere with git | A whole repository to a new pin, in steps and at once, and back: times, memory, stored bytes, every object compared, beside `git clone` |
 | `fuzz.sh [secs] [target...]` | Anywhere with a nightly Rust and cargo-fuzz | `docs/fuzzing.md` |
 | `backup.sh`, `restore.sh` | The instance | `docs/runbook-backup.md`, `docs/runbook-restore.md` |
-| `install.sh` | Anybody's machine | Installs the newest release of the CLI and the git helper. `install-test.sh` tests it and the way from source |
+| `release-sign.sh key\|app\|archives\|release\|verify` | **The owner's own machine**, with the release key | `docs/releases.md` |
+| `install.sh` | Anybody's machine, with `ssh-keygen` | Installs the newest release of the CLI and the git helper, if the release key signed it. `install-test.sh` tests it and the way from source |
 | `release-build.sh <dir> <target>...`, `release-notes.sh <tag>` | Linux with zig, or a Mac | What `.github/workflows/release.yml` runs for a tag |
+| `litestream.sh` | Anywhere with Docker | Copies the pinned Litestream out of its image and prints where; `replica.rs` needs it in `KUNAI_LITESTREAM_BIN` |
+| `s11-replica-compose.sh` | Anywhere with Docker, after `docker-build.sh` | The Compose stack with the replica: the data volume is destroyed under it, restored from the bucket, and goes on |
+| `s11-alerts.sh` | Anywhere with Docker | Tests `deploy/alerts.yml` with promtool, loads it into a real Prometheus with a server and Litestream behind it, and makes three alerts fire |
 | `docs-test.sh` | Anywhere | The documents name files, settings, commands, metrics and tests that exist |
 | `scan-corpus.sh [max%]` | Anywhere (after a build fills the cargo registry) | Secret-scanner false positives: scans every crate source in the cargo registry; fails if more than 0.5% of files are flagged |
 

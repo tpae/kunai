@@ -1,0 +1,43 @@
+# Alert rules for Prometheus. `job="kunai"` is the operator's address
+# (127.0.0.1:8090), `job="litestream"` the replica's (127.0.0.1:8091).
+# deploy/alerts.test.yml says when each fires and when it does not, and
+# scripts/s11-alerts.sh loads them into a Prometheus with a server behind it.
+groups:
+  - name: kunai
+    rules:
+      - { alert: KunaiDown, expr: 'kunai_up == 0 or up{job="kunai"} == 0', for: 2m }
+      - { alert: KunaiRefusesPins, expr: kunai_accepting_pins == 0, for: 5m }
+      - { alert: KunaiDiskFilling, expr: kunai_disk_used_ratio > 0.8, for: 30m }
+      - { alert: KunaiErrors, expr: 'sum(rate(kunai_requests_total{status=~"5.."}[5m])) > 0.1', for: 5m }
+      - { alert: KunaiStoreErrors, expr: 'increase(kunai_store_errors_total[10m]) > 5' }
+      # Every request that needs the store is refused.
+      - { alert: KunaiStoreAway, expr: kunai_store_answers == 0, for: 1m }
+      - { alert: KunaiPurgesWait, expr: 'kunai_queue_oldest_seconds{queue="purge"} > 900' }
+      - { alert: KunaiKuboBehind, expr: 'kunai_queue_oldest_seconds{queue="kubo"} > 3600' }
+      - { alert: KunaiRecordsStale, expr: kunai_ipns_oldest_seconds > 129600 }
+      - { alert: KunaiPanic, expr: 'increase(kunai_panics_total[1h]) > 0' }
+      - { alert: KunaiReports, expr: 'kunai_queue_depth{queue="reports"} > 0' }
+
+  # With KUNAI_CANARY_SECS set (300 fits these times).
+  - name: kunai-canary
+    rules:
+      # /healthz at the operator's address says which step, and why.
+      - { alert: KunaiCanaryFails, expr: kunai_canary_step_ok == 0, for: 6m }
+      # It ran, and stopped running. 0 is "not since the start".
+      - { alert: KunaiCanarySilent, expr: time() - kunai_canary_ok_timestamp_seconds > 3600, for: 15m }
+
+  - name: kunai-sample
+    rules:
+      # Run kunai-server fsck.
+      - { alert: KunaiIndexAndStoreDisagree, expr: kunai_sample_disagreements > 0, for: 5m }
+      - { alert: KunaiSampleSilent, expr: time() - kunai_sample_timestamp_seconds > 3 * 3600, for: 1h }
+
+  # With the replica (docs/self-hosting.md, "Losing the disk loses seconds").
+  - name: kunai-replica
+    rules:
+      - { alert: KunaiReplicaDown, expr: 'up{job="litestream"} == 0', for: 5m }
+      # The index changes and nothing is sent. Litestream counts no error when
+      # its bucket does not answer, so this looks at what it did send.
+      - alert: KunaiReplicaBehind
+        expr: 'sum(increase(litestream_txid[10m])) > 0 unless sum(increase(litestream_replica_operation_total{operation="PUT"}[10m])) > 0'
+        for: 5m

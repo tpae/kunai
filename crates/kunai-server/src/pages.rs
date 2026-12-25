@@ -1,114 +1,15 @@
-//! Server-rendered pages and the static assets they load. No inline
-//! scripts or styles: the content security policy allows neither.
+//! Server-rendered pages. The import map is their one inline script, and
+//! the content security policy allows no other.
 
+use crate::assets;
 use crate::db::VersionRow;
 use crate::state::AppState;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{Html as AxumHtml, IntoResponse, Response};
 use kunai_core::links::encode_path;
 use kunai_core::tree::{Child, Kind};
 use maud::{DOCTYPE, Html as Markup, html};
-use sha2::{Digest, Sha256};
-use std::collections::HashMap;
-use std::sync::OnceLock;
-
-struct Asset {
-    bytes: &'static [u8],
-    ctype: &'static str,
-}
-
-const JS: &str = "text/javascript; charset=utf-8";
-
-/// Every static asset, and one hash over all of them. Assets are served at
-/// `/static/<build>/<name>`, so a page and every module it imports (relative
-/// imports stay inside the same build directory) always come from the same
-/// build, and all of them can be cached forever.
-fn assets() -> &'static (HashMap<&'static str, Asset>, String) {
-    static A: OnceLock<(HashMap<&'static str, Asset>, String)> = OnceLock::new();
-    A.get_or_init(|| {
-        let list: Vec<(&str, Asset)> = vec![
-            ("theme.js", Asset { bytes: include_bytes!("../static/theme.js"), ctype: JS }),
-            ("app.js", Asset { bytes: include_bytes!("../static/app.js"), ctype: JS }),
-            ("ui.js", Asset { bytes: include_bytes!("../static/ui.js"), ctype: JS }),
-            ("shell.js", Asset { bytes: include_bytes!("../static/shell.js"), ctype: JS }),
-            ("compose.js", Asset { bytes: include_bytes!("../static/compose.js"), ctype: JS }),
-            ("folder.js", Asset { bytes: include_bytes!("../static/folder.js"), ctype: JS }),
-            ("seal.js", Asset { bytes: include_bytes!("../static/seal.js"), ctype: JS }),
-            ("pin.js", Asset { bytes: include_bytes!("../static/pin.js"), ctype: JS }),
-            ("account.js", Asset { bytes: include_bytes!("../static/account.js"), ctype: JS }),
-            ("book.js", Asset { bytes: include_bytes!("../static/book.js"), ctype: JS }),
-            ("panel.js", Asset { bytes: include_bytes!("../static/panel.js"), ctype: JS }),
-            ("repo.js", Asset { bytes: include_bytes!("../static/repo.js"), ctype: JS }),
-            ("kunai.js", Asset { bytes: include_bytes!("../static/kunai.js"), ctype: JS }),
-            ("kunai_wasm.js", Asset { bytes: include_bytes!("../static/kunai_wasm.js"), ctype: JS }),
-            ("kunai_render_wasm.js", Asset { bytes: include_bytes!("../static/kunai_render_wasm.js"), ctype: JS }),
-            ("kunai_pick_wasm.js", Asset { bytes: include_bytes!("../static/kunai_pick_wasm.js"), ctype: JS }),
-            ("kunai_wasm_bg.wasm", Asset { bytes: include_bytes!("../static/kunai_wasm_bg.wasm"), ctype: "application/wasm" }),
-            ("kunai_render_wasm_bg.wasm", Asset { bytes: include_bytes!("../static/kunai_render_wasm_bg.wasm"), ctype: "application/wasm" }),
-            ("kunai_pick_wasm_bg.wasm", Asset { bytes: include_bytes!("../static/kunai_pick_wasm_bg.wasm"), ctype: "application/wasm" }),
-            ("style.css", Asset { bytes: include_bytes!("../static/style.css"), ctype: "text/css; charset=utf-8" }),
-            (
-                "space-grotesk-latin-wght-normal.woff2",
-                Asset { bytes: include_bytes!("../static/fonts/space-grotesk-latin-wght-normal.woff2"), ctype: "font/woff2" },
-            ),
-            (
-                "space-grotesk-latin-ext-wght-normal.woff2",
-                Asset { bytes: include_bytes!("../static/fonts/space-grotesk-latin-ext-wght-normal.woff2"), ctype: "font/woff2" },
-            ),
-            (
-                "jetbrains-mono-latin-wght-normal.woff2",
-                Asset { bytes: include_bytes!("../static/fonts/jetbrains-mono-latin-wght-normal.woff2"), ctype: "font/woff2" },
-            ),
-            (
-                "jetbrains-mono-latin-ext-wght-normal.woff2",
-                Asset { bytes: include_bytes!("../static/fonts/jetbrains-mono-latin-ext-wght-normal.woff2"), ctype: "font/woff2" },
-            ),
-            ("fonts.licenses.txt", Asset { bytes: include_bytes!("../static/fonts/licenses.txt"), ctype: "text/plain; charset=utf-8" }),
-        ];
-        let mut h = Sha256::new();
-        for (n, a) in &list {
-            h.update((n.len() as u64).to_be_bytes());
-            h.update(n.as_bytes());
-            h.update((a.bytes.len() as u64).to_be_bytes());
-            h.update(a.bytes);
-        }
-        let build = h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect::<String>();
-        (list.into_iter().collect(), build)
-    })
-}
-
-pub fn build_id() -> &'static str {
-    &assets().1
-}
-
-/// `/static/<build>/<name>`.
-pub fn asset_url(name: &str) -> String {
-    format!("/static/{}/{name}", build_id())
-}
-
-fn serve_asset(name: &str, immutable: bool) -> Response {
-    let Some(a) = assets().0.get(name) else {
-        return (StatusCode::NOT_FOUND, "not found\n").into_response();
-    };
-    let mut r = a.bytes.into_response();
-    let h = r.headers_mut();
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(a.ctype));
-    let cache = if immutable { "public, max-age=31536000, immutable" } else { "no-cache" };
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
-    r
-}
-
-/// `/static/<build>/<name>`: immutable when `<build>` is this build. A page
-/// from an older build still gets this build's files, uncached.
-pub async fn asset(Path((build, name)): Path<(String, String)>) -> Response {
-    serve_asset(&name, build == build_id())
-}
-
-/// `/static/<name>`: the current build, never cached. For tools and tests.
-pub async fn asset_unversioned(Path(name): Path<String>) -> Response {
-    serve_asset(&name, false)
-}
 
 /// The icons of the app, as one hidden sprite: `<use href="#i-plus">`.
 const SPRITE: &str = include_str!("../static/icons.svg");
@@ -162,10 +63,14 @@ pub fn shell(s: &AppState, title: &str, page: &str, main: Markup) -> Markup {
                 title { (title) }
                 link rel="icon" href="data:,";
                 // Before the style sheet: sets the chosen theme without a flash.
-                script src=(asset_url("theme.js")) {}
-                link rel="preload" as="font" type="font/woff2" crossorigin="anonymous" href=(asset_url("space-grotesk-latin-wght-normal.woff2"));
-                link rel="stylesheet" href=(asset_url("style.css"));
-                script type="module" src=(asset_url("app.js")) {}
+                // `crossorigin`: Integrity-Policy counts a hash only on a request
+                // in CORS mode, and blocks the script without a word otherwise.
+                script src=(assets::url("theme.js")) integrity=(assets::integrity("theme.js")) crossorigin="anonymous" {}
+                link rel="preload" as="font" type="font/woff2" crossorigin="anonymous" href=(assets::url("space-grotesk-latin-wght-normal.woff2"));
+                link rel="stylesheet" href=(assets::url("style.css")) integrity=(assets::integrity("style.css"));
+                // The hashes of everything that scripts load, before the first of them.
+                script type="importmap" { (Markup::from_already_escaped(assets::import_map().into())) }
+                script type="module" src=(assets::url("app.js")) integrity=(assets::integrity("app.js")) {}
             }
             body data-page=(page) data-plan=(plan) data-accounts=(if s.plans.accounts == crate::plans::Accounts::Optional { "optional" } else { "required" }) data-limits=(crate::plans::limits_json(&limits).to_string()) data-install=(s.cfg.install_command) {
                 (Markup::from_already_escaped(SPRITE.into()))
@@ -235,6 +140,7 @@ fn side(s: &AppState, page: &str) -> Markup {
                 a href="/cli" { (icon("term", 18)) "Get the CLI" }
                 a href="/about" { (icon("info", 18)) "About Kunai" }
                 a href=(SOURCE_URL) { (icon("branch", 18)) "Open source on GitHub" }
+                a.build href="/static/manifest.txt" title="What this instance serves you. `kunai check-app` compares it with the signed release." { (icon("shield", 18)) "Build " span.mono { (assets::build_id()) } }
             }
         }
     }
@@ -408,6 +314,8 @@ pub async fn signin(State(s): State<AppState>) -> Response {
                     div.choice #passkey-choice hidden {}
                     button.under.js #keyfile-go type="button" { "Use a key file instead" }
                     input #seed-import type="file" accept=".txt,text/plain" hidden;
+                    button.under.js #phrase-go type="button" { "Use a recovery phrase" }
+                    div.phrasebox #phrase-box hidden {}
                     p #key-status role="status" {}
                     (note_noscript("Signing in needs JavaScript: your key stays in this browser."))
                 }))
@@ -428,6 +336,11 @@ pub async fn me(State(s): State<AppState>) -> Response {
                     div.whoami { h2 #me-name hidden {} p #me-bio hidden {} }
                     button.keycopy.js #copy-key type="button" aria-label="Copy key" hidden { span.mono {} (icon("copy", 16)) }
                     p #ownership { "Your key lives in this browser." }
+                }
+                section.ways #ways aria-labelledby="ways-title" hidden {
+                    h2 #ways-title {}
+                    p #ways-words {}
+                    ul #ways-list {}
                 }
                 ul.rows {
                     li { button.js #edit-profile type="button" aria-expanded="false" aria-controls="profile-form" hidden { (icon("pen", 22)) span { "Edit profile" } }
@@ -451,6 +364,7 @@ pub async fn me(State(s): State<AppState>) -> Response {
                         span.wide { span.meter aria-hidden="true" { span {} } span.val #plan-pct {} }
                     } div #plan hidden {} }
                     li { button.js #passkey-create type="button" hidden { (icon("key", 22)) span { "Add a passkey" } } }
+                    li { button.js #phrase-row type="button" hidden { (icon("pen", 22)) span { "Recovery phrase" } } div.phrasebox #phrase-box hidden {} }
                     li { a #signin-row href="/signin" hidden { (icon("key", 22)) span { "Sign in" } (icon("chev", 18)) } }
                     li { button.js #seed-export type="button" hidden { (icon("down", 22)) span { "Key file" } } }
                     li { button.js #sign-out type="button" hidden { (icon("out", 22)) span { "Sign out" } } }

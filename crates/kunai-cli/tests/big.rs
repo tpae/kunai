@@ -65,6 +65,23 @@ fn peak(c: Command) -> u64 {
 /// Names the file for the result; `_N` and `_0`, `_1`… hold the command.
 const MEASURE: &str = "KUNAI_TEST_MEASURE";
 
+/// Set for a command that is measured as on a machine with two cores.
+const TWO_CORES: &str = "KUNAI_TEST_TWO_CORES";
+
+/// Keep this process and its children on two of the cores it may use.
+#[cfg(target_os = "linux")]
+fn two_cores() {
+    // SAFETY: plain system calls on a set of this function's own.
+    unsafe {
+        let mut may: libc::cpu_set_t = std::mem::zeroed();
+        let size = std::mem::size_of::<libc::cpu_set_t>();
+        assert_eq!(libc::sched_getaffinity(0, size, &mut may), 0);
+        let mut two: libc::cpu_set_t = std::mem::zeroed();
+        (0..libc::CPU_SETSIZE as usize).filter(|i| libc::CPU_ISSET(*i, &may)).take(2).for_each(|i| libc::CPU_SET(i, &mut two));
+        assert_eq!(libc::sched_setaffinity(0, size, &two), 0);
+    }
+}
+
 /// No test of its own: `peak` runs it in a process of its own.
 #[test]
 fn a_measured_child() {
@@ -73,6 +90,10 @@ fn a_measured_child() {
     let n: usize = std::env::var(format!("{MEASURE}_N")).unwrap().parse().unwrap();
     let mut c = Command::new(arg(0));
     c.args((1..n).map(arg)).env_remove(MEASURE).stdout(std::process::Stdio::null());
+    #[cfg(target_os = "linux")]
+    if std::env::var_os(TWO_CORES).is_some() {
+        two_cores();
+    }
     #[allow(clippy::zombie_processes)] // wait4 below waits for it
     let child = c.spawn().unwrap();
     let mut status = 0;
@@ -154,16 +175,17 @@ fn a_large_file_is_never_held_whole() {
     assert!(s.fails(&["update", &two, "weights.bin"]).contains("folder"));
 }
 
-/// Re-keying reads and seals at once, so it holds two windows and not one:
-/// more than [`MEMORY`] on some machines. What matters is that a file three
-/// times as large takes no more, and far less than its own size.
+/// Re-keying holds a window of blocks and a few that are being sealed, however
+/// large the file is: one three times as large takes no more. Measured on two
+/// cores, where it used to take the most (D287): there, freed blocks stayed
+/// with the allocator of each thread, and the peak grew with the file.
 #[test]
 fn rekeying_a_larger_file_takes_no_more_memory() {
     let s = start(plans);
     let rekey = |name: &str, size: usize| {
         std::fs::write(s.at(name), noise(size)).unwrap();
         let pin = s.line(&["publish", name]);
-        let used = peak(s.command("owner", "kunai", &["rekey", &pin], &[]));
+        let used = peak(s.command("owner", "kunai", &["rekey", &pin], &[(TWO_CORES, "1")]));
         eprintln!("rekey of {} MiB: {} MiB", size as u64 / MIB, used / MIB);
         s.ok(&["get", &format!("{pin}/files/{name}"), "-o", "got.bin"]);
         assert!(same(&s.at("got.bin"), &s.at(name)));
@@ -172,8 +194,10 @@ fn rekeying_a_larger_file_takes_no_more_memory() {
     };
     let one = rekey("one.bin", BIG);
     let three = rekey("three.bin", 3 * BIG);
-    assert!(three < one + 48 * MIB, "{} MiB for one file and {} MiB for one three times as large", one / MIB, three / MIB);
-    assert!(three < 3 * BIG as u64 / 2, "{} MiB for a file of {} MiB", three / MIB, 3 * BIG as u64 / MIB);
+    assert!(three < one + 24 * MIB, "{} MiB for one file and {} MiB for one three times as large", one / MIB, three / MIB);
+    for used in [one, three] {
+        assert!(used < 124 * MIB, "{} MiB, where the window and what is being sealed take about 90", used / MIB);
+    }
 }
 
 /// What makes git itself stream a file above the first size, and map no more

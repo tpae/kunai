@@ -21,6 +21,7 @@ pub mod keys;
 pub mod lang;
 pub mod links;
 pub mod names;
+pub mod phrase;
 #[cfg(feature = "pick")]
 pub mod pick;
 pub mod pinid;
@@ -31,6 +32,7 @@ pub mod tree;
 pub mod util;
 pub mod verify;
 pub mod wire;
+pub mod work;
 
 pub use error::{Error, Result};
 

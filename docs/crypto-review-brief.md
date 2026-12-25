@@ -200,7 +200,11 @@ write on, and takes later reads and writes only with a signature by that key ove
 (five minutes) and, for a write, the version it replaces.
 
 **Must guarantee.** The instance's database does not give the seed. Nobody without the
-passkey can replace or fetch the keychain.
+passkey can replace or fetch the keychain. Whoever holds the seed can delete a keychain that was
+tied to the account: `passkey-add`, signed by the account key over the credential ID's CID and by the passkey over the
+request, ties it; `passkey-remove`, signed by the account key, deletes it. Both are the
+signed commands of section 6 with new names, and no new construction. The question to look at: the passkey's
+part is the signature for a read, so a read signed within five minutes can stand as the consent to be tied.
 
 **It does not** protect against the instance's own page, which is given the PRF output.
 A read signed within the last five minutes can be sent again; it returns the same sealed
@@ -249,10 +253,18 @@ unique, and claims are remembered (D242).
    when IPNS's prefix is not ours to change?
 7. Should random nonces become synthetic ones at the next format change?
 8. What should a design with seed rotation look like, given that the pin's ID *is* a key
-   derived from the seed?
+   derived from the seed? [design-rotation.md](design-rotation.md) is our proposal, with its own list of what to check.
 
 9. Is a 16-byte `HKDF` output of the root key enough as a public handle for a ref name, given that names like
    `refs/heads/main` are guessed at once, and that the same handle stays until the pin is re-keyed?
+
+## Since session 10
+
+Session 11 changed no construction and no record. Three things beside them use cryptography and are worth an hour:
+
+- **The recovery phrase** is BIP 39's encoding of the 32 bytes of the seed (24 words, 8 bits of SHA-256), without its PBKDF2 step: the words are the seed (`kunai-core/src/phrase.rs`, D299).
+- **The seed at rest in a browser** is sealed with WebCrypto's AES-GCM under a key that is not extractable; a new random nonce each time (`static/kunai.js`, D296). [What it stops](threat-model.md#the-seed-in-the-browsers-storage).
+- **Releases** are signed in OpenSSH's format, Ed25519 over SHA-512, namespace `kunai-release`; the CLI checks that itself (D294).
 
 ## Reproducing
 

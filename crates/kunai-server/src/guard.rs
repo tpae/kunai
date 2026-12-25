@@ -399,6 +399,25 @@ pub fn connection_key(s: &AppState, peer: IpAddr) -> Option<String> {
     (!s.proxies.trusts(peer)).then(|| bucket_key(peer))
 }
 
+// ------------------------------------------------------------- request heads
+
+/// The most a request's address and headers may be together. Browsers and
+/// proxies send one to four KiB; nothing of kunai's sends more.
+const MAX_HEAD: usize = 16 << 10;
+/// What a connection may hold of a request before it is read. A head that
+/// does not end within this is refused by hyper, also with a 431.
+pub const READ_BUFFER: usize = 64 << 10;
+
+/// Refuse a request with a large head before anything looks at it.
+pub async fn heads(req: Request, next: Next) -> Response {
+    let line = req.uri().path_and_query().map_or(0, |p| p.as_str().len());
+    let size: usize = line + req.headers().iter().map(|(k, v)| k.as_str().len() + v.len() + 4).sum::<usize>();
+    if size > MAX_HEAD {
+        return (StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE, "the address and headers of a request may be 16 KiB together\n").into_response();
+    }
+    next.run(req).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -2,7 +2,7 @@
 // phone: each is reached the way a person reaches it, held against the
 // accessibility checks in lib.cjs, and, with KUNAI_SCREENS=<dir>, saved
 // under its artboard's name. Usage: node s5-screens.cjs <base-url> [dark|light]
-const { person, go, pin, landed, copyShare, newLink, newVersion, verdict, cliFor, folder, accessible, run, assert, fs, path, base } = require('./lib.cjs');
+const { person, go, pin, landed, copyShare, newLink, newVersion, verdict, cliFor, kunai, folder, accessible, run, assert, fs, path, base } = require('./lib.cjs');
 const zlib = require('zlib');
 
 const OUT = process.env.KUNAI_SCREENS;
@@ -142,7 +142,9 @@ run('s5-screens', async (browser, ok) => {
 
   /// Copy a signed-in profile: its key and pins, not its passkey.
   async function profile(page) {
-    return page.evaluate(() => new Promise((resolve, reject) => {
+    // The seed is stored sealed, under a key that cannot be copied like this.
+    const seed = [...await (await kunai(page)).evaluate(async (k) => [...await k.getSeed()])];
+    return page.evaluate((raw) => new Promise((resolve, reject) => {
       const r = indexedDB.open('kunai', 1);
       r.onerror = () => reject(r.error);
       r.onsuccess = () => {
@@ -150,12 +152,12 @@ run('s5-screens', async (browser, ok) => {
         const out = {};
         s.openCursor().onsuccess = (ev) => {
           const c = ev.target.result;
-          if (!c) { r.result.close(); resolve(JSON.stringify(out, (k, v) => (v instanceof Uint8Array ? { u8: [...v] } : v))); return; }
+          if (!c) { r.result.close(); delete out['seed-key']; out.seed = new Uint8Array(raw); resolve(JSON.stringify(out, (k, v) => (v instanceof Uint8Array ? { u8: [...v] } : v))); return; }
           out[c.key] = c.value;
           c.continue();
         };
       };
-    }));
+    }), seed);
   }
   async function assume(page, saved) {
     await go(page, '/about');

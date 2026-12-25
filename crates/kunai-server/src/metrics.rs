@@ -47,6 +47,12 @@ pub async fn get(State(s): State<AppState>) -> Response {
     let (disk, room) = crate::api::disk_status(&s);
     p.one("kunai_up", "gauge", "1 while the index and the block store both work.", u8::from(up));
     p.one("kunai_accepting_pins", "gauge", "1 while new pins are taken: the disk is below its high-water mark.", u8::from(up && room));
+    p.one(
+        "kunai_store_answers",
+        "gauge",
+        "0 while the block store fails every request, and those that need it are refused at once.",
+        u8::from(s.store.answers()),
+    );
     if let Some(d) = disk {
         p.one("kunai_disk_used_ratio", "gauge", "How full the disk of KUNAI_DATA is.", d / 100.0);
     }
@@ -101,6 +107,35 @@ pub async fn get(State(s): State<AppState>) -> Response {
     p.family("kunai_store_errors_total", "counter", "Operations that the block store failed.");
     for op in crate::store::OPERATIONS {
         p.line("kunai_store_errors_total", &[("op", op)], errors.get(op).copied().unwrap_or(0));
+    }
+
+    if s.cfg.canary_secs > 0 {
+        let c = &s.canary;
+        p.family("kunai_canary_runs_total", "counter", "Runs of the canary, by result.");
+        p.line("kunai_canary_runs_total", &[("result", "ok")], c.ok.load(Relaxed));
+        p.line("kunai_canary_runs_total", &[("result", "failed")], c.failed.load(Relaxed));
+        p.one("kunai_canary_ok_timestamp_seconds", "gauge", "When all its steps last worked; 0 if not since the start.", c.well_at.load(Relaxed));
+        if let Some(r) = c.last() {
+            p.family("kunai_canary_step_ok", "gauge", "0 for the step that failed in the last run. Steps after it were not tried.");
+            for (step, _) in &r.took {
+                p.line("kunai_canary_step_ok", &[("step", step)], u8::from(r.failed.as_ref().is_none_or(|f| f.0 != *step)));
+            }
+            p.family("kunai_canary_step_seconds", "gauge", "How long each step took in the last run.");
+            for (step, t) in &r.took {
+                p.line("kunai_canary_step_seconds", &[("step", step)], t);
+            }
+        }
+    }
+    if s.cfg.work_bits > 0 {
+        p.family("kunai_work_total", "counter", "Writes that need proof of work, by whether they came with it.");
+        p.line("kunai_work_total", &[("result", "done")], s.work.done.load(Relaxed));
+        p.line("kunai_work_total", &[("result", "asked")], s.work.asked.load(Relaxed));
+    }
+    if s.cfg.sample_blocks > 0 {
+        let wrong = s.sample.wrong.lock().unwrap_or_else(|e| e.into_inner()).len();
+        p.one("kunai_sample_disagreements", "gauge", "Blocks and records that the index has and the store has not, or has otherwise.", wrong);
+        p.one("kunai_sample_looked_at_total", "counter", "Blocks and records compared.", s.sample.looked_at.load(Relaxed));
+        p.one("kunai_sample_timestamp_seconds", "gauge", "When a sample was last compared; 0 if not since the start.", s.sample.at.load(Relaxed));
     }
 
     if let Some(k) = &s.kubo {

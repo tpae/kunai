@@ -126,6 +126,7 @@ pub fn fill(text: &str, cfg: &Config, plans: &crate::plans::Plans) -> String {
         .replace("{{CLONE}}", &clone_base(&cfg.public_url))
         .replace("{{FREE}}", &free)
         .replace("{{CONTACT}}", &contact)
+        .replace("{{BUILD}}", crate::assets::build_id())
 }
 
 /// What a git address on this instance starts with: `kunai://<host>`, which

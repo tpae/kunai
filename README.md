@@ -73,8 +73,8 @@ curl -fsSL https://raw.githubusercontent.com/tpae/kunai/HEAD/scripts/install.sh 
 ```
 
 It fetches the newest release for this machine (Linux or macOS, x86_64 or
-arm64), checks its SHA-256 and puts both into `~/.local/bin`; `scripts/install.sh`
-says what can be set. Built from source instead, with [Rust](https://rustup.rs):
+arm64), checks the release's signature and SHA-256 and puts both into `~/.local/bin`; `scripts/install.sh`
+says what can be set. **Until the project has a release key ([docs/releases.md](docs/releases.md)) it refuses to install**, so build from source. Built from source instead, with [Rust](https://rustup.rs):
 
 ```bash
 cargo install --git https://github.com/tpae/kunai kunai-cli --locked

@@ -40,6 +40,30 @@ them. After a long run, `scripts/fuzz.sh --minimize` makes the corpus small agai
 
 ## What was run
 
+Session 11, on the formats of session 10, with AddressSanitizer, two to four targets side by side on four shared cores: an hour each for `http`, `render` and `names`, 16 minutes for each of the others.
+**No crash, no hang, nothing over the memory limit, and so nothing to fix.**
+
+| Target | Minutes | Inputs run | Edges reached | Peak memory, MiB |
+| --- | ---: | ---: | ---: | ---: |
+| `http` | 60 | 2,851,709 | 30,041 | 525 |
+| `render` | 60 | 2,099,955 | 14,102 | 550 |
+| `names` | 60 | 3,276,112 | 4,376 | 516 |
+| `records` | 16 | 1,105,426 | 5,580 | 399 |
+| `signed` | 16 | 2,388,820 | 4,264 | 438 |
+| `heads` | 16 | 1,898,517 | 3,510 | 471 |
+| `tree` | 16 | 219,639 | 3,662 | 370 |
+| `chunk_lists` | 16 | 112,203 | 2,141 | 104 |
+| `grants` | 16 | 588,822 | 3,781 | 469 |
+| `keychain` | 16 | 2,261,171 | 5,702 | 288 |
+| `car` | 16, twice | 24,615,398 | 1,825 | 484 |
+| `git` | 16 | 1,458,042 | 1,399 | 478 |
+| `links` | 16 | 2,786,321 | 3,893 | 634 |
+| `ipns` | 16 | 2,613,405 | 1,691 | 492 |
+
+`car`, `git`, `links` and `ipns` ran on the code of the session's end, the others on that of its start: of what they
+read, the session added only the header `Kunai-Work` and a limit for a request's headers.
+`http` and `render` were still finding new edges when their hour ended: `http` 415 (1.4%) in the last 1.7 million inputs, `render` 342 (2.5%) in the last 0.7 million. `names` found 97 (2%) in its last 2.8 million, the last of them at input 2,983,894.
+
 Session 10, 30 seconds for each target, as part of `scripts/verify.sh`: no crash and no hang. The target `names` is new (61,991 inputs, 4,033 edges, 418 MiB),
 and `records`, `heads`, `grants`, `tree` and `http` got inputs of this session's formats. The records of schema 2 stay in the corpus as `schema2-*`. The long run was not repeated.
 
@@ -66,5 +90,5 @@ found is fixed and in `fuzz/regressions`.
 `tree`, `chunk_lists` and `http` ran a second time for as long after their targets were changed
 (199,096, 66,356 and 359,554 inputs; 3,532, 2,075 and 26,874 edges), without a finding.
 
-**What this does not show.** Eleven minutes is short: `http` and `render` were still finding new edges when
-they ended. A night for each of them is worth more than another short run of all.
+**What this does not show.** That a target ends quietly after an hour is no proof. A night for `http` and `render`, which have the
+most code behind them, is worth more than another short run of all.

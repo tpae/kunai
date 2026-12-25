@@ -52,6 +52,32 @@ services:
     volumes:
       - kunai:/data
 
+  # Copies the index to a bucket as it changes. Off unless its profile is on:
+  # COMPOSE_PROFILES=replica in deploy/.env (docs/self-hosting.md).
+  litestream:
+    profiles: [replica]
+    # v0.5.21
+    image: litestream/litestream@sha256:1d27972093a7f6c0f2ca2f0af051b22520f8dcc7322cc84014776a3d0cdb9575
+    restart: unless-stopped
+    # It sends what is left when it is stopped.
+    stop_grace_period: 45s
+    user: "10001" # the server's (Dockerfile): it writes beside the index
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    env_file: .env
+    environment:
+      KUNAI_DB: /data/kunai.db
+      KUNAI_REPLICA_METRICS: ":9090"
+    ports:
+      # Its metrics. On this machine only.
+      - "${KUNAI_REPLICA_PORT:-127.0.0.1:8091}:9090"
+    command: ["replicate", "-config", "/etc/litestream.yml"]
+    depends_on:
+      kunai: { condition: service_started }
+    volumes:
+      - kunai:/data
+      - ./litestream.yml:/etc/litestream.yml:ro
+
 volumes:
   kunai:
   kubo:

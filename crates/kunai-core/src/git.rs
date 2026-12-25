@@ -239,6 +239,16 @@ pub fn synthesize(pin_id: &str, created: u64, title: Option<&str>) -> Fields {
     Fields { author: ident.clone(), committer: ident, headers: vec![], message: message.into_bytes() }
 }
 
+/// The commit fields of a version that kunai makes of its own accord after a
+/// re-key: git's log must not show it as somebody's work (D290). `why` ends
+/// the sentence "The pin was re-keyed, and ...".
+pub fn by_kunai(pin_id: &str, created: u64, why: &str) -> Fields {
+    let ident = format!("kunai (automatic) <{pin_id}@kunai> {created} +0000").into_bytes();
+    let message =
+        format!("Re-key: the same files under new keys\n\nkunai made this commit, not a person. No file changed in it.\nThe pin was re-keyed, and {why}.\n");
+    Fields { author: ident.clone(), committer: ident, headers: vec![], message: message.into_bytes() }
+}
+
 /// The commit fields of a version: from `meta.git`, or synthesized.
 pub fn fields(meta: &Meta, pin_id: &str, created: u64) -> Fields {
     match (&meta.git.author, &meta.git.committer, &meta.git.headers, &meta.git.message) {

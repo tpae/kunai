@@ -1096,6 +1096,44 @@ fn a_link_to_a_branch_from_before_a_rekey() {
     w.git(&w.clone("c"), &["fsck", "--full", "--strict"]);
 }
 
+/// Every commit that kunai adds of its own accord is announced as it is made,
+/// and says in git's own log that no person wrote it, and why it is there.
+#[test]
+fn a_commit_kunai_adds_is_announced_and_signed_as_its_own() {
+    let w = World::new();
+    let a = w.init("a");
+    w.commit(&a, "f", "1");
+    w.git(&a, &["branch", "old"]);
+    w.git(&a, &["branch", "older"]);
+    w.push(&a, &["main", "old", "older"]);
+    let pin = w.pin.to_string();
+    let kunai = |args: &[&str]| {
+        let o = w.command(true, w.t.path(), "kunai", args).stdin(Stdio::null()).output().unwrap();
+        assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stderr).into_owned()
+    };
+    let says = |said: &str, branch: &str| {
+        assert!(said.contains(&format!("kunai added a commit of its own to {branch}")) && said.contains("re-key"), "{said}");
+    };
+    says(&kunai(&["rekey", &pin]), "main");
+    says(&kunai(&["share", &pin, "--branch", "old"]), "old");
+    says(&kunai(&["branches", &pin, "--default", "older"]), "older");
+    // Once is enough, and nothing is said when nothing was added.
+    for again in [&["share", &pin, "--branch", "old"][..], &["branches", &pin, "--default", "main"]] {
+        assert!(!kunai(again).contains("of its own"));
+    }
+    let c = w.clone("c");
+    for branch in ["main", "old", "older"] {
+        let log = |f: &str| w.git(&c, &["log", "-1", &format!("--format={f}"), &format!("origin/{branch}")]);
+        assert_eq!((log("%an"), log("%cn")), ("kunai (automatic)".into(), "kunai (automatic)".into()), "{branch}");
+        assert_eq!(log("%s"), "Re-key: the same files under new keys", "{branch}");
+        let why = log("%b").replace('\n', " ");
+        assert!(why.contains("kunai made this commit, not a person") && why.contains("re-keyed"), "{why}");
+        assert_eq!(w.git(&c, &["diff", "--stat", &format!("origin/{branch}~1"), &format!("origin/{branch}")]), "");
+        assert_eq!(log("%an %P").split(' ').count(), 3, "it has the branch's last commit as its one parent");
+    }
+}
+
 /// What a version changed is told against its parents, not against the
 /// number before its own.
 #[test]

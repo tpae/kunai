@@ -233,6 +233,18 @@ enum Cmd {
     Claim { link: String },
     /// Unlink one of your pins from your account; it goes back to the instance's default plan.
     Unclaim { link: String },
+    /// Check that an instance serves exactly the web app of a signed release,
+    /// and say which one. The app is the code that handles your key in a
+    /// browser. Ends with 1 if anything is not as it was signed. This sees
+    /// what the instance serves to this machine now, and no more.
+    CheckApp {
+        /// The instance's address, instead of --instance.
+        address: Option<String>,
+        /// A file with another public key than the release key, for an
+        /// instance whose operator signs builds of their own.
+        #[arg(long, value_name = "FILE")]
+        key: Option<std::path::PathBuf>,
+    },
     /// Manage the key file.
     Key {
         #[command(subcommand)]
@@ -298,8 +310,21 @@ impl Take {
 
 #[derive(Subcommand)]
 enum KeyCmd {
-    /// Create a key file if there is none.
-    Init,
+    /// Create a key file if there is none, and offer its recovery phrase: the
+    /// key as 24 words to write on paper.
+    #[command(alias = "init")]
+    New {
+        /// Show the recovery phrase without asking, and ask on stdin for a few
+        /// of its words.
+        #[arg(long)]
+        phrase: bool,
+    },
+    /// Show the recovery phrase of the key that is here, and check that it was
+    /// written down.
+    Phrase,
+    /// Bring a key back from its recovery phrase (or from a key file's text),
+    /// read from stdin.
+    Restore,
     /// Print the seed (keep it secret: it controls every pin you made).
     Export,
     /// Print where the key file lives.
@@ -363,6 +388,38 @@ fn update_text(instance: &str, json: bool, link: &str, file: &str, title: Option
     account::pin_changed(&inst.base, &seed, &pin);
     print(json, &p, |p| println!("{}", p.permanent))?;
     kunai_cli::say_kept(p.removed_after, &p.address);
+    Ok(())
+}
+
+fn check_app_cmd(json: bool, instance: &str, key: Option<&std::path::Path>) -> Result<()> {
+    let line = match key {
+        Some(p) => std::fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))?,
+        None => release::RELEASE_KEY.to_string(),
+    };
+    let key = release::public_key(&line).with_context(|| match key {
+        Some(p) => p.display().to_string(),
+        None => "this kunai was built before there was a release key; name one with --key".into(),
+    })?;
+    let r = release::check_app(instance, &key)?;
+    print(json, &r, |r| {
+        println!("{} serves kunai {}, build {}", r.instance, shown(&r.version), r.build);
+        if r.wrong.is_empty() {
+            println!("  signed   the release key signed this build");
+            println!("  files    all {} are the ones that were signed", r.files);
+            println!("  pages    {} load those files, each by its hash, and nothing else", r.pages);
+            println!("This is what it serves to this machine, now. It could serve somebody else something else.");
+        }
+    })?;
+    let mine = env!("CARGO_PKG_VERSION");
+    if r.wrong.is_empty() && r.version != mine {
+        eprintln!("this kunai is {mine}: see which release is the newest");
+    }
+    if !r.wrong.is_empty() {
+        for w in &r.wrong {
+            eprintln!("WRONG  {}", shown(w));
+        }
+        bail!("{} does not serve a signed release: {} wrong", r.instance, plural(r.wrong.len() as u64, "thing"));
+    }
     Ok(())
 }
 
@@ -793,6 +850,8 @@ fn main() -> std::process::ExitCode {
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
+    kunai_cli::return_freed_blocks();
+    kunai_cli::private::close(&kunai_cli::config_dir());
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
@@ -1079,12 +1138,11 @@ fn run() -> Result<()> {
                 println!("           this machine refuses a head older than one it has verified before");
             })
         }
+        Cmd::CheckApp { address, key } => check_app_cmd(json, address.as_deref().unwrap_or(&cli.instance), key.as_deref()),
         Cmd::Key { cmd } => match cmd {
-            KeyCmd::Init => {
-                load_seed(true)?;
-                println!("{}", config_dir().join("seed").display());
-                Ok(())
-            }
+            KeyCmd::New { phrase } => kunai_cli::phrase::new(phrase),
+            KeyCmd::Phrase => kunai_cli::phrase::write_down(&load_seed(false)?),
+            KeyCmd::Restore => kunai_cli::phrase::restore(),
             KeyCmd::Export => {
                 println!("{}", load_seed(false)?.to_text());
                 Ok(())

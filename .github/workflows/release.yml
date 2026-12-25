@@ -1,7 +1,8 @@
 # A tag like v0.2.0 makes a release: static binaries of kunai and
-# git-remote-kunai for Linux and binaries for macOS, each with its SHA-256,
-# which scripts/install.sh fetches. Run by hand it builds the same and
-# publishes nothing.
+# git-remote-kunai for Linux and binaries for macOS, each with its SHA-256.
+# The release stays a draft: its owner signs it with a key that is not here
+# and publishes it (scripts/release-sign.sh release, docs/releases.md). Run by
+# hand it builds the same and publishes nothing.
 name: Release
 on:
   push:
@@ -81,6 +82,6 @@ jobs:
         run: cd dist && [ "$(ls *.tar.gz | wc -l)" = 4 ] && cat *.sha256 | sha256sum -c -
       - run: |
           scripts/release-notes.sh "$GITHUB_REF_NAME" > notes.md
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "kunai $GITHUB_REF_NAME" --notes-file notes.md dist/*
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "kunai $GITHUB_REF_NAME" --notes-file notes.md dist/*
         env:
           GH_TOKEN: ${{ github.token }}

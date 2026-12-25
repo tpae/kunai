@@ -32,6 +32,9 @@ pub fn blocked(s: &AppState, pin: &str, account: Option<&str>) -> ApiResult<()> 
 /// Whether this pin may take an upload or a version now: its key and account
 /// are not blocked, and it has an account where the instance asks for one.
 pub fn may_publish(s: &AppState, pin: &str) -> ApiResult<()> {
+    if s.canary.is(pin) {
+        return Ok(());
+    }
     let account = s.db.claim_of(pin)?;
     blocked(s, pin, account.as_deref())?;
     let need = |m: &str| Err(ApiError::new(StatusCode::FORBIDDEN, "account_required", m));
@@ -103,7 +106,7 @@ pub fn take_upload(s: &AppState, ip: &str, pin: &str, bytes: u64) -> ApiResult<(
 /// Before a version is stored: charge the address for a new pin, and for
 /// the bytes that came with the request. `staged` bytes were charged as they came.
 pub fn take_publish(s: &AppState, ip: &str, pin: &str, new: bool, sent: u64, staged: u64) -> ApiResult<()> {
-    if s.db.claim_of(pin)?.is_some() {
+    if s.canary.is(pin) || s.db.claim_of(pin)?.is_some() {
         return Ok(());
     }
     room(s, ip, sent, staged)?;
@@ -117,7 +120,8 @@ pub fn take_publish(s: &AppState, ip: &str, pin: &str, new: bool, sent: u64, sta
 }
 
 /// An account nobody has linked a pin to: one address may start only so many.
-pub fn take_account(s: &AppState, ip: &str, account: &str) -> ApiResult<()> {
+/// Whether it is one.
+pub fn take_account(s: &AppState, ip: &str, account: &str) -> ApiResult<bool> {
     let known = {
         let c = s.db.read();
         c.prepare_cached("SELECT 1 FROM claims WHERE account = ?1")?.exists([account])?
@@ -126,7 +130,7 @@ pub fn take_account(s: &AppState, ip: &str, account: &str) -> ApiResult<()> {
     if let (false, Some(b)) = (known, &s.limits.new_accounts) {
         b.take(ip).map_err(|w| ApiError::too_many("new_accounts", "too many new accounts from this address today", w))?;
     }
-    Ok(())
+    Ok(!known)
 }
 
 // --------------------------------------------------------------- lifetime

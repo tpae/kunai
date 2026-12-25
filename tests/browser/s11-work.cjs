@@ -36,6 +36,8 @@ run(`s11-work ${theme}`, async (browser, ok) => {
   await page.setViewportSize({ width: 1280, height: 860 });
   await free();
   await landed(page);
+  // The account pin's own work, which comes after, is not spoken of.
+  await page.waitForTimeout(1500);
   assert.strictEqual(await page.locator('[data-note=work]').count(), 0);
   ok('it says that it works, at desktop and phone width, and pins when it is done');
 

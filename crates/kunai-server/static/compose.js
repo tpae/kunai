@@ -97,7 +97,8 @@ export async function editorPage() {
   });
   // Nothing leaves the page by the form itself, however early Enter comes.
   document.addEventListener('kunai-work', ({ detail: on }) => {
-    if (on) say('work', 'A moment of work first', 'This instance asks your device for a little computing before it takes a pin without an account.');
+    // The account pin's work, after the pin has landed, holds nobody up.
+    if (on && $('#landed').hidden) say('work', 'A moment of work first', 'This instance asks your device for a little computing before it takes a pin without an account.');
     else quiet('work');
   });
 

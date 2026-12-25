@@ -418,7 +418,7 @@ tidy() {
 }
 all() {
   local have start least g
-  have=$(du -sm target fuzz/target 2>/dev/null | awk '{ n += $1 } END { print n + 0 }')
+  have=$({ du -sm target fuzz/target 2>/dev/null || true; } | awk '{ n += $1 } END { print n + 0 }')
   start=$(free_mb)
   if [ $((start + have)) -lt $((NEEDS_GB * 1024)) ]; then
     echo "verify all needs $NEEDS_GB GB, and there are $((start / 1024)) GB free beside $((have / 1024)) GB of earlier builds" >&2; exit 1

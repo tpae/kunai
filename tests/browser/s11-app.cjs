@@ -50,7 +50,10 @@ run('s11-app', async (browser, ok) => {
   assert.deepStrictEqual(out, ['rejected', 'rejected']);
   ok('the seed is stored sealed, under a key that the browser does not give out');
 
-  // As an older build left it: 32 bytes.
+  // As an older build left it: 32 bytes. No page of the app is open meanwhile:
+  // whatever it does next in the background would seal the seed at once.
+  await page.route(`${base}/empty-of-the-test`, (r) => r.fulfill({ contentType: 'text/html', body: '' }));
+  await page.goto(`${base}/empty-of-the-test`);
   await page.evaluate(async (bytes) => {
     const db = await new Promise((done) => { const r = indexedDB.open('kunai'); r.onsuccess = () => done(r.result); });
     await new Promise((done) => {

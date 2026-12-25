@@ -45,7 +45,7 @@ run(`s11-ways ${theme}`, async (browser, ok) => {
   await look(page, 'PhraseAsked');
   await answer(page, (n) => ` ${phrase.split(' ')[n].toUpperCase()} `);
   await says(page, '#keep-it', /on paper/);
-  assert(await page.isHidden('#phrase-box'));
+  await page.waitForSelector('#phrase-box', { state: 'hidden' });
   assert.strictEqual(await page.locator('#keep-phrase:visible').count(), 0);
   ok('at the first pin the key is offered as 24 words, shown once, and three of them are asked for');
 

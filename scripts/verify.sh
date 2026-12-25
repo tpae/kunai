@@ -418,6 +418,9 @@ tidy() {
 }
 all() {
   local have start least g
+  # Said now, and not by gate s8 after two hours.
+  python3 -c 'import socket; socket.gethostbyname("big.localhost")' 2>/dev/null || {
+    echo 'big.localhost does not resolve here (systemd-resolved would do it): add "127.0.0.1 big.localhost" to /etc/hosts' >&2; exit 1; }
   have=$({ du -sm target fuzz/target 2>/dev/null || true; } | awk '{ n += $1 } END { print n + 0 }')
   start=$(free_mb)
   if [ $((start + have)) -lt $((NEEDS_GB * 1024)) ]; then

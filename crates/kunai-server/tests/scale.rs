@@ -383,7 +383,7 @@ fn scale_repository() {
             for c in &only11 {
                 assert!(!k.has_block(&c.to_string()).await, "{c} left Kubo");
             }
-            assert!(k.has_block(&root_of(10).to_string()).await);
+            assert!(!k.has_block(&root_of(10).to_string()).await, "only what a branch points at is announced");
         });
     }
     println!("unpin v11: {} blocks deleted in {unpin_secs:.2}s", only11.len());

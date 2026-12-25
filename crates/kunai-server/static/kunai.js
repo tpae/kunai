@@ -385,11 +385,12 @@ export async function usage() {
 
 /// Make a share link for `path` of a version this seed opens: whatever the
 /// link covers must have been resolved already, so that nothing is waited
-/// for. Returns the link at once, to copy while the press still counts, and
+/// for. With `follow`, the full name of a branch or tag that `version` is the
+/// tip of (see `caughtUp`), the link goes where that goes. Returns the link at once, to copy while the press still counts, and
 /// `made`, which settles when the server has the grant. The token is in
 /// this answer only; the request carries the wrapped key.
-export function share(version, path, { label, expires, window, fixed } = {}) {
-  const ask = new K.Ask(label || undefined, expires === undefined || expires === null ? undefined : now() + expires, window || undefined, !!fixed);
+export function share(version, path, { label, expires, window, fixed, follow, epoch } = {}) {
+  const ask = new K.Ask(label || undefined, expires === undefined || expires === null ? undefined : now() + expires, window || undefined, !!fixed, follow || undefined, epoch);
   const g = version.share(path, ask, location.origin, now());
   if (g.need) throw new Error('This part of the pin has not been opened yet.');
   const send = async () => {
@@ -446,7 +447,7 @@ export async function stage(from) {
 }
 
 /// A listed row as an operation names it.
-const rowOf = ({ index: i, name, kind, size, n, created, updated }) => ({ i, name, kind, size, n, created, updated });
+const rowOf = ({ index: i, name, kind, size, n, branches, tags, created, updated }) => ({ i, name, kind, size, n, branches, tags, created, updated });
 
 /// Lock out past readers of `path` ('' for the whole pin): fetch what is
 /// under it, seal it again under new keys, end the links to it, publish.
@@ -460,13 +461,7 @@ export async function rekey(index, path, progress) {
     const s = await fetchState(pin);
     const job = new K.Rekey(seed, index, s.ipns, s.head, s.version, path, now());
     try {
-      for (let want = job.want(PARALLEL); want.length; want = job.want(PARALLEL)) {
-        const got = await getBlocks(want);
-        want.forEach((c, i) => job.put(c, got[i]));
-        if (job.waiting() >= STREAM) await stage(job);
-        if (progress) progress(...job.progress());
-      }
-      job.finish();
+      await sealAgain(job, progress);
       await stage(job);
       for (const l of (await shareLinks(index)).links.filter((x) => K.rekey_ends(x.path, path))) { await unshare(index, l.id); ended++; }
       const p = job.publish(now());
@@ -487,6 +482,57 @@ export async function rekey(index, path, progress) {
   throw new Error('The pin kept changing. Try again.');
 }
 
+/// The branches and tags of an own pin, opened here from its sealed names.
+/// What is done with them is never told to the server.
+export async function namesOf(index, state) {
+  return K.names_of(await getSeed(), index, state.ipns, state.head, state.version, now());
+}
+
+/// The version that the branch or tag `full` is at, a branch's under the
+/// keys the pin has now, and the epoch of those: `{at, epoch}`. A branch that has not moved since a re-key is not: its files are
+/// sealed again and published on it, so that a link to it is worth its name.
+export async function caughtUp(index, full) {
+  const seed = await getSeed();
+  const pin = K.pin_id(seed, index);
+  for (let tries = 0; tries < 3; tries++) {
+    const s = await fetchState(pin);
+    const names = K.names_of(seed, index, s.ipns, s.head, s.version, now());
+    const at = [...names.branches, ...names.tags].find((r) => r.full === full)?.at;
+    if (!at) throw new Error('It is not in the pin any more.');
+    const record = await getBlock(at);
+    const v = K.verify_version(pin, at, record);
+    const { epoch } = names;
+    // A tag stays at the version it names.
+    if (!v.tree || (v.epoch === epoch && !names.rekeyed) || full.startsWith('refs/tags/')) return { at, epoch };
+    const job = K.Rekey.catch_up(seed, index, s.ipns, s.head, s.version, full, at, record, now());
+    try {
+      await sealAgain(job);
+      await stage(job);
+      const next = job.next(now());
+      if (!next) return { at, epoch };
+      await postCBOR('/api/v1/publish/batch', next.body);
+      recordSeq(pin, next.seq);
+      return { at: next.version, epoch };
+    } catch (e) {
+      if (e.status !== 409) throw e; // someone published in between
+    } finally {
+      job.free();
+    }
+  }
+  throw new Error('The pin kept changing. Try again.');
+}
+
+/// Fetch what a re-key job asks for and hand it over, sending what it sealed.
+async function sealAgain(job, progress) {
+  for (let want = job.want(PARALLEL); want.length; want = job.want(PARALLEL)) {
+    const got = await getBlocks(want);
+    want.forEach((c, i) => job.put(c, got[i]));
+    if (job.waiting() >= STREAM) await stage(job);
+    if (progress) progress(...job.progress());
+  }
+  job.finish();
+}
+
 // --- Opening a pin ----------------------------------------------------------------------
 
 export async function ownerAccess(index) {
@@ -500,25 +546,79 @@ export async function sharedAccess(token) {
 }
 
 /// Verify a version of a pin from its raw records, and get it ready to be
-/// opened with `access`. Without `cid` the latest one.
-export async function openVersion(access, cid) {
+/// opened with `access`. Without `cid` the one the access shows. `state` is
+/// what `fetchState` gave, if it is here already.
+export async function openVersion(access, cid, state) {
   const pin = access.pin();
-  const state = await fetchState(pin);
-  const at = cid || state.h.version;
+  state ||= await fetchState(pin);
+  // Where the signed head says that a link's branch or tag is.
+  const shown = access.shown(state.headCid, state.head);
+  const at = cid || shown;
+  if (!at || (access.follows() && !shown)) throw new Error('The branch or tag this link follows is not in the pin any more.');
   const bytes = at === state.h.version ? state.version : await getBlock(at);
   const v = K.verify_version(pin, at, bytes);
-  if (v.n > state.v.n || (v.n === state.v.n && at !== state.h.version)) throw new Error('This version is not in the history that the latest one ends.');
+  // With branches, a version newer than the default one's is on another.
+  if (v.n > (state.h.last ?? state.v.n) || (v.n === state.v.n && at !== state.h.version)) throw new Error('This version is not in the history that the latest one ends.');
   const version = await versionAt(access, at, bytes, v);
-  return { state, target: { cid: at, bytes, v }, version };
+  const target = { cid: at, bytes, v };
+  // The tip of what is followed: what an older version is older than.
+  const tip = shown === at || !shown ? target : shown === state.h.version ? { cid: shown, bytes: state.version, v: state.v } : await recordAt(pin, shown);
+  return { state, target, tip, version };
 }
 
 async function versionAt(access, cid, bytes, v) {
   const version = new K.Version(access, cid, bytes);
-  // For the commit's parent, when the previous record is still stored.
-  if (v.prev && v.tree) {
-    try { version.set_prev(v.prev, await getBlock(v.prev)); } catch (e) { if (!(e.status === 404 || e.status === 410)) throw e; }
+  // For the commit's parents, as far as their records are still stored.
+  if (v.tree) {
+    await Promise.all(v.parents.map(async (p) => {
+      try { version.set_prev(p, await getBlock(p)); } catch (e) { if (!(e.status === 404 || e.status === 410)) throw e; }
+    }));
   }
   return version;
+}
+
+/// A verified record of a version: `{cid, bytes, v}`.
+export async function recordAt(pin, cid) {
+  const bytes = await getBlock(cid);
+  return { cid, bytes, v: K.verify_version(pin, cid, bytes) };
+}
+
+/// The versions that `tip` follows from over all of its parents, itself
+/// first, the newest first: each call of `more(k)` gives up to `k` more.
+/// Every record and every link is checked. Only addresses of blocks are asked for.
+export function history(pin, tip) {
+  const seen = new Set([tip.cid]);
+  let open = [tip];
+  return {
+    get done() { return !open.length; },
+    async more(k) {
+      const out = [];
+      while (open.length && out.length < k) {
+        // Parents have lower numbers, so the highest one is next.
+        open.sort((a, b) => a.v.n - b.v.n);
+        const x = open.pop();
+        out.push(x);
+        const next = x.v.parents.filter((p) => !seen.has(p));
+        next.forEach((p) => seen.add(p));
+        open.push(...await Promise.all(next.map(async (p) => {
+          const r = await recordAt(pin, p);
+          K.verify_link(x.cid, x.bytes, p, r.bytes);
+          return r;
+        })));
+      }
+      return out;
+    },
+  };
+}
+
+/// What differs between two opened versions: `[{path, change, old, new, same_bytes}]`.
+export async function compare(older, newer) {
+  const c = new K.Compare(older, newer);
+  try {
+    return (await untilDone(c, () => c.step())).result.changes;
+  } finally {
+    c.free();
+  }
 }
 
 /// Another version of the same pin, by its record's CID.
@@ -652,24 +752,20 @@ export function readPath(version, path, onFetch) {
   return untilDone(version, () => version.read(path), onFetch);
 }
 
-/// Walk the chain from the latest version back to version 1, verifying
-/// every record and every link, and check that `target` is in it. Calls
+/// Walk from `tip` back over every parent to version 1, verifying every
+/// record and every link, and check that `target` is among them. Calls
 /// `progress(n)` as it goes. Returns the number of records.
-export async function walkHistory(pin, state, target, progress) {
-  let child = { cid: state.h.version, bytes: state.version, v: state.v };
-  let found = child.cid === target.cid;
-  let count = 1;
-  while (child.v.prev) {
-    const cid = child.v.prev;
-    const bytes = await getBytes(`/ipfs/${cid}`);
-    const v = K.verify_version(pin, cid, bytes);
-    K.verify_link(child.cid, child.bytes, cid, bytes);
-    child = { cid, bytes, v };
-    count++;
-    if (cid === target.cid) found = true;
-    if (progress && count % 25 === 0) progress(count);
+export async function walkHistory(pin, tip, target, progress) {
+  const line = history(pin, tip);
+  let [found, count] = [false, 0];
+  while (!line.done) {
+    for (const x of await line.more(25)) {
+      count++;
+      if (x.cid === target.cid) found = true;
+    }
+    if (progress) progress(count);
   }
-  if (!found) throw new Error(`version ${target.v.n} is not in this pin's history`);
+  if (!found) throw new Error(`version ${target.v.n} is not in this history`);
   return count;
 }
 

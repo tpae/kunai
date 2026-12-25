@@ -1,6 +1,7 @@
 //! JSON and block API: publish, unpin, pin info, raw blocks,
 //! CAR streams and IPNS records. Writes are authenticated by signed records.
 
+use crate::db::{PinRow, Tips};
 use crate::error::{ApiError, ApiResult};
 use crate::removal::{self, By};
 use crate::state::AppState;
@@ -11,14 +12,16 @@ use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use futures::{StreamExt, TryStreamExt};
 use kunai_core::SEAL_OVERHEAD;
 use kunai_core::cids::{self, Cid};
 use kunai_core::pinid::PinId;
 use kunai_core::records::{HeadRecord, Signed, VersionRecord, from_cbor_strict};
 use kunai_core::verify;
-use kunai_core::wire::{BatchBody, BatchVersion, CommandBody, PublishBody};
-use rusqlite::params;
+use kunai_core::wire::{BatchBody, BatchVersion, CommandBody, PruneBody, PublishBody};
+use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
+use std::collections::{BTreeSet, HashMap};
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -141,15 +144,16 @@ struct Head {
 }
 
 fn verify_head_and_ipns(head: &[u8], ipns: &[u8]) -> ApiResult<Head> {
-    if head.len() > kunai_core::MAX_RECORD {
+    if head.len() > kunai_core::MAX_HEAD {
         return Err(ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             "too_large",
-            format!("the head record is {} bytes, over the {}-byte record cap", head.len(), kunai_core::MAX_RECORD),
+            format!("the head record is {} bytes, over the {}-byte cap for it: the pin has too many names", head.len(), kunai_core::MAX_HEAD),
         ));
     }
     let record: HeadRecord = from_cbor_strict(head)?;
     let pin = record.verify_sig()?;
+    record.check_shape()?;
     if !fits(record.seq) {
         return Err(ApiError::bad("the head record's seq is out of range"));
     }
@@ -165,7 +169,7 @@ fn verify_head_and_ipns(head: &[u8], ipns: &[u8]) -> ApiResult<Head> {
 }
 
 fn current(row: &crate::db::PinRow) -> Value {
-    json!({ "version": row.version_cid, "n": row.latest_n, "seq": row.seq, "head": row.head_cid })
+    json!({ "version": row.version_cid, "n": row.latest_n, "last": row.last_n, "seq": row.seq, "head": row.head_cid })
 }
 
 pub fn links(s: &AppState, pin: &str, n: u64, version: &str) -> Value {
@@ -240,10 +244,11 @@ pub async fn publish(State(s): State<AppState>, headers: HeaderMap, addr: Option
     s.whole(async move { commit(&st, &ip, head, vec![BatchVersion { content: body.content, version: body.version }], size).await }).await
 }
 
-/// `POST /api/v1/publish/batch`: several versions of an existing pin in one
-/// commit with one head and one IPNS record, all or nothing (D116). Each
-/// version must have been made on the one before it, and the first on the
-/// pin's current head: it is a push of several commits, not an import.
+/// `POST /api/v1/publish/batch`: any number of versions in one commit with one
+/// head and one IPNS record, all or nothing (D116). Under a head of schema 3
+/// they are commits anywhere in the pin's history, parents first, and the pin
+/// need not exist yet; none at all moves names only. Under one of schema 2
+/// they are a line on top of the pin's head.
 pub async fn publish_batch(
     State(s): State<AppState>,
     headers: HeaderMap,
@@ -256,15 +261,17 @@ pub async fn publish_batch(
     let size = body.len();
     let body = BatchBody::decode(&body)?;
     let max = s.cfg.max_batch_versions;
-    if body.versions.is_empty() || body.versions.len() > max {
-        return Err(ApiError::bad(format!("a batch publishes 1 to {max} versions; this one has {}", body.versions.len())));
+    if body.versions.len() > max {
+        return Err(ApiError::bad(format!("a batch publishes at most {max} versions; this one has {}", body.versions.len())));
     }
     let head = verify_head_and_ipns(&body.head, &body.ipns)?;
-    if let Some(v) = body.versions.first()
+    if head.record.names.is_none()
+        && let Some(v) = body.versions.first()
         && from_cbor_strict::<VersionRecord>(&v.version)?.n < 2
     {
-        return Err(ApiError::bad("a batch adds versions to an existing pin: publish its first version on its own (history is not imported)"));
+        return Err(ApiError::bad("a batch adds versions to an existing pin: publish its first version on its own"));
     }
+    crate::grants::step("publish.received");
     let st = s.clone();
     s.whole(async move { commit(&st, &ip, head, body.versions, size).await }).await
 }
@@ -285,11 +292,14 @@ struct Incoming {
 fn incoming(s: &AppState, head: &Head, v: BatchVersion) -> ApiResult<Incoming> {
     let cid = cids::cbor_cid(&v.version);
     let record: VersionRecord = verify::verify_version(&head.pin, &cid, &v.version)?;
+    if record.schema != head.record.schema {
+        return Err(ApiError::bad("a new version has the schema of the head record it comes with"));
+    }
     if !fits(record.created) {
         return Err(ApiError::bad("the version's time is out of range"));
     }
     if record.uses_reserved() {
-        return Err(ApiError::bad("origin and parents are reserved and must be null"));
+        return Err(ApiError::bad("origin is reserved and must be null, and so is parents in schema 2"));
     }
     // A single-file version carries its content; a repository version
     // names its root tree, whose blocks were staged (D79).
@@ -309,13 +319,27 @@ fn incoming(s: &AppState, head: &Head, v: BatchVersion) -> ApiResult<Incoming> {
     Ok(Incoming { body: record.body_cid(), record, bytes: v.version, cid, content: v.content })
 }
 
-/// Check and commit one or more versions under one head, all or nothing.
-/// `size` is the request's size, for the pin's byte budget.
-async fn commit(s: &AppState, ip: &str, head: Head, versions: Vec<BatchVersion>, size: usize) -> ApiResult<Response> {
-    let started = std::time::Instant::now();
-    // 1-2. Recompute every CID and verify every signature against the pin key.
-    let pin = head.pin;
-    let vs: Vec<Incoming> = versions.into_iter().map(|v| incoming(s, &head, v)).collect::<ApiResult<_>>()?;
+/// What a publish makes of a pin's names and numbers, worked out under the
+/// pin's lock.
+struct Plan {
+    /// The number of the version `head` names.
+    latest_n: u64,
+    last_n: u64,
+    named: bool,
+    old: Tips,
+    new: Tips,
+    /// The parents of each new version, by number.
+    parents: Vec<Vec<u64>>,
+}
+
+/// The number of a version of this pin.
+fn number(s: &AppState, pin: &str, cid: &Cid) -> ApiResult<Option<u64>> {
+    Ok(s.db.version_by_cid(&cid.to_string())?.filter(|v| v.pin == pin).map(|v| v.n))
+}
+
+/// A publish under a head of schema 2: a line of versions on top of the
+/// pin's own line.
+fn plan_line(row: Option<&PinRow>, head: &Head, vs: &[Incoming], old: Tips) -> ApiResult<Plan> {
     let (Some(first), Some(last)) = (vs.first(), vs.last()) else { return Err(ApiError::bad("no version to publish")) };
     if head.record.head != last.cid {
         return Err(ApiError::bad("the head record does not point at this version"));
@@ -324,18 +348,112 @@ async fn commit(s: &AppState, ip: &str, head: Head, versions: Vec<BatchVersion>,
         if b.record.n != a.record.n + 1 || b.record.prev != Some(a.cid) {
             return Err(ApiError::bad("the versions of a batch must each name the one before as prev"));
         }
-        if b.record.is_tree() != a.record.is_tree() {
-            return Err(ApiError::bad("the versions of a batch must be of one kind: all repositories or all single files"));
+    }
+    if let Some(r) = row {
+        if first.record.n == 1 {
+            return Err(ApiError::conflict("a pin with this key already exists", current(r)));
+        }
+        if !old.refs.contains_key(&[][..]) {
+            return Err(ApiError::conflict("this pin has branches, which this version of kunai does not know: update it, then publish again", current(r)));
+        }
+        if first.record.n != r.latest_n + 1 || first.record.prev.map(|c| c.to_string()) != Some(r.version_cid.clone()) {
+            return Err(ApiError::conflict("prev is not the current head; fetch it and rebase", current(r)));
+        }
+    } else if first.record.n != 1 {
+        return Err(ApiError::not_found("pin"));
+    }
+    let n = last.record.n;
+    let new = Tips { refs: [(vec![], n)].into(), kept: Default::default() };
+    let parents = vs.iter().map(|v| if v.record.n > 1 { vec![v.record.n - 1] } else { vec![] }).collect();
+    Ok(Plan { latest_n: n, last_n: n, named: true, old, new, parents })
+}
+
+/// A publish under a head of schema 3 (SPEC.md, "What an instance checks").
+fn plan_graph(s: &AppState, pin: &str, row: Option<&PinRow>, head: &Head, vs: &[Incoming], old: Tips) -> ApiResult<Plan> {
+    let Some(names) = &head.record.names else { return Err(ApiError::bad("the head record has no names")) };
+    // Made on the head there is now, or somebody else came first.
+    match row {
+        Some(r) if names.replaces.map(|c| c.to_string()).as_deref() != Some(&r.head_cid) => {
+            return Err(ApiError::conflict("the pin has a newer head; fetch it and make the change on that one", current(r)));
+        }
+        None if names.replaces.is_some() || names.last != vs.len() as u64 => return Err(ApiError::not_found("pin")),
+        _ => {}
+    }
+    let before = row.map_or(0, |r| r.last_n);
+    if names.last != before + vs.len() as u64 {
+        return Err(ApiError::bad("last must be the number of the newest version"));
+    }
+    let mut here: HashMap<Cid, u64> = HashMap::new();
+    let find = |here: &HashMap<Cid, u64>, c: &Cid| match here.get(c) {
+        Some(n) => Ok(Some(*n)),
+        None if row.is_some() => number(s, pin, c),
+        None => Ok(None),
+    };
+    let mut parents = vec![];
+    for (v, n) in vs.iter().zip(before + 1..) {
+        if v.record.n != n {
+            return Err(ApiError::bad(format!("versions are numbered in order: this one is {}, not {n}", v.record.n)));
+        }
+        let mut ps = vec![];
+        for p in v.record.all_parents() {
+            ps.push(find(&here, p)?.ok_or_else(|| ApiError::bad(format!("version {n} has a parent that is no version of this pin")))?);
+        }
+        parents.push(ps);
+        here.insert(v.cid, n);
+    }
+    let at = |c: &Cid| -> ApiResult<u64> { find(&here, c)?.ok_or_else(|| ApiError::bad("the head record points at something that is no version of this pin")) };
+    let refs = names.refs.iter().map(|(h, c)| Ok((h.to_vec(), at(c)?))).collect::<ApiResult<_>>()?;
+    let kept = names.kept.iter().map(at).collect::<ApiResult<_>>()?;
+    let named = head.record.default_version().is_some();
+    Ok(Plan { latest_n: at(&head.record.head)?, last_n: names.last, named, old, new: Tips { refs, kept }, parents })
+}
+
+/// What Kubo has to be told when names move (D275).
+fn tell_kubo(s: &AppState, tx: &rusqlite::Transaction, pin: &str, head: &str, p: &Plan) -> rusqlite::Result<()> {
+    if s.kubo.is_none() {
+        return Ok(());
+    }
+    let set = |t: &Tips| t.refs.values().copied().collect::<BTreeSet<u64>>();
+    let (old, new) = (set(&p.old), set(&p.new));
+    let come: Vec<i64> = new.difference(&old).map(|n| *n as i64).collect();
+    match &come[..] {
+        [] => kubo_queue::put(s, tx, pin, head, 0, -1)?,
+        // Those in between which are there already are put again.
+        [first, .., last] if come.len() > 16 => kubo_queue::put(s, tx, pin, head, *first, *last)?,
+        some => some.iter().try_for_each(|n| kubo_queue::put(s, tx, pin, head, *n, *n))?,
+    }
+    for n in old.difference(&new) {
+        let row = tx
+            .prepare_cached("SELECT cid, content_cid, tree FROM versions WHERE pin = ?1 AND n = ?2")?
+            .query_row(params![pin, n], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?)))
+            .optional()?;
+        if let Some((cid, content, tree)) = row {
+            kubo_queue::drop_block(s, tx, pin, &cid)?;
+            if tree {
+                kubo_queue::drop_block(s, tx, pin, &content)?;
+            }
         }
     }
-    let is_tree = first.record.is_tree();
+    Ok(())
+}
+
+/// Check and commit the versions under one head, all or nothing.
+/// `size` is the request's size, for the pin's byte budget.
+async fn commit(s: &AppState, ip: &str, head: Head, versions: Vec<BatchVersion>, size: usize) -> ApiResult<Response> {
+    let started = std::time::Instant::now();
+    // 1-2. Recompute every CID and verify every signature against the pin key.
+    let pin = head.pin;
+    let vs: Vec<Incoming> = versions.into_iter().map(|v| incoming(s, &head, v)).collect::<ApiResult<_>>()?;
+    let is_tree = vs.first().is_some_and(|v| v.record.is_tree());
+    if vs.iter().any(|v| v.record.is_tree() != is_tree) {
+        return Err(ApiError::bad("the versions of a batch must be of one kind: all repositories or all single files"));
+    }
     // 4. Size cap (checked by verify_content), rate limits, denylist.
     limit_pin(s, &pin)?;
     limit_pin_bytes(s, &pin, size)?;
     let pin_s = pin.to_string();
     let hs = head.cid.to_string();
     let ids: Vec<(String, String)> = vs.iter().map(|v| (v.cid.to_string(), v.body.to_string())).collect();
-    let (last_vs, last_cs) = (last.cid.to_string(), last.body.to_string());
     let mut targets = vec![pin_s.as_str(), hs.as_str()];
     targets.extend(ids.iter().flat_map(|(v, c)| [v.as_str(), c.as_str()]));
     if s.db.denied(&targets)? {
@@ -344,27 +462,26 @@ async fn commit(s: &AppState, ip: &str, head: Head, versions: Vec<BatchVersion>,
 
     // One writer per pin: head checks and index updates cannot interleave.
     let _pin_lock = s.locks.lock(format!("pin:{pin_s}")).await;
-    // 3. n must be the current head plus one and prev the current head.
+    // 3. The versions and the head follow from what the pin has now.
     let row = s.db.pin(&pin_s)?;
     if let Some(r) = &row {
         if r.removed {
             return Err(ApiError::removed("pin", r.by_instance));
         }
-        if r.version_cid == last_vs && r.head_cid == hs {
+        if r.head_cid == hs {
             // Posting the same records twice is a no-op.
-            return published(s, &pin_s, last.record.n, &last_vs, &last_cs, &hs, StatusCode::OK);
+            return published(s, &pin_s, ids.last(), &hs, StatusCode::OK);
         }
-        if first.record.n == 1 {
-            return Err(ApiError::conflict("a pin with this key already exists", current(r)));
-        }
-        if first.record.n != r.latest_n + 1 || first.record.prev.map(|c| c.to_string()) != Some(r.version_cid.clone()) {
-            return Err(ApiError::conflict("prev is not the current head; fetch it and rebase", current(r)));
-        }
+    }
+    let old = crate::db::tips(&s.db.read(), &pin_s)?;
+    let plan = match head.record.names {
+        None => plan_line(row.as_ref(), &head, &vs, old)?,
+        Some(_) => plan_graph(s, &pin_s, row.as_ref(), &head, &vs, old)?,
+    };
+    if let Some(r) = &row {
         if head.record.seq <= r.seq {
             return Err(ApiError::conflict("head seq must increase", current(r)));
         }
-    } else if first.record.n != 1 {
-        return Err(ApiError::not_found("pin"));
     } else if let (Some(used), false) = disk_status(s) {
         tracing::warn!("disk {used:.1}% full: refusing new pins");
         return Err(ApiError::new(
@@ -373,6 +490,7 @@ async fn commit(s: &AppState, ip: &str, head: Head, versions: Vec<BatchVersion>,
             format!("this instance is not accepting new pins: its disk is over {}% full. Existing pins can still be updated.", s.cfg.disk_high_water_pct),
         ));
     }
+    repo::enforce_counts(s, &pin_s, vs.len() as u64, plan.old.refs.len() as u64, plan.new.refs.len() as u64)?;
     // What can be checked without a key: the shape and sizes of a
     // repository's blocks (only those the pin does not hold already).
     let records = (vs.iter().map(|v| v.bytes.len()).sum::<usize>() + head.bytes.len()) as u64;
@@ -399,11 +517,14 @@ async fn commit(s: &AppState, ip: &str, head: Head, versions: Vec<BatchVersion>,
         None
     };
     policy::may_publish(s, &pin_s)?;
-    for a in &adds {
-        repo::enforce(s, &pin_s, a)?;
+    // The largest of each: a limit is per version, and one over it is enough.
+    let most = |f: fn(&repo::Adds) -> u64| adds.iter().map(f).max();
+    if let (Some(largest), Some(files), Some(version_bytes), Some(live)) = (most(|a| a.largest), most(|a| a.files), most(|a| a.version_bytes), most(|a| a.live))
+    {
+        repo::enforce(s, &pin_s, &repo::Adds { largest, files, version_bytes, live })?;
     }
     // A repository's blocks were charged as they were staged.
-    let live = adds.first().map_or(0, |a| a.live);
+    let live = adds.first().map_or(records, |a| a.live);
     let (sent, staged) = if is_tree { (records, live - records) } else { (live, 0) };
     policy::take_publish(s, ip, &pin_s, row.is_none(), sent, staged)?;
 
@@ -416,12 +537,16 @@ async fn commit(s: &AppState, ip: &str, head: Head, versions: Vec<BatchVersion>,
     let keys = ids.iter().flat_map(|(v, c)| [format!("cid:{v}"), format!("cid:{c}")]).chain([format!("cid:{hs}")]);
     let block_locks = s.locks.lock_all(keys).await;
     let checked = started.elapsed();
-    for v in &vs {
-        if let Some(c) = &v.content {
-            s.store.put_block(&v.body.to_string(), c).await?;
-        }
-        s.store.put_block(&v.cid.to_string(), &v.bytes).await?;
-    }
+    let puts: Vec<_> = vs
+        .iter()
+        .map(|v| async move {
+            if let Some(c) = &v.content {
+                s.store.put_block(&v.body.to_string(), c).await?;
+            }
+            s.store.put_block(&v.cid.to_string(), &v.bytes).await
+        })
+        .collect();
+    futures::stream::iter(puts).buffer_unordered(16).try_collect::<Vec<_>>().await?;
     s.store.put_block(&hs, &head.bytes).await?;
     s.store.put_ipns(&pin_s, &head.ipns).await?;
 
@@ -438,16 +563,16 @@ async fn commit(s: &AppState, ip: &str, head: Head, versions: Vec<BatchVersion>,
             return Err(ApiError::removed("pin", true));
         }
         tx.execute(
-            "INSERT INTO pins (id, seq, head_cid, version_cid, latest_n, ipns, created, updated)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
-             ON CONFLICT(id) DO UPDATE SET seq = ?2, head_cid = ?3, version_cid = ?4, latest_n = ?5, ipns = ?6, updated = ?7, ipns_put = NULL",
-            params![pin_s, head.record.seq, hs, last_vs, last.record.n, head.ipns, t],
+            "INSERT INTO pins (id, seq, head_cid, version_cid, latest_n, ipns, created, updated, last_n, named)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9)
+             ON CONFLICT(id) DO UPDATE SET seq = ?2, head_cid = ?3, version_cid = ?4, latest_n = ?5, ipns = ?6, updated = ?7, last_n = ?8, named = ?9,
+                 ipns_put = NULL",
+            params![pin_s, head.record.seq, hs, head.record.head.to_string(), plan.latest_n, head.ipns, t, plan.last_n, plan.named],
         )?;
-        for ((v, (vcid, body)), a) in vs.iter().zip(&ids).zip(&adds) {
-            tx.execute(
-                "INSERT INTO versions (pin, n, cid, content_cid, created, tree, files, bytes) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![pin_s, v.record.n, vcid, body, v.record.created, is_tree, a.files, a.version_bytes],
-            )?;
+        for (((v, (vcid, body)), a), parents) in vs.iter().zip(&ids).zip(&adds).zip(&plan.parents) {
+            tx.prepare_cached("INSERT INTO versions (pin, n, cid, content_cid, created, tree, files, bytes) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")?
+                .execute(params![pin_s, v.record.n, vcid, body, v.record.created, is_tree, a.files, a.version_bytes])?;
+            crate::db::set_parents(&tx, &pin_s, v.record.n, parents)?;
             if let Some(c) = &v.content {
                 crate::db::hold(&tx, &pin_s, body, Some(c.len() as u64), true, 1)?;
             }
@@ -456,8 +581,9 @@ async fn commit(s: &AppState, ip: &str, head: Head, versions: Vec<BatchVersion>,
         if let Some(w) = &walk {
             repo::hold_tree(&tx, &pin_s, &roots, w)?;
         }
+        crate::db::set_tips(&tx, &pin_s, &plan.old, &plan.new)?;
         crate::db::hold(&tx, &pin_s, &hs, Some(head.bytes.len() as u64), false, 1)?;
-        kubo_queue::put(s, &tx, &pin_s, &hs, first.record.n as i64, last.record.n as i64)?;
+        tell_kubo(s, &tx, &pin_s, &hs, &plan)?;
         if let Some(r) = &row {
             unhold_record(s, &tx, &pin_s, &r.head_cid)?;
         }
@@ -474,17 +600,55 @@ async fn commit(s: &AppState, ip: &str, head: Head, versions: Vec<BatchVersion>,
     // The previous head record is no longer served (its row is gone). Its
     // bytes are deleted by the background loop, within a minute.
     s.purge_wake.notify_one();
-    published(s, &pin_s, last.record.n, &last_vs, &last_cs, &hs, if row.is_some() { StatusCode::OK } else { StatusCode::CREATED })
+    published(s, &pin_s, ids.last(), &hs, if row.is_some() { StatusCode::OK } else { StatusCode::CREATED })
 }
 
-fn published(s: &AppState, pin: &str, n: u64, version: &str, content: &str, head: &str, status: StatusCode) -> ApiResult<Response> {
+/// The answer to a publish: its last version, or with none the one the pin
+/// shows.
+fn published(s: &AppState, pin: &str, last: Option<&(String, String)>, head: &str, status: StatusCode) -> ApiResult<Response> {
+    let row = s.db.pin(pin)?.ok_or_else(|| ApiError::not_found("pin"))?;
+    let v = s.db.version_by_cid(last.map_or(&row.version_cid, |v| &v.0))?.ok_or_else(|| ApiError::not_found("version"))?;
     let body = json!({
-        "pin": pin, "n": n, "version": version, "content": content, "head": head,
-        "links": links(s, pin, n, version),
+        "pin": pin, "n": v.n, "version": v.cid, "content": v.content_cid, "head": head,
+        "links": links(s, pin, v.n, &v.cid),
         // When it will go if nobody opens it through a link, or null.
         "unclaimed": policy::notice(s, pin)?,
     });
     Ok((status, Json(body)).into_response())
+}
+
+/// `POST /api/v1/prune`: remove versions that no name of the pin reaches.
+/// Nothing else does (D271).
+pub async fn prune(State(s): State<AppState>, headers: HeaderMap, addr: Option<Extension<ConnectInfo<SocketAddr>>>, body: Bytes) -> ApiResult<Response> {
+    let ip = client_ip(&s, &headers, addr.map(|a| (a.0).0));
+    limit_ip(&s, &ip)?;
+    let body = PruneBody::decode(&body)?;
+    let (pin, cmd) = repo::signed_command(&s, &body.command, "prune")?;
+    if cmd.target != Some(kunai_core::wire::batch_target(&body.versions)) {
+        return Err(ApiError::bad("the command was signed for other versions"));
+    }
+    limit_pin(&s, &pin)?;
+    let st = s.clone();
+    s.whole(async move { prune_signed(&st, pin.to_string(), body.versions).await }).await
+}
+
+async fn prune_signed(s: &AppState, pin: String, cids: Vec<Cid>) -> ApiResult<Response> {
+    let pin_lock = s.locks.lock(format!("pin:{pin}")).await;
+    let r = s.db.pin(&pin)?.ok_or_else(|| ApiError::not_found("pin"))?;
+    if r.removed {
+        return Err(ApiError::removed("pin", r.by_instance));
+    }
+    // One that is not there went before: a request sent twice does no harm.
+    let mut gone = vec![];
+    for c in &cids {
+        gone.extend(s.db.version_by_cid(&c.to_string())?.filter(|v| v.pin == pin));
+    }
+    let purge = removal::prune(s, &r, &gone)?.ok_or_else(|| {
+        ApiError::conflict("a branch, a tag or a version that stays still leads to one of these; nothing was removed. List them again", current(&r))
+    })?;
+    drop(pin_lock);
+    removal::finish(s, Some(&pin), &purge).await?;
+    Ok(Json(json!({ "pin": pin, "pruned": gone.len() })).into_response())
 }
 
 pub async fn unpin(State(s): State<AppState>, headers: HeaderMap, addr: Option<Extension<ConnectInfo<SocketAddr>>>, body: Bytes) -> ApiResult<Response> {
@@ -537,9 +701,15 @@ pub async fn pin_info(State(s): State<AppState>, Path(pin): Path<String>, axum::
         _ => None,
     };
     let denied = s.db.denied_pairs(&page.iter().map(|v| [v.cid.as_str(), v.content_cid.as_str()]).collect::<Vec<_>>())?;
+    let parents = match (page.last(), page.first()) {
+        (Some(a), Some(b)) => s.db.parents(&pin, a.n, b.n)?,
+        _ => Default::default(),
+    };
+    let numbers: Vec<u64> = page.iter().map(|v| v.n).collect();
     let mut versions = serde_json::to_value(page).map_err(ApiError::internal)?;
     // A denied version stays in the list (the chain is public).
-    for (v, denied) in versions.as_array_mut().into_iter().flatten().zip(denied) {
+    for ((v, denied), n) in versions.as_array_mut().into_iter().flatten().zip(denied).zip(numbers) {
+        v["parents"] = json!(parents.get(&n).map(Vec::as_slice).unwrap_or_default());
         if denied {
             v["denied"] = Value::Bool(true);
         }
@@ -552,6 +722,10 @@ pub async fn pin_info(State(s): State<AppState>, Path(pin): Path<String>, axum::
         "head": r.head_cid,
         "version": r.version_cid,
         "latest": r.latest_n,
+        "last": r.last_n,
+        "names": s.db.counts(&pin)?.1,
+        // Tips whose content was removed: a client looks further back.
+        "gone": s.db.gone_tips(&pin)?,
         "signer": r.id,
         "created": r.created,
         "updated": r.updated,
@@ -583,6 +757,13 @@ pub async fn car(
     }
     let ip = client_ip(&s, &headers, addr.map(|a| (a.0).0));
     crate::car::serve(&s, &pin, &v, q.as_deref(), &ip).await
+}
+
+/// `POST /api/v1/car`: many versions of a history as one stream.
+pub async fn cars(State(s): State<AppState>, headers: HeaderMap, addr: Option<Extension<ConnectInfo<SocketAddr>>>, body: Bytes) -> ApiResult<Response> {
+    let ask = serde_json::from_slice(&body).map_err(|e| ApiError::bad(format!("the versions to send: {e}")))?;
+    let ip = client_ip(&s, &headers, addr.map(|a| (a.0).0));
+    crate::car::serve_many(&s, ask, &ip)
 }
 
 /// `GET /api/v1/ipns/<pin id>`: the signed record, as fresh as a client can get it.

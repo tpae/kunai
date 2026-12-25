@@ -9,6 +9,8 @@ use kunai_core::build::Prepared;
 use kunai_core::car::{self, Links};
 use kunai_core::cids::{self, Cid};
 use kunai_core::keys::{NodeKey, Seed};
+use kunai_core::names::Names;
+use kunai_core::records::VersionRecord;
 use kunai_core::rekey::{self, Resealed};
 use kunai_core::tree::{self, Block, Child, Kind, Resealing};
 use kunai_core::verify::{self, PinState};
@@ -22,6 +24,10 @@ pub struct Job {
     seed: Seed,
     index: u64,
     state: PinState,
+    /// The version that is sealed again: the latest, or that of `branch`.
+    record: VersionRecord,
+    /// The branch to bring up to the keys of now, instead of re-keying.
+    branch: Option<(String, Names)>,
     path: String,
     root: Cid,
     /// Folders and the lists of large files' pieces.
@@ -35,6 +41,7 @@ pub struct Job {
     /// The content of a pin that is one file.
     single: Option<Vec<u8>>,
     result: Option<Resealed>,
+    raised: Option<Child>,
     out: Outbox,
 }
 
@@ -93,6 +100,9 @@ impl Job {
         }
         let root = state.record.body_cid();
         Ok(Job {
+            record: state.record.clone(),
+            branch: None,
+            raised: None,
             out: Outbox::new(&seed, index),
             seed,
             index,
@@ -109,9 +119,42 @@ impl Job {
         })
     }
 
+    /// Bring the branch or tag `name`, which is at `record`, up to the keys
+    /// the pin has now, as a link that follows it needs.
+    pub fn catch_up(seed: Seed, index: u64, state: PinState, name: &str, cid: &Cid, record: VersionRecord) -> Result<Job> {
+        let names = Names::of_owner(&seed, index, &state)?;
+        if names.refs.get(name).map(|r| r.at) != Some(*cid) || record.tree.is_none() {
+            return Err(Error::Invalid("the branch has moved".into()));
+        }
+        let mut job = Job::new(seed, index, state, "")?;
+        job.root = record.body_cid();
+        job.queue = [job.root].into();
+        job.asked = [job.root].into();
+        job.record = record;
+        job.branch = Some((name.into(), names));
+        Ok(job)
+    }
+
+    /// The paths that are sealed again, whole.
+    fn paths(&self) -> Vec<&str> {
+        match &self.branch {
+            Some((_, n)) if self.record.enc.epoch == n.epoch => n.rekeyed.iter().map(|r| r.path.as_str()).collect(),
+            Some(_) => vec![""],
+            None => vec![&self.path],
+        }
+    }
+
+    /// Seal the tree again, or as much of that as `io` does.
+    fn run(&self, top: &Child, io: &mut dyn Resealing) -> Result<(Option<Resealed>, Option<Child>)> {
+        Ok(match &self.branch {
+            Some((_, names)) => (None, Some(rekey::raise(&self.seed, self.index, names, top, io)?)),
+            None => (Some(rekey::reseal_with(&self.seed, self.index, &self.state, top, &self.path, io)?), None),
+        })
+    }
+
     /// The blocks to fetch next, at most `max`; none when all are here.
     pub fn want(&mut self, max: usize) -> Result<Vec<Cid>> {
-        if self.state.record.tree.is_none() {
+        if self.record.tree.is_none() {
             return Ok(if self.single.is_some() { vec![] } else { vec![self.root] });
         }
         if self.pieces.is_none() && self.queue.iter().all(|c| self.nodes.contains_key(c)) {
@@ -122,7 +165,7 @@ impl Job {
     }
 
     fn top(&self) -> Result<Child> {
-        let key = self.seed.root_key(self.index, self.state.record.enc.epoch);
+        let key = self.seed.root_key(self.index, self.record.enc.epoch);
         let mut src = |c: &Cid| held(&self.nodes, c);
         let node = tree::load_node(&mut src, &self.root, &key)?;
         let (oid, size) = tree::node_summary(&mut src, &node)?;
@@ -133,18 +176,22 @@ impl Job {
     fn descend(&mut self) -> Result<()> {
         // The way to the path, one folder at a time.
         let access = Access::Owner { seed: self.seed.clone(), index: self.index };
-        let missing = std::cell::Cell::new(None);
-        let mut src = |c: &Cid| held(&self.nodes, c).inspect_err(|_| missing.set(Some(*c)));
-        let found = access.find(&mut src, &self.state.record, &self.path);
-        let at = match (found, missing.get()) {
-            (_, Some(c)) if !is_piece(&c) => {
-                self.ask(c);
-                return Ok(());
+        let mut todo = vec![];
+        for path in self.paths().into_iter().map(String::from).collect::<Vec<_>>() {
+            let missing = std::cell::Cell::new(None);
+            let mut src = |c: &Cid| held(&self.nodes, c).inspect_err(|_| missing.set(Some(*c)));
+            let found = access.find(&mut src, &self.record, &path);
+            match (found, missing.get()) {
+                (_, Some(c)) if !is_piece(&c) => {
+                    self.ask(c);
+                    return Ok(());
+                }
+                // A branch need not have what was re-keyed on another.
+                (Err(Error::Invalid(_)), _) if self.branch.is_some() => {}
+                (r, _) => todo.push(r?.ok_or_else(|| Error::Invalid("no such path".into()))?.child.cid),
             }
-            (r, _) => r?.ok_or_else(|| Error::Invalid("no such path".into()))?.child,
-        };
+        }
         // Everything below it: which blocks are folders is in the clear.
-        let mut todo = vec![at.cid];
         let mut seen = std::collections::HashSet::new();
         while let Some(c) = todo.pop() {
             if is_piece(&c) || !seen.insert(c) {
@@ -165,7 +212,7 @@ impl Job {
         // Last, the rest of the folders above: a large one is several blocks.
         let Some(root) = self.nodes.get(&self.root) else { return Ok(()) };
         if let Links::Tree(l) = car::links(&self.root, root)?
-            && !self.path.is_empty()
+            && (!self.path.is_empty() || self.branch.is_some())
             && let Err(e) = self.top()
         {
             let parts: Vec<Cid> = l.into_iter().filter(|c| !is_piece(c) && !self.nodes.contains_key(c)).collect();
@@ -177,7 +224,7 @@ impl Job {
         }
         let top = self.top()?;
         let mut plan = Plan { nodes: &self.nodes, pieces: Default::default(), order: Default::default(), missing: None };
-        let r = rekey::reseal_with(&self.seed, self.index, &self.state, &top, &self.path, &mut plan);
+        let r = self.run(&top, &mut plan);
         if let Some(c) = plan.missing {
             self.ask(c);
             return Ok(());
@@ -201,7 +248,7 @@ impl Job {
         if !self.asked.contains(&c) {
             return Err(Error::Invalid(format!("block {c} was not asked for")));
         }
-        if self.state.record.tree.is_none() {
+        if self.record.tree.is_none() {
             self.single = Some(bytes);
         } else if let Some((kind, old, new)) = self.pieces.as_ref().and_then(|p| p.get(&c)) {
             let b = tree::reseal_leaf(*kind, old, new, &c, &bytes)?;
@@ -224,12 +271,24 @@ impl Job {
 
     /// Build the folders once every piece is sealed.
     pub fn finish(&mut self) -> Result<()> {
-        if self.state.record.tree.is_some() {
+        if self.record.tree.is_some() {
             let top = self.top()?;
-            let mut io = Finish { nodes: &self.nodes, done: &self.done, out: &mut self.out };
-            self.result = Some(rekey::reseal_with(&self.seed, self.index, &self.state, &top, &self.path, &mut io)?);
+            let mut out = std::mem::replace(&mut self.out, Outbox::new(&self.seed, self.index));
+            let r = self.run(&top, &mut Finish { nodes: &self.nodes, done: &self.done, out: &mut out });
+            self.out = out;
+            (self.result, self.raised) = r?;
         }
         Ok(())
+    }
+
+    /// The branch's next version; nothing when its tree is under those keys
+    /// already.
+    pub fn next(&self, now: u64) -> Result<Option<rekey::CaughtUp>> {
+        let (Some((name, names)), Some(root)) = (&self.branch, &self.raised) else { return Err(Error::Invalid("not sealed yet".into())) };
+        if root.cid == self.root {
+            return Ok(None);
+        }
+        rekey::catch_up(&self.seed, self.index, &self.state, names.clone(), name, &self.record, root.clone(), now).map(Some)
     }
 
     pub fn publish(&self, now: u64) -> Result<Prepared> {
@@ -247,6 +306,15 @@ fn is_piece(c: &Cid) -> bool {
 
 // --- For the page ---------------------------------------------------------------
 
+#[derive(serde::Serialize)]
+struct NextOut {
+    #[serde(with = "serde_bytes")]
+    body: Vec<u8>,
+    seq: u64,
+    version: String,
+    n: u64,
+}
+
 #[wasm_bindgen]
 pub struct Rekey(Job);
 
@@ -259,6 +327,25 @@ impl Rekey {
         let p = sd.pin_key(index as u64).pin_id();
         let state = verify::verify_state(&p, ipns, head, version, now as u64).map_err(crate::err)?.0;
         Ok(Rekey(Job::new(sd, index as u64, state, path).map_err(crate::err)?))
+    }
+
+    /// To bring the branch or tag `name` up to the keys the pin has now.
+    /// `at` is the version it is at, and `record` that version's record.
+    #[allow(clippy::too_many_arguments)]
+    pub fn catch_up(seed: &[u8], index: u32, ipns: &[u8], head: &[u8], version: &[u8], name: &str, at: &str, record: &[u8], now: f64) -> crate::R<Rekey> {
+        let sd = crate::seed(seed)?;
+        let p = sd.pin_key(index as u64).pin_id();
+        let state = verify::verify_state(&p, ipns, head, version, now as u64).map_err(crate::err)?.0;
+        let at = crate::cid(at)?;
+        let rec = verify::verify_version(&p, &at, record).map_err(crate::err)?;
+        Ok(Rekey(Job::catch_up(sd, index as u64, state, name, &at, rec).map_err(crate::err)?))
+    }
+
+    /// `{body, seq, version, n}` for `POST /api/v1/publish/batch`, or nothing
+    /// when the branch needs no new version.
+    pub fn next(&self, now: f64) -> crate::R<JsValue> {
+        let next = self.0.next(now as u64).map_err(crate::err)?;
+        crate::js(&next.map(|n| NextOut { body: n.body, seq: n.seq, version: n.version.to_string(), n: n.n }))
     }
 
     pub fn want(&mut self, max: usize) -> crate::R<Vec<String>> {
@@ -392,5 +479,54 @@ mod tests {
         let mut j = Job::new(seed, 0, state, "nope").unwrap();
         j.put(root.cid, blocks[&root.cid].clone()).unwrap();
         assert!(j.want(8).is_err());
+    }
+
+    /// A branch that did not move when a path, or the whole pin, was re-keyed.
+    #[test]
+    fn a_branch_is_caught_up() {
+        let seed = Seed::generate();
+        let key = seed.root_key(0, 0);
+        let mut blocks: HashMap<Cid, Vec<u8>> = HashMap::new();
+        let mut kids = vec![];
+        for p in ["a/b/c.txt", "a/d.txt", "e/f.txt", "top.md"] {
+            let (c, b) = tree::build_file(p.rsplit('/').next().unwrap(), p.as_bytes(), false, &tree::path_key(&key, p).unwrap()).unwrap();
+            blocks.extend(b);
+            kids.push((p.to_string(), c));
+        }
+        let mut sink = vec![];
+        let root = tree::build_root(kids, &key, &mut |b| sink.push(b)).unwrap();
+        blocks.extend(sink);
+        let p = build::prepare_publish_tree(&seed, 0, None, &root, None, &[], 5).unwrap();
+        let first = verify::verify_state(&p.pin, &p.body.ipns, &p.body.head, &p.body.version, 5).unwrap().0;
+        for path in ["a", ""] {
+            let mut names = Names::of_owner(&seed, 0, &first).unwrap();
+            let at = names.head().unwrap().clone();
+            names.refs.insert("refs/heads/old".into(), at.clone());
+            let (_, head, ipns, _) = build::prepare_head(&seed, 0, Some(&first), &names, first.version, 6).unwrap();
+            let state = verify::verify_state(&p.pin, &ipns, &head, &p.body.version, 6).unwrap().0;
+            let r = rekey::reseal(&seed, 0, &state, &root, path, &mut |c| Ok(blocks[c].clone()), &mut |_| Ok(())).unwrap();
+            let re = rekey::prepare(&seed, 0, &state, &r, 7).unwrap();
+            let now = verify::verify_state(&p.pin, &re.body.ipns, &re.body.head, &re.body.version, 7).unwrap().0;
+            let mut job = Job::catch_up(seed.clone(), 0, now.clone(), "refs/heads/old", &first.version, first.record.clone()).unwrap();
+            let mut fetched = 0;
+            loop {
+                let w = job.want(4).unwrap();
+                if w.is_empty() {
+                    break;
+                }
+                for c in w {
+                    job.put(c, blocks[&c].clone()).unwrap();
+                    fetched += 1;
+                }
+            }
+            job.finish().unwrap();
+            let next = job.next(8).unwrap().unwrap();
+            assert_eq!(next.n, 3);
+            // The same keys as the re-key gave the same files.
+            assert_eq!(job.raised.as_ref().unwrap().cid, r.root.cid, "{path:?}");
+            assert_eq!(fetched, if path.is_empty() { blocks.len() } else { 5 }, "nothing of e/ or top.md for a path");
+            let old = Job::catch_up(seed.clone(), 0, state, "refs/heads/old", &now.version, first.record.clone());
+            assert!(old.is_err(), "it is not there any more");
+        }
     }
 }

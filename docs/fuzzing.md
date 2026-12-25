@@ -7,6 +7,7 @@ Every parser of data that can come from a stranger has a target in `fuzz/`:
 | `records` | Every request body and signed record, as bytes from the network |
 | `signed` | A version record its owner signed, whatever is in it, with its sealed metadata |
 | `heads` | A signed head record, its IPNS record and state |
+| `names` | The sealed list of branches and tags in a head record; tag objects; ref names |
 | `tree` | Directories whose sealed entries, links and nesting are the input |
 | `chunk_lists` | Chunk lists that name each other, read as a file and by range |
 | `grants` | A grant, and what its token opens |
@@ -38,6 +39,9 @@ target. An input that ever failed is kept in `fuzz/regressions/<target>` and run
 them. After a long run, `scripts/fuzz.sh --minimize` makes the corpus small again.
 
 ## What was run
+
+Session 10, 30 seconds for each target, as part of `scripts/verify.sh`: no crash and no hang. The target `names` is new (61,991 inputs, 4,033 edges, 418 MiB),
+and `records`, `heads`, `grants`, `tree` and `http` got inputs of this session's formats. The records of schema 2 stay in the corpus as `schema2-*`. The long run was not repeated.
 
 Session 9, 11 minutes for each target on one of four shared cores, with
 AddressSanitizer. No crash, no hang and nothing over the memory limit was left at the end; what earlier runs

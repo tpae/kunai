@@ -296,6 +296,7 @@ fn numbers_the_index_cannot_hold_are_refused() {
     let v = to_cbor(&v.sign_with(&key));
     let mut h: kunai_core::records::HeadRecord = from_cbor_strict(&good.body.head).unwrap();
     h.head = cbor_cid(&v);
+    h.names.as_mut().unwrap().refs[0].1 = h.head;
     let h = to_cbor(&h.sign_with(&key));
     let ipns = kunai_core::ipns::IpnsRecord::sign(&key, &cbor_cid(&h), 1, now() + 1_000_000, 60_000_000_000).encode();
     let (code, why) =
@@ -306,7 +307,7 @@ fn numbers_the_index_cannot_hold_are_refused() {
     s.inst().publish(&good).unwrap();
     let root = seed.root_key(0, 0);
     for expires in [u64::MAX, i64::MAX as u64 + 1] {
-        let t = Terms { key: &root, path: "", route: &[], version: None, label: None, expires: Some(expires), window: None };
+        let t = Terms { key: &root, path: "", route: &[], version: None, label: None, expires: Some(expires), window: None, follow: None };
         let g = prepare_grant(&seed, 0, &s.base, &Token::generate(), &t, now()).unwrap();
         let (code, why) = send(&s, "/api/v1/grants", kunai_core::wire::GrantBody { schema: kunai_core::SCHEMA, grant: g.encode() }.encode());
         assert_eq!(code, 400, "{why}");

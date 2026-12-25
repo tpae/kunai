@@ -28,7 +28,7 @@ pub struct CommandBody {
     pub command: Vec<u8>,
 }
 
-pub const MAX_BODY: usize = MAX_BLOCK + 256 * 1024;
+pub const MAX_BODY: usize = MAX_BLOCK + crate::MAX_HEAD + 256 * 1024;
 
 /// Most blocks in one staging request.
 pub const MAX_STAGE_BLOCKS: usize = 64;
@@ -61,10 +61,10 @@ pub struct BatchVersion {
     pub version: Vec<u8>,
 }
 
-/// Body of `POST /api/v1/publish/batch`: versions of an existing pin,
-/// oldest first, each naming the one before it as `prev` and the first
-/// naming the pin's current head; one head record that points at the last,
-/// and one IPNS record.
+/// Body of `POST /api/v1/publish/batch`: any number of versions, parents
+/// before children, one head record that says where every name points now,
+/// and one IPNS record. (With a head of schema 2: a line of versions on top
+/// of the pin's head.)
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct BatchBody {
     pub schema: u64,
@@ -120,6 +120,17 @@ pub struct HaveBody {
     #[serde(with = "serde_bytes")]
     pub command: Vec<u8>,
     pub cids: Vec<Cid>,
+}
+
+/// Body of `POST /api/v1/prune`: versions no name of the pin reaches, to be
+/// removed. `command` has op `prune` and `target` = [`batch_target`] of
+/// `versions`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct PruneBody {
+    pub schema: u64,
+    #[serde(with = "serde_bytes")]
+    pub command: Vec<u8>,
+    pub versions: Vec<Cid>,
 }
 
 /// Body of `POST /api/v1/claim`: one [`crate::records::Claim`].
@@ -185,6 +196,19 @@ impl HaveBody {
         let v: Self = decode_capped(b, MAX_HAVE * 48 + 64 * 1024)?;
         if v.schema != SCHEMA || v.cids.len() > MAX_HAVE {
             return Err(Error::Record(format!("at most {MAX_HAVE} CIDs per question")));
+        }
+        Ok(v)
+    }
+}
+
+impl PruneBody {
+    pub fn encode(&self) -> Vec<u8> {
+        to_cbor(self)
+    }
+    pub fn decode(b: &[u8]) -> Result<Self> {
+        let v: Self = decode_capped(b, MAX_HAVE * 48 + 64 * 1024)?;
+        if v.schema != SCHEMA || v.versions.is_empty() || v.versions.len() > MAX_HAVE {
+            return Err(Error::Record(format!("1 to {MAX_HAVE} versions per request")));
         }
         Ok(v)
     }

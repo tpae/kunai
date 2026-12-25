@@ -399,11 +399,17 @@ export async function found(seed, index) {
   if (info.removed) return { op: 'gone', i: index };
   Object.assign(row, { n: info.latest, created: info.created, updated: info.updated });
   try {
-    const v = (info.versions || []).find((x) => !x.removed && !x.denied);
+    // That of the default branch, or the newest that remains.
+    const there = (info.versions || []).filter((x) => !x.removed && !x.denied);
+    const v = there.find((x) => x.n === info.latest) || there[0];
     const version = new kunai.K.Version(kunai.K.Access.owner(seed, index), v.cid, await kunai.getBlock(v.cid));
     const m = version.meta();
     const { result } = await kunai.resolvePath(version, '');
     Object.assign(row, { name: m.title || '', kind: result.entries ? 'folder' : kunai.K.kind_of(m.title || '', m.lang), size: result.entry.size });
+    if (result.entries) {
+      const names = await kunai.namesOf(index, await kunai.fetchState(pin));
+      Object.assign(row, { branches: names.branches.length, tags: names.tags.length });
+    }
   } catch (e) { console.warn(e); } // it is listed without a name
   return { op: 'put', row };
 }

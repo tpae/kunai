@@ -6,10 +6,17 @@ takes a version's section for its release; the version is the one in
 
 ## 0.1.0
 
-The first release that is meant to be installed. Protocol 2.
+The first release that is meant to be installed. Protocol 2, and records of schema 3.
 
 ### For people who publish
 
+- **A pin is a whole git repository:** any number of branches and tags, merges, submodules, notes and other refs. `git push` of an existing repository sends
+  all of its history, and `git clone --depth` works. The names of branches and tags are sealed like everything else.
+- Pins from before are repositories with one branch, `main`. Nothing has to be done, and links go on working.
+- A share link can follow a branch or a tag, or show one version: `kunai share --branch`, `--tag`, `--version`. `get`, `verify` and the lists take the same.
+- `kunai branches`, `kunai tags`, and `kunai prune`, which alone removes versions that no branch leads to.
+- The app switches between branches and tags, shows merges in the history, and compares two of them.
+- [docs/mirroring.md](docs/mirroring.md): keep a pin in step with a GitHub repository.
 - The CLI and the git helper come as binaries for Linux (static, x86_64 and
   arm64) and macOS: `scripts/install.sh`.
 - The CLI says that it waits when a server limits it, and for how long, and
@@ -28,6 +35,9 @@ The first release that is meant to be installed. Protocol 2.
 
 ### For people who run an instance
 
+- **Upgrade the server before the clients.** Once a pin has a head of schema 3, older clients cannot push to it.
+- Plans have `names_per_pin` and `versions_per_pin`.
+- IPFS is told of the versions that branches and tags point at, and no longer of every version.
 - **Before you upgrade:** back up, then read `docs/runbook-upgrade.md`. The index and the
   block store are brought to their new versions when the server starts.
 - **Behind a proxy:** a client's address is taken from a header only from

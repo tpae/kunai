@@ -2,10 +2,10 @@
 //! link. A share link's token stays on this machine: the instance is asked
 //! for the wrapped key by lookup ID, and the key is unwrapped here.
 
-use crate::{Instance, index_of, load_seed};
+use crate::{Instance, index_of, load_seed, now};
 use anyhow::{Result, anyhow, bail};
 use kunai_core::access::Access;
-use kunai_core::fetch::{Source, Which};
+use kunai_core::fetch::{self, Source, Which};
 use kunai_core::grant::Token;
 use kunai_core::keys::Seed;
 use kunai_core::links::{Link, Target};
@@ -44,8 +44,12 @@ impl Reader {
                 }
                 Which::Version(v)
             }
-            (None, Some(n)) => Which::Number(n),
-            (None, None) => Which::Latest,
+            // Its number `n`, and not one of a branch it does not follow.
+            (None, Some(n)) => {
+                let tip = fetch::at(inst, &g.pin_id()?, access.follows(), now())?;
+                Which::Version(fetch::behind(inst, &g.pin_id()?, (tip.cid, tip.version), n)?.0)
+            }
+            (None, None) => access.follows(),
         };
         Ok(Reader { pin: g.pin_id()?, which, access })
     }

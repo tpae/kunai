@@ -243,20 +243,37 @@ pub async fn index_pin(s: &AppState, pin: &PinId, rec: &[u8], tombstones: &std::
         return Ok(None);
     };
     let head = verify::verify_head(pin, &info.head, &hbytes)?;
-    let mut cur = Some(head.head);
+    let names = head.names.as_ref();
+    let mut open: Vec<cids::Cid> = names.into_iter().flat_map(|n| n.refs.iter().map(|r| r.1).chain(n.kept.iter().copied())).chain([head.head]).collect();
+    let mut seen: std::collections::HashSet<cids::Cid> = Default::default();
     let mut chain = vec![];
-    while let Some(c) = cur {
+    while let Some(c) = open.pop() {
+        if !seen.insert(c) {
+            continue;
+        }
         // A takedown deletes a version's record, and with it the way
         // to the versions before it.
         let Some(vb) = s.store.get_block(&c.to_string()).await? else {
             eprintln!("{pin}: version record {c} is not in the store; it and the versions before it are left out");
-            break;
+            continue;
         };
         let v = verify::verify_version(pin, &c, &vb)?;
-        cur = v.prev;
+        open.extend(v.all_parents());
         chain.push((c, v, vb.len() as u64));
     }
-    let Some((latest_cid, latest, _)) = chain.first() else { return Ok(None) };
+    // Newest first, as its line was walked before there were branches.
+    chain.sort_by_key(|(_, v, _)| std::cmp::Reverse(v.n));
+    let number: std::collections::HashMap<cids::Cid, u64> = chain.iter().map(|(c, v, _)| (*c, v.n)).collect();
+    let Some(latest_n) = number.get(&head.head).copied() else { return Ok(None) };
+    let tips = match names {
+        None => crate::db::Tips { refs: [(vec![], latest_n)].into(), kept: Default::default() },
+        Some(n) => crate::db::Tips {
+            refs: n.refs.iter().filter_map(|(h, c)| Some((h.to_vec(), *number.get(c)?))).collect(),
+            kept: n.kept.iter().filter_map(|c| number.get(c).copied()).collect(),
+        },
+    };
+    let last_n = names.map_or(latest_n, |n| n.last);
+    let named = names.is_none() || head.default_version().is_some();
     let mut rows = vec![];
     let mut w = Walk::default();
     for (c, v, vsize) in &chain {
@@ -278,21 +295,24 @@ pub async fn index_pin(s: &AppState, pin: &PinId, rec: &[u8], tombstones: &std::
     for b in &w.missing {
         eprintln!("{pin}: block {b} is missing from the store");
     }
-    // The chain runs from the newest version to the first.
     let created = chain.last().map_or(0, |(_, v, _)| v.created);
     let n = rows.len();
     let mut c = s.db.conn();
     let tx = c.transaction()?;
     tx.execute(
-        "INSERT INTO pins (id, seq, head_cid, version_cid, latest_n, ipns, created, updated, removed)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0)
-         ON CONFLICT(id) DO UPDATE SET seq = ?2, head_cid = ?3, version_cid = ?4, latest_n = ?5, ipns = ?6, updated = ?8, ipns_put = NULL, removed = 0",
-        params![ps, head.seq, hs, latest_cid.to_string(), latest.n, rec, created, t],
+        "INSERT INTO pins (id, seq, head_cid, version_cid, latest_n, ipns, created, updated, removed, last_n, named)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10)
+         ON CONFLICT(id) DO UPDATE SET seq = ?2, head_cid = ?3, version_cid = ?4, latest_n = ?5, ipns = ?6, updated = ?8, ipns_put = NULL, removed = 0,
+             last_n = ?9, named = ?10",
+        params![ps, head.seq, hs, head.head.to_string(), latest_n, rec, created, t, last_n, named],
     )?;
     tx.execute("DELETE FROM gc_queue WHERE pin = ?1", [&ps])?;
     tx.execute("INSERT OR IGNORE INTO gc_blocks (cid) SELECT cid FROM held WHERE pin = ?1", [&ps])?;
     tx.execute("DELETE FROM held WHERE pin = ?1", [&ps])?;
     tx.execute("DELETE FROM usage WHERE pin = ?1", [&ps])?;
+    for t in ["refs", "kept", "parents"] {
+        tx.execute(&format!("DELETE FROM {t} WHERE pin = ?1"), [&ps])?;
+    }
     crate::db::hold(&tx, &ps, &hs, Some(hbytes.len() as u64), false, 1)?;
     for (vc, v, mark, vsize) in rows {
         // Files and bytes of a repository version stay as they were counted
@@ -309,8 +329,11 @@ pub async fn index_pin(s: &AppState, pin: &PinId, rec: &[u8], tombstones: &std::
                  files = coalesce(?8, files), bytes = coalesce(?9, bytes)",
             params![ps, v.n, vc, v.body_cid().to_string(), v.created, mark, v.is_tree(), files, bytes],
         )?;
+        let parents: Vec<u64> = v.all_parents().filter_map(|p| number.get(p).copied()).collect();
+        crate::db::set_parents(&tx, &ps, v.n, &parents)?;
         crate::db::hold(&tx, &ps, &vc, Some(vsize), false, 1)?;
     }
+    crate::db::set_tips(&tx, &ps, &Default::default(), &tips)?;
     for (cid, (count, size)) in &w.held {
         crate::db::hold(&tx, &ps, cid, Some(*size), true, *count)?;
     }
@@ -436,7 +459,7 @@ pub async fn plan_list(cfg: Config) -> Result<()> {
             Some(n) => n.to_string(),
         };
         println!(
-            "{name}{}: file {}, {} files and {} per version, {} per pin, {} per account, upload {} burst + {}/h, {} share links per pin",
+            "{name}{}: file {}, {} files and {} per version, {} per pin, {} per account, upload {} burst + {}/h, {} share links, {} names and {} versions per pin",
             if *name == s.plans.default { " (default)" } else { "" },
             lim(p.file_size, true),
             lim(p.files_per_version, false),
@@ -446,6 +469,8 @@ pub async fn plan_list(cfg: Config) -> Result<()> {
             lim(p.upload_burst, true),
             lim(p.upload_per_hour, true),
             lim(p.grants_per_pin, false),
+            lim(p.names_per_pin, false),
+            lim(p.versions_per_pin, false),
         );
     }
     let c = s.db.conn();

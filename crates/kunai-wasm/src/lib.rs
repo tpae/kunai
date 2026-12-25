@@ -6,19 +6,22 @@
 //! Tokens and lookup IDs are base64url strings. Times are Unix seconds.
 
 pub mod account;
-pub mod folder;
+pub mod compare;
+mod folder;
 pub mod outbox;
 pub mod rekey;
 
 use kunai_core::access::{Access as CoreAccess, Found};
 use kunai_core::build::{self, Draft, Prepared, find_index as core_find_index, prepare_publish as core_publish, prepare_unpin as core_unpin};
 use kunai_core::cids::{self, Cid};
+use kunai_core::fetch::Which;
 use kunai_core::git;
 use kunai_core::grant::{self, Grant, Terms, Token};
 use kunai_core::keychain::{self, KeychainKeys, KeychainPut};
 use kunai_core::keys::Seed;
 use kunai_core::lang;
 use kunai_core::links::{self, Target};
+use kunai_core::names::{self, BRANCHES, Names, Ref, TAGS};
 use kunai_core::pinid::PinId;
 use kunai_core::records::{Meta, Signed, VersionRecord};
 use kunai_core::tree::{self, Child, Kind};
@@ -53,10 +56,13 @@ fn pin(s: &str) -> R<PinId> {
 struct MetaOut {
     title: Option<String>,
     lang: String,
+    /// The first line of the commit's message; nothing where kunai wrote it.
+    subject: Option<String>,
 }
 
 fn meta_out(m: &Meta) -> MetaOut {
-    MetaOut { title: m.title.clone(), lang: lang::lang_of(m).to_string() }
+    let subject = m.git.message.as_ref().map(|t| String::from_utf8_lossy(t).lines().next().unwrap_or("").to_string());
+    MetaOut { title: m.title.clone(), lang: lang::lang_of(m).to_string(), subject }
 }
 
 // --- Seed and keys -----------------------------------------------------------
@@ -168,6 +174,54 @@ pub fn prepare_usage(s: &[u8], index: Option<u32>, origin: &str, now: f64) -> R<
     Ok(kunai_core::build::prepare_usage(&key, origin, now as u64).map_err(err)?.encode())
 }
 
+// --- Names ---------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct RefOut {
+    /// Without `refs/heads/` or `refs/tags/`.
+    name: String,
+    full: String,
+    /// The version it leads to.
+    at: String,
+    /// The commit, as git names it.
+    commit: String,
+    /// A tag with a tag object of its own.
+    annotated: bool,
+}
+
+#[derive(Serialize)]
+struct NamesOut {
+    /// The full name of the default branch.
+    default: Option<String>,
+    /// The epoch of the pin's root key, and whether some path has its own:
+    /// a branch from before is caught up before it is shared (`Rekey`).
+    epoch: u64,
+    rekeyed: bool,
+    branches: Vec<RefOut>,
+    tags: Vec<RefOut>,
+}
+
+/// The branches and tags of a pin this seed owns, opened from its sealed
+/// names. Names that lead to no commit are left out.
+#[wasm_bindgen]
+pub fn names_of(s: &[u8], index: u32, ipns: &[u8], head: &[u8], version: &[u8], now: f64) -> R<JsValue> {
+    let (sd, index) = (seed(s)?, index as u64);
+    let pin = sd.pin_key(index).pin_id();
+    let state = verify::verify_state(&pin, ipns, head, version, now as u64).map_err(err)?.0;
+    let names = Names::of_owner(&sd, index, &state).map_err(err)?;
+    let out = |prefix: &str, (n, r): (&str, &Ref)| -> R<RefOut> {
+        let commit = git::hex(&r.peeled().map_err(err)?);
+        Ok(RefOut { name: n.into(), full: format!("{prefix}{n}"), at: r.at.to_string(), commit, annotated: !r.tags.is_empty() })
+    };
+    js(&NamesOut {
+        branches: names.branches().filter(|r| r.1.what.is_none()).map(|r| out(BRANCHES, r)).collect::<R<_>>()?,
+        tags: names.tags().filter(|r| r.1.what.is_none()).map(|r| out(TAGS, r)).collect::<R<_>>()?,
+        epoch: names.epoch,
+        rekeyed: !names.rekeyed.is_empty(),
+        default: names.default,
+    })
+}
+
 // --- Verifying and reading ---------------------------------------------------
 
 #[derive(Serialize)]
@@ -188,12 +242,14 @@ struct HeadOut {
     pin: String,
     seq: u64,
     version: String,
+    /// The highest number of a version of the pin, when it has names.
+    last: Option<u64>,
 }
 
 #[wasm_bindgen]
 pub fn verify_head(pin_id: &str, cid_s: &str, bytes: &[u8]) -> R<JsValue> {
     let h = verify::verify_head(&pin(pin_id)?, &cid(cid_s)?, bytes).map_err(err)?;
-    js(&HeadOut { pin: pin_id.into(), seq: h.seq, version: h.head.to_string() })
+    js(&HeadOut { pin: pin_id.into(), seq: h.seq, version: h.head.to_string(), last: h.names.as_ref().map(|n| n.last) })
 }
 
 #[derive(Serialize)]
@@ -202,11 +258,15 @@ struct VersionOut {
     cid: String,
     n: u64,
     prev: Option<String>,
+    /// Every version it follows from, in git's order; more than one is a merge.
+    parents: Vec<String>,
     /// The content block, or for a repository the root tree.
     content: String,
     /// Whether the version is a repository.
     tree: bool,
     created: u64,
+    /// The epoch of the root key it is sealed under.
+    epoch: u64,
 }
 
 fn version_out(cid: &Cid, v: &VersionRecord) -> R<VersionOut> {
@@ -215,9 +275,11 @@ fn version_out(cid: &Cid, v: &VersionRecord) -> R<VersionOut> {
         cid: cid.to_string(),
         n: v.n,
         prev: v.prev.map(|c| c.to_string()),
+        parents: v.all_parents().map(|c| c.to_string()).collect(),
         content: v.body_cid().to_string(),
         tree: v.tree.is_some(),
         created: v.created,
+        epoch: v.enc.epoch,
     })
 }
 
@@ -234,7 +296,7 @@ pub fn verify_version(pin_id: &str, cid_s: &str, bytes: &[u8]) -> R<JsValue> {
     js(&version_out(&c, &v)?)
 }
 
-/// Check that `prev` of the child names the parent, one step back.
+/// Check that the child names the parent as one of its parents.
 #[wasm_bindgen]
 pub fn verify_link(child_cid: &str, child: &[u8], parent_cid: &str, parent: &[u8]) -> R<()> {
     let (c, p) = (cid(child_cid)?, cid(parent_cid)?);
@@ -306,6 +368,12 @@ pub fn langs() -> R<JsValue> {
 #[wasm_bindgen]
 pub fn scan_secrets(text: &str) -> R<JsValue> {
     js(&kunai_core::scan::scan(text))
+}
+
+/// The changed parts of a text as `diff -u` shows them, three lines around each.
+#[wasm_bindgen]
+pub fn text_hunks(old: &str, new: &str) -> Vec<String> {
+    kunai_core::diff::hunks(old, new)
 }
 
 #[wasm_bindgen]
@@ -387,6 +455,9 @@ struct GrantOut {
     path: String,
     label: Option<String>,
     version: Option<String>,
+    /// The full name of the branch or tag it follows; `None` for the
+    /// default branch.
+    follows: Option<String>,
     expires: Option<u64>,
     window: Option<u64>,
     created: u64,
@@ -407,6 +478,7 @@ pub fn read_grant(s: &[u8], index: u32, record: &[u8]) -> R<JsValue> {
         path: note.path,
         label: note.label,
         version: g.version.map(|c| c.to_string()),
+        follows: note.follows,
         expires: g.expires,
         window: g.window,
         created: g.created,
@@ -452,6 +524,27 @@ impl Access {
         self.only.map(|c| c.to_string())
     }
 
+    /// The full name of the branch or tag a link follows, which only its
+    /// token opens; nothing for the default branch.
+    pub fn follows(&self) -> Option<String> {
+        match &self.access {
+            CoreAccess::Shared(s) => s.follow.as_ref().map(|f| f.1.clone()),
+            _ => None,
+        }
+    }
+
+    /// The version a link shows by this verified head; nothing when the
+    /// branch or tag it follows is gone.
+    pub fn shown(&self, head_cid: &str, head: &[u8]) -> R<Option<String>> {
+        let h = verify::verify_head(&self.pin, &cid(head_cid)?, head).map_err(err)?;
+        Ok(match self.access.follows() {
+            Which::Version(c) => Some(c),
+            Which::Name(n) => h.names.as_ref().and_then(|x| x.at(&n)),
+            _ => h.default_version(),
+        }
+        .map(|c| c.to_string()))
+    }
+
     /// The last name of the one path this opens; nothing for a whole pin.
     pub fn path_name(&self) -> Option<String> {
         self.access.path_name().map(Into::into)
@@ -474,10 +567,11 @@ pub struct Version {
     record: VersionRecord,
     blocks: std::collections::HashMap<Cid, Vec<u8>>,
     /// The previous version's commit: Some(None) for version 1.
-    parent: Option<Option<git::Oid>>,
+    /// The commit ID of each parent, as far as they are known.
+    parents: Vec<Option<git::Oid>>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 struct EntryOut {
     name: String,
     kind: &'static str,
@@ -556,15 +650,20 @@ pub struct Ask {
     expires: Option<u64>,
     window: Option<u64>,
     fixed: bool,
+    follow: Option<String>,
+    /// The epoch of the pin's root key now, which gives the name its handle.
+    epoch: Option<u64>,
 }
 
 #[wasm_bindgen]
 impl Ask {
     /// `expires` in Unix seconds, `window` in seconds after first use; with
-    /// `fixed` the link shows this version only.
+    /// `fixed` the link shows this version only, with `follow` what that
+    /// branch or tag (its full name) leads to, else the default branch.
+    /// `epoch` is that of `names_of`.
     #[wasm_bindgen(constructor)]
-    pub fn new(label: Option<String>, expires: Option<f64>, window: Option<u32>, fixed: bool) -> Ask {
-        Ask { label, expires: expires.map(|e| e as u64), window: window.map(u64::from), fixed }
+    pub fn new(label: Option<String>, expires: Option<f64>, window: Option<u32>, fixed: bool, follow: Option<String>, epoch: Option<u32>) -> Ask {
+        Ask { label, expires: expires.map(|e| e as u64), window: window.map(u64::from), fixed, follow, epoch: epoch.map(u64::from) }
     }
 }
 
@@ -587,11 +686,13 @@ impl Version {
     pub fn new(access: &Access, version_cid: &str, version: &[u8]) -> R<Version> {
         let cid = cid(version_cid)?;
         let record = verify::verify_version(&access.pin, &cid, version).map_err(err)?;
-        let parent = if record.prev.is_none() { Some(None) } else { None };
-        Ok(Version { pin: access.pin, access: access.access.clone(), cid, record, blocks: Default::default(), parent })
+        // After a re-key the version says what its parents' commits are.
+        let said = access.access.meta(&record).ok().flatten().and_then(|m| m.git.parent_ids().ok().flatten()).unwrap_or_default();
+        let parents = record.all_parents().enumerate().map(|(i, _)| said.get(i).copied()).collect();
+        Ok(Version { pin: access.pin, access: access.access.clone(), cid, record, blocks: Default::default(), parents })
     }
 
-    /// Give the previous version record, so the commit's parent is checked.
+    /// Give the record of a parent. With all of them the commit is checked.
     pub fn set_prev(&mut self, prev_cid: &str, prev: &[u8]) -> R<()> {
         let c = cid(prev_cid)?;
         let pv = verify::verify_version(&self.pin, &c, prev).map_err(err)?;
@@ -599,7 +700,12 @@ impl Version {
         // A link reaches back to the last re-key of the whole pin.
         let locked = matches!(self.access, CoreAccess::Shared(_)) && pv.enc.epoch != self.record.enc.epoch;
         if let Some(m) = if locked { None } else { self.access.meta(&pv).map_err(err)? } {
-            self.parent = Some(Some(m.git.id20().map_err(err)?));
+            let id = m.git.id20().map_err(err)?;
+            for (p, at) in self.record.all_parents().zip(&mut self.parents) {
+                if *p == c {
+                    *at = Some(id);
+                }
+            }
         }
         Ok(())
     }
@@ -697,6 +803,8 @@ impl Version {
                 (f.child.key, f.route)
             };
             let token = Token::generate();
+            let root = seed.root_key(*index, ask.epoch.unwrap_or(self.record.enc.epoch));
+            let follow = ask.follow.as_deref().map(|n| (names::handle(&root, n), n));
             let terms = Terms {
                 key: &key,
                 path: &segs,
@@ -705,6 +813,7 @@ impl Version {
                 label: ask.label.as_deref(),
                 expires: ask.expires,
                 window: ask.window,
+                follow,
             };
             let g = grant::prepare_grant(seed, *index, origin, &token, &terms, now as u64)?;
             Ok(SharedOut { body: grant::grant_body(&g).encode(), token: token.text(), id: cids::cbor_cid(&g.encode()).to_string(), short: g.short_id() })
@@ -713,6 +822,12 @@ impl Version {
 }
 
 impl Version {
+    /// The same version, without the blocks fetched for it.
+    fn again(&self) -> Version {
+        let (access, record, parents) = (self.access.clone(), self.record.clone(), self.parents.clone());
+        Version { pin: self.pin, access, cid: self.cid, record, blocks: Default::default(), parents }
+    }
+
     fn find(&self, src: &mut tree::Fetch, path: &str) -> kunai_core::Result<Option<Found>> {
         self.access.find(src, &self.record, path)
     }
@@ -720,9 +835,9 @@ impl Version {
     /// Check the signed commit where the access can open it.
     fn commit(&self, f: &Found) -> kunai_core::Result<&'static str> {
         let (Some(meta), true) = (self.access.meta(&self.record)?, self.record.is_tree()) else { return Ok("path") };
-        match &self.parent {
+        match self.parents.iter().copied().collect::<Option<Vec<_>>>() {
             Some(p) => {
-                verify::check_tree_git(&self.record, &meta, &f.top.entry.oid(), p.as_ref())?;
+                verify::check_tree_git(&self.record, &meta, &f.top.entry.oid(), &p)?;
                 Ok("checked")
             }
             None => Ok("unchecked"),

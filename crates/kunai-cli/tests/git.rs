@@ -755,30 +755,8 @@ fn refused_pushes_publish_nothing() {
         assert_eq!(head_seq(&inst, &pin), seq, "{args:?} published something");
     };
 
-    // A merge commit.
-    git(&d, &me, &["checkout", "-q", "-b", "side"]);
-    write(&d, "side.txt", b"side\n");
-    git(&d, &me, &["add", "-A"]);
-    git(&d, &me, &["commit", "-q", "-m", "side"]);
-    git(&d, &me, &["checkout", "-q", "main"]);
-    write(&d, "main.txt", b"main\n");
-    git(&d, &me, &["add", "-A"]);
-    git(&d, &me, &["commit", "-q", "-m", "main"]);
-    git(&d, &me, &["merge", "-q", "--no-edit", "side"]);
-    refused(&d, &["push", "origin", "main"], "no merges");
-    git(&d, &me, &["reset", "-q", "--hard", "origin/main"]);
-    // Another branch, and a tag.
-    refused(&d, &["push", "origin", "side"], "main only");
-    git(&d, &me, &["tag", "v1"]);
-    refused(&d, &["push", "origin", "v1"], "no tags");
-    // Deleting main.
-    refused(&d, &["push", "origin", ":main"], "no deletes");
-    // A submodule.
-    let sub = git(&d, &me, &["rev-parse", "HEAD"]);
-    git(&d, &me, &["update-index", "--add", "--cacheinfo", &format!("160000,{sub},vendor/lib")]);
-    git(&d, &me, &["commit", "-q", "-m", "submodule"]);
-    refused(&d, &["push", "origin", "main"], "no submodules");
-    git(&d, &me, &["reset", "-q", "--hard", "origin/main"]);
+    // The default branch is not deleted.
+    refused(&d, &["push", "origin", ":main"], "is the default branch and cannot be deleted");
     // A file over the plan's file size, in the second of two commits: the
     // first is not published either.
     write(&d, "ok.txt", b"fine\n");
@@ -817,7 +795,7 @@ fn refused_pushes_publish_nothing() {
     git(&d, &me, &["reset", "-q", "--hard", "origin/main"]);
     // A force push: rewrite the pin's head commit.
     git(&d, &me, &["commit", "-q", "--amend", "-m", "rewritten"]);
-    refused(&d, &["push", "-f", "origin", "main"], "no force pushes");
+    refused(&d, &["push", "-f", "origin", "main"], "no forced push to the default branch");
     git(&d, &me, &["reset", "-q", "--hard", "origin/main"]);
     // Someone without the key.
     write(&d, "x.txt", b"x\n");
@@ -874,8 +852,9 @@ fn push_to_a_single_file_pin() {
     assert_eq!(log(&f), log(&d));
 }
 
+/// A new pin takes the whole history a repository has, in one push.
 #[test]
-fn a_new_pin_starts_from_one_commit() {
+fn a_new_pin_starts_with_a_whole_history() {
     let srv = start(false, |_| {});
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
@@ -889,18 +868,13 @@ fn a_new_pin_starts_from_one_commit() {
     write(&d, "two.txt", b"two\n");
     git(&d, &me, &["add", "-A"]);
     git(&d, &me, &["commit", "-q", "-m", "second"]);
-    // Two commits to a new pin: refused, with what to do instead.
     let pin = seed.pin_key(5).pin_id();
     git(&d, &me, &["remote", "add", "origin", &url(&srv, &pin)]);
-    let o = git_in(&d, &me, &["push", "origin", "main"]);
-    assert!(!o.ok && o.stderr.contains("kunai publish") && o.stderr.contains("no history import"), "{}", o.stderr);
-    assert!(!inst.pin_exists(&pin).unwrap());
-    // One parentless commit: a new pin.
-    git(&d, &me, &["checkout", "-q", "--orphan", "fresh"]);
-    git(&d, &me, &["commit", "-q", "-m", "only"]);
-    git(&d, &me, &["push", "-q", "origin", "fresh:main"]);
+    git(&d, &me, &["push", "-q", "origin", "main"]);
+    assert_eq!((latest_n(&inst, &pin), head_seq(&inst, &pin)), (2, 1), "two versions, one publish");
     let (_b, e) = clone_shared(&srv, &seed, &pin);
-    assert_eq!(log(&e), vec![git(&d, &me, &["rev-parse", "fresh"])]);
+    assert_eq!(log(&e), log(&d));
+    assert_eq!(log(&e).len(), 2);
     assert_eq!(std::fs::read(e.join("two.txt")).unwrap(), b"two\n");
 }
 
@@ -975,7 +949,9 @@ fn a_secret_in_a_push_is_named_and_remembered() {
         assert!(!o.stderr.contains(secret), "the secret itself is printed:\n{}", o.stderr);
         o.stderr
     };
-    let found = |pin: &PinId| -> Vec<(u64, String, u64)> { share::findings(&inst, &seed, pin).unwrap().into_iter().map(|f| (f.n, f.path, f.line)).collect() };
+    let found = |pin: &PinId| -> Vec<(u64, String, u64)> {
+        share::findings(&inst, &seed, pin, &Default::default()).unwrap().into_iter().map(|f| (f.n, f.path, f.line)).collect()
+    };
     let warning = "warning: conf/deploy.env:2 looks like a AWS access key";
 
     // An existing repository. A dry run warns too, and sends nothing.
@@ -996,7 +972,7 @@ fn a_secret_in_a_push_is_named_and_remembered() {
     assert_eq!(found(&pin), vec![first.clone()]);
 
     // A link to the file or above it reaches it; one beside it does not.
-    let f = share::findings(&inst, &seed, &pin).unwrap();
+    let f = share::findings(&inst, &seed, &pin, &Default::default()).unwrap();
     for (path, n) in [("", 1), ("conf", 1), ("conf/deploy.env", 1), ("con", 0), ("d0", 0)] {
         assert_eq!(kunai_core::build::reached(&f, path, None).len(), n, "{path:?}");
     }
@@ -1122,24 +1098,17 @@ fn push_after_the_latest_version_was_removed() {
     commit(&fresh, "six.txt", b"6\n");
     let o = git_in(&fresh, &me, &["push", "origin", "main"]);
     assert!(o.ok, "from a fresh clone:\n{}", o.stderr);
-    assert!(o.stderr.contains("git reset --keep") && o.stderr.contains("signature"), "{}", o.stderr);
     assert_eq!((latest_n(&inst, &pin), head_seq(&inst, &pin)), (7, 5), "three versions, one publish");
-    // What was published builds on the removed version's commit, and
-    // origin/main names it.
+    // What was published is what was committed: on the version the clone had.
     let (_d, check) = clone(&srv, &pin, &me);
     let got = log(&check);
-    assert_eq!(got.len(), 3, "three versions, then the removed one");
-    assert_eq!(git(&fresh, &me, &["rev-parse", "origin/main"]), got[0]);
-    let bottom = git(&check, &me, &["cat-file", "commit", &got[2]]);
-    assert!(bottom.contains(&format!("parent {before}")), "{bottom}");
-    assert_eq!(git(&fresh, &me, &["rev-parse", "main^{tree}"]), git(&check, &me, &["rev-parse", "HEAD^{tree}"]));
-    // The advice works, and the next push is an ordinary one.
-    git(&fresh, &me, &["reset", "-q", "--keep", "origin/main"]);
-    git(&fresh, &me, &["fsck", "--full"]);
-    assert_eq!(log(&fresh), got);
+    assert_eq!(got, log(&fresh));
+    assert_eq!(got.len(), 5, "three new commits on the two versions that are left");
+    assert!(!got.contains(&before) && !got.contains(&removed));
+    git(&check, &me, &["fsck", "--full"]);
     commit(&fresh, "seven.txt", b"7\n");
     let o = git_in(&fresh, &me, &["push", "origin", "main"]);
-    assert!(o.ok && !o.stderr.contains("reset --keep"), "{}", o.stderr);
+    assert!(o.ok, "{}", o.stderr);
     assert_eq!((latest_n(&inst, &pin), head_seq(&inst, &pin)), (8, 6));
 
     // A commit on an older version is still not a fast-forward.
@@ -1265,8 +1234,9 @@ fn requests(srv: &Srv, what: &str) -> usize {
     sent(srv).iter().filter(|l| l.contains(what)).count()
 }
 
-/// Clones and fetches use one stream per version, bring the objects that
-/// single block requests bring, and leave out what git has already.
+/// Clones and fetches use one stream, however many versions there are (D284),
+/// bring the objects that single block requests bring, and leave out what git
+/// has already.
 #[test]
 fn clone_and_fetch_by_stream() {
     let srv = start(true, |_| {});
@@ -1278,7 +1248,7 @@ fn clone_and_fetch_by_stream() {
         // The owner at the pin's address, and a reader with a share link.
         let (who, from) = if shared { (Who::reader(), remote(&share_all(&srv, &seed, &pin))) } else { (Who::owner(&seed), url(&srv, &pin)) };
         let (by_stream, by_block) = (who.clone().with("KUNAI_TRANSFER", "stream"), who.with("KUNAI_TRANSFER", "per-block"));
-        let count = || (requests(&srv, "GET /api/v1/car/"), requests(&srv, "GET /ipfs/"));
+        let count = || (requests(&srv, "GET /api/v1/car/") + requests(&srv, "POST /api/v1/car "), requests(&srv, "GET /ipfs/"));
         let c0 = count();
         let (_a, a) = clone_url(&from, &by_stream);
         let c1 = count();
@@ -1290,17 +1260,17 @@ fn clone_and_fetch_by_stream() {
         assert!(c2.1 - c1.1 > 18);
         assert_eq!(log(&a), log(&b));
 
-        // Two more versions, fetched together: two streams, each with what
-        // the version before it lacks.
+        // Two more versions, fetched together: one stream, of each what the
+        // version before it lacks.
         for i in 0..2 {
             files.insert(format!("d1/sub/f{i}.txt"), FileNode::File { data: format!("edit {i}\n").into_bytes(), exec: false });
             change(&inst, &seed, &pin, &format!("d1/sub/f{i}.txt"), format!("edit {i}\n").as_bytes());
         }
-        let (c3, h3) = (count(), requests(&srv, "?have="));
+        let c3 = count();
         git(&a, &by_stream, &["pull", "-q", "--ff-only"]);
         let c4 = count();
-        assert_eq!(c4.0 - c3.0, 2);
-        assert_eq!(requests(&srv, "?have=") - h3, 2);
+        assert_eq!(c4.0 - c3.0, 1);
+        assert!(c4.1 - c3.1 <= 8, "head and version records only: {}", c4.1 - c3.1);
         git(&b, &by_block, &["pull", "-q", "--ff-only"]);
         assert_eq!(log(&a), log(&b));
         for d in [&a, &b] {
@@ -1375,8 +1345,8 @@ fn a_push_of_several_commits_is_one_batch() {
     assert_eq!(head_seq(&inst, &pin), seq + 1);
     commit(9);
     git(&d, &me, &["push", "-q", "origin", "main"]);
-    // 4, 4 and the last one alone; and the list of pins after each push.
-    assert_eq!((requests(&srv, "POST /api/v1/publish/batch") - b0, requests(&srv, "POST /api/v1/publish HTTP") - s0), (3, 3));
+    // 4, 4 and the last one; and the list of pins after each push.
+    assert_eq!((requests(&srv, "POST /api/v1/publish/batch") - b0, requests(&srv, "POST /api/v1/publish HTTP") - s0), (4, 2));
     let (mut book, late) = kunai_cli::account::sync(&inst, &seed, kunai_cli::account::Look::Lost).unwrap();
     let rows = kunai_cli::account::list(&mut book, &srv.base, "", false).unwrap();
     assert!(late.is_none());
@@ -1604,10 +1574,10 @@ fn a_push_after_a_rekey_does_not_bring_an_old_key_back() {
     let key_of = |path: &str| {
         let v = at(&inst, &pin, Which::Latest, 0).unwrap().version;
         if path.is_empty() {
-            return Access::Shared(Shared { key: owner.root_key(&v).unwrap(), name: None, route: vec![], version: None });
+            return Access::Shared(Shared { key: owner.root_key(&v).unwrap(), name: None, route: vec![], version: None, follow: None });
         }
         let f = owner.find(&mut |c| inst.block(c), &v, path).unwrap().unwrap();
-        Access::Shared(Shared { name: Some(f.child.entry.name.clone()), key: f.child.key, route: f.route, version: None })
+        Access::Shared(Shared { name: Some(f.child.entry.name.clone()), key: f.child.key, route: f.route, version: None, follow: None })
     };
     let opens = |a: &Access| {
         let v = at(&inst, &pin, Which::Latest, 0).unwrap().version;
@@ -1654,4 +1624,41 @@ fn a_push_after_a_rekey_does_not_bring_an_old_key_back() {
     let (_f, d) = clone_shared(&srv, &seed, &pin);
     assert_eq!(std::fs::read(d.join("note.txt")).unwrap(), b"2\n");
     git(&d, &Who::reader(), &["fsck", "--full"]);
+}
+
+/// An everyday push starts git once, to read objects. Each more would cost
+/// it as much as a round trip.
+#[test]
+fn an_everyday_push_starts_few_programs() {
+    let srv = start(false, |_| {});
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let pin = publish(&inst, &seed, &sample(2, 2, "few"));
+    let me = Who::owner(&seed);
+    let (t, d) = clone(&srv, &pin, &me);
+    let trace = t.path().join("trace");
+    for (n, merge) in [(1, false), (3, false), (1, true)] {
+        if merge {
+            git(&d, &me, &["checkout", "-qb", "side"]);
+            write(&d, "side.txt", b"side\n");
+            git(&d, &me, &["add", "-A"]);
+            git(&d, &me, &["commit", "-qm", "side"]);
+            git(&d, &me, &["checkout", "-q", "main"]);
+        }
+        for i in 0..n {
+            write(&d, "n.txt", format!("{n} {i} {merge}\n").as_bytes());
+            git(&d, &me, &["add", "-A"]);
+            git(&d, &me, &["commit", "-qm", "more"]);
+        }
+        if merge {
+            git(&d, &me, &["merge", "-q", "--no-ff", "-m", "merge", "side"]);
+        }
+        let _ = std::fs::remove_file(&trace);
+        git(&d, &me.clone().with("GIT_TRACE", trace.to_str().unwrap()), &["push", "-q", "origin", "main"]);
+        let trace = std::fs::read_to_string(&trace).unwrap();
+        let ran: Vec<&str> = trace.lines().filter(|l| l.contains("trace: built-in: git") && !l.contains("git push")).collect();
+        assert_eq!(ran.len(), 1, "{ran:#?}");
+    }
+    let (_b, e) = clone(&srv, &pin, &me);
+    assert_eq!(git(&d, &me, &["rev-list", "main"]), git(&e, &me, &["rev-list", "main"]));
 }

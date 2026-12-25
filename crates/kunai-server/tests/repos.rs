@@ -268,7 +268,7 @@ fn versions_cost_what_changed() {
             for c in &only_v2 {
                 assert!(!k.has_block(c).await, "{c} removed from Kubo");
             }
-            assert!(k.has_block(&d1.root.cid.to_string()).await);
+            assert!(!k.has_block(&d1.root.cid.to_string()).await, "only what a branch points at is announced");
         });
     }
 

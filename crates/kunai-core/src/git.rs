@@ -19,9 +19,21 @@ pub const MODE_EXEC: &str = "100755";
 pub const MODE_DIR: &str = "40000";
 pub const MODE_SYMLINK: &str = "120000";
 pub const MODE_GITLINK: &str = "160000";
+/// Modes that old tools wrote and git still reads, with the plain ones.
+pub const OLD_MODES: [(&str, &str); 2] = [("040000", MODE_DIR), ("100664", MODE_FILE)];
+
+/// What git takes a mode for.
+pub fn plain_mode(mode: &str) -> &str {
+    OLD_MODES.iter().find(|m| m.0 == mode).map_or(mode, |m| m.1)
+}
 
 pub fn hex(id: &[u8]) -> String {
     id.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// An object ID from its 40 hex digits.
+pub fn parse_oid(hex: &str) -> Option<Oid> {
+    parse_hex(hex.as_bytes())
 }
 
 fn object_id(kind: &str, body: &[u8]) -> Oid {
@@ -65,7 +77,7 @@ impl BlobHasher {
 /// One entry of a git tree object.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitEntry<'a> {
-    pub mode: &'static str,
+    pub mode: &'a str,
     pub name: &'a [u8],
     pub id: Oid,
 }
@@ -192,6 +204,7 @@ pub fn parse_commit(body: &[u8]) -> Result<Commit> {
         committer: Some(c.fields.committer.clone()),
         headers: Some(c.fields.headers.clone()),
         message: Some(c.fields.message.clone()),
+        parents: None,
     };
     g.check_shape().map_err(|e| bad(&e.to_string()))?;
     Ok(c)
@@ -234,12 +247,11 @@ pub fn fields(meta: &Meta, pin_id: &str, created: u64) -> Fields {
     }
 }
 
-/// The commit ID of a version, given its root tree ID and the previous
-/// version's commit ID (`None` for version 1).
-pub fn version_commit(meta: &Meta, pin_id: &str, created: u64, tree: &Oid, parent: Option<&Oid>) -> Oid {
+/// The commit ID of a version, given its root tree ID and the commit IDs of
+/// its parents, in order.
+pub fn version_commit(meta: &Meta, pin_id: &str, created: u64, tree: &Oid, parents: &[Oid]) -> Oid {
     let f = fields(meta, pin_id, created);
-    let parents: Vec<Oid> = parent.into_iter().copied().collect();
-    commit_id(tree, &parents, &f.author, &f.committer, &f.headers, &f.message)
+    commit_id(tree, parents, &f.author, &f.committer, &f.headers, &f.message)
 }
 
 /// Frozen: the file extension a single-file pin's file has in its git tree,
@@ -280,17 +292,19 @@ pub fn single_file_tree(meta: &Meta, text: &[u8]) -> Oid {
 }
 
 /// Check `meta.git.id` against the commit computed from the version's tree.
-pub fn check_commit(meta: &Meta, pin_id: &str, created: u64, tree: &Oid, parent: Option<&Oid>) -> Result<()> {
-    let want = version_commit(meta, pin_id, created, tree, parent);
+pub fn check_commit(meta: &Meta, pin_id: &str, created: u64, tree: &Oid, parents: &[Oid]) -> Result<()> {
+    let want = version_commit(meta, pin_id, created, tree, parents);
     if meta.git.id20()? != want {
         return Err(Error::Hash(format!("git.id {} does not match the commit computed from the version ({})", hex(&meta.git.id), hex(&want))));
     }
     Ok(())
 }
 
-/// Fill `meta.git.id` for a version about to be signed.
-pub fn stamp(meta: &mut Meta, pin_id: &str, created: u64, tree: &Oid, parent: Option<&Oid>) {
-    meta.git.id = version_commit(meta, pin_id, created, tree, parent).to_vec();
+/// Fill `meta.git.id` for a version about to be signed. `older`: a parent is
+/// a version under an older key of the pin.
+pub fn stamp(meta: &mut Meta, pin_id: &str, created: u64, tree: &Oid, parents: &[Oid], older: bool) {
+    meta.git.id = version_commit(meta, pin_id, created, tree, parents).to_vec();
+    meta.git.parents = older.then(|| parents.iter().map(|p| serde_bytes::ByteBuf::from(p.to_vec())).collect());
 }
 
 /// Whether the metadata describes a repository.

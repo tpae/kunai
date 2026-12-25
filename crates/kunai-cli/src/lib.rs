@@ -23,6 +23,8 @@ pub mod account;
 pub mod blocks;
 pub mod car;
 pub mod dir;
+pub mod history;
+pub mod names;
 pub mod open;
 pub mod pace;
 pub mod par;
@@ -569,6 +571,21 @@ pub(crate) fn published(inst: &Instance, p: &Prepared, answer: &Value) -> Publis
     }
 }
 
+/// The pin that the next new one will be. Nothing is taken: the numbers of a
+/// seed's pins have no gaps, so one is used only by what is published there.
+pub fn new_pin(inst: &Instance, seed: &Seed) -> Result<PinId> {
+    let mut st = local_state();
+    for _ in 0..64 {
+        let pin = seed.pin_key(st.next_index).pin_id();
+        if !inst.pin_exists(&pin)? {
+            return Ok(pin);
+        }
+        st.next_index += 1;
+        st.skip(inst, seed);
+    }
+    bail!("could not find a free pin index")
+}
+
 /// Publish a new pin under the next free index of this seed.
 pub fn publish_new(inst: &Instance, seed: &Seed, text: &[u8], meta: Meta, findings: &[Finding]) -> Result<Published> {
     publish_new_in(inst, seed, text, meta, findings, false)
@@ -638,13 +655,7 @@ pub fn unpin(inst: &Instance, seed: &Seed, pin: &PinId, version: Option<u64>) ->
     let index = index_of(seed, pin)?;
     let target = match version {
         None => None,
-        Some(n) => {
-            let (state, _, latest) = fetch::latest(inst, pin, now())?;
-            if n == 0 || n > state.latest_n {
-                bail!("version {n} does not exist");
-            }
-            Some(fetch::walk(inst, pin, (state.version, latest), Some(n))?.pop().unwrap().0)
-        }
+        Some(n) => Some(names::numbered(inst, seed, pin, n)?.0),
     };
     inst.post_signed("/api/v1/unpin", &mut || Ok(prepare_unpin(seed, index, &inst.base, target, now())?.encode())).map_err(|e| match e {
         PublishError::Conflict(v) => anyhow!("conflict: {v}"),

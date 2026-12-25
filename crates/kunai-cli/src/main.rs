@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
+use kunai_cli::names::Named;
 use kunai_cli::*;
 use kunai_core::build::{findings, reached};
 use kunai_core::fetch::{Source, Which};
@@ -80,6 +81,8 @@ enum Cmd {
         /// that hold them.
         #[arg(long, value_name = "FIRST-LAST", allow_hyphen_values = true)]
         range: Option<String>,
+        #[command(flatten)]
+        of: Of,
         /// Accept a head older than one this machine verified before (after the
         /// instance was restored from a backup). Says which sequence is accepted
         /// and which is abandoned; later versions are lost on that instance.
@@ -90,6 +93,8 @@ enum Cmd {
     /// link to a path), what that path of a repository was in each version.
     History {
         link: String,
+        #[command(flatten)]
+        of: Of,
         #[arg(long)]
         path: Option<String>,
         /// Accept a head older than one this machine verified before (after the
@@ -103,6 +108,8 @@ enum Cmd {
     /// changed (only under --path, or the link's path) and their text diffs.
     Diff {
         link: String,
+        #[command(flatten)]
+        of: Of,
         #[arg(long)]
         from: Option<u64>,
         #[arg(long)]
@@ -129,9 +136,8 @@ enum Cmd {
         /// End this long after the link is first used, too: 10m, 1h, ...
         #[arg(long)]
         window: Option<String>,
-        /// Share this version only, instead of following the latest.
-        #[arg(long)]
-        version: Option<u64>,
+        #[command(flatten)]
+        of: Of,
         /// A note that only you can read, shown by `kunai links`.
         #[arg(long)]
         label: Option<String>,
@@ -164,6 +170,30 @@ enum Cmd {
         #[arg(long)]
         accept_rollback: bool,
     },
+    /// Print the address of a new pin, to push a git repository to with all of
+    /// its history: git remote add kunai $(kunai new); git push kunai --all.
+    /// The pin is made by the first push; until then this prints the same one.
+    New,
+    /// List the branches of a pin you own. The default one has a star.
+    Branches {
+        pin: String,
+        /// Make this branch the default: what the pin's address, new clones
+        /// and share links that follow the default branch show.
+        #[arg(long, value_name = "BRANCH")]
+        default: Option<String>,
+    },
+    /// List the tags of a pin you own.
+    Tags { pin: String },
+    /// Remove the versions of a pin you own that no branch and no tag leads
+    /// to: what force pushes and deleted branches left. Lists them and asks
+    /// first. Nothing else removes them, and until then they are stored and
+    /// counted.
+    Prune {
+        pin: String,
+        /// Do not ask.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Remove one version (--version N) or the whole pin from the instance.
     Unpin {
         link: String,
@@ -173,6 +203,8 @@ enum Cmd {
     /// Verify a pin, against any IPFS gateway with --gateway (no kunai server involved).
     Verify {
         link: String,
+        #[command(flatten)]
+        of: Of,
         #[arg(long)]
         gateway: Option<String>,
         /// Accept a head older than one this machine verified before (after the
@@ -206,6 +238,41 @@ enum Cmd {
         #[command(subcommand)]
         cmd: KeyCmd,
     },
+}
+
+/// Which version to show, of a pin you own. A branch and a tag are looked up
+/// on this machine: the instance is never told a name.
+#[derive(clap::Args)]
+struct Of {
+    /// What this branch leads to, instead of the default one.
+    #[arg(long, conflicts_with_all = ["tag", "version"])]
+    branch: Option<String>,
+    /// What this tag leads to.
+    #[arg(long, conflicts_with = "version")]
+    tag: Option<String>,
+    /// The version with this number, on any branch.
+    #[arg(long, value_name = "N")]
+    version: Option<u64>,
+}
+
+impl Of {
+    fn named(&self) -> Option<Named> {
+        self.branch.clone().map(Named::Branch).or(self.tag.clone().map(Named::Tag))
+    }
+    /// `r`, at the version asked for.
+    fn of(&self, src: &dyn Source, r: Reader) -> Result<Reader> {
+        let which = match (self.named(), self.version, &r.access) {
+            (None, None, _) => return Ok(r),
+            (Some(n), _, kunai_core::access::Access::Owner { seed, .. }) => Which::Version(n.find(&names::read_from(src, seed, &r.pin)?.1)?.at),
+            (Some(_), ..) => bail!("a share link shows the branch, tag or version it was made for, and no other names; --branch and --tag need a pin of yours"),
+            (None, Some(n), kunai_core::access::Access::Owner { .. }) => Which::Version(kunai_core::fetch::at(src, &r.pin, Which::Number(n), now())?.cid),
+            (None, Some(n), _) => {
+                let tip = kunai_core::fetch::at(src, &r.pin, r.which, now())?;
+                Which::Version(kunai_core::fetch::behind(src, &r.pin, (tip.cid, tip.version), n)?.0)
+            }
+        };
+        Ok(r.at(which))
+    }
 }
 
 /// What to take from a directory besides its source.
@@ -358,7 +425,7 @@ fn covers(path: &str) -> &str {
 /// Make a link unless it reaches something the scans found, and say on
 /// stderr what it is.
 fn share_cmd(inst: &Instance, seed: &kunai_core::keys::Seed, pin: &kunai_core::pinid::PinId, ask: &share::Ask, allow_secrets: bool) -> Result<share::NewLink> {
-    let found = share::findings(inst, seed, pin)?;
+    let found = share::findings(inst, seed, pin, ask)?;
     let found = reached(&found, ask.path.trim_matches('/'), ask.version);
     if !found.is_empty() && !allow_secrets {
         for f in &found {
@@ -496,17 +563,19 @@ fn get_repo(json: bool, inst: &Instance, rv: &dir::RepoVersion, path: &str, outp
 #[allow(clippy::too_many_arguments)]
 fn diff_cmd(json: bool, inst: &Instance, r: &Reader, from: Option<u64>, to: Option<u64>, path: &str, name_only: bool) -> Result<()> {
     let new = dir::open_version(inst, &to.map_or(r.clone(), |n| r.at(Which::Number(n))))?;
-    let from_n = match from {
-        Some(n) => n,
-        None if new.record.n > 1 => new.record.n - 1,
-        None => bail!("version 1 has no previous version; pass --from"),
+    // The version it was built on: the first parent of a merge.
+    let old = match (from, new.record.prev) {
+        (Some(n), _) => r.at(Which::Number(n)),
+        (None, Some(c)) => r.at(Which::Version(c)),
+        (None, None) => bail!("version {} has no previous version; pass --from", new.record.n),
     };
-    let old = dir::open_version(inst, &r.at(Which::Number(from_n)))?;
+    let old = dir::open_version(inst, &old)?;
+    let from_n = old.record.n;
     if !new.record.is_tree() || !old.record.is_tree() {
         // Single-file pins: a line diff of the two texts.
-        let a = get(inst, &inst.base, &r.at(Which::Number(from_n)))?;
-        let b = get(inst, &inst.base, &r.at(Which::Number(new.record.n)))?;
-        let h = dir::hunks(&a.text, &b.text);
+        let a = get(inst, &inst.base, &r.at(Which::Version(old.cid)))?;
+        let b = get(inst, &inst.base, &r.at(Which::Version(new.cid)))?;
+        let h = kunai_core::diff::hunks(&a.text, &b.text);
         return print(json, &h, |h| {
             println!("--- v{from_n}\n+++ v{}", new.record.n);
             for x in h {
@@ -548,7 +617,7 @@ fn diff_cmd(json: bool, inst: &Instance, r: &Reader, from: Option<u64>, to: Opti
                 dir::Change::Modified(_, x, y) => (text(x)?, text(y)?),
             };
             v["hunks"] = match (a, b) {
-                (Some(a), Some(b)) => serde_json::json!(dir::hunks(&a, &b)),
+                (Some(a), Some(b)) => serde_json::json!(kunai_core::diff::hunks(&a, &b)),
                 _ => serde_json::Value::Null,
             };
         }
@@ -586,6 +655,53 @@ fn claim_cmd(instance: &str, json: bool, link: &str, op: &str) -> Result<()> {
             println!("{pin} is linked to your account on {} ({} plan)", inst.base, v["plan"].as_str().unwrap_or("?"));
         } else {
             println!("{pin} is no longer linked to your account on {} ({} plan)", inst.base, v["plan"].as_str().unwrap_or("?"));
+        }
+    })
+}
+
+/// A pin this key made, by its ID or address.
+fn mine(pin: &str, instance: &str) -> Result<(Instance, kunai_core::keys::Seed, kunai_core::pinid::PinId)> {
+    let (l, inst) = parse_link(pin, instance)?;
+    let inst = inst.with_fresh(fresh(false));
+    let seed = load_seed(false)?;
+    let pin = own_pin(&inst, &l)?;
+    account::not_account(&seed, &pin)?;
+    Ok((inst, seed, pin))
+}
+
+fn list_names(json: bool, rows: &Vec<names::Row>) -> Result<()> {
+    print(json, rows, |rows| {
+        for r in rows {
+            let star = if r.default { "*" } else { " " };
+            println!("{star} {}\t{}\tv{}\t{}", shown(&r.name), &r.commit[..12], r.n, shown(r.title.as_deref().unwrap_or("")));
+        }
+    })
+}
+
+/// List what no name leads to, ask, and remove it.
+fn prune_cmd(json: bool, instance: &str, pin: &str, yes: bool) -> Result<()> {
+    let (inst, seed, pin) = mine(pin, instance)?;
+    let found = names::unreached(&inst, &seed, &pin)?;
+    // With --json only the result goes to stdout.
+    for u in &found {
+        let line = format!("v{}\t{}\t{}\t{}", u.n, &u.commit[..12], &kunai_core::util::rfc3339(u.created)[..10], shown(u.title.as_deref().unwrap_or("")));
+        if json { eprintln!("{line}") } else { println!("{line}") }
+    }
+    if found.is_empty() {
+        eprintln!("every version is reached by a branch or a tag; there is nothing to remove");
+    } else if !yes {
+        eprint!("Remove {} for good? Links to exactly one of them end. [y/N] ", plural(found.len() as u64, "version"));
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        if !matches!(answer.trim(), "y" | "Y" | "yes") {
+            bail!("nothing was removed");
+        }
+    }
+    let n = if found.is_empty() { 0 } else { names::prune(&inst, &seed, &pin, &found)? };
+    print(json, &serde_json::json!({ "pin": pin.to_string(), "pruned": n, "versions": found }), |_| {
+        if n > 0 {
+            println!("removed {} from {}", plural(n, "version"), inst.base);
+            eprintln!("Copies that other IPFS nodes already fetched are outside this instance's control.");
         }
     })
 }
@@ -773,10 +889,10 @@ fn run() -> Result<()> {
             report_upload(&p);
             print(json, &p, |p| println!("{}", p.published.permanent))
         }
-        Cmd::Get { link, output, range, accept_rollback } => {
+        Cmd::Get { link, output, range, of, accept_rollback } => {
             let (l, inst) = parse_link(&link, &cli.instance)?;
             let inst = inst.with_fresh(fresh(accept_rollback));
-            let r = open(&inst, &l)?;
+            let r = of.of(&inst, open(&inst, &l)?)?;
             if let Some(spec) = range {
                 let part = |out: &mut dyn std::io::Write| read_part(&inst, &r, l.path.as_deref().unwrap_or(""), out, |size| parse_range(&spec, size));
                 return match output {
@@ -803,17 +919,17 @@ fn run() -> Result<()> {
             }
             print(json, &g, |g| print!("{}", g.text))
         }
-        Cmd::Diff { link, from, to, path, name_only, accept_rollback } => {
+        Cmd::Diff { link, of, from, to, path, name_only, accept_rollback } => {
             let (l, inst) = parse_link(&link, &cli.instance)?;
             let inst = inst.with_fresh(fresh(accept_rollback));
-            let r = open(&inst, &l)?;
+            let r = of.of(&inst, open(&inst, &l)?)?;
             let path = path.or(l.path.clone()).unwrap_or_default();
             diff_cmd(json, &inst, &r, from, to, &path, name_only)
         }
-        Cmd::History { link, path, accept_rollback } => {
+        Cmd::History { link, of, path, accept_rollback } => {
             let (l, inst) = parse_link(&link, &cli.instance)?;
             let inst = inst.with_fresh(fresh(accept_rollback));
-            let r = open(&inst, &l)?;
+            let r = of.of(&inst, open(&inst, &l)?)?;
             if let Some(path) = path.or(l.path.clone()).or((!r.access.whole_pin()).then(String::new)) {
                 let h = dir::path_history(&inst, &r, &path)?;
                 return print(json, &h, |h| {
@@ -843,14 +959,21 @@ fn run() -> Result<()> {
                 }
             })
         }
-        Cmd::Share { pin, path, expires, window, version, label, allow_secrets, accept_rollback } => {
+        Cmd::Share { pin, path, expires, window, of, label, allow_secrets, accept_rollback } => {
             let life = lifetime(&expires)?;
             let window = window.map(|w| span(&w).with_context(|| format!("{w:?} is not a length of time: give 10m, 1h or 1d"))).transpose()?;
             let (l, inst) = parse_link(&pin, &cli.instance)?;
             let inst = inst.with_fresh(fresh(accept_rollback));
             let pin = own_pin(&inst, &l)?;
             let seed = load_seed(false)?;
-            let ask = share::Ask { path: path.or(l.path).unwrap_or_default(), expires: life.map(|s| now() + s), window, version, label };
+            let ask = share::Ask {
+                path: path.or(l.path).unwrap_or_default(),
+                expires: life.map(|s| now() + s),
+                window,
+                version: of.version,
+                follow: of.named(),
+                label,
+            };
             let made = share_cmd(&inst, &seed, &pin, &ask, allow_secrets)?;
             print(json, &made, |m| println!("{}", m.link))
         }
@@ -865,7 +988,11 @@ fn run() -> Result<()> {
                 let t = now();
                 for r in &rows {
                     let what = if r.path.is_empty() { "whole pin".into() } else { shown(&r.path) };
-                    let version = if r.version.is_some() { " (one version)" } else { "" };
+                    let version = match (&r.follows, &r.version) {
+                        (Some(f), _) => format!(" ({})", shown(f.trim_start_matches("refs/").trim_start_matches("heads/"))),
+                        (_, Some(_)) => " (one version)".into(),
+                        _ => String::new(),
+                    };
                     let ends = r.ends.map_or("no end".into(), |e| format!("ends in {}", human_span(e.saturating_sub(t))));
                     let used = r.last_used.map_or("never used".into(), |u| format!("used {} ago", human_span(t.saturating_sub(u))));
                     println!("{}\t{what}{version}\t{ends}\t{used}\t{}", r.short, shown(r.label.as_deref().unwrap_or("-")));
@@ -901,6 +1028,26 @@ fn run() -> Result<()> {
             }
             print(json, &r, |r| println!("{}", r.published.permanent))
         }
+        Cmd::New => {
+            let seed = load_seed(true)?;
+            let inst = Instance::new(&cli.instance);
+            let pin = kunai_cli::new_pin(&inst, &seed)?;
+            let to = kunai_cli::remote_helper::remote::address(&inst.base, &pin);
+            print(json, &serde_json::json!({ "pin": pin.to_string(), "remote": to }), |_| println!("{to}"))
+        }
+        Cmd::Branches { pin, default } => {
+            let (inst, seed, pin) = mine(&pin, &cli.instance)?;
+            if let Some(d) = &default {
+                names::set_default(&inst, &seed, &pin, d)?;
+                account::pin_changed(&inst.base, &seed, &pin);
+            }
+            list_names(json, &names::list(&inst, &seed, &pin, false)?)
+        }
+        Cmd::Tags { pin } => {
+            let (inst, seed, pin) = mine(&pin, &cli.instance)?;
+            list_names(json, &names::list(&inst, &seed, &pin, true)?)
+        }
+        Cmd::Prune { pin, yes } => prune_cmd(json, &cli.instance, &pin, yes),
         Cmd::Unpin { link, version } => {
             let (l, inst) = parse_link(&link, &cli.instance)?;
             let seed = load_seed(false)?;
@@ -913,14 +1060,14 @@ fn run() -> Result<()> {
                 eprintln!("Copies that other IPFS nodes already fetched are outside this instance's control.");
             })
         }
-        Cmd::Verify { link, gateway, accept_rollback } => {
+        Cmd::Verify { link, of, gateway, accept_rollback } => {
             let (l, inst) = parse_link(&link, &cli.instance)?;
             let (src, name): (Box<dyn Source>, String) = match &gateway {
                 Some(g) => (Box::new(Gateway::new(g)), g.clone()),
                 None => (Box::new(Instance::new(&inst.base)), inst.base.clone()),
             };
             let src = Checked::accepting(src.as_ref(), SeenSeqs::default_store(), accept_rollback);
-            let r = open::open_with(&inst, &l, &src)?;
+            let r = of.of(&src, open::open_with(&inst, &l, &src)?)?;
             let rep = verify_report(&src, &r, name)?;
             print(json, &rep, |r| {
                 println!("verified via {}", r.source);

@@ -20,6 +20,8 @@ default for every pin and account.
 | `upload_burst`: bytes a pin may stage at once | 250 MiB | 5 GiB |
 | `upload_per_hour`: bytes of upload budget regained per hour | 100 MiB | 2 GiB |
 | `grants_per_pin`: share links one pin has at a time | 25 | 500 |
+| `names_per_pin`: branches, tags and other refs of a pin | 1,000 | 5,000 |
+| `versions_per_pin`: versions a pin stores, also those no branch leads to until they are pruned | 10,000 | 200,000 |
 
 Every block counts once per pin however many versions use it, so a
 repository with many versions of a few changed files costs little more

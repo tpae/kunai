@@ -13,13 +13,13 @@
 //! * `chunked`: a chunk-list block linking fixed-size raw chunks.
 //! * `dir`: a tree block.
 //! * `symlink`: one raw block holding the link target.
-//! * `gitlink`: reserved for submodules. Verifiers accept and ignore it,
-//!   instances refuse it. Its link is not followed.
+//! * `gitlink`: a submodule, one raw block holding the commit ID it points at.
+//!   Nothing below it is stored or fetched.
 //! * `part`: one piece of a directory too large for one block (builders
 //!   split such directories; see [`build_dir`]).
 
 use crate::cids::{Cid, DAG_CBOR, RAW, cbor_cid, check, raw_cid, sha256};
-use crate::crypto::{ad_file, ad_symlink, ad_tree, open_det, seal_det};
+use crate::crypto::{ad_file, ad_gitlink, ad_symlink, ad_tree, open_det, seal_det};
 use crate::git::{self, BlobHasher, GitEntry, Oid};
 use crate::keys::{NodeKey, Tag};
 use crate::records::to_cbor;
@@ -82,11 +82,23 @@ pub struct Entry {
     pub git: Vec<u8>,
     /// The epoch of the child's key: 0 unless its path was re-keyed.
     pub epoch: u64,
+    /// The git mode, only where an old tool wrote another than the one that
+    /// follows from `kind` and `exec`: one of [`git::OLD_MODES`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
 }
 
 impl Entry {
     pub fn oid(&self) -> Oid {
         self.git.as_slice().try_into().unwrap_or([0; 20])
+    }
+    /// The mode git has for it, or `None` for a part.
+    pub fn git_mode(&self) -> Option<&str> {
+        self.mode.as_deref().or_else(|| self.kind.git_mode(self.exec))
+    }
+    /// With the mode git has: kept when it is an old tool's.
+    pub fn set_mode(&mut self, mode: &str) {
+        self.mode = (git::plain_mode(mode) != mode).then(|| mode.to_string());
     }
 }
 
@@ -205,6 +217,12 @@ fn link_block(key: &NodeKey, target: &[u8]) -> Block {
     (raw_cid(&b), b)
 }
 
+/// The block of a submodule: the commit ID it points at, sealed.
+fn gitlink_block(key: &NodeKey, commit: &[u8]) -> Block {
+    let b = seal_det(&key.seal_key(), &ad_gitlink(&key.pin), commit);
+    (raw_cid(&b), b)
+}
+
 /// The content block of a single-file pin: its text sealed as a file, under
 /// the pin's root key.
 pub fn seal_text(root: &NodeKey, text: &[u8]) -> Block {
@@ -213,7 +231,11 @@ pub fn seal_text(root: &NodeKey, text: &[u8]) -> Block {
 
 /// Open a file or chunk block, or a symlink's (hash already checked).
 fn open_leaf(kind: Kind, key: &NodeKey, bytes: &[u8]) -> Result<Vec<u8>> {
-    let ad = if kind == Kind::Symlink { ad_symlink(&key.pin) } else { ad_file(&key.pin) };
+    let ad = match kind {
+        Kind::Symlink => ad_symlink(&key.pin),
+        Kind::Gitlink => ad_gitlink(&key.pin),
+        _ => ad_file(&key.pin),
+    };
     open_det(&key.seal_key(), &ad, bytes, "file block")
 }
 
@@ -238,7 +260,7 @@ pub struct Child {
 
 fn child(name: &str, kind: Kind, size: u64, exec: bool, git: Oid, key: &NodeKey, cid: Cid) -> Child {
     let epoch = if kind == Kind::Part { 0 } else { key.epoch };
-    Child { entry: Entry { name: name.into(), kind, size, exec, git: git.to_vec(), epoch }, cid, key: key.clone() }
+    Child { entry: Entry { name: name.into(), kind, size, exec, git: git.to_vec(), epoch, mode: None }, cid, key: key.clone() }
 }
 
 /// Number of leaves under each child of a chunk list with `n` leaves, or
@@ -322,6 +344,14 @@ pub fn build_symlink(name: &str, target: &[u8], key: &NodeKey) -> Result<(Child,
     Ok((child(name, Kind::Symlink, target.len() as u64, false, git::blob_id(target), key, cid), vec![(cid, b)]))
 }
 
+/// A submodule: a pointer to a commit of another repository, which kunai
+/// never asks for.
+pub fn build_gitlink(name: &str, commit: Oid, key: &NodeKey) -> Result<(Child, Vec<Block>)> {
+    check_name(name)?;
+    let (cid, b) = gitlink_block(key, &commit);
+    Ok((child(name, Kind::Gitlink, 0, false, commit, key, cid), vec![(cid, b)]))
+}
+
 fn check_target(t: &[u8], max: usize) -> Result<()> {
     if t.is_empty() || t.len() > max || t.contains(&0) {
         return Err(Error::Invalid("a symlink target is 1 byte to one chunk long, with no NUL".into()));
@@ -335,7 +365,7 @@ pub fn dir_summary(children: &[Child]) -> Result<(Oid, u64)> {
     let mut ge = Vec::with_capacity(children.len());
     let mut size = 0u64;
     for c in children {
-        let mode = c.entry.kind.git_mode(c.entry.exec).ok_or_else(|| Error::Record("a part inside a directory listing".into()))?;
+        let mode = c.entry.git_mode().ok_or_else(|| Error::Record("a part inside a directory listing".into()))?;
         ge.push(GitEntry { mode, name: c.entry.name.as_bytes(), id: c.entry.oid() });
         size = size.saturating_add(c.entry.size);
     }
@@ -639,10 +669,13 @@ fn check_entry(e: &Entry, link: &Cid, parts: bool) -> Result<()> {
     if e.exec && !e.kind.is_file() {
         return bad("only files are executable");
     }
+    if e.mode.as_ref().is_some_and(|m| git::plain_mode(m) == m || Some(git::plain_mode(m)) != e.kind.git_mode(e.exec)) {
+        return bad("a mode is said only where it is an old one of the kind");
+    }
     let codec_ok = match e.kind {
         Kind::File | Kind::Symlink => link.codec() == RAW,
         Kind::Chunked | Kind::Dir | Kind::Part => link.codec() == DAG_CBOR,
-        Kind::Gitlink => true,
+        Kind::Gitlink => link.codec() == RAW,
     };
     if !codec_ok {
         return bad("link codec does not match the kind");
@@ -1043,16 +1076,25 @@ impl Resealing for Through<'_, '_> {
 pub fn reseal_leaf(kind: Kind, old: &NodeKey, new: &NodeKey, cid: &Cid, bytes: &[u8]) -> Result<Block> {
     check(cid, bytes)?;
     let pt = open_leaf(kind, old, bytes)?;
-    Ok(if kind == Kind::Symlink { link_block(new, &pt) } else { leaf_block(new, &pt) })
+    Ok(match kind {
+        Kind::Symlink => link_block(new, &pt),
+        Kind::Gitlink => gitlink_block(new, &pt),
+        _ => leaf_block(new, &pt),
+    })
 }
 
 /// Everything that `old` holds, sealed again under `key`: one chunk is in
-/// memory at a time. Entries below keep their epochs, names and git IDs;
-/// their keys change with the key above.
+/// memory at a time. Entries below keep their names and git IDs. Their keys
+/// change with the key above, so their epochs start again from 0: then a
+/// path has one key on every branch (SPEC.md, "Re-keying with several
+/// branches").
 pub fn reseal(io: &mut dyn Resealing, old: &Child, key: &NodeKey) -> Result<Child> {
     let e = &old.entry;
     let cid = match e.kind {
         Kind::File | Kind::Symlink => io.leaf(old, key, &old.cid)?,
+        // The identity CID that was reserved for it before holds no block.
+        Kind::Gitlink if crate::cids::is_identity(&old.cid) => old.cid,
+        Kind::Gitlink => io.leaf(old, key, &old.cid)?,
         Kind::Chunked => {
             let n = usize::try_from(e.size.div_ceil(CHUNK as u64)).map_err(|_| Error::TooLarge("file".into()))?;
             let mut leaves = chunk_leaves(&mut |c| io.block(c), &old.cid, e.size, 0, n, CHUNK, FANOUT)?;
@@ -1070,12 +1112,11 @@ pub fn reseal(io: &mut dyn Resealing, old: &Child, key: &NodeKey) -> Result<Chil
                 let node = load_node(&mut src, &old.cid, &old.key)?;
                 list_dir(&mut src, &node)?
             };
-            let kids = kids.iter().map(|c| reseal(io, c, &key.child(&c.entry.name, c.entry.epoch))).collect::<Result<Vec<_>>>()?;
+            let kids = kids.iter().map(|c| reseal(io, c, &key.child(&c.entry.name, 0))).collect::<Result<Vec<_>>>()?;
             let (d, blocks) = build_dir(&e.name, kids, key)?;
             blocks.into_iter().try_for_each(|b| io.put(b))?;
             d.cid
         }
-        Kind::Gitlink => old.cid,
         Kind::Part => return Err(Error::Record("a part inside a directory listing".into())),
     };
     Ok(Child { entry: Entry { epoch: key.epoch, ..e.clone() }, cid, key: key.clone() })
@@ -1089,6 +1130,8 @@ pub fn reseal(io: &mut dyn Resealing, old: &Child, key: &NodeKey) -> Result<Chil
 pub enum Change {
     Put(String, Child),
     Delete(String),
+    /// Give the directory at a path this git mode.
+    Mode(String, String),
 }
 
 /// A new root from an old one and a list of changes. Only the directories
@@ -1107,6 +1150,10 @@ pub fn apply_with(src: &mut Fetch, root: &Child, floors: &Floors, changes: Vec<C
         let (path, put) = match ch {
             Change::Put(p, c) => (p, Some(c)),
             Change::Delete(p) => (p, None),
+            Change::Mode(p, m) => {
+                segments(&p)?.iter().fold(&mut tree, |at, d| at.sub.entry((*d).to_string()).or_default()).mode = Some(m);
+                continue;
+            }
         };
         let segs = segments(&path)?;
         let (last, dirs) = segs.split_last().ok_or_else(|| Error::Invalid("cannot replace the root".into()))?;
@@ -1132,6 +1179,8 @@ pub fn apply_with(src: &mut Fetch, root: &Child, floors: &Floors, changes: Vec<C
 struct Edit {
     leaf: std::collections::BTreeMap<String, Option<Child>>,
     sub: std::collections::BTreeMap<String, Edit>,
+    /// The mode of the directory itself.
+    mode: Option<String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1174,7 +1223,13 @@ fn rebuild(
         let prev = kids.get(n).cloned();
         let k = key.child(n, epoch(&kids, n));
         match rebuild(src, prev.as_ref(), &join(path, n), n, &k, floors, sub, out)? {
-            Some(c) => kids.insert(n.clone(), c),
+            Some(mut c) => {
+                c.entry.mode = prev.filter(|p| p.entry.kind == Kind::Dir).and_then(|p| p.entry.mode);
+                if let Some(m) = &sub.mode {
+                    c.entry.set_mode(m);
+                }
+                kids.insert(n.clone(), c)
+            }
             None => kids.remove(n),
         };
     }

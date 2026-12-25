@@ -13,6 +13,7 @@ is.
 | **A path's key** | Derived from the seed; wrapped in a grant for each share link | Whoever has a link's token and can ask the instance for the grant |
 | **A link's token** | In the link. Nowhere else but in the visitor's history, and in `.git/config` of a clone by link | Whoever sees the link |
 | **Contents, names, titles, commits** | Sealed blocks, readable by anyone, on the instance, its CDN and any IPFS node that fetched them | Holders of a key for that path |
+| **Names of branches and tags** | Sealed in the signed head record, which anyone can read; beside it, in the clear, a handle for each name with the version it points at | Holders of the key of the whole pin. A link shows the one name it follows. Anyone sees how many names there are and which versions they point at |
 
 ## In one table
 

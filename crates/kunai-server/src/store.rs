@@ -62,6 +62,8 @@ pub struct Store {
     /// The store keeps response headers with an object. (Local disk has
     /// nowhere to put them; there the server is the only way in.)
     headers: bool,
+    /// The folder of a store on local disk.
+    dir: Option<std::path::PathBuf>,
 }
 
 /// Block reads, writes and deletes since start, for tests that check an
@@ -92,6 +94,7 @@ fn bump(c: &std::sync::atomic::AtomicU64) {
 
 impl Store {
     pub fn open(cfg: &Config) -> Result<Self> {
+        let dir = (cfg.blockstore == "local").then(|| std::path::Path::new(&cfg.data).join("store"));
         let s: Arc<dyn ObjectStore> = match cfg.blockstore.as_str() {
             "local" => {
                 let dir = std::path::Path::new(&cfg.data).join("store");
@@ -111,7 +114,7 @@ impl Store {
             }
             other => bail!("unknown block store {other}"),
         };
-        Ok(Store { objects: s, counters: Default::default(), headers: cfg.blockstore == "s3" })
+        Ok(Store { objects: s, counters: Default::default(), headers: cfg.blockstore == "s3", dir })
     }
 
     /// Count an operation that failed. Not finding something is no failure.
@@ -234,6 +237,27 @@ impl Store {
             Ok(r) => Ok(Some(self.seen("read", r.bytes().await)?)),
             Err(object_store::Error::NotFound { .. }) => Ok(None),
             Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Whether blocks are files here, and [`Store::block_here`] can be used.
+    pub fn is_here(&self) -> bool {
+        self.dir.is_some()
+    }
+
+    /// A block of a store on local disk, read on this thread: for a stream,
+    /// which has a thread of its own. Going to another thread for each costs
+    /// ten times the read.
+    pub fn block_here(&self, cid: &kunai_core::cids::Cid) -> Result<Option<Bytes>> {
+        bump(&self.counters.reads);
+        let dir = self.dir.as_ref().context("the block store is not on this disk")?;
+        match std::fs::read(dir.join("ipfs").join(cid.to_string())) {
+            Ok(b) => Ok(Some(b.into())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => {
+                self.counters.errors.add("read");
+                Err(e.into())
+            }
         }
     }
 

@@ -82,7 +82,7 @@ impl Blocks {
 
 fn entry(name: &str, kind: Kind, size: u64) -> Entry {
     let git = if kind == Kind::Part { vec![0; 20] } else { vec![1; 20] };
-    Entry { name: name.into(), kind, size, exec: false, git, epoch: 0 }
+    Entry { name: name.into(), kind, size, exec: false, git, epoch: 0, mode: None }
 }
 
 fn root() -> NodeKey {

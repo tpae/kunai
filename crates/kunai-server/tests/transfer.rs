@@ -21,7 +21,8 @@ use kunai_server::{AppState, Config};
 use reqwest::blocking::{Client, Response};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Write};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 struct Srv {
     base: String,
@@ -297,6 +298,146 @@ fn streams_follow_the_rules_of_other_routes() {
     assert_eq!(status(format!("api/v1/car/{v2}")), 451);
 }
 
+/// Many versions in one stream: every block once, and of each version what
+/// none of the versions named with it holds. By the rules of the other routes.
+#[test]
+fn many_versions_are_one_stream() {
+    let srv = start(|_| {});
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let mut files = sample(4, 6, "v1");
+    let pin = publish(&inst, &seed, &files);
+    let k = key(&seed, &pin);
+    let mut all = vec![draft(&files, &k)];
+    for i in 2..=5 {
+        files.insert(format!("d1/sub/new{i}.txt"), file(format!("version {i}\n")));
+        update(&inst, &seed, &pin, &files);
+        all.push(draft(&files, &k));
+    }
+    let other = publish(&inst, &seed, &sample(1, 1, "other"));
+    let v: Vec<(Cid, Cid)> = (1..=5).map(|n| version(&inst, &pin, n)).collect();
+    let (w1, _) = version(&inst, &other, 1);
+    let ask = |body: serde_json::Value| http().post(format!("{}/api/v1/car", srv.base)).json(&body).send().unwrap();
+    let got = |body: serde_json::Value| {
+        let r = ask(body);
+        assert_eq!((r.status().as_u16(), r.headers()["cache-control"].to_str().unwrap()), (200, "no-store"));
+        decode(&r.bytes().unwrap())
+    };
+    let c = |i: usize| v[i].0.to_string();
+    let blocks = |i: usize| all[i].blocks.keys().copied().collect::<HashSet<Cid>>();
+
+    // Newest first, each but the last with its parent.
+    let (roots, sent) = got(serde_json::json!({"versions": [[c(4), c(3)], [c(3), c(2)], [c(2), c(1)], [c(1), c(0)], [c(0)]]}));
+    assert_eq!(roots, v.iter().rev().map(|x| x.0).collect::<Vec<_>>());
+    let want: HashSet<Cid> = (0..5).flat_map(blocks).chain(v.iter().map(|x| x.0)).collect();
+    assert_eq!((sent.len(), set(&sent)), (want.len(), want), "every block of every version, once");
+
+    // Two versions named with one: nothing that either holds.
+    let (_, sent) = got(serde_json::json!({"versions": [[c(4), c(0), c(3)]]}));
+    let new: HashSet<Cid> = blocks(4).into_iter().filter(|b| !blocks(0).contains(b) && !blocks(3).contains(b)).chain([v[4].0]).collect();
+    assert_eq!(set(&sent), new);
+
+    // The records alone, and with the roots.
+    let two = serde_json::json!([[c(1)], [c(2)]]);
+    assert_eq!(set(&got(serde_json::json!({"versions": two, "send": "records"})).1), HashSet::from([v[1].0, v[2].0]));
+    assert_eq!(set(&got(serde_json::json!({"versions": two, "send": "tops"})).1), HashSet::from([v[1].0, v[1].1, v[2].0, v[2].1]));
+
+    // What is no version is left out; a version of another pin helps nobody.
+    let (_, sent) = got(serde_json::json!({"versions": [[v[0].1.to_string()], [w1.to_string(), c(0)]], "send": "records"}));
+    assert_eq!(set(&sent), HashSet::from([w1]));
+    for bad in [
+        serde_json::json!({"versions": []}),
+        serde_json::json!({"versions": [[]]}),
+        serde_json::json!({"versions": [["nonsense"]]}),
+        serde_json::json!({"versions": vec![[c(0)]; 257]}),
+        serde_json::json!({"versions": [vec![c(0); 5000]]}),
+        serde_json::json!({"versions": [[c(0)]], "send": "keys"}),
+        serde_json::json!({"versions": [[c(0)]], "more": 1}),
+    ] {
+        assert_eq!(ask(bad).status(), 400);
+    }
+
+    // A removed version is left out, and as one the client has it leaves
+    // nothing out; so with a denied one.
+    kunai_cli::unpin(&inst, &seed, &pin, Some(1)).unwrap();
+    let (_, sent) = got(serde_json::json!({"versions": [[c(1), c(0)], [c(0)]]}));
+    assert_eq!(set(&sent), blocks(1).into_iter().chain([v[1].0]).collect());
+    rt().block_on(kunai_server::admin::deny(srv.cfg.clone(), &c(1), "test")).unwrap();
+    let (_, sent) = got(serde_json::json!({"versions": [[c(2), c(1)], [c(1)]]}));
+    assert_eq!(set(&sent), blocks(2).into_iter().chain([v[2].0]).collect());
+    rt().block_on(kunai_server::admin::deny(srv.cfg.clone(), &pin.to_string(), "test")).unwrap();
+    assert_eq!(got(serde_json::json!({"versions": [[c(2)]]})).1.len(), 0);
+}
+
+/// An instance from before one stream held many versions is asked for each
+/// alone, and says so once.
+#[test]
+fn an_older_instance_streams_one_version_at_a_time() {
+    use std::io::{BufRead, BufReader};
+    let srv = start(|_| {});
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let mut files = sample(3, 3, "v1");
+    let pin = publish(&inst, &seed, &files);
+    for i in 2..=6 {
+        files.insert("a.txt".into(), file(format!("version {i}\n")));
+        update(&inst, &seed, &pin, &files);
+    }
+    let v: Vec<(Cid, Cid)> = (1..=6).map(|n| version(&inst, &pin, n)).collect();
+    // The same instance, without the route.
+    let old = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = format!("http://{}", old.local_addr().unwrap());
+    let asked = Arc::new(Mutex::new(vec![]));
+    let (log, base) = (asked.clone(), srv.base.clone());
+    std::thread::spawn(move || {
+        for c in old.incoming().flatten() {
+            let (log, base) = (log.clone(), base.clone());
+            std::thread::spawn(move || {
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                let (mut first, mut size) = (String::new(), 0);
+                r.read_line(&mut first).unwrap();
+                loop {
+                    let mut l = String::new();
+                    if r.read_line(&mut l).unwrap() <= 2 {
+                        break;
+                    }
+                    if let Some(n) = l.to_lowercase().strip_prefix("content-length:") {
+                        size = n.trim().parse().unwrap();
+                    }
+                }
+                r.read_exact(&mut vec![0; size]).unwrap();
+                let (method, path) = first.split_once(' ').unwrap();
+                log.lock().unwrap().push(method.to_string());
+                let mut c = c;
+                if method == "POST" {
+                    c.write_all(b"HTTP/1.1 405 Method Not Allowed\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").unwrap();
+                    return;
+                }
+                let b = get(&format!("{base}{}", path.split(' ').next().unwrap()), "").bytes().unwrap();
+                write!(c, "HTTP/1.1 200 OK\r\ncontent-type: {}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", car::MEDIA_TYPE, b.len()).unwrap();
+                c.write_all(&b).unwrap();
+            });
+        }
+    });
+    let jobs: Vec<Job> = (0..6).rev().map(|i| Job { version: v[i].0, body: v[i].1, have: (i > 0).then(|| v[i - 1].0).into_iter().collect() }).collect();
+    let bring = |from: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Spool::start(&CarSource::instance(from, http()), jobs.clone(), dir.path(), true).unwrap();
+        v.iter().for_each(|(_, root)| assert!(s.block(root).unwrap().is_some()));
+        // The end of the last stream.
+        while !s.ended() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(s.failed(), None);
+        s.received()
+    };
+    let (new, alone) = (bring(&srv.base), bring(&at));
+    assert_eq!((new.streams, alone.streams), (1, 6));
+    assert_eq!((new.blocks, new.bytes), (alone.blocks, alone.bytes), "the same blocks");
+    let asked = asked.lock().unwrap();
+    assert_eq!((asked.iter().filter(|m| *m == "POST").count(), asked.iter().filter(|m| *m == "GET").count()), (1, 6));
+}
+
 /// A stream is ciphertext: no file name or text is in it,
 /// the server takes no key, and the owner decrypts what arrives.
 #[test]
@@ -318,7 +459,7 @@ fn streams_are_ciphertext() {
     }
 
     let dir = tempfile::tempdir().unwrap();
-    let spool = Spool::start(&inst.car(), vec![Job { version: v, body: root, have: None }], dir.path(), true).unwrap();
+    let spool = Spool::start(&inst.car(), vec![Job { version: v, body: root, have: vec![] }], dir.path(), true).unwrap();
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "nothing named is left on disk");
     let record = fetch::latest(&inst, &pin, kunai_cli::now()).unwrap().2;
     let access = Access::Owner { seed: seed.clone(), index: kunai_cli::index_of(&seed, &pin).unwrap() };
@@ -343,8 +484,8 @@ fn streams_are_limited() {
     assert!(r.headers().contains_key("retry-after"));
     assert_eq!(code(r).0, 503);
     let dir = tempfile::tempdir().unwrap();
-    let job = Job { version: v, body: root, have: None };
-    let spool = Spool::start(&inst.car(), vec![job], dir.path(), false).unwrap();
+    let job = Job { version: v, body: root, have: vec![] };
+    let spool = Spool::start(&inst.car(), vec![job.clone()], dir.path(), false).unwrap();
     assert!(spool.block(&root).unwrap().is_none(), "the caller falls back to single blocks");
     let spool = Spool::start(&inst.car(), vec![job], dir.path(), true).unwrap();
     assert!(spool.block(&root).is_err(), "unless streams were demanded");
@@ -404,7 +545,7 @@ fn a_bad_stream_brings_nothing_bad() {
     };
     let run = |base: &str, want: &Cid| {
         let dir = tempfile::tempdir().unwrap();
-        let s = Spool::start(&CarSource::instance(base, http()), vec![Job { version: v, body: root, have: None }], dir.path(), false).unwrap();
+        let s = Spool::start(&CarSource::instance(base, http()), vec![Job { version: v, body: root, have: vec![] }], dir.path(), false).unwrap();
         (s.block(want).unwrap(), s.block(&root).unwrap(), s.failed())
     };
     let ct = "application/vnd.ipld.car; version=1";
@@ -474,7 +615,7 @@ fn kubo_gateway_streams() {
     let (v, root) = version(&inst, &pin, 2);
     let want = set(&decode(&get(&format!("{}/api/v1/car/{v}", srv.base), "").bytes().unwrap()).1);
     let dir = tempfile::tempdir().unwrap();
-    let s = Spool::start(&CarSource::gateway(&gw, http()), vec![Job { version: v, body: root, have: None }], dir.path(), true).unwrap();
+    let s = Spool::start(&CarSource::gateway(&gw, http()), vec![Job { version: v, body: root, have: vec![] }], dir.path(), true).unwrap();
     for c in want.iter().filter(|c| **c != v) {
         assert!(s.block(c).unwrap().is_some(), "{c} is not in the gateway's stream");
     }
@@ -745,7 +886,7 @@ fn versions_are_published_as_a_batch() {
     assert_eq!(post_batch(&srv, &bad).0, 400);
     let mut bad = b.body.clone();
     bad.versions.remove(0);
-    assert_eq!(post_batch(&srv, &bad).0, 409, "the first does not follow the pin's head");
+    assert_eq!(post_batch(&srv, &bad).0, 400, "the first does not have the pin's next number");
     let mut bad = b.body.clone();
     bad.versions.pop();
     assert_eq!(post_batch(&srv, &bad).0, 400, "the head points elsewhere");
@@ -790,22 +931,26 @@ fn versions_are_published_as_a_batch() {
             .unwrap();
     assert_eq!(post_batch(&srv, &old.body).0, 409);
 
-    // The cap, and no import: a batch cannot start a pin.
+    // The cap. A batch may start a pin: an import does (session 10).
     let st = state(&inst, &pin);
     let six: Vec<TreeDraft> = (0..6).map(|i| draft(&sample(1, 1, &format!("six {i}")), &k)).collect();
     let b = batch(&inst, &seed, index, &st, &six);
     assert_eq!(post_batch(&srv, &b.body).0, 400);
     let fresh = index + 1000;
-    let root = draft(&sample(1, 1, "first"), &seed.root_key(fresh, 0)).root;
-    let first = build::prepare_publish_tree(&seed, fresh, None, &root, None, &[], kunai_cli::now()).unwrap();
+    let d = draft(&sample(1, 1, "first"), &seed.root_key(fresh, 0));
+    let first = build::prepare_publish_tree(&seed, fresh, None, &d.root, None, &[], kunai_cli::now()).unwrap();
     let body = wire::BatchBody {
         schema: kunai_core::SCHEMA,
         versions: vec![wire::BatchVersion { content: None, version: first.body.version.clone() }],
         head: first.body.head.clone(),
         ipns: first.body.ipns.clone(),
     };
-    assert_eq!(post_batch(&srv, &body).0, 400);
+    assert_eq!(post_batch(&srv, &body).0, 400, "its blocks are not there");
     assert!(!inst.pin_exists(&first.pin).unwrap());
+    let (need, _) = repo::missing(&inst, &seed, fresh, &d.root.cid, &d.blocks).unwrap();
+    repo::stage_all(&inst, &seed, fresh, &need, &d.blocks, &inst.usage(&seed, Some(fresh)).unwrap(), &no_progress).unwrap();
+    assert_eq!(post_batch(&srv, &body).0, 201);
+    assert_eq!(state(&inst, &first.pin).latest_n, 1);
 }
 
 // ------------------------------------------------------------ limits on declared sizes

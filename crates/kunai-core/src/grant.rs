@@ -9,7 +9,8 @@ use crate::access::{Access, Shared};
 use crate::cids::Cid;
 use crate::crypto::{AD_GRANT_BODY, AD_GRANT_OWN, ad_grant, open_padded, seal_padded};
 use crate::keys::{NodeKey, Secret, Seed, Tag, hkdf32, random_bytes};
-use crate::records::{DOMAIN_GRANT, Signed, from_cbor_strict, to_cbor};
+use crate::names::Handle;
+use crate::records::{DOMAIN_GRANT, GRAPH, Signed, from_cbor_strict, to_cbor};
 use crate::signed_record;
 use crate::util::{b64url, key_from_b64url};
 use crate::wire::GrantBody;
@@ -86,7 +87,7 @@ pub struct Grant {
     #[serde(with = "serde_bytes", default, skip_serializing_if = "Vec::is_empty")]
     pub sig: Vec<u8>,
 }
-signed_record!(Grant, DOMAIN_GRANT, "grant");
+signed_record!(Grant, DOMAIN_GRANT, "grant", GRAPH);
 
 /// What a holder of the token gets.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
@@ -96,6 +97,12 @@ struct Wrapped {
     epoch: u64,
     name: Option<String>,
     route: Vec<serde_bytes::ByteBuf>,
+    /// The branch or tag the link follows: its handle and its name.
+    /// left out when it follows the default branch or shows one version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    follow: Option<serde_bytes::ByteBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "ref")]
+    name_of: Option<String>,
 }
 
 /// What the owner sees in the list of a pin's links.
@@ -104,6 +111,10 @@ pub struct Note {
     /// The path the link covers, empty for the whole pin.
     pub path: String,
     pub label: Option<String>,
+    /// The branch or tag it follows, by its full name; `None` for the default
+    /// branch or one version.
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "ref")]
+    pub follows: Option<String>,
 }
 
 /// What a new link gives.
@@ -115,6 +126,8 @@ pub struct Terms<'a> {
     pub path: &'a str,
     pub route: &'a [Tag],
     pub version: Option<Cid>,
+    /// The full name it follows; `None` for the default branch.
+    pub follow: Option<(Handle, &'a str)>,
     pub label: Option<&'a str>,
     pub expires: Option<u64>,
     pub window: Option<u64>,
@@ -162,7 +175,12 @@ impl Grant {
         if w.name.is_some() == route.is_empty() {
             return Err(Error::Record("a grant for a path has a name and a route".into()));
         }
-        Ok(Access::Shared(Shared { key: NodeKey::new(pin, w.epoch, key), name: w.name, route, version: self.version }))
+        let follow = match (w.follow, w.name_of) {
+            (None, None) => None,
+            (Some(h), Some(n)) if self.version.is_none() => Some((Handle::try_from(h.as_slice()).map_err(|_| Error::Decrypt("grant"))?, n)),
+            _ => return Err(Error::Record("a grant follows a name or shows a version".into())),
+        };
+        Ok(Access::Shared(Shared { key: NodeKey::new(pin, w.epoch, key), name: w.name, route, version: self.version, follow }))
     }
 
     /// The owner's own note about this link.
@@ -203,15 +221,20 @@ pub fn prepare_grant(seed: &Seed, index: u64, instance: &str, token: &Token, t: 
     if label.is_some_and(|l| l.len() > MAX_LABEL) {
         return Err(Error::TooLarge(format!("a label is at most {MAX_LABEL} bytes")));
     }
+    if t.version.is_some() && t.follow.is_some() {
+        return Err(Error::Invalid("a link follows a name or shows a version".into()));
+    }
     let body = Wrapped {
         key: t.key.secret().to_vec(),
         epoch: t.key.epoch,
         name: path.last().map(|s| s.to_string()),
         route: t.route.iter().map(|t| serde_bytes::ByteBuf::from(t.to_vec())).collect(),
+        follow: t.follow.map(|f| serde_bytes::ByteBuf::from(f.0.to_vec())),
+        name_of: t.follow.map(|f| f.1.into()),
     };
-    let own = Note { path: path.join("/"), label: label.map(Into::into) };
+    let own = Note { path: path.join("/"), label: label.map(Into::into), follows: t.follow.map(|f| f.1.into()) };
     let g = Grant {
-        schema: SCHEMA,
+        schema: GRAPH,
         origin: crate::util::origin(instance)?,
         pin: pin.to_vec(),
         lookup: lookup.to_vec(),

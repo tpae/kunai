@@ -112,13 +112,16 @@ fn pins(data: &str, pins: u64, versions: usize) -> Result<()> {
                         version: p.version_cid,
                         latest_n: p.n,
                         record: kunai_core::verify::verify_version(&p.pin, &p.version_cid, &p.body.version)?,
+                        names: kunai_core::verify::verify_head(&p.pin, &p.head_cid, &p.body.head)?.names,
                     });
                     last = Some(p);
                 }
                 let p = last.context("at least one version")?;
                 std::fs::write(store.join("ipfs").join(p.head_cid.to_string()), &p.body.head)?;
                 std::fs::write(store.join("ipns").join(p.pin.to_string()), &p.body.ipns)?;
-                Ok((p.pin.to_string(), p.seq, p.head_cid, p.body.head.len(), p.body.ipns, rows))
+                let names = kunai_core::verify::verify_head(&p.pin, &p.head_cid, &p.body.head)?.names.context("a head has names")?;
+                let main = names.refs.first().context("a new pin has a branch")?.0.to_vec();
+                Ok((p.pin.to_string(), p.seq, p.head_cid, p.body.head.len(), p.body.ipns, rows, main))
             };
             for i in (th..pins).step_by(threads as usize) {
                 if tx.send(make(i)).is_err() {
@@ -137,16 +140,22 @@ fn pins(data: &str, pins: u64, versions: usize) -> Result<()> {
                 left = false;
                 break;
             };
-            let (pin, seq, head, head_len, ipns, rows) = p?;
+            let (pin, seq, head, head_len, ipns, rows, main) = p?;
             let newest = rows.last().context("at least one version")?.0.to_string();
-            tx.prepare_cached("INSERT INTO pins (id, seq, head_cid, version_cid, latest_n, ipns, created, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)")?
-                .execute(params![pin, seq, head.to_string(), newest, rows.len() as u64, ipns, t])?;
+            tx.prepare_cached(
+                "INSERT INTO pins (id, seq, head_cid, version_cid, latest_n, ipns, created, updated, last_n) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?5)",
+            )?
+            .execute(params![pin, seq, head.to_string(), newest, rows.len() as u64, ipns, t])?;
+            tx.prepare_cached("INSERT INTO refs (pin, handle, n) VALUES (?1, ?2, ?3)")?.execute(params![pin, main, rows.len() as u64])?;
             let mut hold = tx.prepare_cached("INSERT INTO held (pin, cid, mh, size, count, data) VALUES (?1, ?2, ?3, ?4, 1, ?5)")?;
             let mut bytes = head_len;
             hold.execute(params![pin, head.to_string(), mh(&head), head_len as u64, false])?;
             for (n, (v, body, a, b)) in rows.iter().enumerate() {
                 tx.prepare_cached("INSERT INTO versions (pin, n, cid, content_cid, created, tree, files, bytes) VALUES (?1, ?2, ?3, ?4, ?5, 0, 1, ?6)")?
                     .execute(params![pin, n as u64 + 1, v.to_string(), body.to_string(), t, *b as u64])?;
+                if n > 0 {
+                    tx.prepare_cached("INSERT INTO parents (pin, n, i, parent) VALUES (?1, ?2, 0, ?3)")?.execute(params![pin, n as u64 + 1, n as u64])?;
+                }
                 hold.execute(params![pin, v.to_string(), mh(v), *a as u64, false])?;
                 hold.execute(params![pin, body.to_string(), mh(body), *b as u64, true])?;
                 bytes += a + b;

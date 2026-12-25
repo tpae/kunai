@@ -20,6 +20,7 @@ pub mod keychain;
 pub mod keys;
 pub mod lang;
 pub mod links;
+pub mod names;
 #[cfg(feature = "pick")]
 pub mod pick;
 pub mod pinid;
@@ -48,3 +49,5 @@ pub const MAX_TEXT: usize = MAX_BLOCK - SEAL_OVERHEAD;
 
 /// Largest signed record (version, head, command) accepted.
 pub const MAX_RECORD: usize = 64 * 1024;
+/// Largest head record: it carries every name of the pin.
+pub const MAX_HEAD: usize = 1024 * 1024;

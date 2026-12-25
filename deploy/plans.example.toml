@@ -19,6 +19,8 @@ live_bytes_per_account = "1 GiB"
 upload_burst = "250 MiB"
 upload_per_hour = "100 MiB"
 grants_per_pin = 25
+names_per_pin = 1000
+versions_per_pin = 10000
 
 [plans.pro]
 file_size = "100 MiB"
@@ -29,6 +31,8 @@ live_bytes_per_account = "50 GiB"
 upload_burst = "5 GiB"
 upload_per_hour = "2 GiB"
 grants_per_pin = 500
+names_per_pin = 5000
+versions_per_pin = 200000
 
 # Also raise the upload budget per address (KUNAI_RATE_IP_UPLOAD_BURST and
 # KUNAI_RATE_IP_UPLOAD_PER_HOUR): it applies to every plan.
@@ -41,6 +45,8 @@ live_bytes_per_account = "1 TiB"
 upload_burst = "256 GiB"
 upload_per_hour = "64 GiB"
 grants_per_pin = 500
+names_per_pin = 5000
+versions_per_pin = 200000
 
 # What an address, and all addresses together, may do with pins that belong
 # to no account. These are the defaults; "unlimited" lifts one.

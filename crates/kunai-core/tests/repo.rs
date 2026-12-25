@@ -284,7 +284,7 @@ fn a_subtree_is_proved_from_the_signed_version_without_other_keys() {
     for (path, kind) in [("src/a", Kind::Dir), ("src/main.rs", Kind::File), ("docs/link-to-readme", Kind::Symlink), ("assets/big.bin", Kind::Chunked)] {
         let r = tree::resolve(&mut get(&blocks), &root.cid, &rk, path).unwrap();
         let c = r.child.unwrap();
-        let access = Access::Shared(Shared { key: c.key.clone(), name: Some(c.entry.name.clone()), route: r.route.clone(), version: None });
+        let access = Access::Shared(Shared { key: c.key.clone(), name: Some(c.entry.name.clone()), route: r.route.clone(), version: None, follow: None });
         // Only blocks on the way are read, and the record's signature is
         // the only other thing used.
         let mut read = 0;
@@ -352,7 +352,7 @@ fn an_access_finds_paths_below_what_it_covers() {
     assert!(main.dir.is_none() && src.dir.is_some());
 
     let shared = |f: &kunai_core::access::Found| {
-        Access::Shared(Shared { key: f.child.key.clone(), name: Some(f.child.entry.name.clone()), route: f.route.clone(), version: None })
+        Access::Shared(Shared { key: f.child.key.clone(), name: Some(f.child.entry.name.clone()), route: f.route.clone(), version: None, follow: None })
     };
     let link = shared(&src);
     let below = link.find(&mut get(&blocks), &v, "main.rs").unwrap().unwrap();
@@ -469,7 +469,7 @@ fn reserved_kinds_and_fields_are_accepted() {
     let commit = [0xab; 20];
     let mh = ipld_core::cid::multihash::Multihash::<64>::wrap(0x00, &commit).unwrap();
     let sub = Child {
-        entry: tree::Entry { name: "vendor".into(), kind: Kind::Gitlink, size: 0, exec: false, git: commit.to_vec(), epoch: 0 },
+        entry: tree::Entry { name: "vendor".into(), kind: Kind::Gitlink, size: 0, exec: false, git: commit.to_vec(), epoch: 0, mode: None },
         cid: Cid::new_v1(cids::RAW, mh),
         key: rk.child("vendor", 0),
     };
@@ -485,7 +485,9 @@ fn reserved_kinds_and_fields_are_accepted() {
     assert_eq!(root.entry.oid(), real);
 
     let p = kunai_core::build::prepare_publish_tree(&seed, 0, None, &root, None, &[], 1).unwrap();
-    let v = verify::verify_version(&p.pin, &p.version_cid, &p.body.version).unwrap();
+    let mut v = verify::verify_version(&p.pin, &p.version_cid, &p.body.version).unwrap();
+    // What schema 2 reserved stays accepted in the records that were signed under it.
+    v.schema = 2;
     let mut r = v.clone();
     r.origin = Some(p.version_cid);
     r.parents = Some(vec![p.version_cid]);
@@ -575,10 +577,10 @@ impl Pin {
     fn reader(&self, path: &str) -> Access {
         let owner = Access::Owner { seed: self.seed.clone(), index: 0 };
         if path.is_empty() {
-            return Access::Shared(Shared { key: owner.root_key(&self.v).unwrap(), name: None, route: vec![], version: None });
+            return Access::Shared(Shared { key: owner.root_key(&self.v).unwrap(), name: None, route: vec![], version: None, follow: None });
         }
         let f = owner.find(&mut get(&self.blocks), &self.v, path).unwrap().unwrap();
-        Access::Shared(Shared { name: Some(f.child.entry.name.clone()), key: f.child.key, route: f.route, version: None })
+        Access::Shared(Shared { name: Some(f.child.entry.name.clone()), key: f.child.key, route: f.route, version: None, follow: None })
     }
     fn opens(&self, a: &Access, v: &VersionRecord) -> bool {
         matches!(a.top(&mut get(&self.blocks), v), Ok(Some(_)))
@@ -661,7 +663,7 @@ fn a_rekey_locks_out_keys_taken_before_it() {
     assert_eq!(tree::read_file(&mut get(&p.blocks), &r.child.unwrap()).unwrap(), files()[8].1);
     let m = verify::open_meta(&p.v, &p.seed.root_key(0, 1)).unwrap();
     assert_eq!(m.title.as_deref(), Some("a title"), "a re-key keeps the title");
-    verify::check_tree_git(&p.v, &m, &p.root.entry.oid(), Some(&verify::open_meta(&v3, &p.seed.root_key(0, 0)).unwrap().git.id20().unwrap())).unwrap();
+    verify::check_tree_git(&p.v, &m, &p.root.entry.oid(), &[verify::open_meta(&v3, &p.seed.root_key(0, 0)).unwrap().git.id20().unwrap()]).unwrap();
 }
 
 /// A path that was re-keyed, deleted and made again does not go back to a

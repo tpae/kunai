@@ -19,6 +19,11 @@ pub fn cid_of(codec: u64, bytes: &[u8]) -> Cid {
     Cid::new_v1(codec, mh)
 }
 
+/// Whether a CID holds its bytes itself and names no block.
+pub fn is_identity(cid: &Cid) -> bool {
+    cid.hash().code() == 0
+}
+
 pub fn raw_cid(bytes: &[u8]) -> Cid {
     cid_of(RAW, bytes)
 }

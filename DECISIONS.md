@@ -2926,7 +2926,7 @@ and a ticket tells the others that a pass which began after theirs has ended.
 The git helper read one version after another, each a round trip. The list of versions that the
 server gives without a proof is now a hint of what to fetch next, 8 and then 64 versions, 16 at a time. Nothing
 is trusted: each version is still checked against the hash in the one after it. A wrong hint costs a fetch. No
-shallow clone: a full one is linear, and 5,000 commits take 11 seconds plus the network.
+shallow clone: a full one is linear, and 5,000 commits take 11 seconds plus the network. (Session 10: D284 reads further ahead, and there are shallow clones.)
 
 ### D260: the page starts without WebAssembly
 
@@ -2967,3 +2967,135 @@ A listener that a test opens to see whether a port is free is inherited, until `
 thread starts at that moment. The test then connected to it, took it for its own server, and found nobody there a
 moment later (seen once). With three threads starting processes, 792 of 490,505
 ports had such a listener; found by connecting, none of 315,208. A test that fails now prints what its server wrote.
+
+## Session 10: a pin is a whole git repository
+
+### D266: re-key's memory is checked by growth, not by the limit of the other commands
+
+Re-key reads old blocks ahead and sends new ones at the same time, so it holds two
+windows. Its peak depended on the machine (119 to 168 MiB) and stood against the
+160 MiB that hold for the others. The check now re-keys a file of 192 MiB and one of
+576 MiB: the second may take at most 48 MiB more than the first, and less than half its own
+size. Measured: 120 to 127 and 130 to 134 MiB, on 2 and on 8 cores. With a re-key made to keep every
+block the test fails (419 and 866 MiB). The alternative, one window for both directions, would have
+made re-key slower to please a test.
+
+### D267: names live in the head record, inline
+
+The names are sealed in the head record itself, not in a block it links to. A move of a name then writes one block and needs no new
+kind of block to stage, count, free or announce. The price is a cap (1 MiB) and that a push rewrites all names. Tag objects are kept raw in the
+entry, so signed tags keep their IDs.
+
+### D268: a keyed handle for each name
+
+Somebody with the key of one folder has to find what their link follows, checked against the pin's signature, without the names key. So
+`refs` is in the clear with a handle for each name, derived from the root key, and the grant carries one handle. The server learns that two heads have
+the same name, which it could mostly infer from the versions. A separate signed record for each name was the alternative: more signatures, more blocks, and
+no single point where two writers meet.
+
+### D269: `replaces` makes writers take turns
+
+A `seq` that only has to be higher does not notice a writer who has not seen the last head. `replaces` names it. A strict `seq + 1` would do, but
+a client that comes back after a restore must be able to jump ahead.
+
+### D270: numbers are signed, and a push that lost a race signs again
+
+The instance could have handed out the numbers. Then an address with a number would name whatever the instance says. They stay in the signed record, and
+a push that comes second gives its versions new numbers and signs them again: 5,000 signatures take well under a second, and no block is built or sent again.
+
+### D271: `kept`, so that nothing depends on the index
+
+A version that no name reaches must stay, also when the index is lost. The signed head lists the tips of those. The same list carries an import
+that is not finished, so a cut push goes on from it, and no branch ever points at half a history.
+
+### D272: re-keyed paths belong to the pin
+
+If each branch had its own epochs, the old key would open new versions on every other branch. One list for the pin, honoured by every builder, closes that. Epochs below a
+re-keyed path start again from 0, so that the same path has the same key on every branch, and a link keeps working after a merge.
+
+### D273: a submodule's commit ID is sealed
+
+The reserved form was an identity CID of the commit among the tree's links, which are in the clear. Git object IDs never appear there. It is a sealed block of 20 bytes.
+
+### D274: a link shows one name
+
+A link to the whole pin could offer every branch to `git clone`. It shows what it follows and nothing else, so that an owner who shares a pin does not share
+their other branches by accident. The key in the link could open them; the spec says so.
+
+### D275: only the tips are announced
+
+Announcing every version of a history of 5,000 commits would cost a small instance hours of provider records for addresses nobody asks the network for.
+The head record and the versions that names point at are announced, each with its root tree; the rest is asked of the same provider, which the walk has found
+by then. What a name leaves behind is unannounced in the same transaction.
+
+### D276: a version says what its parents' commits are when they are under an older key
+
+A git commit's ID covers its parents' IDs. Somebody with a share link made after a re-key cannot open the versions before it, so they could not check the
+first commit they can read, and `git clone` through such a link failed. `meta.git.parents` holds those IDs, only where a parent is under another
+epoch. The clone is shallow there. What it shows beside the new content is the IDs of commits the reader cannot open, as any shallow clone does.
+
+### D277: a branch is brought up to date before it is made the default or shared
+
+After a re-key a branch that has not moved keeps a tip under the old keys. Git pushes build on a raised tree, but the default branch is also read with
+the pin's current keys by share links and changed file by file by the app. So before a branch becomes the default, or a link follows it, its files are published once
+more on it under the current keys, as the re-key itself does for the default branch.
+
+### D278: the default branch of a new pin
+
+`main` if it was pushed, else `master`, else what HEAD is in the repository it is pushed from, else the first branch. HEAD first was the other choice; it makes
+whatever feature branch somebody was on the default of `git push --all`, and the default branch refuses forced pushes and deletion.
+
+### D279: `kunai new` prints an address and takes nothing
+
+`git push` to a new pin needs the pin's address first. A scan for a seed's pins stops at the first number that is not used, so a number cannot be
+set aside for a repository that may never be pushed. `kunai new` prints the next one. If something else is published first, the pin is that, and the push
+is refused as unrelated history; `kunai new` then prints another.
+
+### D280: a number is looked for on every branch by the owner, behind the followed name by a link
+
+An owner's `/v/<n>` finds version `n` from any tip the head record names or keeps. A share link's `/v/<n>` finds it only behind what the link
+follows, in the server and in every client, so that a link to a branch does not become one to the others by counting.
+
+### D281: a change is told against a version's parents
+
+`history --path` and `diff` compared a version with the number before its own, which may now be on another branch. `diff` takes the first parent, as
+`git show -m --first-parent` does. `history --path` says a merge changed a path only if it is as in none of the parents, as `git log <path>` does.
+
+### D282: a share link never takes `--branch` or `--tag`
+
+The person who opens a link holds one name at most. An option that could only be refused with "there is no such branch" would confirm to them which names do not exist,
+so the CLI says that a link shows what it was made for.
+
+### D283: two old git modes are kept as they are
+
+The first public repository tried for the import, flask, was refused: five trees of its history have folders with the mode `040000`, a zero too many, as some old
+tools wrote. git reads such trees, and servers take them, but the tree's ID covers the mode as written. Refusing them refuses the whole history, as nobody
+rewrites a published one. A tree entry can now say `040000` or `100664` in a `mode` field, left out everywhere else, so that every other block has the
+bytes it had. Names that kunai cannot keep (not UTF-8, equal but for case) are still refused: they could not be written to every reader's disk.
+
+### D284: many versions of a history come in one stream
+
+A clone of flask (5,607 commits) took 9.5 seconds, and git's own clone of a local bare repository 0.7. Most of the time went into one request per version, and into
+blocks that two streams both brought, as each knew only one version before it: 301 MiB on the wire for 198 MiB stored. `POST /api/v1/car` takes many versions with all their
+parents and sends each block once, 199.5 MiB. The client reads the records of a history the same way, begins the streams while it walks, and opens
+directories and compresses files in parallel. The clone takes 4.2 to 5 seconds, six to seven times git's. The target was five times, and is missed.
+
+What is left is work git does not do: opening and checking 26,600 blocks, compressing what kunai stores uncompressed, and git's own `index-pack` over the result, which alone takes
+1.4 seconds. Two ways were looked at and not taken. Writing the pack's index ourselves would save that time and take away git's own check of what we give it. Running the
+walk beside the writing was built, and hung on this repository: the writer waited for blocks of versions the walk had not handed over, and the walk for the writer.
+It was taken out again.
+
+### D285: names in the browser stay behind the `#`
+
+The address of a file on a branch is `/p/<pin id>#@<name>/<path>`, of a comparison `#compare/@<name>/v<n>`. A browser sends nothing after the `#`, so the address can be kept, sent to
+one's own other device or opened there, and the server sees a request for the pin. The device resolves the name from the head record that it opens with its own key. Whoever else
+gets such an address sees that the pin is private, and the name, if the owner sent them the address: it is a link to send to oneself.
+
+A name is one percent-encoded segment, so that `a/b` as a branch and `b` in the branch `a` differ. A tag is `@tags%2F…`, and a branch whose own name begins with
+`tags/` or `heads/` is `@heads%2F…`. The switcher, the compare page and the choice of what a link follows are lists made from the opened record; no list is asked for.
+
+### D286: a push reads near commits itself
+
+`git push` asked git whether a move is a fast-forward, which commits are new, and whether a name still leads to what it left, each with a program of its own: 11 ms of a push that
+takes 90. If every way back from the pushed commits comes to one known commit within 64 steps, reading them through the `cat-file` that is open anyway answers all three, and
+exactly: everything found builds on that commit, so that commit reaches none of it. In every other case git is asked as before.

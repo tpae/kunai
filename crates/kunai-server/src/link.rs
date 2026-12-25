@@ -118,22 +118,43 @@ async fn blocking<T: Send + 'static>(
 /// The version a request shows.
 struct At {
     v: VersionRow,
-    /// The newest version that remains.
+    /// The newest version that remains on the branch it is of.
     latest: u64,
 }
 
-/// The version `n`, the one the grant names, or the newest that remains.
-/// `None` when the link does not show it.
-fn version(s: &AppState, pin: &str, g: &Grant, n: Option<u64>) -> ApiResult<Option<At>> {
+/// The number of the version at the tip of what a link follows. `None` when
+/// the pin is gone, or no branch or tag has that name any more.
+pub fn followed(s: &AppState, pin: &str, access: &Access) -> anyhow::Result<Option<u64>> {
     let Some(row) = s.db.pin(pin)?.filter(|p| !p.removed) else { return Ok(None) };
-    let newest = s.db.newest_remaining(pin, row.latest_n + 1)?;
+    match access {
+        Access::Shared(sh) => match &sh.follow {
+            Some((handle, _)) => s.db.name(pin, handle),
+            None => Ok((row.named || sh.version.is_some()).then_some(row.latest_n)),
+        },
+        Access::Owner { .. } => Ok(Some(row.latest_n)),
+    }
+}
+
+/// The version `n` if what the link follows has it in its history, the one
+/// the grant names, or the newest that remains. `None` when the link does not show it.
+fn version(s: &AppState, pin: &str, g: &Grant, access: &Access, n: Option<u64>) -> ApiResult<Option<At>> {
+    let Some(tip) = followed(s, pin, access)? else { return Ok(None) };
+    let newest = match &g.version {
+        Some(c) => s.db.version_by_cid(&c.to_string())?.filter(|v| v.pin == pin),
+        None => s.db.remaining(pin, tip)?,
+    };
     let Some(newest) = newest else {
-        let last = s.db.version_by_n(pin, row.latest_n)?;
+        let last = s.db.version_by_n(pin, tip)?;
         return if last.is_some_and(|v| v.by_instance) { Err(ApiError::removed("version", true)) } else { Ok(None) };
     };
-    let latest = newest.n;
+    // Of one version: the newest on the default branch, when that has it.
+    let latest = match &g.version {
+        Some(_) if s.db.reaches(pin, tip, newest.n)? => s.db.remaining(pin, tip)?.map_or(newest.n, |v| v.n),
+        _ => newest.n,
+    };
     let v = match (&g.version, n) {
-        (Some(c), _) => s.db.version_by_cid(&c.to_string())?.filter(|v| v.pin == pin && n.is_none_or(|n| n == v.n)),
+        (Some(_), n) => Some(newest).filter(|v| n.is_none_or(|n| n == v.n)),
+        (None, Some(n)) if !s.db.reaches(pin, tip, n)? => None,
         (None, Some(n)) => s.db.version_by_n(pin, n)?,
         (None, None) => Some(newest),
     };
@@ -262,7 +283,7 @@ async fn answer(s: &AppState, ip: &str, req: Option<Req<'_>>, page: bool, query:
     };
     let access = g.open(&token.wrap()).map_err(|_| grants::dead())?;
     let pin = g.pin_id()?.to_string();
-    let at = version(s, &pin, &g, r.n)?.ok_or_else(grants::dead)?;
+    let at = version(s, &pin, &g, &access, r.n)?.ok_or_else(grants::dead)?;
     let name = access.path_name().map(str::to_string);
     let path = tree::segments(&r.path).map_err(|_| ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such path"))?.join("/");
     let o = open(s, access, &at.v, path.clone()).await?.ok_or_else(grants::dead)?;
@@ -300,7 +321,7 @@ async fn answer(s: &AppState, ip: &str, req: Option<Req<'_>>, page: bool, query:
             };
             let versions = match g.version {
                 Some(_) => vec![at.v.clone()],
-                None => s.db.versions_page(&pin, before.or(Some(at.latest + 1)), pages::HISTORY_PAGE)?,
+                None => s.db.history_page(&pin, at.latest, before, pages::HISTORY_PAGE)?,
             };
             pages::link_page(
                 s,

@@ -5,6 +5,7 @@
 mod common;
 
 use common::{Server, get, http, within};
+use kunai_cli::names::Named;
 use kunai_cli::repo::{FileNode, build_files, publish_tree_new};
 use kunai_cli::share::{self, Ask};
 use kunai_cli::{Reader, now, publish_new, update};
@@ -96,6 +97,13 @@ fn check_fixture(s: &Server, m: &Value) {
     assert_eq!((info("cut")["versions"][1]["removed"].as_bool(), info("cut")["versions"][1].get("by_instance")), (Some(true), None));
     assert_eq!(info("gone")["removed"], true);
     assert_eq!(get(&s.url(&format!("/api/v1/pins/{}", pin("denied")))).status(), 451);
+    // Its branch has a name, though nothing signed says so yet: a link can
+    // follow it by that name.
+    let main = Ask { follow: Some(Named::Branch("main".into())), ..Default::default() };
+    for (k, at) in [("folder", "/files/sub/main.rs"), ("text", "")] {
+        let l = share::create(&s.inst(), &seed, &pin(k), &main).unwrap().link;
+        assert_eq!(get(&format!("{l}{at}")).status(), 200, "{k}");
+    }
     // And it goes on.
     update(&s.inst(), &seed, &pin("text"), b"three\n", None, &[]).unwrap();
     assert_eq!(read(s, &seed, &pin("text")).unwrap(), "three\n");

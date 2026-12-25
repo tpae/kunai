@@ -210,12 +210,12 @@ fn summarize(d: &mut DirNode) -> Result<(Oid, u64)> {
     for (n, (f, id)) in &d.files {
         let (kind, exec, size) = file_kind(f);
         let git = id.to_vec();
-        children.push(Child { entry: tree::Entry { name: n.clone(), kind, size, exec, git, epoch: 0 }, cid: dummy, key: key.clone() });
+        children.push(Child { entry: tree::Entry { name: n.clone(), kind, size, exec, git, epoch: 0, mode: None }, cid: dummy, key: key.clone() });
     }
     for (n, sub) in d.dirs.iter_mut() {
         let (oid, size) = summarize(sub)?;
         children.push(Child {
-            entry: tree::Entry { name: n.clone(), kind: Kind::Dir, size, exec: false, git: oid.to_vec(), epoch: 0 },
+            entry: tree::Entry { name: n.clone(), kind: Kind::Dir, size, exec: false, git: oid.to_vec(), epoch: 0, mode: None },
             cid: dummy,
             key: key.clone(),
         });
@@ -334,8 +334,8 @@ pub fn open_version(src: &dyn Source, r: &Reader) -> Result<RepoVersion> {
 /// previous version's commit, when that record is available).
 pub fn check_commit(src: &dyn Source, rv: &RepoVersion, root_oid: &Oid) -> Result<()> {
     let meta = rv.access.meta(&rv.record)?.expect("the whole pin is covered");
-    if let Some(parent) = fetch::parent_commit(src, &rv.pin, &rv.record, &rv.access)? {
-        verify::check_tree_git(&rv.record, &meta, root_oid, parent.as_ref())?;
+    if let Some(parents) = fetch::parent_commits(src, &rv.pin, &rv.record, &rv.access)? {
+        verify::check_tree_git(&rv.record, &meta, root_oid, &parents)?;
     }
     Ok(())
 }
@@ -395,7 +395,7 @@ pub fn write_tree(src: &dyn Source, inst: Option<&Instance>, rv: &RepoVersion, p
         Some(i) if rv.whole() && tree::segments(path)?.is_empty() => {
             let near = tmp.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
             let size = node.children.iter().map(|c| c.entry.size).fold(0, u64::saturating_add);
-            Some(Whole::start(&i.blocks, &i.car(), Job { version: rv.cid, body: rv.record.body_cid(), have: None }, &below, size, near, i.getter())?)
+            Some(Whole::start(&i.blocks, &i.car(), Job { version: rv.cid, body: rv.record.body_cid(), have: vec![] }, &below, size, near, i.getter())?)
         }
         Some(i) => Some(Whole::Ahead(Ahead::below(&below, i.getter()))),
         None => None,
@@ -533,7 +533,9 @@ pub struct PathEntry {
     pub git: Option<String>,
 }
 
-/// What one path was in every version, oldest first. Each version costs
+/// What one path was in every version, oldest first, and what each version
+/// did to it. A merge changed it only if it is as in none of its parents;
+/// what it was in the parents is told by them. Each version costs
 /// the blocks on that path, whatever the size of the repository. For a link
 /// to one path, `path` is below what it covers.
 pub fn path_history(src: &dyn Source, r: &Reader, path: &str) -> Result<Vec<PathEntry>> {
@@ -541,7 +543,8 @@ pub fn path_history(src: &dyn Source, r: &Reader, path: &str) -> Result<Vec<Path
     let mut chain = fetch::walk(src, &r.pin, (last.cid, last.record), None)?;
     chain.reverse();
     let mut out = vec![];
-    let mut prev: Option<(Kind, Vec<u8>, bool)> = None;
+    // What it was in each version; of a removed one, in its first parent.
+    let mut was: std::collections::HashMap<Cid, Option<(Kind, Vec<u8>, bool)>> = Default::default();
     for (cid, record) in chain {
         let rv = RepoVersion { pin: r.pin, cid, record, latest_n: last.latest_n, access: r.access.clone() };
         let base = |change, c: Option<&Child>| PathEntry {
@@ -556,21 +559,24 @@ pub fn path_history(src: &dyn Source, r: &Reader, path: &str) -> Result<Vec<Path
         let Some(root) = rv.record.tree else {
             bail!("version {} is a single file; paths exist only in repository versions", rv.record.n);
         };
+        let parents: Vec<_> = rv.record.all_parents().map(|p| was.get(p).cloned().flatten()).collect();
+        let prev = parents.first().cloned().flatten();
         if src.block(&root).is_err() {
+            was.insert(cid, prev);
             out.push(base("removed", None));
             continue;
         }
         let found = find(src, &rv, path)?;
         let now_key = found.as_ref().map(|c| (c.entry.kind, c.entry.git.clone(), c.entry.exec));
         let change = match (&prev, &now_key) {
+            (_, Some(k)) if parents.iter().flatten().any(|p| p == k) => "unchanged",
             (None, None) => "absent",
             (None, Some(_)) => "added",
             (Some(_), None) => "deleted",
-            (Some(a), Some(b)) if a == b => "unchanged",
             _ => "modified",
         };
         out.push(base(change, found.as_ref()));
-        prev = now_key;
+        was.insert(cid, now_key);
     }
     Ok(out)
 }
@@ -669,37 +675,4 @@ fn side(src: &mut tree::Fetch, c: &Child, p: &str, out: &mut Vec<Change>, delete
         out.push(Change::Added(p.to_string(), c.clone()));
     }
     Ok(())
-}
-
-/// Unified-diff hunks (three lines of context) between two texts.
-pub fn hunks(old: &str, new: &str) -> Vec<String> {
-    let lines = kunai_core::diff::line_diff(old, new);
-    let changed: Vec<usize> = lines.iter().enumerate().filter(|(_, l)| l.op != ' ').map(|(i, _)| i).collect();
-    let mut out = vec![];
-    let mut i = 0;
-    while i < changed.len() {
-        let start = changed[i].saturating_sub(3);
-        let mut end = (changed[i] + 4).min(lines.len());
-        while i + 1 < changed.len() && changed[i + 1] <= end + 2 {
-            i += 1;
-            end = (changed[i] + 4).min(lines.len());
-        }
-        let (mut o0, mut n0) = (1, 1);
-        for l in &lines[..start] {
-            if l.op != '+' {
-                o0 += 1;
-            }
-            if l.op != '-' {
-                n0 += 1;
-            }
-        }
-        let on = lines[start..end].iter().filter(|l| l.op != '+').count();
-        let nn = lines[start..end].iter().filter(|l| l.op != '-').count();
-        out.push(format!("@@ -{o0},{on} +{n0},{nn} @@"));
-        for l in &lines[start..end] {
-            out.push(format!("{}{}", l.op, l.text));
-        }
-        i += 1;
-    }
-    out
 }

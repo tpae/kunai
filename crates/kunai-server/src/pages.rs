@@ -39,6 +39,7 @@ fn assets() -> &'static (HashMap<&'static str, Asset>, String) {
             ("account.js", Asset { bytes: include_bytes!("../static/account.js"), ctype: JS }),
             ("book.js", Asset { bytes: include_bytes!("../static/book.js"), ctype: JS }),
             ("panel.js", Asset { bytes: include_bytes!("../static/panel.js"), ctype: JS }),
+            ("repo.js", Asset { bytes: include_bytes!("../static/repo.js"), ctype: JS }),
             ("kunai.js", Asset { bytes: include_bytes!("../static/kunai.js"), ctype: JS }),
             ("kunai_wasm.js", Asset { bytes: include_bytes!("../static/kunai_wasm.js"), ctype: JS }),
             ("kunai_render_wasm.js", Asset { bytes: include_bytes!("../static/kunai_render_wasm.js"), ctype: JS }),
@@ -494,10 +495,10 @@ pub async fn plans(State(s): State<AppState>) -> Response {
             div.scroll { article.doc {
                 h1 { "What a plan holds" }
                 p { "Every pin starts on the " strong { (s.plans.default) } " plan. The people who run this instance assign the others by hand; there is nothing to buy here." }
-                table { thead { tr { th { "Plan" } th { "Largest file" } th { "Files in a version" } th { "One version" } th { "One pin, all versions" } th { "One account" } th { "Share links of a pin" } } }
+                table { thead { tr { th { "Plan" } th { "Largest file" } th { "Files in a version" } th { "One version" } th { "One pin, all versions" } th { "One account" } th { "Share links of a pin" } th { "Branches and tags of a pin" } th { "Versions of a pin" } } }
                     tbody { @for (name, p) in &s.plans.plans { tr {
                         td { strong { (name) } } td { (size(p.file_size)) } td { (p.files_per_version.map(|n| n.to_string()).unwrap_or_else(|| "no limit".into())) }
-                        td { (size(p.bytes_per_version)) } td { (size(p.live_bytes_per_pin)) } td { (size(p.live_bytes_per_account)) } td { (p.grants_per_pin.map(|n| n.to_string()).unwrap_or_else(|| "no limit".into())) }
+                        td { (size(p.bytes_per_version)) } td { (size(p.live_bytes_per_pin)) } td { (size(p.live_bytes_per_account)) } @for v in [p.grants_per_pin, p.names_per_pin, p.versions_per_pin] { td { (v.map(|n| n.to_string()).unwrap_or_else(|| "no limit".into())) } }
                     } } } }
                 p { "A single text or code pin holds up to 1 MiB. Anything larger is pinned as files." }
             } }
@@ -613,6 +614,7 @@ pub fn own_page(s: &AppState) -> Response {
                             div { (icon("term", 18)) span.mono #clone-line { "git clone " span #clone-url data-base=(crate::official::clone_base(&s.cfg.public_url)) {} } button.js #copy-clone type="button" aria-label="Copy the clone command" { span { "Copy" } (icon("link", 18)) } }
                             p { span { "This address opens with your key. Anyone else clones with a share link." } a href="/cli" { "How it works" } }
                         }
+                        div.refbar #refbar hidden {}
                         div.box #files hidden { nav #crumbs aria-label="Path" {} div #at-path {} }
                     }
                 }

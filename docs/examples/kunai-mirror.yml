@@ -1,0 +1,46 @@
+# An example, not enabled here: copy it to .github/workflows/ of the repository
+# to mirror. docs/mirroring.md says what to set up and what the secret can do.
+name: Mirror to kunai
+
+on:
+  push:
+    branches: ['**']
+    tags: ['**']
+  delete:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One at a time. A run mirrors everything, so of those that wait only the newest is needed.
+concurrency:
+  group: kunai-mirror
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The whole history, with every branch and tag.
+          fetch-depth: 0
+          # Not the tag that was pushed: checkout would lose its tag object.
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Install kunai
+        env:
+          KUNAI_VERSION: ${{ vars.KUNAI_VERSION }}
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/tpae/kunai/$KUNAI_VERSION/scripts/install.sh" | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Push every branch and tag
+        env:
+          # Only this step has the seed.
+          KUNAI_SEED: ${{ secrets.KUNAI_SEED }}
+          KUNAI_PIN: ${{ vars.KUNAI_PIN }}
+        run: |
+          git push --prune "$KUNAI_PIN" '+refs/remotes/origin/*:refs/heads/*' '^refs/remotes/origin/HEAD' '+refs/tags/*:refs/tags/*'

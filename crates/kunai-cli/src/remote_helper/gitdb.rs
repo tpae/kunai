@@ -4,30 +4,13 @@
 
 use crate::pieces::{self, Content};
 use anyhow::{Context, Result, bail};
-use kunai_core::git::{Oid, hex};
+use kunai_core::git::{Oid, hex, parse_oid};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::os::unix::fs::FileExt;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Arc;
-
-/// Write one commit object into the repository, and check git gives it
-/// the same ID.
-pub fn write_commit(oid: &Oid, body: &[u8]) -> Result<()> {
-    let mut child = Command::new("git")
-        .args(["hash-object", "-t", "commit", "-w", "--stdin"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .context("running git hash-object")?;
-    child.stdin.take().unwrap().write_all(body)?;
-    let out = child.wait_with_output()?;
-    if !out.status.success() || String::from_utf8_lossy(&out.stdout).trim() != hex(oid) {
-        bail!("git hash-object did not store commit {}", hex(oid));
-    }
-    Ok(())
-}
 
 /// Large blobs of a push, one after the other in an unnamed file: they are
 /// read twice, and git hands them out only from the start.
@@ -77,6 +60,8 @@ pub struct GitDb {
     input: BufWriter<ChildStdin>,
     output: BufReader<ChildStdout>,
     known: HashMap<Oid, bool>,
+    /// Trees that are not in the repository.
+    lent: HashMap<Oid, Vec<u8>>,
 }
 
 impl GitDb {
@@ -90,14 +75,52 @@ impl GitDb {
             .context("running git cat-file")?;
         let input = BufWriter::new(child.stdin.take().unwrap());
         let output = BufReader::new(child.stdout.take().unwrap());
-        Ok(GitDb { child, input, output, known: HashMap::new() })
+        Ok(GitDb { child, input, output, known: HashMap::new(), lent: HashMap::new() })
     }
 
     /// The type and bytes of an object, or `None` if the repository lacks it.
     pub fn read(&mut self, oid: &Oid) -> Result<Option<(String, Vec<u8>)>> {
+        if let Some(b) = self.lent.get(oid) {
+            return Ok(Some(("tree".into(), b.clone())));
+        }
         let Some((kind, size)) = self.ask(oid)? else { return Ok(None) };
         let body = self.body(size)?;
         Ok(Some((kind, body)))
+    }
+
+    /// Let [`GitDb::read`] find a tree the repository does not have.
+    pub fn lend(&mut self, oid: Oid, tree: Vec<u8>) {
+        self.lent.insert(oid, tree);
+    }
+
+    /// The type of an object, or `None` if the repository lacks it.
+    pub fn kind(&mut self, oid: &Oid) -> Result<Option<String>> {
+        writeln!(self.input, "info {}", hex(oid))?;
+        self.input.flush()?;
+        let mut line = String::new();
+        self.output.read_line(&mut line)?;
+        let parts: Vec<&str> = line.trim_end().split(' ').collect();
+        self.known.insert(*oid, parts.len() == 3);
+        match parts[..] {
+            [_, "missing"] => Ok(None),
+            [_, kind, _] => Ok(Some(kind.to_string())),
+            _ => bail!("git cat-file: unexpected answer {line:?}"),
+        }
+    }
+
+    /// The object that a ref or an ID names here.
+    pub fn resolve(&mut self, name: &str) -> Result<Option<Oid>> {
+        if name.contains('\n') {
+            return Ok(None);
+        }
+        writeln!(self.input, "info {name}")?;
+        self.input.flush()?;
+        let mut line = String::new();
+        self.output.read_line(&mut line)?;
+        // "<name> missing" has no ID in front, whatever the name is.
+        let mut parts = line.trim_end().split(' ');
+        let (id, kind, size) = (parts.next().and_then(parse_oid), parts.next(), parts.next());
+        Ok(id.filter(|_| kind.is_some() && size.is_some_and(|s| s.parse::<u64>().is_ok())))
     }
 
     /// The bytes of a blob: kept if there are few, else written to `spool`.

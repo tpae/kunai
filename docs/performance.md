@@ -1,6 +1,7 @@
 # Performance
 
-> **The newest numbers are in [One block store](#one-block-store) (session 8).** Everything from
+> **The newest numbers are in [A whole repository](#a-whole-repository) (session 10);** of the operations before
+> that, on another machine, in [One block store](#one-block-store) (session 8). Everything from
 > [Times](#times) to [Many pins](#many-pins) is older, and Kubo's second copy of every
 > block, which several sections weigh, is gone.
 >
@@ -29,6 +30,71 @@ default ones would have been all there was to measure; what they cost is
 **Sessions.** The tables under Times, Server work and Disk are from session 3.
 Session 4 took Kubo off the request path and measured the medium
 repository again: [After Kubo left the request path](#after-kubo-left-the-request-path).
+
+## A whole repository
+
+Session 10: a pin holds a repository with its branches, tags and all of its history. Client and server on one 4-core cloud machine, loopback, blocks on local disk.
+
+### An existing repository, imported
+
+flask with all of its history: 5,607 commits, 1,738 of them merges, 69 tags, 4 branches. `scripts/import-test.sh https://github.com/pallets/flask`:
+
+| | kunai | git, from a local bare repository | Target | |
+| --- | ---: | ---: | ---: | --- |
+| `git push` of everything to a new pin | 20.3 s, 138 MiB of memory | | 10 min | met |
+| `git clone` | 4.85 s (4.54–4.95), 96 MiB | 0.70 s (0.67–0.74), 18 MiB | 5 times | **missed: 6.9 times** |
+| `git push` of one new commit | 0.10 s | | 2 s | met |
+| `git clone --depth 1` | 0.10 s | | | |
+| Stored | 198.0 MiB in 26,617 blocks | 12.1 MiB | none | 16.4 times |
+
+The time grows with the commits: pushed in four steps of 1,397, 1,470, 1,308 and 1,391 commits it took 4.2, 5.3, 5.0 and 5.9 seconds, that is 3.0, 3.6, 3.8 and 4.2 ms
+a commit. It is not quite level because flask's later commits change larger files: 24, 26, 31 and 38 KiB of new content a commit. Every ref and object was the same on both
+sides, and `git fsck` says the same of both.
+
+The clone took 9.5 s at first. What was changed, and what was tried and given up, is in [D284](../DECISIONS.md). Other runs of the last version gave 4.2 to 4.6 s. What is left is time for each block (hash,
+open, look up), compressing for git what kunai stores uncompressed, and git's own check of the pack (1.4 s).
+
+Why 16 times git's size: git stores the difference between two versions of a file, compressed. kunai stores each version of a file whole, and encrypted, so it does not compress.
+
+### A large file with a history
+
+A file of 1 GiB changed a little in three commits on two branches (`KUNAI_TEST_BIG_MIB=1024 cargo test --release -p kunai-cli --test big a_large_file_with_a_history -- --nocapture`):
+
+| | Time | Memory of the client | Blocks |
+| --- | ---: | ---: | ---: |
+| `git push` of all three | 17.4 s | 45 MiB | 1,030 MiB stored for 3 GiB of versions |
+| `git clone --depth 1` | 40.0 s | 121 MiB | 1,032 read |
+| Full `git clone` | 98.6 s | 120 MiB | 3,083 read |
+
+**What a full clone costs:** git has no way to share pieces between versions of a file when it receives them, so every version is fetched and written whole: three
+times the network and time of a shallow one, and 4.2 GiB on disk for a file of 1 GiB (three versions in git's pack and one in the working tree). With `--depth 1` it is one version.
+Memory does not follow the size: with a file of 192 MiB the same steps took 49, 117 and 116 MiB.
+
+### What it cost everything else
+
+The operations of the earlier sections, measured again in turns: the code before this session, then this one. Target: within 10%. Samples:
+[docs/bench/whole-repository](bench/whole-repository/turns.json); medians of 9 to 30 runs, 3 for the last two rows.
+
+| Operation, by the owner | Small pin before | after | | Go repository before | after | |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| First publish | 0.167 s | 0.192 s | **+15%** | 7.47 s | 6.38 s | -15% |
+| `kunai update`, 10 files changed | 0.098 s | 0.100 s | +2% | 0.529 s | 0.547 s | +4% |
+| `git push`, 10 files changed | 0.097 s | 0.097 s | +1% | 0.329 s | 0.344 s | +5% |
+| `git push`, 10 commits | 0.127 s | 0.135 s | +6% | 0.390 s | 0.420 s | +8% |
+| `git clone` | 0.085 s | 0.087 s | +3% | 3.28 s | 3.23 s | -1% |
+| `git fetch`, 10 files changed | 0.036 s | 0.035 s | -2% | 0.070 s | 0.072 s | +3% |
+| `kunai get` | 0.031 s | 0.029 s | -7% | 1.41 s | 1.37 s | -3% |
+| Repository page | 3.3 ms | 3.0 ms | -8% | 2.9 ms | 3.3 ms | **+12%** |
+| Deep directory | 6.0 ms | 5.5 ms | -8% | 9.5 ms | 9.8 ms | +3% |
+
+Through a share link every operation was within 10%.
+
+**Two of eighteen are over.** The first publish of the small pin is 25 ms slower at the median. All but the upload of the blocks takes 2 to 3 ms longer
+(84 to 89 ms against 82 to 87), for reading back the pin's names. The rest is the upload, whose code on the server did not change and which took 76 to 142 ms
+from round to round with the old code alone. The same goes for the Go repository, where a first publish takes 8.7 s on a fresh server and 6.2 s after that, before and after, and the medians say little.
+The Go repository's page is 0.4 ms slower on three samples a side.
+
+A push was 14% slower at first, as it started six `git` programs in place of two. It starts one now (`git`: `an_everyday_push_starts_few_programs`).
 
 ## One block store
 

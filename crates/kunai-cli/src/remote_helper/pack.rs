@@ -17,6 +17,7 @@ pub enum Kind {
     Commit = 1,
     Tree = 2,
     Blob = 3,
+    Tag = 4,
 }
 
 impl Kind {
@@ -25,6 +26,7 @@ impl Kind {
             Kind::Commit => "commit",
             Kind::Tree => "tree",
             Kind::Blob => "blob",
+            Kind::Tag => "tag",
         }
     }
 }
@@ -169,20 +171,29 @@ pub fn git_dir() -> PathBuf {
     std::env::var_os("GIT_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".git"))
 }
 
-/// Add commits to `$GIT_DIR/shallow`: their parents are not in the
-/// repository (a removed version).
-pub fn add_shallow(commits: &[Oid]) -> Result<()> {
-    if commits.is_empty() {
+/// The commits whose parents this repository does not have.
+pub fn shallow() -> Vec<Oid> {
+    std::fs::read_to_string(git_dir().join("shallow")).unwrap_or_default().lines().filter_map(kunai_core::git::parse_oid).collect()
+}
+
+/// Change `$GIT_DIR/shallow`: `add` have parents that are not here (past the
+/// depth asked for, or removed versions), `drop` have theirs now.
+pub fn set_shallow(add: &[Oid], drop: &[Oid]) -> Result<()> {
+    let before = shallow();
+    let mut now: std::collections::BTreeSet<Oid> = before.iter().copied().collect();
+    drop.iter().for_each(|c| {
+        now.remove(c);
+    });
+    now.extend(add);
+    if now.len() == before.len() && before.iter().all(|c| now.contains(c)) {
         return Ok(());
     }
     let p = git_dir().join("shallow");
-    let mut lines: std::collections::BTreeSet<String> =
-        std::fs::read_to_string(&p).unwrap_or_default().lines().map(str::to_string).filter(|l| !l.is_empty()).collect();
-    for c in commits {
-        lines.insert(kunai_core::git::hex(c));
+    if now.is_empty() {
+        return Ok(std::fs::remove_file(&p)?);
     }
     let tmp = p.with_extension("kunai-tmp");
-    std::fs::write(&tmp, lines.into_iter().map(|l| l + "\n").collect::<String>())?;
+    std::fs::write(&tmp, now.iter().map(|c| kunai_core::git::hex(c) + "\n").collect::<String>())?;
     std::fs::rename(&tmp, &p)?;
     Ok(())
 }

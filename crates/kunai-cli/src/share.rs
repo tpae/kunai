@@ -2,6 +2,7 @@
 //! token is made here and is in the link only: the instance gets a lookup ID
 //! and a key wrapped for whoever holds the token.
 
+use crate::names::{self, Named};
 use crate::{Instance, PublishError, index_of, now};
 use anyhow::{Result, anyhow, bail};
 use kunai_core::access::Access;
@@ -27,8 +28,11 @@ pub struct Ask {
     pub expires: Option<u64>,
     /// Seconds after first use at which it ends.
     pub window: Option<u64>,
-    /// One version instead of following the latest.
+    /// One version instead of following a branch.
     pub version: Option<u64>,
+    /// The branch or tag it follows; the default branch when neither this
+    /// nor `version` is given.
+    pub follow: Option<Named>,
     pub label: Option<String>,
 }
 
@@ -54,6 +58,8 @@ pub struct LinkRow {
     pub path: String,
     pub label: Option<String>,
     pub version: Option<String>,
+    /// The full name it follows; `None` for the default branch.
+    pub follows: Option<String>,
     pub created: u64,
     pub expires: Option<u64>,
     pub window: Option<u64>,
@@ -71,18 +77,38 @@ fn plain(e: PublishError) -> anyhow::Error {
 }
 
 /// What the scans of this pin have found so far, from the owner's note in
-/// its latest version.
-pub fn findings(inst: &Instance, seed: &Seed, pin: &PinId) -> Result<Vec<Finding>> {
-    let index = index_of(seed, pin)?;
-    let (_, _, v) = fetch::latest(inst, pin, now())?;
-    Ok(verify::open_note(&v, &seed.owner_key(index))?.findings)
+/// the version the link would show.
+pub fn findings(inst: &Instance, seed: &Seed, pin: &PinId, ask: &Ask) -> Result<Vec<Finding>> {
+    let v = at(inst, seed, pin, ask)?.version;
+    Ok(verify::open_note(&v, &seed.owner_key(index_of(seed, pin)?))?.findings)
+}
+
+/// The version a link would show now.
+fn at(inst: &Instance, seed: &Seed, pin: &PinId, ask: &Ask) -> Result<fetch::At> {
+    let which = match (&ask.follow, ask.version) {
+        (Some(_), Some(_)) => bail!("a link follows a branch or a tag, or shows one version"),
+        (Some(f), None) => Which::Version(f.find(&names::read(inst, seed, pin)?.1)?.at),
+        (None, Some(n)) => Which::Number(n),
+        (None, None) => Which::Latest,
+    };
+    Ok(fetch::at(inst, pin, which, now())?)
 }
 
 /// Make the grant for a new link, without sending it.
 pub fn prepare(inst: &Instance, seed: &Seed, pin: &PinId, ask: &Ask) -> Result<(Token, Grant)> {
     let index = index_of(seed, pin)?;
     let access = Access::Owner { seed: seed.clone(), index };
-    let at = fetch::at(inst, pin, ask.version.map_or(Which::Latest, Which::Number), now())?;
+    // A branch that has not moved since a re-key is read with older keys,
+    // and what is pushed to it next is not.
+    if let Some(f @ Named::Branch(_)) = &ask.follow {
+        f.find(&names::read(inst, seed, pin)?.1)?;
+        crate::rekey::catch_up(inst, seed, pin, &f.full())?;
+    }
+    if ask.follow.is_some() {
+        // A pin from before names has none that a link could follow yet.
+        names::change(inst, seed, pin, &mut |state, _| Ok(state.names.is_none()))?;
+    }
+    let at = at(inst, seed, pin, ask)?;
     let path = tree::segments(&tree::nfc(&ask.path))?.join("/");
     let (key, route) = if path.is_empty() {
         (access.root_key(&at.version)?, vec![])
@@ -94,6 +120,13 @@ pub fn prepare(inst: &Instance, seed: &Seed, pin: &PinId, ask: &Ask) -> Result<(
         (f.child.key, f.route)
     };
     let token = Token::generate();
+    let follow = match &ask.follow {
+        Some(f) => {
+            let root = seed.root_key(index, names::read(inst, seed, pin)?.1.epoch);
+            Some((kunai_core::names::handle(&root, &f.full()), f.full()))
+        }
+        None => None,
+    };
     let terms = Terms {
         key: &key,
         path: &path,
@@ -102,6 +135,7 @@ pub fn prepare(inst: &Instance, seed: &Seed, pin: &PinId, ask: &Ask) -> Result<(
         label: ask.label.as_deref(),
         expires: ask.expires,
         window: ask.window,
+        follow: follow.as_ref().map(|(h, n)| (*h, &**n)),
     };
     let g = grant::prepare_grant(seed, index, &inst.base, &token, &terms, now())?;
     Ok((token, g))
@@ -140,6 +174,7 @@ pub fn list(inst: &Instance, seed: &Seed, pin: &PinId) -> Result<(Vec<LinkRow>, 
             path: note.path,
             label: note.label,
             version: g.version.map(|c| c.to_string()),
+            follows: note.follows,
             created: g.created,
             expires: g.expires,
             window: g.window,

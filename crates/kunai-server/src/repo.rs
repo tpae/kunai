@@ -74,6 +74,34 @@ pub fn over(limit: &str, plan: &str, msg: String, allowed: u64, value: u64) -> A
     e
 }
 
+/// Refuse more versions or names than the pin's plan allows. A pin over its
+/// limit may still move and delete names.
+pub fn enforce_counts(s: &AppState, pin: &str, versions: u64, had: u64, names: u64) -> ApiResult<()> {
+    let p = plan_of(s, pin)?;
+    let n = &p.name;
+    if let Some(max) = p.plan.names_per_pin
+        && names > max
+        && names > had
+    {
+        return Err(over(
+            "names_per_pin",
+            n,
+            format!("this pin would have {names} branches and tags; the {n} plan allows {max}. Delete some it no longer needs"),
+            max,
+            names,
+        ));
+    }
+    let all = s.db.version_count(pin)? + versions;
+    if let Some(max) = p.plan.versions_per_pin
+        && all > max
+        && versions > 0
+    {
+        let msg = format!("this pin would have {all} versions; the {n} plan allows {max}. `kunai prune` removes those that no branch or tag leads to");
+        return Err(over("versions_per_pin", n, msg, max, all));
+    }
+    Ok(())
+}
+
 const READ_ONLY: &str = "The pin is read-only for new versions until it is under the limit; reading, unpinning and unsharing still work. \
                          Unpin versions it no longer needs, or ask the operator for a larger plan.";
 
@@ -1167,6 +1195,7 @@ pub fn usage_json(s: &AppState, id: &str) -> ApiResult<Value> {
     }
     let p = plan_of(s, id)?;
     let (blocks, bytes) = s.db.usage(id)?;
+    // What an unpin removed is not counted here, but takes a place until it is pruned.
     let versions = s.db.read().query_row("SELECT count(*) FROM versions WHERE pin = ?1 AND removed = 0", [id], |r| r.get::<_, u64>(0))?;
     let mut over = vec![];
     if p.plan.live_bytes_per_pin.is_some_and(|m| bytes > m) {
@@ -1184,7 +1213,7 @@ pub fn usage_json(s: &AppState, id: &str) -> ApiResult<Value> {
     };
     Ok(json!({
         "id": id, "kind": "pin", "plan": p.name, "limits": limits_json(&p.plan),
-        "usage": { "blocks": blocks, "bytes": bytes, "versions": versions, "staged_blocks": staged_blocks, "staged_bytes": staged_bytes },
+        "usage": { "blocks": blocks, "bytes": bytes, "versions": versions, "names": s.db.counts(id)?.1, "staged_blocks": staged_blocks, "staged_bytes": staged_bytes },
         "account": account,
         "unclaimed": policy::notice(s, id)?,
         // What bulk requests this instance takes, for clients to choose by.

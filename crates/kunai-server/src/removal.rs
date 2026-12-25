@@ -121,6 +121,48 @@ pub async fn version(s: &AppState, v: &VersionRow, by: By, reason: &str) -> Resu
     Ok(Some(purge))
 }
 
+/// Remove versions that no name and no kept tip reaches, with their records:
+/// their owner pruned them. `None`, and nothing changed, if one is reached or
+/// a version that stays follows from one. The caller holds the pin's lock.
+pub fn prune(s: &AppState, r: &PinRow, gone: &[VersionRow]) -> Result<Option<Vec<String>>> {
+    let id = &r.id;
+    let mut purge = latest_urls(s, id);
+    let numbers: std::collections::HashSet<u64> = gone.iter().map(|v| v.n).collect();
+    let mut c = s.db.conn();
+    let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if !numbers.is_disjoint(&crate::db::reached(&tx, id)?) || numbers.contains(&r.latest_n) {
+        return Ok(None);
+    }
+    for v in gone {
+        let mut st = tx.prepare_cached("SELECT n FROM parents WHERE pin = ?1 AND parent = ?2")?;
+        for child in st.query_map(params![id, v.n], |r| r.get::<_, u64>(0))? {
+            if !numbers.contains(&child?) {
+                return Ok(None);
+            }
+        }
+    }
+    for v in gone {
+        purge.extend(version_urls(s, v));
+        log(&tx, By::Owner, id, Some(&v.cid), "pruned")?;
+        if !v.removed {
+            crate::db::enqueue(&tx, id, &v.content_cid, "dec")?;
+        }
+        if v.tree {
+            kubo_queue::drop_block(s, &tx, id, &v.content_cid)?;
+        }
+        crate::api::unhold_record(s, &tx, id, &v.cid)?;
+        crate::grants::delete_of_version(&tx, &v.cid)?;
+        tx.prepare_cached("DELETE FROM parents WHERE pin = ?1 AND n = ?2")?.execute(params![id, v.n])?;
+        tx.prepare_cached("DELETE FROM versions WHERE pin = ?1 AND n = ?2")?.execute(params![id, v.n])?;
+    }
+    crate::purge::add(s, &tx, &purge, crate::purge::HOLD)?;
+    crate::grants::step("prune.written");
+    tx.commit()?;
+    crate::grants::step("prune.committed");
+    crate::grants::erase(&c);
+    Ok(Some(purge))
+}
+
 /// Delete the blocks a removal of `pin` freed (of any: `None`), then purge the addresses: a CDN in
 /// front of the store would fetch them again. What is not done in 20 seconds
 /// continues in the background.

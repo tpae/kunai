@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Milestone gates. Each gate must pass before work on the next milestone
-# starts. Usage: scripts/verify.sh lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|all
+# starts. Usage: scripts/verify.sh lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|s10|all
 # Requires Docker (offline Kubo), the wasm32 target, wasm-bindgen-cli, Node
 # with Playwright, and the Python venv for the reference vectors
 # (KUNAI_VECTOR_PYTHON, see crates/kunai-core/vectors/gen_vectors.py).
@@ -398,11 +398,32 @@ s3store() { (eval "$(scripts/minio.sh env)"; t "$@"); }
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"; scripts/minio.sh stop; scripts/kubo-offline.sh stop >/dev/null 2>&1 || true' EXIT
+s10() {
+  step "S10 A: versions with any parents, sealed names, two pushes at once, a kill at every request, prune, re-keying over branches,"
+  step "    limits by plan, pins from before, and what a stranger's node walks"
+  t -p kunai-core --test names --test account
+  t -p kunai-server --test graph
+  t -p kunai-server --test data
+  t -p kunai-cli --test big
+  scripts/kubo-offline.sh start
+  k -p kunai-server --test kubo_queue
+  scripts/kubo-offline.sh stop
+  scripts/stranger.sh
+  step "S10 B, C: every kind of ref and history through two clones, beside a bare repository; one stream for a history;"
+  step "    a repository with its whole history; a large file in it; links and commands; the example of docs/mirroring.md"
+  t -p kunai-cli --test refs
+  t -p kunai-cli --test git
+  t -p kunai-server --test transfer
+  step "S10 E: branches, tags, history, comparing and what a link follows, in the browser"
+  scripts/browser-test.sh tests/browser/s10-refs.cjs
+  scripts/docs-test.sh
+}
+
 case "${1:-all}" in
-  i2m0) i2m0 ;; i2b) i2b ;; i2c) i2c ;; s2) s2 ;; s3) s3 ;; s4) s4 ;; s5) s5 ;; s6) s6 ;; s7) s7 ;; s8) s8 ;; s9) s9 ;;
+  i2m0) i2m0 ;; i2b) i2b ;; i2c) i2c ;; s2) s2 ;; s3) s3 ;; s4) s4 ;; s5) s5 ;; s6) s6 ;; s7) s7 ;; s8) s8 ;; s9) s9 ;; s10) s10 ;;
   fuzz) fuzz ;; lint) lint ;; deps) deps ;; debug) debug ;; release) release ;; web) web ;;
   1) m1 ;; 2) m2 ;; 3) m3 ;; 4) m4 ;; 5) m5 ;; 6) m6 ;; 7) m7 ;; fixes) fixes ;;
-  all) lint; deps; debug; release; web; fuzz; m1; m2; m3; m4; m5; m6; m7; fixes; i2m0; i2b; i2c; s2; s3; s4; s5; s6; s7; s8; s9 ;;
-  *) echo "usage: $0 lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|all" >&2; exit 2 ;;
+  all) lint; deps; debug; release; web; fuzz; m1; m2; m3; m4; m5; m6; m7; fixes; i2m0; i2b; i2c; s2; s3; s4; s5; s6; s7; s8; s9; s10 ;;
+  *) echo "usage: $0 lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|s10|all" >&2; exit 2 ;;
 esac
 echo; echo "verify ${1:-all}: passed"

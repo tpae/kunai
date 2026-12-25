@@ -156,10 +156,17 @@ fn describe(inst: &Instance, seed: &Seed, i: u64) -> Result<Option<Op>> {
     }
     let n = |k: &str| info[k].as_u64().unwrap_or(0);
     let mut row = Row::new(seed, i, "", "text", 0, n("latest"), n("created"), n("updated"));
-    let newest = info["versions"].as_array().into_iter().flatten().find(|v| v["removed"] != true && v["denied"] != true);
+    // That of the default branch, or the newest that remains.
+    let there: Vec<_> = info["versions"].as_array().into_iter().flatten().filter(|v| v["removed"] != true && v["denied"] != true).collect();
+    let newest = there.iter().find(|v| v["n"] == info["latest"]).or(there.first());
+    // The head has the names, and brings the record of the default version.
+    let names = if info["names"].as_u64().is_some_and(|n| n > 0) { crate::names::read(inst, seed, &pin).ok() } else { None };
     let read = |cid: &str| -> Result<(String, &'static str, u64)> {
         let cid = cids::parse(cid)?;
-        let record = kunai_core::verify::verify_version(&pin, &cid, &inst.block(&cid)?)?;
+        let record = match &names {
+            Some((s, _)) if s.version == cid => s.record.clone(),
+            _ => kunai_core::verify::verify_version(&pin, &cid, &inst.block(&cid)?)?,
+        };
         let access = kunai_core::access::Access::Owner { seed: seed.clone(), index: i };
         let meta = access.meta(&record)?.ok_or_else(|| anyhow!("the name does not open"))?;
         let top = access.top(&mut |c| inst.block(c), &record)?.ok_or_else(|| anyhow!("the content does not open"))?;
@@ -170,6 +177,11 @@ fn describe(inst: &Instance, seed: &Seed, i: u64) -> Result<Option<Op>> {
     // One that does not open is listed without a name.
     if let Some(Ok((name, kind, size))) = newest.and_then(|v| v["cid"].as_str()).map(read) {
         row = Row::new(seed, i, &name, kind, size, row.n, row.created, row.updated);
+    }
+    if row.kind == "folder"
+        && let Some((_, names)) = &names
+    {
+        (row.branches, row.tags) = (names.branches().count() as u64, names.tags().count() as u64);
     }
     Ok(Some(Op::Put { row }))
 }

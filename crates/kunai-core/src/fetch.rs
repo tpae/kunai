@@ -42,41 +42,81 @@ pub fn latest<S: Source + ?Sized>(src: &S, pin: &PinId, now: u64) -> Result<(Pin
     verify::verify_state(pin, &ipns, &head_bytes, &vbytes, now)
 }
 
-/// Walk `prev` from `start`, verifying every record and every link.
-/// Returns newest first. Stops early once version `stop_at` is reached.
+/// Every version that `start` follows from, over all parents, newest number
+/// first, each record and each link verified. Stops below number `stop_at`.
+/// For a pin with one branch this is its line of versions.
 pub fn walk<S: Source + ?Sized>(src: &S, pin: &PinId, start: (Cid, VersionRecord), stop_at: Option<u64>) -> Result<Vec<(Cid, VersionRecord)>> {
-    let mut out = vec![start];
-    loop {
-        let (_, cur) = out.last().unwrap();
-        if stop_at.is_some_and(|n| cur.n <= n) {
-            break;
+    walk_all(src, pin, vec![start], stop_at)
+}
+
+/// The same from several versions at once.
+fn walk_all<S: Source + ?Sized>(src: &S, pin: &PinId, from: Vec<(Cid, VersionRecord)>, stop_at: Option<u64>) -> Result<Vec<(Cid, VersionRecord)>> {
+    let mut out: Vec<(Cid, VersionRecord)> = vec![];
+    let mut seen: std::collections::HashSet<Cid> = from.iter().map(|v| v.0).collect();
+    let mut open = std::collections::BTreeMap::new();
+    for v in from {
+        if open.insert(v.1.n, v).is_some() {
+            return Err(Error::Record("two versions have one number".into()));
         }
-        let Some(prev_cid) = cur.prev else { break };
-        let bytes = src.block(&prev_cid)?;
-        let prev = verify::verify_version(pin, &prev_cid, &bytes)?;
-        verify::verify_link(cur, &prev_cid, &prev)?;
-        out.push((prev_cid, prev));
+    }
+    while let Some((_, (cid, cur))) = open.pop_last() {
+        for p in cur.all_parents() {
+            // A parent's number is lower than its child's, so nothing below
+            // `stop_at` leads back above it.
+            if stop_at.is_some_and(|n| cur.n <= n) || !seen.insert(*p) {
+                continue;
+            }
+            let v = verify::verify_version(pin, p, &src.block(p)?)?;
+            verify::verify_link(&cur, p, &v)?;
+            if stop_at.is_some_and(|n| v.n < n) {
+                continue;
+            }
+            if open.insert(v.n, (*p, v)).is_some() {
+                return Err(Error::Record("two versions have one number".into()));
+            }
+        }
+        out.push((cid, cur));
     }
     Ok(out)
 }
 
-/// The commit ID of the version before `version`: `Some(None)` for version
-/// 1, `None` when the previous record cannot be fetched or was sealed under
-/// a root key this access does not have (then the commit cannot be checked;
-/// everything else still is).
-pub fn parent_commit<S: Source + ?Sized>(src: &S, pin: &PinId, version: &VersionRecord, access: &Access) -> Result<Option<Option<crate::git::Oid>>> {
-    let Some(prev_cid) = version.prev else { return Ok(Some(None)) };
-    let Ok(bytes) = src.block(&prev_cid) else { return Ok(None) };
-    let prev = verify::verify_version(pin, &prev_cid, &bytes)?;
-    verify::verify_link(version, &prev_cid, &prev)?;
-    let Ok(root) = access.root_key(&prev) else { return Ok(None) };
-    Ok(Some(Some(verify::open_meta(&prev, &root)?.git.id20()?)))
+/// The commit IDs of a version's parents, in order; `None` when a parent's
+/// record cannot be fetched, or was sealed under a root key this access does
+/// not have by a client older than `meta.git.parents` (then the commit cannot
+/// be checked; everything else still is).
+pub fn parent_commits<S: Source + ?Sized>(src: &S, pin: &PinId, version: &VersionRecord, access: &Access) -> Result<Option<Vec<crate::git::Oid>>> {
+    if let Some(ids) = access.meta(version)?.map(|m| m.git.parent_ids()).transpose()?.flatten() {
+        return Ok(Some(ids));
+    }
+    let mut out = vec![];
+    for cid in version.all_parents() {
+        let Ok(bytes) = src.block(cid) else { return Ok(None) };
+        let p = verify::verify_version(pin, cid, &bytes)?;
+        verify::verify_link(version, cid, &p)?;
+        let Ok(root) = access.root_key(&p) else { return Ok(None) };
+        out.push(verify::open_meta(&p, &root)?.git.id20()?);
+    }
+    Ok(Some(out))
+}
+
+/// Version `n` among those that `tip` follows from, itself included.
+pub fn behind<S: Source + ?Sized>(src: &S, pin: &PinId, tip: (Cid, VersionRecord), n: u64) -> Result<(Cid, VersionRecord)> {
+    numbered(src, pin, vec![tip], n)
+}
+
+fn numbered<S: Source + ?Sized>(src: &S, pin: &PinId, from: Vec<(Cid, VersionRecord)>, n: u64) -> Result<(Cid, VersionRecord)> {
+    let from = from.into_iter().filter(|v| v.1.n >= n).collect();
+    walk_all(src, pin, from, Some(n))?.pop().filter(|v| n > 0 && v.1.n == n).ok_or_else(|| Error::Invalid(format!("version {n} does not exist")))
 }
 
 /// Which version of a pin to read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Which {
+    /// What the default branch points at.
     Latest,
+    /// What the name with this handle points at.
+    Name(crate::names::Handle),
+    /// The version with this number, on whatever branch.
     Number(u64),
     Version(Cid),
 }
@@ -94,15 +134,27 @@ pub struct At {
 pub fn at<S: Source + ?Sized>(src: &S, pin: &PinId, which: Which, now: u64) -> Result<At> {
     let (state, head, latest) = latest(src, pin, now)?;
     let (cid, version) = match which {
+        Which::Latest if head.default_version().is_none() => return Err(Error::Invalid("this pin has no default branch".into())),
+        Which::Name(h) => {
+            // Only a share link asks by handle: it ends with the name.
+            let gone = || Error::Invalid("this link does not work: it may have expired or been turned off".into());
+            // A pin from before names has one, whose handle only its root key gives.
+            let c = state.names.as_ref().and_then(|n| n.at(&h)).ok_or_else(gone)?;
+            (c, verify::verify_version(pin, &c, &src.block(&c)?)?)
+        }
         Which::Version(c) if c != state.version => {
             let bytes = src.block(&c)?;
             (c, verify::verify_version(pin, &c, &bytes)?)
         }
         Which::Number(n) => {
-            if n == 0 || n > state.latest_n {
-                return Err(Error::Invalid(format!("version {n} does not exist")));
+            // On the default branch or on any other: the head says every tip.
+            let mut from = std::collections::BTreeMap::from([(state.version, latest)]);
+            for c in state.names.iter().flat_map(|h| h.tips()) {
+                if n <= state.last_n() && !from.contains_key(&c) {
+                    from.insert(c, verify::verify_version(pin, &c, &src.block(&c)?)?);
+                }
             }
-            walk(src, pin, (state.version, latest), Some(n))?.pop().unwrap()
+            numbered(src, pin, from.into_iter().collect(), n)?
         }
         _ => (state.version, latest),
     };
@@ -132,8 +184,8 @@ pub fn read<S: Source + ?Sized>(src: &S, pin: &PinId, which: Which, access: &Acc
     let root = access.root_key(&version)?;
     let content = src.block(&version.content_cid()?)?;
     let opened = verify::open_version(&version, &root, &content)?;
-    if let Some(parent) = parent_commit(src, pin, &version, access)? {
-        verify::check_single_file_git(&version, &opened.meta, &opened.text, parent.as_ref())?;
+    if let Some(parents) = parent_commits(src, pin, &version, access)? {
+        verify::check_single_file_git(&version, &opened.meta, &opened.text, &parents)?;
     }
     Ok(Read { pin: *pin, n: version.n, latest_n: a.state.latest_n, version_cid: a.cid, version, head: a.head, text: opened.text, meta: opened.meta })
 }

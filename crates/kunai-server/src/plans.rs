@@ -38,6 +38,12 @@ pub struct Plan {
     /// Most live share links per pin.
     #[serde(default)]
     pub grants_per_pin: Option<u64>,
+    /// Most branches, tags and other names per pin.
+    #[serde(default)]
+    pub names_per_pin: Option<u64>,
+    /// Most versions one pin keeps, on all branches and on none.
+    #[serde(default)]
+    pub versions_per_pin: Option<u64>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -180,6 +186,8 @@ impl Default for Plans {
             upload_burst: Some(250 * MIB),
             upload_per_hour: Some(100 * MIB),
             grants_per_pin: Some(25),
+            names_per_pin: Some(1_000),
+            versions_per_pin: Some(10_000),
         };
         let pro = Plan {
             file_size: Some(100 * MIB),
@@ -190,6 +198,8 @@ impl Default for Plans {
             upload_burst: Some(5 * GIB),
             upload_per_hour: Some(2 * GIB),
             grants_per_pin: Some(500),
+            names_per_pin: Some(5_000),
+            versions_per_pin: Some(200_000),
         };
         Plans {
             default: "free".into(),

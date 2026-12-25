@@ -1,6 +1,6 @@
 # Is kunai ready for strangers?
 
-As of session 9. Not yet: the code is in a state to be tried in public, and nobody has done so. Every
+As of session 10. Not yet: the code is in a state to be tried in public, and nobody has done so. Every
 result here was made on one machine without a public network. What is left needs a server, or a decision of the owner.
 
 **Status.** *Fixed and tested*: a test in this repository fails without it, and is named. *Fixed, offline only*: tested, but what it
@@ -15,14 +15,14 @@ here. *Deferred*: known and left. `scripts/docs-test.sh` checks that each test n
 | --- | --- | --- | --- |
 | **The server sends the code that handles the seed.** An instance, its CDN or whoever holds its domain can take every seed used in the browser | high | Deferred: no fix inside the browser. Written down, and the CLI does not depend on it | [threat-model.md](threat-model.md) |
 | **A seed cannot be changed.** A leaked one is lost with all its pins | high | Deferred (not to be started) | [runbook-compromise.md](runbook-compromise.md), step 8 |
-| No outside review of the cryptography | high | Needs the owner | The brief is ready: [crypto-review-brief.md](crypto-review-brief.md), with 8 questions we could not answer |
+| No outside review of the cryptography | high | Needs the owner | The brief is ready: [crypto-review-brief.md](crypto-review-brief.md), with 9 questions we could not answer |
 | Anyone could name their own address in a header and so escape limits | high | Fixed and tested | `a_forged_forwarding_header_does_nothing`, `a_header_is_believed_from_a_trusted_proxy_only` |
 | Behind a proxy with nothing set, all clients share one set of limits | medium | Fixed and tested: `check` says so, and the log once | `every_mistake_is_named`, `proxy_settings_that_cannot_work_stop_the_start` |
 | Cloudflare's address ranges are in the code and may change | medium | Needs the owner: compare at each upgrade | `guard.rs`, `CLOUDFLARE` |
 | Slow or many senders could hold memory and connections | high | Fixed and tested | `unfinished_bodies_share_a_bounded_memory`, `one_address_cannot_take_every_connection`, `a_reader_that_stops_is_let_go` |
 | A flood from many addresses | high | Needs a server: only a CDN helps | [threat-model.md](threat-model.md#a-stranger) |
-| Records made to break the parser: nesting without end, sums that overflow | high | Fixed and tested | `a_tree_nested_without_end_does_not_stop_the_server`, `numbers_the_index_cannot_hold_are_refused`, 13 fuzz targets: `the_corpus_runs_clean` |
-| Fuzzing was eleven minutes for each target | medium | Deferred: two targets were still finding new paths | [fuzzing.md](fuzzing.md#what-was-run) |
+| Records made to break the parser: nesting without end, sums that overflow | high | Fixed and tested | `a_tree_nested_without_end_does_not_stop_the_server`, `numbers_the_index_cannot_hold_are_refused`, 14 fuzz targets: `the_corpus_runs_clean` |
+| Fuzzing was eleven minutes for each target, and 30 seconds since the formats of session 10 | medium | Deferred: two targets were still finding new paths, and the target for sealed names has had no long run | [fuzzing.md](fuzzing.md#what-was-run) |
 | A signed command could be used twice | medium | Fixed and tested | `a_claim_sent_again_does_not_undo_what_came_after`, `a_command_for_another_time_place_or_purpose_is_refused` |
 | The same block could be opened as two texts under two keys | medium | Fixed and tested, for sealed blocks. Metadata and grants do not commit to their key | `a_block_with_another_nonce_is_refused`; the brief, question 3 |
 | Names in a pin could send commands to a terminal | medium | Fixed and tested | `names_do_not_reach_the_terminal_as_commands` |

@@ -31,6 +31,7 @@ nonce key = HMAC-SHA256(K, "kunai/v2/nonce-key")
 nonce     = HMAC-SHA256(nonce key, AD ‖ plaintext)[0..24]
 sealed    = nonce ‖ XChaCha20-Poly1305(K, nonce, AD, plaintext)
 AD        = "kunai/v2/file" ‖ pin   or   "kunai/v2/symlink" ‖ pin   or   "kunai/v2/tree" ‖ pin
+            or   "kunai/v3/gitlink" ‖ pin   (session 10: the commit ID of a submodule)
 ```
 
 `K` is one path's sealing key (section 2). Used for file blocks, chunks, symlink
@@ -45,8 +46,8 @@ that opens to two texts under two keys.
 ### Why a nonce never repeats under one key
 
 1. Every use of one `K` with a deterministic nonce has a nonce that is a function of
-   `(K, AD ‖ plaintext)`. `AD ‖ plaintext` determines both: the three labels differ in
-   their tenth byte and each has one fixed length, so no AD with its plaintext reads as
+   `(K, AD ‖ plaintext)`. `AD ‖ plaintext` determines both: the three labels of `v2` differ in
+   their tenth byte, that of `v3` differs from them in its eighth, and each has one fixed length, so no AD with its plaintext reads as
    another AD with another plaintext.
 2. If two uses have the same AD and plaintext, nonce, key and message are all equal, and
    so is the output. The keystream is reused on the *same* message, which shows equality
@@ -67,7 +68,8 @@ that opens to two texts under two keys.
   avoided the assumption. Changing it now changes every block's name, so it is a format
   change.
 - **Randomness for the other keys.** `enc.meta` and `enc.own` are sealed anew with a random
-  nonce for each version, up to 10,000 under one key. 192 random bits are plenty if the
+  nonce for each version, as many under one key as the plan allows versions (200,000 in the
+  example plans; 10,000 before session 10). 192 random bits are plenty if the
   generator is sound. A machine restored from a snapshot that repeats its generator's
   state, or a browser with a broken one, would repeat a nonce on *different* plaintexts:
   that gives away their XOR and lets the authenticator be forged. A synthetic nonce (HMAC
@@ -153,6 +155,35 @@ instance (`409`), so a lying instance is needed: one that shows the owner's *new
 old but signed version makes that device publish with the old epoch. The CLI remembers the
 highest sequence it has seen; a new device has seen none.
 
+**Since session 10** the list of raised epochs is in the head record, sealed for the owner, and
+holds for every branch: a client raises whatever tree it builds on before it adds to it. A head
+names the head it replaces, so two writers cannot both build on the same list.
+
+## 4a. Names of branches and tags
+
+**Built** (`names.rs`, vectors in `vectors.rs`; SPEC.md, "The head record's names"):
+
+```
+names key    = HKDF(root key, "kunai/v3/names")
+handle(name) = HKDF(root key, "kunai/v3/ref/<full ref name>")[0..16]
+sealed       = seal(names key,   AD "kunai/v3/names"     ‖ pin, pad({default, refs: [{name, id, tags, what}]}))
+own          = seal(owner's key, AD "kunai/v3/names-own" ‖ pin, pad({rekeyed}))
+head record  = {…, names: {replaces, last, epoch, refs: [[handle, version]], kept, sealed, own}}, signed by the pin's key
+```
+
+`seal` uses random nonces, one for each head. The handles and the versions beside them are public. The grant of a link that
+follows a name holds that handle and that name, sealed under the token.
+
+**Must guarantee.** Nobody without the root key learns a name, or can test a guess of one. The
+holder of a folder's key, or of a link, learns the one name their link follows and no other. No
+name's version is chosen by anyone but the holder of the pin's signing key.
+
+**It shows** to anyone: how many names there are, which version each points at, and that a handle
+is the same one as in the head before. So one sees that *a* name moved, how often, and when.
+
+**Look at:** a ref name is up to 1,024 bytes and goes into HKDF's `info` as it is, after a fixed
+label. No other label under the root key begins with `kunai/v3/ref/`.
+
 ## 5. The passkey keychain
 
 **Built** (`keychain.rs`, vectors in its tests):
@@ -220,10 +251,13 @@ unique, and claims are remembered (D242).
 8. What should a design with seed rotation look like, given that the pin's ID *is* a key
    derived from the seed?
 
+9. Is a 16-byte `HKDF` output of the root key enough as a public handle for a ref name, given that names like
+   `refs/heads/main` are guessed at once, and that the same handle stays until the pin is re-keyed?
+
 ## Reproducing
 
 ```bash
 cargo test -p kunai-core          # vectors, hostile input
 scripts/verify.sh 1               # the second implementation, and WebAssembly
-scripts/fuzz.sh 600 signed grants keychain tree
+scripts/fuzz.sh 600 signed heads names grants keychain tree
 ```

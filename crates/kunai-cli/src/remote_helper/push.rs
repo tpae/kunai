@@ -1,110 +1,125 @@
-//! Push: each pushed commit becomes one version of the pin.
+//! Push: every commit the pin does not have becomes a version, parents
+//! first, and the names move with the last of them (SPEC.md, "Pushing").
 //!
-//! Fast-forward only, to `main` only. Every commit is checked and built
-//! before anything is sent: a refused push publishes nothing. Only the
-//! changed files and the directories above them are built (unchanged
-//! directories are found by git tree ID) and uploaded through the staged
-//! upload flow; the commit's author, committer, extra headers and message
-//! are stored as raw bytes, so the version's commit ID is the commit's.
+//! The commits go in pieces: some are checked, built, uploaded and
+//! published, then the next. Until the last piece no name moves; what is
+//! there so far is kept by the head record, so a push that was cut goes on
+//! after it. Of a piece only the changed files and the directories above
+//! them are built and sent. A commit's author, committer, extra headers and
+//! message are stored as raw bytes, so its version has the commit's ID.
 //!
-//! A push is safe to retry: blocks already staged or held are not sent
-//! again, and a retry starts after the last version that was published.
-//! Requests the instance rate-limits are paced and retried.
+//! When another push came first, the new names are read, this push's own
+//! moves are made on them, and the versions are signed again with the next
+//! numbers. A name that somebody else moved is refused, as git would.
 
+use crate::blocks::Ahead;
+use crate::history::{Remembered, Walk, read_all};
 use crate::pace::{self, Body, Patience};
 use crate::pieces::{self, Both, Pieces};
 use crate::remote_helper::Options;
-use crate::remote_helper::fetch::{Listed, Session, Version};
+use crate::remote_helper::fetch::Session;
 use crate::remote_helper::gitdb::{Blob, GitDb, Spool};
 use crate::remote_helper::remote::{Blocks, InstanceBlocks, Once, Src};
 use crate::repo::Summary;
 use anyhow::{Context, Result, anyhow, bail};
-use kunai_core::build::{self, Prepared};
+use kunai_core::build::{self, Made, Parent};
 use kunai_core::cids::Cid;
-use kunai_core::git::{self, Oid, hex};
-use kunai_core::records::Finding;
+use kunai_core::fetch::Source;
+use kunai_core::git::{self, Oid, hex, parse_oid};
+use kunai_core::keys::Seed;
+use kunai_core::names::{BRANCHES, Names, Ref, TAGS, check_ref, tag_target};
+use kunai_core::records::{Finding, Meta};
 use kunai_core::tree::{self, Change, Child, Fetch, PathKeys};
 use kunai_core::verify::PinState;
-use kunai_core::wire::MAX_HAVE;
+use kunai_core::wire::{BatchBody, BatchVersion, MAX_HAVE};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Write as _;
+use std::process::{Command, Stdio};
+use std::rc::Rc;
+use std::sync::Arc;
 
-/// What became of one destination: pushed, and under which commit ID when
-/// that is not the one git asked for.
-pub type Pushed = std::result::Result<Option<Oid>, String>;
+/// What became of one name.
+pub type Pushed = std::result::Result<(), String>;
 
-/// Push each `[+]<src>:<dst>` spec; one result per destination.
-pub fn push(s: &mut Session, opts: &Options, specs: &[String]) -> Vec<(String, Pushed)> {
-    let mut out = vec![];
-    let mut main_done = false;
-    for spec in specs {
-        let (force, spec) = match spec.strip_prefix('+') {
-            Some(r) => (true, r),
-            None => (false, spec.as_str()),
-        };
-        let (src, dst) = spec.split_once(':').unwrap_or((spec, spec));
-        let r = if dst.starts_with("refs/tags/") {
-            Err("kunai pins have no tags: push only main (kunai rule: no tags)".to_string())
-        } else if dst != "refs/heads/main" {
-            Err(format!("a kunai pin has one branch, main: push with `git push <remote> HEAD:main` (kunai rule: main only, {dst} refused)"))
-        } else if src.is_empty() {
-            Err("deleting main is refused: to remove versions use `kunai unpin` (kunai rule: no deletes)".to_string())
-        } else if main_done {
-            Err("main was already pushed in this command".to_string())
-        } else {
-            main_done = true;
-            push_main(s, opts, src, force).map_err(|e| format!("{e:#}"))
-        };
-        out.push((dst.to_string(), r));
-    }
-    out
-}
-
-/// The commit `list for-push` names for main. Git compares it with what is
-/// pushed and refuses anything that does not descend from it, so when the
-/// latest version was removed it must be a commit this repository can have
-/// built on: the newest version that remains, or the removed one in a
-/// repository that still has it apart from the other.
-pub fn advertised(l: &Listed) -> Result<Option<Oid>> {
-    let latest = l.latest.commit;
-    let main = l.main.as_ref().map(|m| m.commit);
-    if main == Some(latest) {
-        return Ok(main);
-    }
-    let has_latest = GitDb::open()?.has(&latest)?;
-    Ok(match main {
-        Some(m) if !has_latest || is_ancestor(&m, &latest)? => Some(m),
-        None if !has_latest => None,
-        _ => Some(latest),
-    })
-}
-
-fn is_ancestor(a: &Oid, b: &Oid) -> Result<bool> {
-    let st = std::process::Command::new("git")
-        .args(["merge-base", "--is-ancestor", &hex(a), &hex(b)])
-        .stderr(std::process::Stdio::null())
-        .status()
-        .context("running git merge-base")?;
-    Ok(st.success())
-}
-
-/// One commit to publish, checked and built.
-struct Draft {
-    commit: Oid,
-    fields: git::Fields,
-    title: Option<String>,
-    root: Child,
-    summary: Summary,
-    findings: Vec<Finding>,
-}
+/// Commits built and published together, at most.
+const PIECE_COMMITS: usize = 1000;
+/// A piece closes at this many bytes of blocks in memory.
+const PIECE_BYTES: usize = 64 << 20;
+/// How often a push that others get ahead of is made again.
+const TRIES: usize = 60;
 
 fn short(o: &Oid) -> String {
     hex(o)[..12].to_string()
 }
 
-fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<Option<Oid>> {
+fn shown(name: &str) -> String {
+    kunai_core::util::shown(name)
+}
+
+/// One name to move: from what git was told it is, to what is pushed.
+#[derive(Clone, Debug)]
+struct Move {
+    name: String,
+    force: bool,
+    from: Option<Oid>,
+    /// `None` deletes the name.
+    to: Option<Target>,
+}
+
+/// What a name will point at.
+#[derive(Clone, Debug)]
+struct Target {
+    id: Oid,
+    tags: Vec<Vec<u8>>,
+    /// The object at the end of the tags, and whether it is no commit.
+    end: Oid,
+    what: Option<String>,
+}
+
+/// Push each `[+]<src>:<dst>` spec; one result for each name.
+pub fn push(s: &mut Session, opts: &Options, specs: &[String]) -> Vec<(String, Pushed)> {
+    let mut out: Vec<(String, Pushed)> = vec![];
+    let mut moves = vec![];
+    match prepare(s, specs, &mut moves, &mut out) {
+        Ok(_) if moves.is_empty() || opts.atomic && out.iter().any(|(_, r)| r.is_err()) => {
+            out.extend(moves.into_iter().map(|m| (m.name, Err("refused with the others (--atomic)".into()))));
+        }
+        Ok(db) => {
+            let all: Vec<String> = moves.iter().map(|m| m.name.clone()).collect();
+            match send(s, opts, moves, db) {
+                Ok(mut refused) => {
+                    let one = opts.atomic && !refused.is_empty();
+                    for n in all {
+                        let r = match refused.remove(&n) {
+                            Some(why) => Err(why),
+                            None if one => Err("refused with the others (--atomic)".into()),
+                            None => Ok(()),
+                        };
+                        out.push((n, r));
+                    }
+                }
+                Err(e) => out.extend(all.into_iter().map(|n| (n, Err(format!("{e:#}"))))),
+            }
+        }
+        Err(e) => {
+            let done: HashSet<String> = out.iter().map(|(n, _)| n.clone()).collect();
+            let names = specs.iter().map(|s| dst(s).to_string()).filter(|n| !done.contains(n));
+            out.extend(names.map(|n| (n, Err(format!("{e:#}")))).collect::<Vec<_>>());
+        }
+    }
+    out
+}
+
+fn dst(spec: &str) -> &str {
+    let spec = spec.strip_prefix('+').unwrap_or(spec);
+    spec.split_once(':').map_or(spec, |(_, d)| d)
+}
+
+/// What each spec asks for, and what can be refused without the instance.
+fn prepare(s: &mut Session, specs: &[String], moves: &mut Vec<Move>, out: &mut Vec<(String, Pushed)>) -> Result<GitDb> {
     let pin = s.pin;
-    let Some((seed, index)) = s.owner.clone() else {
+    let Some((seed, _)) = s.owner.clone() else {
         if s.shared {
             bail!("this remote is a share link, which can only be read: the pin's owner pushes to kunai://<host>/<pin id> with their key");
         }
@@ -114,440 +129,915 @@ fn push_main(s: &mut Session, opts: &Options, src: &str, force: bool) -> Result<
         )
     };
     crate::account::not_account(&seed, &pin)?;
-    let progress = s.progress;
-    let note = |m: &str| {
-        if progress {
-            eprintln!("kunai: {m}");
-        }
-    };
-    let new_tip = resolve(src)?;
+    s.list()?;
     let mut db = GitDb::open()?;
-
-    // The pin's state, read from the instance (pushes go to the instance
-    // even when reads come from a gateway).
-    let inst_blocks = Once::new(InstanceBlocks::new(&s.base));
-    let isrc = Src { blocks: &inst_blocks, fresh: s.fresh.clone() };
-    let state: Option<PinState> = match inst_blocks.ipns(&pin)? {
-        Some(_) => Some(kunai_core::fetch::latest(&isrc, &pin, crate::now()).map_err(|e| anyhow!("{e}"))?.0),
-        None => None,
-    };
-    let remote_head: Option<Oid> = build::parent_commit(&seed, index, state.as_ref())?;
-    if remote_head == Some(new_tip) {
-        return Ok(None);
-    }
-    // When the author removed the latest version, its commit is still the
-    // parent of the next one, but a clone made since then has only the
-    // newest version that remains.
-    let removed = match &state {
-        Some(st) => inst_blocks.block(&st.record.body_cid())?.is_none(),
-        None => false,
-    };
-    let main: Option<Version> = if removed { s.newest_on_instance()? } else { None };
-    let main_commit = main.as_ref().map(|m| m.commit);
-
-    // The commits to publish: from the tip back to the pin's head, first
-    // parent only, refusing merges. Reaching a root without meeting the
-    // head means the push is not a fast-forward.
-    let mut commits: Vec<(Oid, git::Commit)> = vec![];
-    let mut cur = new_tip;
-    loop {
-        if Some(cur) == remote_head || Some(cur) == main_commit {
-            break;
-        }
-        let (kind, body) =
-            db.read(&cur)?.ok_or_else(|| anyhow!("commit {} is missing from this repository (a shallow clone cannot push past its boundary)", short(&cur)))?;
-        if kind != "commit" {
-            bail!("{src} is a {kind}, not a commit");
-        }
-        let c = git::parse_commit(&body).map_err(|e| anyhow!("commit {}: {e}", short(&cur)))?;
-        if c.parents.len() > 1 {
-            bail!("commit {} is a merge: kunai versions form a line, so merge commits are refused (kunai rule: no merges; rebase instead)", short(&cur));
-        }
-        let parent = c.parents.first().copied();
-        commits.push((cur, c));
-        match parent {
-            Some(p) => cur = p,
-            None => break,
-        }
-    }
-    let Some((_, first)) = commits.last() else {
-        return Ok(None);
-    };
-    let bottom = first.parents.first().copied();
-    let reached_head = bottom.is_some() && bottom == remote_head;
-    // Commits made on the newest version that remains (or, when none
-    // does, one commit with no parent) are moved onto the removed one.
-    let moved = removed && !reached_head && bottom == main_commit && (bottom.is_some() || commits.len() == 1);
-    match remote_head {
-        _ if moved => {}
-        Some(h) if !reached_head => bail!(
-            "{} does not build on the pin's latest version (commit {}): {}kunai accepts fast-forwards only; \
-             run `git pull --rebase` (kunai rule: no force pushes, history is never rewritten)",
-            short(&new_tip),
-            short(&h),
-            if force { "force pushes are refused; " } else { "" }
-        ),
-        None if commits.len() != 1 || !commits[0].1.parents.is_empty() => bail!(
-            "the pin {pin} does not exist yet, and a new pin starts from a single commit with no parent: kunai does not \
-             import history. Run `kunai publish <dir>` on your files, then `git clone kunai://<instance>/<pin>` and \
-             push from that clone (kunai rule: no history import)"
-        ),
-        _ => {}
-    }
-    commits.reverse();
-    let mut rewritten: Vec<(Oid, Vec<u8>)> = vec![];
-    if let (true, Some(h)) = (moved, remote_head) {
-        rewritten = reparent(&mut commits, h);
-    }
-    let answer = rewritten.last().map(|(o, _)| *o);
-
-    if let Some(st) = &state
-        && !st.record.is_tree()
-    {
-        push_single(s, opts, &mut db, &seed, index, st, &commits)?;
-        if !opts.dry_run {
-            keep_rewritten(&mut db, &rewritten, remote_head)?;
-        }
-        return Ok(answer);
-    }
-    if state.is_none() {
-        note(&format!("new pin {pin}: nobody else can open it until `kunai share {}/p/{pin}` makes a link", s.base));
-    }
-    let root_key = build::root_key(&seed, index, state.as_ref());
-    let floors = kunai_core::rekey::floors(&seed, index, state.as_ref());
-
-    // Build every version before sending anything.
-    let mut blocks: HashMap<Cid, Vec<u8>> = HashMap::new();
-    let (mut large, mut spool) = (Pieces::new(), Spool::default());
-    // The version to build from: the latest one, or the newest that
-    // remains if git has its commit, or nothing.
-    let from = match (&state, &main) {
-        (Some(st), _) if !removed => remote_head.map(|h| (&st.record, h)),
-        // Not from a tree that is older than a re-key: its keys were locked out.
-        (_, Some(m)) if floors.0.is_empty() && m.rec.enc.epoch == root_key.epoch && db.has(&m.commit)? => Some((&m.rec, m.commit)),
-        _ => None,
-    };
-    let (mut base, mut base_tree) = match from {
-        Some((rec, commit)) => {
-            let root = rec.tree.ok_or_else(|| anyhow!("version {} is not a repository", rec.n))?;
-            let mut src = |c: &Cid| kunai_core::fetch::Source::block(&isrc, c);
-            let root = crate::repo::root_child(&mut src, &root, &seed.root_key(index, rec.enc.epoch))?;
-            let t = commit_tree(&mut db, &commit)?;
-            if root.entry.oid() != t {
-                bail!("version {} does not match its commit {} (its tree differs)", rec.n, short(&commit));
+    for spec in specs {
+        let force = spec.starts_with('+');
+        let plain = spec.strip_prefix('+').unwrap_or(spec);
+        let (src, name) = plain.split_once(':').unwrap_or((plain, plain));
+        let from = s.listed.as_ref().and_then(|l| l.line(name)).map(|l| l.to.id);
+        let r = (|| {
+            if moves.iter().any(|m: &Move| m.name == name) {
+                bail!("{} is pushed twice in this command", shown(name));
             }
-            (root, Some(t))
+            check_ref(name)?;
+            let to = if src.is_empty() { None } else { Some(target(&mut db, src, name)?) };
+            Ok(Move { name: name.into(), force, from, to })
+        })();
+        match r {
+            Ok(m) => moves.push(m),
+            Err(e) => out.push((name.into(), Err(format!("{e:#}")))),
         }
-        _ => {
-            let (c, b) = tree::build_dir("", vec![], &root_key)?;
-            blocks.extend(b);
-            (c, None)
+    }
+    Ok(db)
+}
+
+/// The object `src` names, through its tag objects.
+fn target(db: &mut GitDb, src: &str, name: &str) -> Result<Target> {
+    let id = db.resolve(src)?.ok_or_else(|| anyhow!("{src} names nothing here"))?;
+    let (mut end, mut tags) = (id, vec![]);
+    let kind = loop {
+        let kind = db.kind(&end)?.ok_or_else(|| anyhow!("object {} is missing from this repository", short(&end)))?;
+        if kind != "tag" {
+            break kind;
         }
+        let (_, body) = db.read(&end)?.ok_or_else(|| anyhow!("tag {} is missing", short(&end)))?;
+        end = tag_target(&body)?.0;
+        tags.push(body);
     };
-    let mut stats = TreeStats::default();
-    let mut drafts: Vec<Draft> = vec![];
-    for (oid, c) in &commits {
-        let (mut changes, mut fresh, mut secrets) = (vec![], HashMap::new(), Secrets::default());
-        let mut src = |cid: &Cid| match blocks.get(cid) {
+    if name.starts_with(BRANCHES) && (kind != "commit" || !tags.is_empty()) {
+        bail!("a branch points at a commit, and {src} is a {}", if tags.is_empty() { kind.as_str() } else { "tag object" });
+    }
+    Ok(Target { id, tags, end, what: (kind != "commit").then_some(kind) })
+}
+
+/// How far back a push looks for what is there before it asks git to.
+const NEAR: usize = 64;
+
+/// The commits between `wants` and `base`, parents first, if every way back
+/// from `wants` comes to `base` within [`NEAR`] commits. Then all of them
+/// build on `base`, so it reaches none of them. Anything else is `None`,
+/// and git finds out: starting it takes longer than reading a few commits.
+fn above(db: &mut GitDb, wants: &[Oid], base: &Oid) -> Result<Option<Vec<Oid>>> {
+    let (mut out, mut seen) = (vec![], HashSet::from([*base]));
+    let mut todo: Vec<(Oid, bool)> = wants.iter().rev().map(|w| (*w, false)).collect();
+    while let Some((id, done)) = todo.pop() {
+        if done {
+            out.push(id);
+            continue;
+        }
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some((_, body)) = db.read(&id)?.filter(|(kind, _)| kind == "commit") else { return Ok(None) };
+        let Ok(c) = git::parse_commit(&body) else { return Ok(None) };
+        if c.parents.is_empty() || seen.len() > NEAR {
+            return Ok(None);
+        }
+        todo.push((id, true));
+        todo.extend(c.parents.iter().rev().map(|p| (*p, false)));
+    }
+    Ok(Some(out))
+}
+
+fn is_ancestor(db: &mut GitDb, a: &Oid, b: &Oid) -> Result<bool> {
+    if above(db, &[*b], a)?.is_some() {
+        return Ok(true);
+    }
+    let st = Command::new("git").args(["merge-base", "--is-ancestor", &hex(a), &hex(b)]).stderr(Stdio::null()).status().context("running git merge-base")?;
+    Ok(st.success())
+}
+
+/// Why git's rules do not allow a move, if they do not.
+fn refuse(db: &mut GitDb, m: &Move, is_default: bool) -> Result<Option<String>> {
+    let name = shown(&m.name);
+    let Some(to) = &m.to else {
+        return Ok(is_default.then(|| {
+            format!("{name} is the default branch and cannot be deleted: make another one the default first, with `kunai branches <pin> --default <name>`")
+        }));
+    };
+    let Some(old) = m.from.as_ref().filter(|o| **o != to.id) else { return Ok(None) };
+    if m.name.starts_with(TAGS) {
+        return Ok((!m.force).then(|| "already exists: a tag moves only when forced".into()));
+    }
+    let commits = to.what.is_none() && to.tags.is_empty() && db.kind(old)?.is_some_and(|k| k == "commit");
+    let forward = commits && is_ancestor(db, old, &to.end)?;
+    Ok(if forward {
+        None
+    } else if is_default {
+        Some(format!(
+            "{name} is the default branch, and it only moves forward: {} does not build on {}. Fetch and merge or rebase first \
+             (kunai rule: no forced push to the default branch)",
+            short(&to.id),
+            short(old)
+        ))
+    } else if m.force {
+        None
+    } else if db.has(old)? {
+        Some("non-fast-forward".into())
+    } else {
+        Some("fetch first".into())
+    })
+}
+
+/// A commit checked and built, or a tree that a name leads to.
+struct Built {
+    /// The commit's ID. For a name of a tree or a blob: that object's.
+    id: Oid,
+    parents: Vec<Oid>,
+    data: Data,
+    summary: Summary,
+}
+
+enum Data {
+    Tree(build::Commit),
+    /// The one file of a single-file pin.
+    Text(Vec<u8>, Meta, Vec<Finding>),
+}
+
+/// A version the pin has or is about to have.
+#[derive(Clone)]
+struct Place {
+    cid: Cid,
+    epoch: u64,
+    findings: Rc<Vec<Finding>>,
+}
+
+/// The pin changed while a push was built in a way that changes what has to
+/// be built.
+#[derive(Debug)]
+struct Again(&'static str);
+impl std::fmt::Display for Again {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for Again {}
+
+struct Pusher<'a> {
+    s: &'a Session,
+    dry_run: bool,
+    atomic: bool,
+    seed: Seed,
+    index: u64,
+    blocks: Arc<Once>,
+    poster: Poster,
+    usage: Value,
+    db: GitDb,
+    state: Option<PinState>,
+    names: Names,
+    /// What the names were when git was told of them.
+    then: Rc<HashMap<String, Oid>>,
+    moves: Vec<Move>,
+    refused: HashMap<String, String>,
+    /// Commits whose version is known, by commit ID.
+    places: HashMap<Oid, Place>,
+    remembered: Remembered,
+    /// Roots of the versions of this push, to build the next on.
+    roots: HashMap<Oid, Child>,
+    /// Directories of the piece before, which the next one starts from.
+    dirs: Arc<HashMap<Cid, Vec<u8>>>,
+    /// What this push published that nothing it published follows from.
+    frontier: Vec<Cid>,
+    /// Versions that got a child in this push.
+    parents: HashSet<Cid>,
+    published: usize,
+    answer: Value,
+}
+
+/// Push these moves. Returns the names that were refused, and why.
+fn send(s: &mut Session, opts: &Options, moves: Vec<Move>, db: GitDb) -> Result<HashMap<String, String>> {
+    let (seed, index) = s.owner.clone().expect("checked before");
+    let then: Rc<HashMap<String, Oid>> = Rc::new(match &s.listed {
+        Some(l) => Names::of_owner(&seed, index, &l.state)?.refs.into_iter().map(|(n, r)| (n, r.id)).collect(),
+        None => HashMap::new(),
+    });
+    let mut db = Some(db);
+    for _ in 0..5 {
+        let db = db.take().map_or_else(GitDb::open, Ok)?;
+        let mut p = Pusher::open(s, opts, (&seed, index), moves.clone(), then.clone(), db)?;
+        match p.run() {
+            Ok(()) => {
+                let refused = std::mem::take(&mut p.refused);
+                p.remembered.save();
+                if p.published > 0 || !p.answer.is_null() {
+                    crate::account::changed(&p.s.base, &seed, index);
+                }
+                s.listed = None;
+                return Ok(refused);
+            }
+            Err(e) if e.is::<Again>() => {
+                p.remembered.save();
+                p.s.note(&format!("{e} while this push was made: building again"));
+            }
+            Err(e) => {
+                p.remembered.save();
+                return Err(e);
+            }
+        }
+    }
+    bail!("the pin kept changing; push again")
+}
+
+impl<'a> Pusher<'a> {
+    fn open(s: &'a Session, opts: &Options, (seed, index): (&Seed, u64), moves: Vec<Move>, then: Rc<HashMap<String, Oid>>, db: GitDb) -> Result<Self> {
+        // Pushes go to the instance even when reads come from a gateway.
+        let blocks = Arc::new(Once::new(Arc::new(InstanceBlocks::new(&s.base))));
+        let poster = Poster::new(&s.base);
+        let usage = poster.ask("/api/v1/usage", &mut || Ok(build::prepare_usage(&seed.pin_key(index), &s.base, crate::now())?.encode()))?;
+        let mut p = Pusher {
+            s,
+            dry_run: opts.dry_run,
+            atomic: opts.atomic,
+            seed: seed.clone(),
+            index,
+            blocks,
+            poster,
+            usage,
+            db,
+            state: None,
+            names: Names::default(),
+            then,
+            moves,
+            refused: HashMap::new(),
+            places: HashMap::new(),
+            remembered: Remembered::open(&s.pin),
+            roots: HashMap::new(),
+            dirs: Default::default(),
+            frontier: vec![],
+            parents: HashSet::new(),
+            published: 0,
+            answer: Value::Null,
+        };
+        p.read_head()?;
+        Ok(p)
+    }
+
+    fn src(&self) -> Src<'_> {
+        Src { blocks: &*self.blocks, fresh: self.s.fresh.clone() }
+    }
+
+    fn read_head(&mut self) -> Result<()> {
+        if self.blocks.ipns(&self.s.pin)?.is_none() {
+            return Ok(());
+        }
+        let state = kunai_core::fetch::latest(&self.src(), &self.s.pin, crate::now()).map_err(|e| anyhow!("{e}"))?.0;
+        self.names = Names::of_owner(&self.seed, self.index, &state)?;
+        self.state = Some(state);
+        Ok(())
+    }
+
+    /// Refuse the moves that git's rules do not allow on the names there are
+    /// now. (Git may have been told an older version for a name, when the one
+    /// there was removed: a move is from that one then.)
+    fn check_moves(&mut self) -> Result<()> {
+        let mut left = vec![];
+        for m in std::mem::take(&mut self.moves) {
+            let at = self.names.refs.get(&m.name).map(|r| r.id);
+            let same = at.as_ref() == self.then.get(&m.name);
+            let default = self.names.default.as_deref() == Some(&*m.name);
+            let why = if same { refuse(&mut self.db, &m, default)? } else { Some("fetch first: somebody else pushed to it since".to_string()) };
+            match why {
+                Some(w) => {
+                    self.refused.insert(m.name.clone(), w);
+                }
+                None => left.push(m),
+            }
+        }
+        self.moves = left;
+        if self.atomic && !self.refused.is_empty() {
+            self.moves.clear();
+        }
+        Ok(())
+    }
+
+    fn run(&mut self) -> Result<()> {
+        self.check_moves()?;
+        if self.moves.is_empty() {
+            return Ok(());
+        }
+        let single = self.state.as_ref().is_some_and(|s| !s.record.is_tree());
+        if single && let Some(m) = self.moves.iter().find(|m| self.names.default.as_ref() != Some(&m.name)) {
+            bail!(
+                "the pin {} holds a single file: it has one branch, {}, and takes no other name than that (refused: {})",
+                self.s.pin,
+                self.names.default.as_deref().map(|d| d.trim_start_matches(BRANCHES)).unwrap_or("main"),
+                shown(&m.name)
+            );
+        }
+        let new = self.new_commits()?;
+        if self.state.is_none() {
+            self.s.note(&format!("new pin {}: nobody else can open it until `kunai share {}/p/{}` makes a link", self.s.pin, self.s.base, self.s.pin));
+        }
+        let extra: Vec<(Oid, String)> =
+            self.moves.iter().filter_map(|m| m.to.as_ref()).filter_map(|t| Some((t.end, t.what.clone()?))).collect::<BTreeMap<_, _>>().into_iter().collect();
+        let count = new.len() + extra.len();
+        if count > 0 {
+            self.check_counts(count as u64)?;
+        }
+        if new.len() > PIECE_COMMITS {
+            self.s.note(&format!("{} commits to publish, some at a time; a push that is cut goes on where it stopped", new.len()));
+        }
+        let mut stats = TreeStats::default();
+        let mut at = 0;
+        loop {
+            let (mut piece, mut store) = (vec![], Store::default());
+            while at < new.len() && piece.len() < PIECE_COMMITS && store.bytes < PIECE_BYTES {
+                let b = if single { self.build_text(&new[at])? } else { self.build_commit(&new[at], &mut store, &mut stats)? };
+                piece.push(b);
+                at += 1;
+            }
+            // Read again for the next piece: this is not kept for a history.
+            stats = TreeStats::default();
+            let last = at == new.len();
+            if last {
+                for (id, what) in &extra {
+                    piece.push(self.build_object(id, what, &mut store)?);
+                }
+            }
+            self.upload(&piece, &store, last && self.published == 0)?;
+            if self.dry_run {
+                self.s.note(&format!("dry run: {count} version(s) to publish"));
+                return Ok(());
+            }
+            self.publish(&piece, last)?;
+            self.dirs = Arc::new(store.blocks.into_iter().filter(|(c, _)| c.codec() == kunai_core::cids::DAG_CBOR).collect());
+            if last {
+                break;
+            }
+            self.s.note(&format!("{at} of {} commits published", new.len()));
+        }
+        crate::say_unclaimed(&self.answer, &format!("{}/p/{}", self.s.base, self.s.pin));
+        Ok(())
+    }
+
+    /// The commits of this push that the pin does not have, parents first.
+    fn new_commits(&mut self) -> Result<Vec<Oid>> {
+        let wants: Vec<Oid> = self.moves.iter().filter_map(|m| m.to.as_ref()).filter(|t| t.what.is_none()).map(|t| t.end).collect();
+        if wants.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut have: Vec<Oid> = vec![];
+        let mut away: Vec<Cid> = vec![];
+        for r in self.names.refs.values().filter(|r| r.what.is_none()) {
+            let c = r.peeled()?;
+            self.remembered.add(c, r.at);
+            if self.db.has(&c)? { have.push(c) } else { away.push(r.at) }
+        }
+        // What unfinished pushes and force pushes left.
+        let kept = self.names.kept.clone();
+        let records = read_all(&*self.blocks, &kept);
+        for k in kept {
+            let Some(Some(bytes)) = records.get(&k) else { continue };
+            let rec = kunai_core::verify::verify_version(&self.s.pin, &k, bytes)?;
+            let c = self.commit_of(&rec)?;
+            if self.db.has(&c)? {
+                self.remembered.add(c, k);
+                have.push(c);
+            }
+        }
+        for w in &wants {
+            // Kept from being taken for new when nothing names it any more.
+            if let Some(c) = self.remembered.get(w)
+                && !have.contains(w)
+                && self.place_at(w, &c).is_ok()
+            {
+                have.push(*w);
+            }
+        }
+        let mut new = rev_list(&mut self.db, &wants, &have)?;
+        // Names whose commits this repository lacks: walk back from those
+        // to what both have.
+        if !new.is_empty() && !away.is_empty() {
+            let blocks = self.blocks.clone();
+            let mut walk = Walk::new(&*blocks, self.s.pin, false);
+            walk.bring(&away);
+            away.iter().try_for_each(|c| walk.from(*c))?;
+            let mut more = false;
+            while let Some((cid, rec)) = walk.step()? {
+                let c = self.commit_of(&rec)?;
+                self.remembered.add(c, cid);
+                if self.db.has(&c)? {
+                    have.push(c);
+                    more = true;
+                    continue;
+                }
+                for (p, _) in walk.parents(&rec)? {
+                    walk.from(p)?;
+                }
+            }
+            if more {
+                new = rev_list(&mut self.db, &wants, &have)?;
+            }
+        }
+        // Each parent is one of them, or a version the pin has.
+        let all: HashSet<Oid> = new.iter().copied().collect();
+        for c in &new {
+            for p in self.read_commit(c)?.parents {
+                if !all.contains(&p) && !self.places.contains_key(&p) {
+                    self.find(&p, c)?;
+                }
+            }
+        }
+        for w in wants.iter().filter(|w| !all.contains(*w)) {
+            if !self.places.contains_key(w) {
+                self.find(w, w)?;
+            }
+        }
+        Ok(new)
+    }
+
+    fn commit_of(&self, rec: &kunai_core::records::VersionRecord) -> Result<Oid> {
+        Ok(kunai_core::verify::open_meta(rec, &self.seed.root_key(self.index, rec.enc.epoch))?.git.id20()?)
+    }
+
+    /// Read version `cid` and check that it is `commit`.
+    fn place_at(&mut self, commit: &Oid, cid: &Cid) -> Result<()> {
+        let rec = kunai_core::verify::verify_version(&self.s.pin, cid, &self.src().block(cid)?)?;
+        if self.commit_of(&rec)? != *commit {
+            bail!("version {cid} is another commit");
+        }
+        let findings = Rc::new(build::found_before(&self.seed, self.index, &rec));
+        self.places.insert(*commit, Place { cid: *cid, epoch: rec.enc.epoch, findings });
+        Ok(())
+    }
+
+    /// The version that `commit` is on the pin, for `child` to name.
+    fn find(&mut self, commit: &Oid, child: &Oid) -> Result<()> {
+        if let Some(cid) = self.remembered.get(commit) {
+            if self.place_at(commit, &cid).is_ok() {
+                return Ok(());
+            }
+            self.remembered.forget(commit);
+        }
+        // Nothing remembered: read the history once and remember all of it.
+        let blocks = self.blocks.clone();
+        let mut walk = Walk::new(&*blocks, self.s.pin, false);
+        let starts: Vec<Cid> = self.names.refs.values().filter(|r| r.what.is_none()).map(|r| r.at).chain(self.names.kept.iter().copied()).collect();
+        walk.bring(&starts);
+        starts.into_iter().try_for_each(|c| walk.from(c))?;
+        while let Some((cid, rec)) = walk.step()? {
+            self.remembered.add(self.commit_of(&rec)?, cid);
+            for (p, _) in walk.parents(&rec)? {
+                walk.from(p)?;
+            }
+        }
+        match self.remembered.get(commit) {
+            Some(cid) => self.place_at(commit, &cid),
+            None => bail!(
+                "commit {} is missing from this repository, and the pin does not have it: {} builds on it (a shallow clone cannot push past its boundary)",
+                short(commit),
+                short(child)
+            ),
+        }
+    }
+
+    fn read_commit(&mut self, id: &Oid) -> Result<git::Commit> {
+        let (_, body) = self.db.read(id)?.ok_or_else(|| anyhow!("commit {} is missing from this repository", short(id)))?;
+        git::parse_commit(&body).map_err(|e| anyhow!("commit {}: {e}", short(id)))
+    }
+
+    /// Say at once what the plan would refuse at the end.
+    fn check_counts(&self, more: u64) -> Result<()> {
+        if let (Some(max), Some(had)) = (self.usage["limits"]["versions_per_pin"].as_u64(), self.usage["usage"]["versions"].as_u64())
+            && had + more > max
+        {
+            bail!(
+                "this pin has {had} versions and the push adds {more}; the {} plan allows {max} per pin (kunai rule: the instance's plan limits)",
+                self.usage["plan"].as_str().unwrap_or("?")
+            );
+        }
+        Ok(())
+    }
+
+    /// The root to build a commit on whose first parent is `parent`, under
+    /// the keys the pin has now, and the git tree it stands for.
+    fn base(&mut self, parent: Option<&Oid>, store: &mut Store) -> Result<(Child, Option<Oid>)> {
+        if let Some(p) = parent {
+            if let Some(r) = self.roots.get(p).or_else(|| store.raised.get(p)) {
+                return Ok((r.clone(), Some(r.entry.oid())));
+            }
+            let at = self.places.get(p).expect("found before").cid;
+            let rec = kunai_core::verify::verify_version(&self.s.pin, &at, &self.src().block(&at)?)?;
+            let tree = rec.tree.ok_or_else(|| anyhow!("version {} is not a repository", rec.n))?;
+            // The content of a removed version is gone; then all is built.
+            if self.blocks.block(&tree)?.is_some() && self.db.has(p)? {
+                let mut src = |c: &Cid| self.src().block(c);
+                let root = crate::repo::root_child(&mut src, &tree, &self.seed.root_key(self.index, rec.enc.epoch))?;
+                if root.entry.oid() != self.read_commit(p)?.tree {
+                    bail!("version {} does not match its commit {} (its tree differs)", rec.n, short(p));
+                }
+                let from = self.blocks.clone();
+                let get: crate::blocks::Get = Arc::new(move |c| from.block(c)?.ok_or_else(|| anyhow!("block {c} is missing on {}", from.describe())));
+                let ahead = if rec.enc.epoch < self.names.epoch { Ahead::below(&[tree], get.clone()) } else { Ahead::these(&[], get.clone()) };
+                let mut io = crate::rekey::Again::new(ahead, get);
+                let raised = kunai_core::rekey::raise(&self.seed, self.index, &self.names, &root, &mut io)?;
+                let (blocks, pieces) = io.done();
+                store.add(blocks);
+                store.large.extend(pieces);
+                let oid = raised.entry.oid();
+                store.raised.insert(*p, raised.clone());
+                return Ok((raised, Some(oid)));
+            }
+        }
+        let (c, b) = tree::build_dir("", vec![], &self.root_key())?;
+        store.add(b);
+        Ok((c, None))
+    }
+
+    fn root_key(&self) -> kunai_core::keys::NodeKey {
+        self.seed.root_key(self.index, self.names.epoch)
+    }
+
+    fn floors(&self) -> tree::Floors {
+        tree::Floors(self.names.rekeyed.iter().map(|r| (r.path.clone(), r.epoch)).collect())
+    }
+
+    /// Build the tree of git tree `want` on `base`.
+    fn build_tree(&mut self, base: (Child, Option<Oid>), want: Oid, store: &mut Store, secrets: &mut Secrets) -> Result<Child> {
+        let (base, base_tree) = base;
+        let floors = self.floors();
+        let (mut changes, mut fresh) = (vec![], HashMap::new());
+        let (from, dirs) = (self.blocks.clone(), self.dirs.clone());
+        let mut src = |cid: &Cid| match store.blocks.get(cid) {
             Some(b) => Ok(b.clone()),
-            None => kunai_core::fetch::Source::block(&isrc, cid),
+            None => match dirs.get(cid) {
+                Some(b) => Ok(b.clone()),
+                None => Src { blocks: &*from, fresh: None }.block(cid),
+            },
         };
         let mut keys = PathKeys::new(&base).starting_at(floors.clone());
         let mut found =
-            Found { src: &mut src, keys: &mut keys, changes: &mut changes, blocks: &mut fresh, pieces: &mut large, spool: &mut spool, secrets: &mut secrets };
-        diff(&mut db, base_tree, c.tree, "", &mut found).map_err(|e| anyhow!("commit {}: {e:#}", short(oid)))?;
-        let (root, new) = tree::apply_with(&mut src, &base, &floors, changes).map_err(|e| anyhow!("commit {}: {e}", short(oid)))?;
-        blocks.extend(fresh);
-        blocks.extend(new);
-        if root.entry.oid() != c.tree {
+            Found { src: &mut src, keys: &mut keys, changes: &mut changes, blocks: &mut fresh, pieces: &mut store.large, spool: &mut store.spool, secrets };
+        diff(&mut self.db, base_tree, want, "", &mut found)?;
+        let (root, new) = tree::apply_with(&mut src, &base, &floors, changes)?;
+        store.add(fresh);
+        store.add(new);
+        if root.entry.oid() != want {
             bail!(
-                "commit {}: kunai cannot store its tree exactly (git tree {}, kunai would make {}). kunai stores files \
-                 (100644, 100755), symlinks and non-empty directories, with names in Unicode NFC that differ in more than case \
+                "kunai cannot store its tree exactly (git tree {}, kunai would make {}). kunai stores files \
+                 (100644, 100755), symlinks, submodules and non-empty directories, with names in Unicode NFC that differ in more than case \
                  (kunai rule: trees must round-trip)",
-                short(oid),
-                short(&c.tree),
+                short(&want),
                 short(&root.entry.oid())
             );
         }
-        let summary = stats.of(&mut db, &c.tree)?;
-        let title = title_of(&c.fields.message);
-        let findings = secrets.report(oid);
-        // Catch what the builder refuses (a version record over the record
-        // cap) before anything is sent.
-        build::prepare_publish_commit(&seed, index, state.as_ref(), &root, title.clone(), &findings, Some(&c.fields), crate::now())
-            .map_err(|e| anyhow!("commit {}: {e}", short(oid)))?;
-        drafts.push(Draft { commit: *oid, fields: c.fields.clone(), title, root: root.clone(), summary, findings });
-        base = root;
-        base_tree = Some(c.tree);
+        Ok(root)
     }
 
-    // What the pin lacks, and the plan check, before sending anything.
-    let poster = Poster::new(&s.base);
-    let stock = Both(&blocks, &large);
-    // Pieces in the order they lie on the disk.
-    let mut later: Vec<(&Cid, u64)> = large.iter().filter(|(c, _)| !blocks.contains_key(c)).map(|(c, p)| (c, p.at())).collect();
-    later.sort_by_key(|(_, at)| *at);
-    let candidates: Vec<Cid> = blocks.keys().chain(later.into_iter().map(|(c, _)| c)).copied().collect();
-    let mut need = vec![];
-    for chunk in candidates.chunks(MAX_HAVE) {
-        let v = poster.ask("/api/v1/have", &mut || Ok(build::prepare_have(&seed, index, &s.base, chunk, crate::now())?.encode()))?;
-        let set: HashSet<String> =
-            ["held", "staged"].iter().flat_map(|k| v[*k].as_array().cloned().unwrap_or_default()).filter_map(|c| c.as_str().map(String::from)).collect();
-        need.extend(chunk.iter().filter(|c| !set.contains(&c.to_string())).copied());
-    }
-    let adding = crate::repo::total(&need, &stock);
-    let usage = poster.ask("/api/v1/usage", &mut || Ok(build::prepare_usage(&seed.pin_key(index), &s.base, crate::now())?.encode()))?;
-    for d in &drafts {
-        crate::repo::precheck(&usage, &d.summary, adding).map_err(|e| anyhow!("commit {}: {e} (kunai rule: the instance's plan limits)", short(&d.commit)))?;
-    }
-    if opts.dry_run {
-        note(&format!("dry run: {} version(s), {} block(s) to send", drafts.len(), need.len()));
-        return Ok(answer);
+    fn build_commit(&mut self, id: &Oid, store: &mut Store, stats: &mut TreeStats) -> Result<Built> {
+        let c = self.read_commit(id)?;
+        let r = (|| {
+            let mut secrets = Secrets::default();
+            let base = self.base(c.parents.first(), store)?;
+            let root = self.build_tree(base, c.tree, store, &mut secrets)?;
+            self.roots.insert(*id, root.clone());
+            let commit = build::Commit { root, title: title_of(&c.fields.message), fields: c.fields.clone(), findings: secrets.report(id) };
+            // Catch what the builder refuses (a version record over the
+            // record cap) before anything of this piece is sent.
+            let none: Vec<Parent> = vec![];
+            build::prepare_commit(&self.seed, self.index, 1, &none, &commit, crate::now())?;
+            Ok(Built { id: *id, parents: c.parents.clone(), data: Data::Tree(commit), summary: stats.of(&mut self.db, &c.tree)? })
+        })();
+        r.map_err(|e: anyhow::Error| anyhow!("commit {}: {e:#}", short(id)))
     }
 
-    // Upload.
-    note(&format!("{} version(s): sending {} block(s), {}", drafts.len(), need.len(), crate::repo::human(adding)));
-    let show: crate::repo::Progress = if progress { &crate::repo::show_progress } else { &|_, _, _, _| {} };
-    let version = drafts.iter().fold(Summary::default(), |a, d| Summary {
-        files: a.files.max(d.summary.files),
-        bytes: a.bytes.max(d.summary.bytes),
-        largest: a.largest.max(d.summary.largest),
-    });
-    crate::repo::stage_all(&crate::repo::Declaring { to: &poster, version }, &seed, index, &need, &stock, &usage, show)?;
-
-    // Publish one version per commit, in order.
-    let prepare = |i: usize, prev: Option<&PinState>| {
-        let d = &drafts[i];
-        build::prepare_publish_commit(&seed, index, prev, &d.root, d.title.clone(), &d.findings, Some(&d.fields), crate::now())
-    };
-    let ids: Vec<Oid> = drafts.iter().map(|d| d.commit).collect();
-    publish_all(s, &poster, &usage, state, &ids, &prepare)?;
-    crate::account::changed(&s.base, &seed, index);
-    s.listed = None;
-    keep_rewritten(&mut db, &rewritten, remote_head)?;
-    Ok(answer)
-}
-
-/// Give the first of `commits` (oldest first) the parent `head`, and each
-/// later one the new ID of the one before it. A signature covers the
-/// parent, so it would no longer verify: it is dropped, with a notice.
-/// Returns the new objects.
-fn reparent(commits: &mut [(Oid, git::Commit)], head: Oid) -> Vec<(Oid, Vec<u8>)> {
-    let mut parent = head;
-    let mut out = vec![];
-    for (oid, c) in commits {
-        let kept = without_signature(&c.fields.headers);
-        if kept != c.fields.headers {
-            eprintln!("kunai: commit {}: its signature covers its old parent and was dropped", short(oid));
-            c.fields.headers = kept;
-        }
-        c.parents = vec![parent];
-        let f = &c.fields;
-        let body = git::commit_body(&c.tree, &c.parents, &f.author, &f.committer, &f.headers, &f.message);
-        *oid = git::oid_of("commit", &body);
-        parent = *oid;
-        out.push((*oid, body));
+    /// The version for a name that leads to a tree or a blob: it holds that
+    /// tree, or the one file `blob`.
+    fn build_object(&mut self, id: &Oid, what: &str, store: &mut Store) -> Result<Built> {
+        let want = match what {
+            "tree" => *id,
+            _ => {
+                let entry = git::GitEntry { mode: git::MODE_FILE, name: b"blob", id: *id };
+                let body = git::tree_body(&[entry]);
+                let tree = git::oid_of("tree", &body);
+                self.db.lend(tree, body);
+                tree
+            }
+        };
+        let mut secrets = Secrets::default();
+        let (base, _) = self.base(None, store)?;
+        let root = self.build_tree((base, None), want, store, &mut secrets)?;
+        let mut stats = TreeStats::default();
+        let summary = stats.of(&mut self.db, &want)?;
+        let fields = git::Fields { author: b"kunai <kunai> 0 +0000".to_vec(), committer: b"kunai <kunai> 0 +0000".to_vec(), headers: vec![], message: vec![] };
+        let commit = build::Commit { root, title: None, fields, findings: secrets.report(id) };
+        Ok(Built { id: *id, parents: vec![], data: Data::Tree(commit), summary })
     }
-    out
-}
 
-/// Commit header lines without `gpgsig` and `gpgsig-sha256` (whose
-/// continuation lines start with a space).
-fn without_signature(headers: &[u8]) -> Vec<u8> {
-    let mut out = vec![];
-    let mut dropping = false;
-    for line in headers.split_inclusive(|&b| b == b'\n') {
-        if !line.starts_with(b" ") {
-            dropping = line.starts_with(b"gpgsig ") || line.starts_with(b"gpgsig-sha256 ");
-        }
-        if !dropping {
-            out.extend_from_slice(line);
-        }
-    }
-    out
-}
-
-/// Put the commits that were moved onto a removed version into the local
-/// repository, so that git's remote-tracking branch can name the last one.
-fn keep_rewritten(db: &mut GitDb, commits: &[(Oid, Vec<u8>)], head: Option<Oid>) -> Result<()> {
-    let (Some((first, _)), Some((last, _)), Some(head)) = (commits.first(), commits.last(), head) else {
-        return Ok(());
-    };
-    let has_parent = db.has(&head)?;
-    for (oid, body) in commits {
-        crate::remote_helper::gitdb::write_commit(oid, body)?;
-    }
-    if !has_parent {
-        crate::remote_helper::pack::add_shallow(&[*first])?;
-    }
-    eprintln!(
-        "kunai: the pin's latest version (commit {}) was removed by its author or the instance, so your {} commit(s) were published on top of it with \
-         new IDs, up to {}. Run `git reset --keep <remote>/main` to move your branch to them",
-        short(&head),
-        commits.len(),
-        short(last)
-    );
-    Ok(())
-}
-
-/// A push to a single-file pin (one made in the browser, or with `kunai
-/// publish` of one file): every commit must hold exactly the pin's one
-/// file, `pin.<ext>`, mode 100644, whose bytes become the version's text.
-/// Title, media type and language are kept from the latest version.
-fn push_single(
-    s: &mut Session,
-    opts: &Options,
-    db: &mut GitDb,
-    seed: &kunai_core::keys::Seed,
-    index: u64,
-    state: &PinState,
-    commits: &[(Oid, git::Commit)],
-) -> Result<()> {
-    let pin = s.pin;
-    let mut meta = kunai_core::verify::open_meta(&state.record, &seed.root_key(index, state.record.enc.epoch))?;
-    let name = git::single_file_name(&meta);
-    let mut texts = vec![];
-    for (oid, c) in commits {
-        let entries = read_tree(db, &c.tree)?;
+    /// A commit for a single-file pin: it must hold exactly the pin's one
+    /// file, `pin.<ext>`, mode 100644, whose bytes become the version's text.
+    /// Title, media type and language stay as they are.
+    fn build_text(&mut self, id: &Oid) -> Result<Built> {
+        let state = self.state.as_ref().expect("a pin that exists");
+        let mut meta = kunai_core::verify::open_meta(&state.record, &self.seed.root_key(self.index, state.record.enc.epoch))?;
+        let name = git::single_file_name(&meta);
+        let c = self.read_commit(id)?;
+        let entries = read_tree(&mut self.db, &c.tree)?;
         let one = match entries.as_slice() {
             [e] if e.mode == "100644" && e.name == name.as_bytes() => e.oid,
             _ => bail!(
-                "commit {}: the pin {pin} holds a single file, so each pushed commit must hold exactly one file, {name}, \
+                "commit {}: the pin {} holds a single file, so each pushed commit must hold exactly one file, {name}, \
                  mode 100644 (kunai rule: a single-file pin stays one file; publish a repository pin for more)",
-                short(oid)
+                short(id),
+                self.s.pin
             ),
         };
-        let (_, text) = db.read(&one)?.ok_or_else(|| anyhow!("blob {} is missing", short(&one)))?;
+        let (_, text) = self.db.read(&one)?.ok_or_else(|| anyhow!("blob {} is missing", short(&one)))?;
         meta.git = git::unstamped();
         meta.git.author = Some(c.fields.author.clone());
         meta.git.committer = Some(c.fields.committer.clone());
         meta.git.headers = Some(c.fields.headers.clone());
         meta.git.message = Some(c.fields.message.clone());
         if git::single_file_tree(&meta, &text) != c.tree {
-            bail!("commit {}: its tree is not the pin's single-file tree", short(oid));
+            bail!("commit {}: its tree is not the pin's single-file tree", short(id));
         }
         let found = build::findings("", &kunai_core::scan::scan(&String::from_utf8_lossy(&text)));
-        warn(&found, &name, oid);
-        let draft = build::Draft { text: &text, meta: meta.clone(), findings: found.clone() };
-        build::prepare_publish(seed, index, Some(state), &draft, crate::now()).map_err(|e| anyhow!("commit {}: {e}", short(oid)))?;
-        texts.push((*oid, text, meta.clone(), found));
-    }
-    let poster = Poster::new(&s.base);
-    let usage = poster.ask("/api/v1/usage", &mut || Ok(build::prepare_usage(&seed.pin_key(index), &s.base, crate::now())?.encode()))?;
-    let adding: u64 = texts.iter().map(|(_, t, ..)| t.len() as u64).sum();
-    for (oid, text, ..) in &texts {
+        warn(&found, &name, id);
+        build::prepare_commit_text(&self.seed, self.index, self.names.epoch, 1, &[], &text, &meta, &found, crate::now())
+            .map_err(|e| anyhow!("commit {}: {e}", short(id)))?;
         let n = text.len() as u64;
-        crate::repo::precheck(&usage, &Summary { files: 1, bytes: n, largest: n }, adding)
-            .map_err(|e| anyhow!("commit {}: {e} (kunai rule: the instance's plan limits)", short(oid)))?;
+        Ok(Built { id: *id, parents: c.parents, data: Data::Text(text, meta, found), summary: Summary { files: 1, bytes: n, largest: n } })
     }
-    if opts.dry_run {
-        return Ok(());
-    }
-    let prepare = |i: usize, prev: Option<&PinState>| {
-        let (_, text, meta, found) = &texts[i];
-        build::prepare_publish(seed, index, prev, &build::Draft { text, meta: meta.clone(), findings: found.clone() }, crate::now())
-    };
-    let ids: Vec<Oid> = texts.iter().map(|t| t.0).collect();
-    publish_all(s, &poster, &usage, Some(state.clone()), &ids, &prepare)?;
-    crate::account::changed(&s.base, seed, index);
-    s.listed = None;
-    Ok(())
-}
 
-/// Publish one version per commit. Several go in one request, all or
-/// nothing, when the instance takes batches (it says how large in
-/// `usage`); a push of more commits than one batch holds sends several,
-/// and a push cut short is resumed by the next.
-fn publish_all(
-    s: &Session,
-    poster: &Poster,
-    usage: &Value,
-    mut prev: Option<PinState>,
-    commits: &[Oid],
-    prepare: &dyn Fn(usize, Option<&PinState>) -> kunai_core::Result<Prepared>,
-) -> Result<()> {
-    let changed = |v: Value| -> anyhow::Error {
-        anyhow!(
-            "the pin changed while pushing (another publish reached it first: {}); run `git pull --rebase` and push again",
-            v["message"].as_str().unwrap_or("conflict")
-        )
-    };
-    let published = |n: u64, i: usize| {
-        if s.progress {
-            eprintln!("kunai: version {n} published: commit {}", short(&commits[i]));
+    /// Send what the pin lacks of a piece, once its plan was checked.
+    fn upload(&mut self, piece: &[Built], store: &Store, whole: bool) -> Result<()> {
+        if piece.is_empty() {
+            return Ok(());
         }
-    };
-    let record = |seq: u64| {
-        if let Some(f) = &s.fresh {
-            f.seen.record(&s.pin, seq);
+        let stock = Both(&store.blocks, &store.large);
+        // Pieces in the order they lie on the disk.
+        let mut later: Vec<(&Cid, u64)> = store.large.iter().filter(|(c, _)| !store.blocks.contains_key(c)).map(|(c, p)| (c, p.at())).collect();
+        later.sort_by_key(|(_, at)| *at);
+        let candidates: Vec<Cid> = store.blocks.keys().chain(later.into_iter().map(|(c, _)| c)).copied().collect();
+        let mut need = vec![];
+        for chunk in candidates.chunks(MAX_HAVE) {
+            let v = self.poster.ask("/api/v1/have", &mut || Ok(build::prepare_have(&self.seed, self.index, &self.s.base, chunk, crate::now())?.encode()))?;
+            let set: HashSet<&str> = ["held", "staged"].iter().flat_map(|k| v[*k].as_array().into_iter().flatten()).filter_map(Value::as_str).collect();
+            need.extend(chunk.iter().filter(|c| !set.contains(&*c.to_string())).copied());
         }
-    };
-    let batch = usage["transfer"]["batch_versions"].as_u64().unwrap_or(1).max(1) as usize;
-    let mut i = 0;
-    let mut last = Value::Null;
-    while i < commits.len() {
-        let mut count = (commits.len() - i).min(batch);
-        if let (true, Some(state)) = (count > 1, &prev) {
-            let mut p = build::prepare_batch(state, count, &mut |k, at| prepare(i + k, Some(at)))?;
+        let texts: u64 = piece.iter().map(|b| if let Data::Text(t, ..) = &b.data { t.len() as u64 } else { 0 }).sum();
+        let adding = crate::repo::total(&need, &stock) + texts;
+        for b in piece {
+            crate::repo::precheck(&self.usage, &b.summary, adding)
+                .map_err(|e| anyhow!("commit {}: {e} (kunai rule: the instance's plan limits)", short(&b.id)))?;
+        }
+        if self.dry_run {
+            return Ok(());
+        }
+        if whole {
+            self.s.note(&format!("{} version(s): sending {} block(s), {}", piece.len(), need.len(), crate::repo::human(adding)));
+        }
+        let show: crate::repo::Progress = if self.s.progress { &crate::repo::show_progress } else { &|_, _, _, _| {} };
+        let version = piece.iter().fold(Summary::default(), |a, d| Summary {
+            files: a.files.max(d.summary.files),
+            bytes: a.bytes.max(d.summary.bytes),
+            largest: a.largest.max(d.summary.largest),
+        });
+        crate::repo::stage_all(&crate::repo::Declaring { to: &self.poster, version }, &self.seed, self.index, &need, &stock, &self.usage, show)?;
+        if let Some(b) = self.usage["usage"]["bytes"].as_u64() {
+            self.usage["usage"]["bytes"] = (b + adding).into();
+        }
+        Ok(())
+    }
+
+    /// Publish a piece, in as many requests as the instance wants; the names
+    /// move with the last one of the last piece.
+    fn publish(&mut self, piece: &[Built], last: bool) -> Result<()> {
+        let at_once = self.usage["transfer"]["batch_versions"].as_u64().unwrap_or(1).max(1) as usize;
+        let mut rest = piece;
+        loop {
+            let mut count = rest.len().min(at_once);
             // Records and single-file contents have a size; stay under the cap.
-            while p.body.encode().len() > kunai_core::wire::MAX_BATCH_BODY && count > 1 {
-                count = count.div_ceil(2);
-                p = build::prepare_batch(state, count, &mut |k, at| prepare(i + k, Some(at)))?;
+            let size = |b: &Built| match &b.data {
+                Data::Tree(c) => c.fields.message.len() + c.fields.headers.len() + 6 * 1024,
+                Data::Text(t, ..) => t.len() + 8 * 1024,
+            };
+            let mut bytes = 0;
+            for (i, b) in rest.iter().enumerate().take(count) {
+                bytes += size(b);
+                if i > 0 && bytes > kunai_core::wire::MAX_BATCH_BODY - 2 * kunai_core::MAX_HEAD {
+                    count = i;
+                    break;
+                }
             }
-            last = poster.send("/api/v1/publish/batch", &mut || Ok(p.body.encode().into()))?.map_err(changed)?;
-            record(p.seq);
-            for (k, (n, _)) in p.versions.iter().enumerate() {
-                published(*n, i + k);
+            let (some, more) = rest.split_at(count);
+            self.request(some, last && more.is_empty())?;
+            rest = more;
+            if rest.is_empty() {
+                return Ok(());
             }
-            prev = Some(p.state);
-            i += count;
-            continue;
-        }
-        let p = prepare(i, prev.as_ref())?;
-        last = poster.send("/api/v1/publish", &mut || Ok(p.body.encode().into()))?.map_err(changed)?;
-        record(p.seq);
-        published(p.n, i);
-        i += 1;
-        if i < commits.len() {
-            let inst_blocks = InstanceBlocks::new(&s.base);
-            let isrc = Src { blocks: &inst_blocks, fresh: s.fresh.clone() };
-            let st = kunai_core::fetch::latest(&isrc, &s.pin, crate::now()).map_err(|e| anyhow!("{e}"))?.0;
-            if st.version != p.version_cid {
-                bail!("the pin changed while pushing; run `git pull --rebase` and push again");
-            }
-            prev = Some(st);
         }
     }
-    crate::say_unclaimed(&last, &format!("{}/p/{}", s.base, s.pin));
-    Ok(())
+
+    /// One publish, made again on a newer head as often as others come first.
+    fn request(&mut self, some: &[Built], last: bool) -> Result<()> {
+        for t in 0..TRIES {
+            let mut names = self.names.clone();
+            let now = crate::now();
+            let mut made: Vec<Made> = vec![];
+            let mut here: HashMap<Oid, Place> = HashMap::new();
+            let mut frontier = self.frontier.clone();
+            let mut parents_now = vec![];
+            let mut body = vec![];
+            for b in some {
+                let ps: Vec<(Oid, Place)> = b
+                    .parents
+                    .iter()
+                    .map(|p| Ok((*p, here.get(p).or_else(|| self.places.get(p)).cloned().ok_or_else(|| anyhow!("commit {} was not published", short(p)))?)))
+                    .collect::<Result<_>>()?;
+                let parents: Vec<Parent> = ps.iter().map(|(id, p)| Parent { cid: p.cid, id: *id, epoch: p.epoch, findings: &p.findings }).collect();
+                names.last += 1;
+                let (m, content) = match &b.data {
+                    Data::Tree(c) => (build::prepare_commit(&self.seed, self.index, names.last, &parents, c, now)?, None),
+                    Data::Text(text, meta, found) => {
+                        let (m, content) = build::prepare_commit_text(&self.seed, self.index, names.epoch, names.last, &parents, text, meta, found, now)?;
+                        (m, Some(content))
+                    }
+                };
+                frontier.retain(|f| !parents.iter().any(|p| p.cid == *f));
+                frontier.push(m.cid);
+                parents_now.extend(parents.iter().map(|p| p.cid));
+                body.push(BatchVersion { content, version: m.bytes.clone() });
+                here.insert(b.id, Place { cid: m.cid, epoch: names.epoch, findings: Rc::new(m.findings.clone()) });
+                made.push(m);
+            }
+            let followed = |k: &Cid| parents_now.contains(k) || self.parents.contains(k);
+            names.kept.retain(|k| !followed(k) && !self.frontier.contains(k));
+            if last {
+                self.apply(&mut names, &here)?;
+                if self.moves.is_empty() && some.is_empty() {
+                    return Ok(());
+                }
+            } else {
+                frontier.iter().for_each(|f| names.keep(*f));
+            }
+            let fallback = match (made.last(), &self.state) {
+                (Some(m), _) => m.cid,
+                (None, Some(s)) => s.version,
+                (None, None) => bail!("nothing to push"),
+            };
+            let (hcid, head, ipns, seq) = build::prepare_head(&self.seed, self.index, self.state.as_ref(), &names, fallback, now)?;
+            let bytes = BatchBody { schema: kunai_core::SCHEMA, versions: body, head: head.clone(), ipns }.encode();
+            match self.poster.send("/api/v1/publish/batch", &mut || Ok(bytes.clone().into()))? {
+                Ok(v) => {
+                    if let Some(f) = &self.s.fresh {
+                        f.seen.record(&self.s.pin, seq);
+                    }
+                    let hd = kunai_core::verify::verify_head(&self.s.pin, &hcid, &head)?;
+                    for (b, m) in some.iter().zip(&made) {
+                        if self.s.progress && some.len() <= 20 {
+                            eprintln!("kunai: version {} published: commit {}", m.n, short(&b.id));
+                        }
+                        self.remembered.add(b.id, m.cid);
+                    }
+                    self.places.extend(here);
+                    self.parents.extend(parents_now);
+                    self.frontier = frontier;
+                    self.published += some.len();
+                    self.names = names;
+                    // Enough of a state for the next head.
+                    let (version, record) = match made.iter().find(|m| m.cid == hd.head) {
+                        Some(m) => (m.cid, kunai_core::verify::verify_version(&self.s.pin, &m.cid, &m.bytes)?),
+                        None => (hd.head, kunai_core::verify::verify_version(&self.s.pin, &hd.head, &self.src().block(&hd.head)?)?),
+                    };
+                    self.state = Some(PinState { pin: self.s.pin, seq, head_record: hcid, version, latest_n: record.n, record, names: hd.names });
+                    self.answer = v;
+                    return Ok(());
+                }
+                Err(_) => {
+                    // Somebody else came first. Their names, our moves.
+                    if t > 2 {
+                        std::thread::sleep(std::time::Duration::from_millis(
+                            u64::from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.subsec_micros() % 256) * (t as u64).min(8),
+                        ));
+                    }
+                    let (epoch, rekeyed) = (self.names.epoch, self.names.rekeyed.clone());
+                    self.read_head()?;
+                    if (epoch, rekeyed) != (self.names.epoch, self.names.rekeyed.clone()) {
+                        return Err(Again("the pin was re-keyed").into());
+                    }
+                    let left = self.moves.len();
+                    self.check_moves()?;
+                    if self.moves.len() < left {
+                        // The versions of a name that is refused now are not
+                        // sent for it, unless another name needs them too.
+                        if self.moves.is_empty() {
+                            return Ok(());
+                        }
+                        return Err(Again("another name was moved").into());
+                    }
+                }
+            }
+        }
+        bail!("others kept pushing to this pin first; push again")
+    }
+
+    /// Make this push's moves on `names`.
+    fn apply(&mut self, names: &mut Names, here: &HashMap<Oid, Place>) -> Result<()> {
+        let mut left = vec![];
+        for m in &self.moves {
+            match &m.to {
+                None => left.extend(names.refs.remove(&m.name)),
+                Some(t) => {
+                    let at = here.get(&t.end).or_else(|| self.places.get(&t.end)).ok_or_else(|| anyhow!("commit {} was not published", short(&t.end)))?;
+                    let r = Ref { at: at.cid, id: t.id, tags: t.tags.clone(), what: t.what.clone() };
+                    left.extend(names.refs.insert(m.name.clone(), r));
+                }
+            }
+        }
+        if names.default.is_none() {
+            names.default = self.first_default(names)?;
+        }
+        // What a name has left stays, as a tip when nothing leads to it.
+        for r in left {
+            if !names.refs.values().any(|n| n.at == r.at) && !self.leads_to(names, &r)? {
+                names.keep(r.at);
+            }
+        }
+        let named: HashSet<Cid> = names.refs.values().map(|r| r.at).collect();
+        names.kept.retain(|k| !named.contains(k));
+        Ok(())
+    }
+
+    /// Whether a name still reaches what `r` pointed at, as far as this
+    /// repository can tell. When it cannot, the answer is no, and the head
+    /// keeps a tip it need not.
+    fn leads_to(&mut self, names: &Names, r: &Ref) -> Result<bool> {
+        let id = r.peeled()?;
+        if r.what.is_some() || !self.db.has(&id)? {
+            return Ok(false);
+        }
+        let mut tips = vec![];
+        for n in names.refs.values().filter(|n| n.what.is_none()) {
+            let c = n.peeled()?;
+            if self.db.has(&c)? {
+                tips.push(c);
+            }
+        }
+        for t in &tips {
+            if above(&mut self.db, &[*t], &id)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(rev_list(&mut self.db, &[id], &tips)?.is_empty())
+    }
+
+    /// The default branch of a pin that has none: `main` or `master` if it is
+    /// there, else what HEAD names here, else the first branch.
+    fn first_default(&self, names: &Names) -> Result<Option<String>> {
+        let out = Command::new("git").args(["symbolic-ref", "--quiet", "HEAD"]).output().context("running git symbolic-ref")?;
+        let head = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let mut tries = vec![format!("{BRANCHES}main"), format!("{BRANCHES}master"), head];
+        tries.extend(names.branches().take(1).map(|(n, _)| format!("{BRANCHES}{n}")));
+        Ok(tries.into_iter().find(|t| t.starts_with(BRANCHES) && names.refs.contains_key(t)))
+    }
 }
 
-/// The full object ID `rev` names.
-fn resolve(rev: &str) -> Result<Oid> {
-    let out = std::process::Command::new("git")
-        .args(["rev-parse", "--verify", "--end-of-options", &format!("{rev}^{{commit}}")])
-        .output()
-        .context("running git rev-parse")?;
+/// Commits that `wants` reach and `have` do not, parents first.
+fn rev_list(db: &mut GitDb, wants: &[Oid], have: &[Oid]) -> Result<Vec<Oid>> {
+    if let Some(base) = have.first()
+        && have.iter().all(|h| h == base)
+        && let Some(new) = above(db, wants, base)?
+    {
+        return Ok(new);
+    }
+    let mut child = Command::new("git")
+        .args(["rev-list", "--topo-order", "--reverse", "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("running git rev-list")?;
+    let mut text: String = wants.iter().map(|o| hex(o) + "\n").collect();
+    have.iter().for_each(|o| text.push_str(&format!("^{}\n", hex(o))));
+    let mut stdin = child.stdin.take().unwrap();
+    let writer = std::thread::spawn(move || stdin.write_all(text.as_bytes()));
+    let out = child.wait_with_output()?;
+    let _ = writer.join();
     if !out.status.success() {
-        bail!("{rev} does not name a commit");
+        bail!("git rev-list could not walk the commits to push");
     }
-    parse_oid(String::from_utf8_lossy(&out.stdout).trim()).ok_or_else(|| anyhow!("git rev-parse: unexpected output"))
+    Ok(String::from_utf8_lossy(&out.stdout).lines().filter_map(parse_oid).collect())
 }
 
-fn parse_oid(s: &str) -> Option<Oid> {
-    if s.len() != 40 {
-        return None;
-    }
-    let mut o = [0u8; 20];
-    for (i, b) in o.iter_mut().enumerate() {
-        *b = u8::from_str_radix(s.get(2 * i..2 * i + 2)?, 16).ok()?;
-    }
-    Some(o)
+/// Blocks built and not published yet.
+#[derive(Default)]
+struct Store {
+    blocks: HashMap<Cid, Vec<u8>>,
+    bytes: usize,
+    /// Trees of versions the pin has, under the keys it has now.
+    raised: HashMap<Oid, Child>,
+    large: Pieces,
+    spool: Spool,
 }
 
-fn commit_tree(db: &mut GitDb, commit: &Oid) -> Result<Oid> {
-    let (_, body) = db.read(commit)?.ok_or_else(|| anyhow!("commit {} is missing", short(commit)))?;
-    Ok(git::parse_commit(&body)?.tree)
+impl Store {
+    fn add(&mut self, blocks: impl IntoIterator<Item = (Cid, Vec<u8>)>) {
+        for (c, b) in blocks {
+            self.bytes += b.len();
+            self.blocks.insert(c, b);
+        }
+    }
 }
 
 /// The subject line of a commit message, as the version's title.
@@ -690,10 +1180,10 @@ fn diff(db: &mut GitDb, old: Option<Oid>, new: Oid, prefix: &str, out: &mut Foun
         if before.is_some_and(|(m, o)| *m == e.mode && *o == e.oid) {
             continue;
         }
-        match e.mode.as_str() {
+        match git::plain_mode(&e.mode) {
             "40000" => {
                 let old_dir = match before {
-                    Some((m, o)) if m == "40000" => Some(*o),
+                    Some((m, o)) if git::plain_mode(m) == "40000" => Some(*o),
                     Some(_) => {
                         out.changes.push(Change::Delete(path.clone()));
                         None
@@ -701,13 +1191,17 @@ fn diff(db: &mut GitDb, old: Option<Oid>, new: Oid, prefix: &str, out: &mut Foun
                     None => None,
                 };
                 diff(db, old_dir, e.oid, &format!("{path}/"), out)?;
+                // One that is new has the plain mode unless told.
+                if before.map_or(e.mode != "40000", |(m, _)| *m != e.mode) {
+                    out.changes.push(Change::Mode(path, e.mode.clone()));
+                }
             }
             "100644" | "100755" | "120000" => {
                 let blob = db.read_blob(&e.oid, &path, out.spool)?.ok_or_else(|| anyhow!("blob {} of {path} is missing", short(&e.oid)))?;
                 let key = out.keys.key(out.src, &path).map_err(|err| anyhow!("{path}: {err}"))?;
                 // Not a mode change of text that is published already.
                 let known = before.is_some_and(|(m, o)| m.starts_with("100") && *o == e.oid);
-                let c = match blob {
+                let mut c = match blob {
                     Blob::Here(data) => {
                         let (c, b) =
                             if e.mode == "120000" { tree::build_symlink(&n, &data, &key) } else { tree::build_file(&n, &data, e.mode == "100755", &key) }
@@ -728,12 +1222,19 @@ fn diff(db: &mut GitDb, old: Option<Oid>, new: Oid, prefix: &str, out: &mut Foun
                         c
                     }
                 };
+                c.entry.set_mode(&e.mode);
                 out.changes.push(Change::Put(path, c));
             }
+            // A submodule: the commit's ID, and nothing of the other repository.
             "160000" => {
-                bail!("{path} is a submodule: kunai stores files only (kunai rule: no submodules)")
+                let key = out.keys.key(out.src, &path).map_err(|err| anyhow!("{path}: {err}"))?;
+                let (c, b) = tree::build_gitlink(&n, e.oid, &key).map_err(|err| anyhow!("{path}: {err}"))?;
+                out.blocks.extend(b);
+                out.changes.push(Change::Put(path, c));
             }
-            m => bail!("{path} has mode {m}, which kunai cannot store (kunai rule: modes 100644, 100755, 120000 and 040000)"),
+            m => bail!(
+                "{path} has mode {m}, which kunai cannot store (kunai rule: modes 100644, 100755, 120000, 160000 and 40000, and 100664 and 040000 of old tools)"
+            ),
         }
     }
     Ok(())
@@ -761,7 +1262,7 @@ impl TreeStats {
             }
             let entries = read_tree(db, &oid)?;
             for e in &entries {
-                match e.mode.as_str() {
+                match git::plain_mode(&e.mode) {
                     "40000" => {
                         if queued.insert(e.oid) {
                             stack.push(e.oid);
@@ -788,7 +1289,7 @@ impl TreeStats {
         }
         let mut s = Summary::default();
         for e in trees.get(oid).ok_or_else(|| anyhow!("tree {} was not read", short(oid)))? {
-            match e.mode.as_str() {
+            match git::plain_mode(&e.mode) {
                 "40000" => {
                     let sub = self.sum(trees, &e.oid)?;
                     s.files += sub.files;

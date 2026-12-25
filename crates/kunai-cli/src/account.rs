@@ -290,9 +290,7 @@ impl<'a> Book<'a> {
     pub fn rows(&mut self) -> Result<Vec<Row>> {
         let shards: Vec<Shard> = self.with(|c, src| c.shards(src))?;
         let need: Vec<Cid> = shards.iter().map(Shard::cid).filter(|c| !self.made.contains_key(c) && !self.blocks.contains_key(c)).collect();
-        for (c, b) in need.iter().zip(par::map(&need, |c| self.inst.block(c))) {
-            self.blocks.insert(*c, b?);
-        }
+        self.blocks.extend(self.inst.getter().all(&need)?);
         let mut out = vec![];
         for s in &shards {
             out.extend(self.with(|c, src| c.rows(src, s))?.into_iter().filter(|r| !r.gone));

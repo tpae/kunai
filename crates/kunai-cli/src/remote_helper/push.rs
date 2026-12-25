@@ -628,8 +628,7 @@ impl<'a> Pusher<'a> {
                 if root.entry.oid() != self.read_commit(p)?.tree {
                     bail!("version {} does not match its commit {} (its tree differs)", rec.n, short(p));
                 }
-                let from = self.blocks.clone();
-                let get: crate::blocks::Get = Arc::new(move |c| from.block(c)?.ok_or_else(|| anyhow!("block {c} is missing on {}", from.describe())));
+                let get = super::remote::getter(self.blocks.clone());
                 let ahead = if rec.enc.epoch < self.names.epoch { Ahead::below(&[tree], get.clone()) } else { Ahead::these(&[], get.clone()) };
                 let mut io = crate::rekey::Again::new(ahead, get);
                 let raised = kunai_core::rekey::raise(&self.seed, self.index, &self.names, &root, &mut io)?;

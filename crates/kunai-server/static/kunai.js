@@ -831,15 +831,120 @@ export async function getBlock(cid) {
   }
 }
 
+/// Blocks that came many in one answer, which the browser's own cache cannot
+/// keep: the newest `KEEP` small ones, sealed as they are stored. Browsers
+/// have `caches` on secure pages only; without it they are fetched again.
+const KEPT = 'kunai-blocks';
+const KEEP = 1024;
+const shelf = async () => (globalThis.caches ? caches.open(KEPT).catch(() => null) : null);
+
+async function shelve(got) {
+  const c = await shelf();
+  if (!c) return;
+  await Promise.all([...got].filter(([, b]) => b.length <= SHARED).map(([cid, b]) => c.put(`/ipfs/${cid}`, new Response(b))));
+  const all = await c.keys(); // the oldest first
+  await Promise.all(all.slice(0, Math.max(0, all.length - KEEP)).map((k) => c.delete(k)));
+}
+
+const B32 = 'abcdefghijklmnopqrstuvwxyz234567';
+function cidText(bytes) {
+  let [out, bits, n] = ['b', 0, 0];
+  for (const b of bytes) {
+    n = ((n << 8) | b) & 0xfff;
+    for (bits += 8; bits >= 5; bits -= 5) out += B32[(n >> (bits - 5)) & 31];
+  }
+  return bits ? out + B32[(n << (5 - bits)) & 31] : out;
+}
+
+/// The blocks of a CARv1 of CIDs with SHA-256 hashes: `[cid, bytes, hash]`.
+function* carBlocks(b) {
+  let at = 0;
+  const number = () => {
+    let [n, f] = [0, 1];
+    for (;;) {
+      if (at >= b.length) throw new Error('the answer broke off');
+      const x = b[at++];
+      n += (x & 127) * f;
+      if (x < 128) return n;
+      f *= 128;
+    }
+  };
+  const head = number(); // which moves `at`
+  at += head;
+  while (at < b.length) {
+    const end = number() + at;
+    if (end > b.length || end - at < 36) throw new Error('the answer broke off');
+    yield [cidText(b.subarray(at, at + 36)), b.slice(at + 36, end), b.subarray(at + 4, at + 36)];
+    at = end;
+  }
+}
+
+/// Whether these bytes have this hash: what is kept must be right, or it would
+/// be wrong again each time. Where the browser cannot say, nothing is kept, and
+/// what uses a block checks it, as always.
+async function matches(b, hash) {
+  if (!crypto.subtle) return true;
+  const is = new Uint8Array(await crypto.subtle.digest('SHA-256', b));
+  return is.every((x, i) => x === hash[i]);
+}
+
+/// How many blocks go into one request.
+const TOGETHER = 128;
+
+/// Ask the server for many small blocks at once. `took(cid, bytes)` hears of
+/// each that came, from here or from there; what it does not hear of is to be
+/// fetched one by one. Only while the server is the block address: another
+/// one is asked for each block, and the server hears of none.
+async function getTogether(cids, took) {
+  if (blocksAt && blocksAt !== location.origin) return;
+  const open = new Set(cids);
+  const c = await shelf();
+  if (c) {
+    await Promise.all([...open].map(async (cid) => {
+      const r = await c.match(`/ipfs/${cid}`).catch(() => null);
+      if (r) { const b = new Uint8Array(await r.arrayBuffer()); open.delete(cid); took(cid, b); }
+    }));
+  }
+  const some = async (want) => {
+    // What did not fit is asked for again as long as something comes.
+    while (want.length > 1) {
+      const got = new Map();
+      try {
+        const r = await inSix(() => fetch('/api/v1/blocks', { method: 'POST', credentials: 'omit', cache: 'no-store', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cids: want }) })
+          .then(async (r) => (r.ok ? new Uint8Array(await r.arrayBuffer()) : null)));
+        if (!r) return;
+        for (const [cid, b, hash] of carBlocks(r)) if (want.includes(cid) && await matches(b, hash)) got.set(cid, b);
+      } catch (_) { return; }
+      if (!got.size) return;
+      for (const [cid, b] of got) took(cid, b);
+      shelve(got).catch(() => {});
+      want = want.filter((x) => !got.has(x));
+    }
+  };
+  const list = [...open];
+  const parts = [];
+  for (let i = 0; i < list.length; i += TOGETHER) parts.push(some(list.slice(i, i + TOGETHER)));
+  await Promise.all(parts);
+}
+
 /// Several blocks, in the order asked.
 /// `each(i, bytes)` is called as they arrive.
 async function getBlocks(cids, each) {
   const out = new Array(each ? 0 : cids.length);
+  const have = new Set();
+  if (cids.length > 1) {
+    const at = new Map();
+    cids.forEach((c, i) => at.set(c, [...(at.get(c) || []), i]));
+    await getTogether(cids, (cid, b) => {
+      for (const i of at.get(cid) || []) if (!have.has(i)) { have.add(i); if (each) each(i, b); else out[i] = b; }
+    });
+  }
   let next = 0;
   let failed = false;
   const one = async () => {
     while (next < cids.length && !failed) {
       const i = next++;
+      if (have.has(i)) continue;
       try {
         const b = await getBlock(cids[i]);
         if (each) each(i, b); else out[i] = b;
@@ -1077,6 +1182,7 @@ export async function signOut() {
 }
 
 async function forget() {
+  await globalThis.caches?.delete(KEPT).catch(() => {});
   const db = await idb();
   await new Promise((resolve, reject) => {
     const t = db.transaction('kv', 'readwrite');

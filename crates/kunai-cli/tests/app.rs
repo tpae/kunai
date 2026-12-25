@@ -211,6 +211,8 @@ fn check_app_passes_what_was_signed_and_nothing_else() {
     };
     let extra = "the page /signin: it has something the release does not write";
     bad("one more script", extra, page(|p| p.swap("</head>", "<script src=\"/static/evil.js\"></script></head>")));
+    bad("a script got ahead of time", extra, page(|p| p.swap("</head>", "<link rel=\"modulepreload\" href=\"/static/evil.js\"></head>")));
+    bad("one of ours without its hash", extra, page(|p| p.swap("<link rel=\"modulepreload\" href=\"", "<link rel=\"modulepreload\" title=\"\" href=\"")));
     bad("the same in capitals", extra, page(|p| p.swap("</head>", "<SCRIPT SRC=/s/evil></SCRIPT></head>")));
     bad("a frame", extra, page(|p| p.swap("</body>", "<iframe srcdoc=x></iframe></body>")));
     bad("a refresh", extra, page(|p| p.swap("</head>", "<meta http-equiv=\"refresh\" content=\"0; url=https://evil.example/\"></head>")));

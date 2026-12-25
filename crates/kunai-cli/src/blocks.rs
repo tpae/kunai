@@ -19,6 +19,10 @@ use std::time::Duration;
 
 /// Block requests at once.
 pub const PARALLEL: usize = 16;
+/// Blocks asked for in one request, where the server takes many.
+const MANY: usize = 128;
+/// What such an answer holds at most: 4 MiB, and one block whatever its size.
+const MANY_BYTES: u64 = 5 << 20;
 /// A block up to this size may share an object of the store with others, and
 /// is then the server's to give. Larger ones never pass through it.
 const SHARED: u64 = 64 << 10;
@@ -78,6 +82,31 @@ impl BlockAddress {
     /// Where blocks are read.
     pub fn at(&self) -> String {
         self.0.at.lock().unwrap().clone().unwrap_or_else(|| self.0.server.clone())
+    }
+
+    /// Some of these blocks, asked for in one request: as many as came, each
+    /// checked against its hash. None where another address than the server's
+    /// has the blocks, or from a server that does not know this. What did not
+    /// come is asked for again, or on its own, which says why.
+    pub fn many(&self, cids: &[Cid]) -> Vec<(Cid, Vec<u8>)> {
+        if self.elsewhere() || cids.len() < 2 || matches!(car::transfer(), Ok(Transfer::PerBlock)) {
+            return vec![];
+        }
+        let url = format!("{}/api/v1/blocks", self.0.server);
+        let body = serde_json::json!({ "cids": cids.iter().map(Cid::to_string).collect::<Vec<_>>() });
+        let sent = Patience { retries: 2, ..Patience::cli() }.send(&mut || Ok(self.0.http.post(&url).json(&body)));
+        let Some(r) = sent.ok().filter(|r| r.status().is_success()) else { return vec![] };
+        let mut b = vec![];
+        // One that breaks off still brought what came before.
+        let _ = r.take(2 * MANY_BYTES).read_to_end(&mut b);
+        let (mut car, mut out) = (kunai_core::car::Decoder::new(1024), vec![]);
+        car.feed(&b);
+        while let Ok(Some((c, b))) = car.next_block() {
+            if cids.contains(&c) {
+                out.push((c, b));
+            }
+        }
+        out
     }
 
     /// One block, checked against its hash.
@@ -145,8 +174,48 @@ fn fetch(http: &Client, url: &str, cid: &Cid) -> Result<(Option<Vec<u8>>, u16)> 
     unreachable!()
 }
 
-/// How [`Ahead`] gets one block.
-pub type Get = Arc<dyn Fn(&Cid) -> Result<Vec<u8>> + Send + Sync>;
+type One = dyn Fn(&Cid) -> Result<Vec<u8>> + Send + Sync;
+type Many = dyn Fn(&[Cid]) -> Vec<(Cid, Vec<u8>)> + Send + Sync;
+
+/// How [`Ahead`] gets blocks.
+#[derive(Clone)]
+pub struct Get {
+    one: Arc<One>,
+    many: Option<Arc<Many>>,
+}
+
+impl Get {
+    pub fn new(one: impl Fn(&Cid) -> Result<Vec<u8>> + Send + Sync + 'static) -> Self {
+        Get { one: Arc::new(one), many: None }
+    }
+    /// With a way to get several at once, which may bring any part of them.
+    pub fn with(self, many: impl Fn(&[Cid]) -> Vec<(Cid, Vec<u8>)> + Send + Sync + 'static) -> Self {
+        Get { many: Some(Arc::new(many)), ..self }
+    }
+    pub fn one(&self, cid: &Cid) -> Result<Vec<u8>> {
+        (self.one)(cid)
+    }
+
+    /// All of these, an error if one cannot be had.
+    pub fn all(&self, cids: &[Cid]) -> Result<HashMap<Cid, Vec<u8>>> {
+        let (mut out, mut want) = (HashMap::new(), cids.to_vec());
+        if let Some(many) = &self.many {
+            while want.len() > 1 {
+                let parts: Vec<&[Cid]> = want.chunks(MANY).collect();
+                let got: Vec<_> = crate::par::map(&parts, |p| many(p)).into_iter().flatten().collect();
+                if got.is_empty() {
+                    break;
+                }
+                out.extend(got);
+                want.retain(|c| !out.contains_key(c));
+            }
+        }
+        for (c, b) in want.iter().zip(crate::par::map(&want, |c| self.one(c))) {
+            out.insert(*c, b?);
+        }
+        Ok(out)
+    }
+}
 
 /// Place of a block in the order it will be read: its position under its
 /// parent, after its parent's place.
@@ -178,6 +247,9 @@ struct State {
     kept_bytes: usize,
     running: usize,
     stop: bool,
+    /// Asking for many at once brought little: large blocks, or a server
+    /// that does not know it.
+    singly: bool,
     /// Blocks and bytes fetched.
     blocks: usize,
     bytes: u64,
@@ -185,7 +257,39 @@ struct State {
 
 impl State {
     fn room(&self) -> bool {
-        self.held + MAX_BLOCK as u64 <= WINDOW && self.slots.len() < 4096
+        self.room_for(MAX_BLOCK as u64)
+    }
+
+    fn room_for(&self, bytes: u64) -> bool {
+        self.held + bytes <= WINDOW && self.slots.len() < 4096
+    }
+
+    /// The next block to ask for that is not here or on its way.
+    fn next(&mut self) -> Option<(Place, Cid)> {
+        while let Some((place, cid)) = self.todo.pop_first() {
+            let Some(e) = self.slots.get_mut(&cid) else {
+                self.slots.insert(cid, Entry { slot: Slot::Coming(1), place: place.clone() });
+                return Some((place, cid));
+            };
+            if let Slot::Coming(n) | Slot::Here(_, n) = &mut e.slot {
+                *n += 1;
+            }
+            e.place = place;
+        }
+        None
+    }
+
+    /// Take back that a block is on its way.
+    fn again(&mut self, place: Place, cid: Cid) {
+        let n = match self.slots.remove(&cid) {
+            Some(Entry { slot: Slot::Coming(n), .. }) => n,
+            _ => 1,
+        };
+        // Once for each time it is wanted.
+        for i in 1..n {
+            self.todo.insert([&place[..], &[i]].concat(), cid);
+        }
+        self.todo.insert(place, cid);
     }
 
     /// Drop what the reader has passed without asking for it.
@@ -243,32 +347,51 @@ impl Shared {
             if !s.room() && !s.todo.is_empty() {
                 s.forget();
             }
-            let next = if s.room() { s.todo.pop_first() } else { None };
+            let next = if s.room() { s.next() } else { None };
             let Some((place, cid)) = next else {
                 if s.todo.is_empty() && s.running == 0 {
                     self.changed.notify_all();
                     return;
                 }
-                s = self.wait(s);
+                if s.todo.is_empty() || !s.room() {
+                    s = self.wait(s);
+                }
                 continue;
             };
-            if let Some(e) = s.slots.get_mut(&cid) {
-                if let Slot::Coming(n) | Slot::Here(_, n) = &mut e.slot {
-                    *n += 1;
+            let mut asked = vec![(place, cid)];
+            if self.get.many.is_some() && !s.singly && s.room_for(MANY_BYTES) {
+                while asked.len() < MANY
+                    && let Some(x) = s.next()
+                {
+                    asked.push(x);
                 }
-                e.place = place;
-                continue;
             }
-            s.slots.insert(cid, Entry { slot: Slot::Coming(1), place: place.clone() });
-            s.held += MAX_BLOCK as u64;
-            s.running += 1;
-            drop(s);
-            let r = (self.get)(&cid);
-            s = self.lock();
-            s.running -= 1;
-            s.held -= MAX_BLOCK as u64;
-            let slot = match r {
-                Ok(b) => {
+            s = self.fetch(s, asked);
+            self.changed.notify_all();
+        }
+    }
+
+    /// Get blocks that are marked as on their way.
+    fn fetch<'a>(&'a self, mut s: MutexGuard<'a, State>, asked: Vec<(Place, Cid)>) -> MutexGuard<'a, State> {
+        let most = if asked.len() > 1 { MANY_BYTES } else { MAX_BLOCK as u64 };
+        s.held += most;
+        s.running += 1;
+        drop(s);
+        let mut got: HashMap<Cid, Result<Vec<u8>>> = match (&asked[..], &self.get.many) {
+            ([_, _, ..], Some(many)) => many(&asked.iter().map(|a| a.1).collect::<Vec<_>>()).into_iter().map(|(c, b)| (c, Ok(b))).collect(),
+            _ => asked.iter().map(|(_, c)| (*c, self.get.one(c))).collect(),
+        };
+        let mut s = self.lock();
+        s.running -= 1;
+        s.held -= most;
+        s.singly |= got.len() * 4 < asked.len();
+        for (place, cid) in asked {
+            let slot = match got.remove(&cid) {
+                None => {
+                    s.again(place, cid);
+                    continue;
+                }
+                Some(Ok(b)) => {
                     s.blocks += 1;
                     s.bytes += b.len() as u64;
                     s.held += b.len() as u64;
@@ -280,13 +403,13 @@ impl Shared {
                     Slot::Here(b, n)
                 }
                 // The reader's to hear, if it ever wants this one.
-                Err(e) => Slot::Failed(format!("{e:#}")),
+                Some(Err(e)) => Slot::Failed(format!("{e:#}")),
             };
             if let Some(e) = s.slots.get_mut(&cid) {
                 e.slot = slot;
             }
-            self.changed.notify_all();
         }
+        s
     }
 }
 
@@ -358,7 +481,7 @@ impl Ahead {
             }
             s.running += 1;
             drop(s);
-            let r = (self.0.get)(cid);
+            let r = self.0.get.one(cid);
             let mut s = self.0.lock();
             s.running -= 1;
             if let Ok(b) = &r {
@@ -424,7 +547,7 @@ impl Whole {
         match self {
             Whole::Stream(s, rest) => match s.block(cid)? {
                 Some(b) => Ok(b),
-                None => rest(cid),
+                None => rest.one(cid),
             },
             Whole::Ahead(a) => a.block(cid),
         }
@@ -454,7 +577,7 @@ mod tests {
         cids.push(cids[0]);
         let (now, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
         let (b2, n2, m2) = (blocks.clone(), now.clone(), most.clone());
-        let get: Get = Arc::new(move |c| {
+        let get = Get::new(move |c| {
             m2.fetch_max(n2.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(1));
             n2.fetch_sub(1, Ordering::SeqCst);
@@ -478,7 +601,7 @@ mod tests {
         let cids: Vec<Cid> = blocks.iter().map(|b| cids::raw_cid(b)).collect();
         let map: HashMap<Cid, Vec<u8>> = cids.iter().copied().zip(blocks).collect();
         let last = cids[199];
-        let a = Ahead::these(&cids, Arc::new(move |c| if *c == last { bail!("lost") } else { Ok(map[c].clone()) }));
+        let a = Ahead::these(&cids, Get::new(move |c| if *c == last { bail!("lost") } else { Ok(map[c].clone()) }));
         std::thread::sleep(Duration::from_millis(300));
         let (n, bytes) = a.fetched();
         assert!(bytes <= WINDOW && n >= 40, "{n} blocks, {bytes} bytes");
@@ -490,5 +613,37 @@ mod tests {
             }
         }
         assert!(r.unwrap_err().to_string().contains("lost"));
+    }
+
+    /// Many go in one request; what that does not bring comes one by one.
+    #[test]
+    fn many_at_once_and_the_rest_singly() {
+        let blocks: Vec<Vec<u8>> = (0..1000u32).map(|i| i.to_le_bytes().to_vec()).collect();
+        let cids: Vec<Cid> = blocks.iter().map(|b| cids::raw_cid(b)).collect();
+        let map: Arc<HashMap<Cid, Vec<u8>>> = Arc::new(cids.iter().copied().zip(blocks).collect());
+        // Every seventh is left out of every answer, and at most 50 come.
+        for (most, lost) in [(50, 7), (0, 7), (128, 2000)] {
+            let (one, many) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+            let (m1, m2, o, m) = (map.clone(), map.clone(), one.clone(), many.clone());
+            let left_out: std::collections::HashSet<Cid> = cids.iter().step_by(lost).copied().collect();
+            let get = Get::new(move |c| {
+                o.fetch_add(1, Ordering::SeqCst);
+                Ok(m1[c].clone())
+            })
+            .with(move |cs| {
+                m.fetch_add(1, Ordering::SeqCst);
+                cs.iter().filter(|c| !left_out.contains(*c)).take(most).map(|c| (*c, m2[c].clone())).collect()
+            });
+            assert_eq!(get.all(&cids).unwrap(), *map);
+            if most == 128 {
+                assert_eq!((one.load(Ordering::SeqCst), many.load(Ordering::SeqCst)), (1, 8));
+            }
+            // Each twice: the reader comes back to them.
+            let twice: Vec<Cid> = cids.iter().chain(&cids).copied().collect();
+            let a = Ahead::these(&twice, get);
+            for c in &twice {
+                assert_eq!(a.block(c).unwrap(), map[c]);
+            }
+        }
     }
 }

@@ -99,7 +99,7 @@ fn every_load_carries_an_integrity_hash() {
                 assert_eq!(value(t, "integrity"), sri(&name(&src)), "{page}: {t}");
             }
         }
-        for t in tags(&html, "link").iter().filter(|t| t.contains("stylesheet")) {
+        for t in tags(&html, "link").iter().filter(|t| t.contains("stylesheet") || t.contains("modulepreload")) {
             assert_eq!(value(t, "integrity"), sri(&name(&value(t, "href"))), "{page}: {t}");
         }
         // What modules import, and the WebAssembly that they fetch.

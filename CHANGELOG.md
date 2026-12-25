@@ -31,6 +31,7 @@ The first release that is meant to be installed. Protocol 2, and records of sche
 - Content is compressed before it is encrypted: histories of source code take about a third of the space. `kunai publish --no-compress` and
   `kunai compression <pin> off` turn it off for a pin.
 - An insertion into a large file uploads the part around it, not all that comes after it.
+- The app, `kunai get` and git ask for many small blocks in one request, and the app's pages ask for their scripts at once: both are faster far from the server.
 - `kunai check-app <instance>` says whether an instance serves exactly a signed release of the app, and which one. The app shows its build under "More".
 - Releases are signed. The installer checks the signature and installs nothing without it.
 - **A recovery phrase:** your key as 24 words to write on paper. The app offers it at the first pin, the CLI with `kunai key new` (or `kunai key phrase` for a key you have). `kunai key restore` and the app's sign-in take it.
@@ -64,6 +65,8 @@ The first release that is meant to be installed. Protocol 2, and records of sche
 - **A canary** (`KUNAI_CANARY_SECS`, off): the server publishes, reads, re-keys and unpins a pin of its own and says in its metrics whether that worked. Each hour a sample of the index is compared with the store.
 - `deploy/alerts.yml` has alert rules for Prometheus.
 - `KUNAI_WORK_BITS` (off) asks for a little computing before a pin without an account is taken, against a flood from many addresses. The CLI and the app do it by themselves; older ones cannot.
+- **Small blocks share objects in a bucket** (`KUNAI_PACKS`, on for S3 unless the bucket itself is the block address): fewer and faster writes. What is removed is out of them within the hour. `docs/self-hosting.md`.
+- Writes that arrive together share a flush: more publishes a second, with the same promise of what is on the disk (`docs/durability.md`).
 - Limits for pins without an account, reports of share links, and the
   commands `remove`, `removals`, `report`, `block`, `unblock`, `blocked` and `owned`.
 - `scripts/backup.sh` and `scripts/restore.sh`, and `kunai-server fsck`.

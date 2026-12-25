@@ -771,7 +771,7 @@ function linkPanel({ index, names, view, d, version, old }) {
     const all = rows.filter((x) => kunai.K.rekey_ends(x.path, l.path)).length;
     const above = rows.filter((x) => !kunai.K.rekey_ends(x.path, l.path) && kunai.K.rekey_ends(l.path, x.path) && !x.version).map((x) => `“${x.label || `Link ${x.short}`}”`);
     const cost = el('span', { id: 'lock-size' }, 'everything under it');
-    ask(li.lastChild, ['From the next version on, a key somebody kept opens nothing of ', el('b', {}, what), ': ', cost, ` is uploaded again, and the ${all === 1 ? 'link to it ends' : `${all} links to it end`}. Versions already published stay readable with the old key.`],
+    ask(li.lastChild, ['From the next version on, a key somebody kept opens nothing of ', el('b', {}, what), ': up to ', cost, ` is uploaded again, and the ${all === 1 ? 'link to it ends' : `${all} links to it end`}. Versions already published stay readable with the old key.`],
       [['Lock them out', 'really-lock', async (b) => {
         const { n } = await kunai.rekey(index, l.path, (done, of) => { if (of) b.textContent = `Sealing ${done} of ${of}…`; });
         const go = above.length ? ` ${above.join(', ')} still ${above.length === 1 ? 'opens' : 'open'} it, being for a folder above.` : '';

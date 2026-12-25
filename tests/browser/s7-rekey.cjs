@@ -8,7 +8,8 @@ run('s7-rekey', async (browser, ok) => {
   const B = await person(browser);
   const { page } = A;
   const words = '#links li';
-  const big = Array.from({ length: 312_500 }, (_, i) => `${String(i).padStart(7, '0')} `).join('');
+  // Digits by chance: they take half of their size when compressed.
+  const big = Array.from({ length: 700_000 }, () => `${String(Math.floor(Math.random() * 1e7)).padStart(7, '0')} `).join('');
   const dir = folder('plans', { 'README.md': '# Plans\n', 'team/a.md': '# A\n\nteam words\n', 'team/deep/b.txt': 'b\n', 'team/big.txt': big, 'other/keep.txt': 'kept\n' });
   await go(page, '/');
   await page.setInputFiles('#dir', dir);
@@ -44,7 +45,7 @@ run('s7-rekey', async (browser, ok) => {
   await page.waitForFunction(() => /MB/.test(document.querySelector('#ask')?.textContent));
   const said = await page.textContent('#ask');
   assert.match(said, /team/);
-  assert.match(said, /2\.\d MB is uploaded again/);
+  assert.match(said, /up to 5\.\d MB is uploaded again/);
   assert.match(said, /2 links to it end/);
   assert.match(said, /Versions? .*already published stays? readable/);
   await accessible(page, 'the question');

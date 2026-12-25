@@ -250,6 +250,28 @@ fn a_kill_at_any_step_loses_nothing() {
     assert!(s.count("SELECT count(*) FROM packed") > 40);
 }
 
+/// What a kill left of a pack that no answer named goes after an hour.
+#[test]
+fn a_pack_that_was_never_finished_goes() {
+    let mut s = Server::start(&[ON]);
+    let seed = Seed::generate();
+    let f = files(0, 30);
+    let pin = publish(&s, &seed, &f).unwrap();
+    s.kill();
+    let before = objects(&s, "packs").len();
+    s.run(&[("KUNAI_TEST_KILL_AT", "pack.stored")]);
+    assert!(update(&s, &seed, &pin, &files(100, 20)).is_err());
+    s.kill();
+    assert!(objects(&s, "packs").len() > before);
+    let index = || rusqlite::Connection::open(s.data().join("kunai.db")).unwrap();
+    assert!(index().execute("UPDATE packs SET created = created - 3601 WHERE finished = 0", []).unwrap() > 0);
+    s.run(&[]);
+    within("it is gone", 10, || objects(&s, "packs").len() == before);
+    assert_eq!(s.count("SELECT count(*) FROM packs WHERE finished = 0"), 0);
+    reads(&s, &seed, &pin, &f);
+    sound(&s);
+}
+
 #[test]
 fn a_backup_goes_into_either_kind_of_store_and_an_index_is_found_again() {
     let mut s = Server::start(&[ON]);

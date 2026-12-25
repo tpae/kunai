@@ -313,8 +313,8 @@ pub async fn bodies(State(s): State<AppState>, addr: Option<Extension<ConnectInf
         return refuse(too_large(), body, limit);
     }
     // Lists of links have a budget of their own, taken by their handler, and
-    // asking for versions is a read.
-    if !matches!(parts.uri.path(), "/api/v1/grants/list" | "/api/v1/car")
+    // asking for versions or blocks is a read.
+    if !matches!(parts.uri.path(), "/api/v1/grants/list" | "/api/v1/car" | "/api/v1/blocks")
         && let Err(w) = s.limits.ip.peek(&ip)
     {
         return refuse(ApiError::too_many("rate_limited", "too many writes, slow down", w), body, limit);

@@ -165,6 +165,61 @@ fn a_block_by_its_hash() {
 
 /// An unpin and a takedown delete the blocks from the store, which is what
 /// a public block address serves, and only then is the CDN told.
+/// Many blocks in one request: the same bytes as one by one, and nothing that
+/// one by one would not give.
+#[test]
+fn several_blocks_in_one_request() {
+    let srv = start(|_| {});
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let ps: Vec<_> = (0..5).map(|i| kunai_cli::publish_new(&inst, &seed, format!("text {i}\n").as_bytes(), meta_for("text", None), &[]).unwrap()).collect();
+    let many = |cids: &[String]| {
+        let r = Client::new().post(format!("{}/api/v1/blocks", srv.base)).json(&serde_json::json!({ "cids": cids })).send().unwrap();
+        assert_eq!((r.status().as_u16(), h(&r, "cache-control")), (200, "no-store"));
+        let b = r.bytes().unwrap();
+        let mut c = kunai_core::car::Decoder::new(1024);
+        c.feed(&b);
+        // Each is checked against its hash there.
+        let out: Vec<String> = std::iter::from_fn(|| c.next_block().unwrap()).map(|b| b.0.to_string()).collect();
+        c.finish().unwrap();
+        out
+    };
+    let all: Vec<String> = ps.iter().flat_map(|p| [p.version.clone(), p.content.clone()]).collect();
+    assert_eq!(many(&all), all, "in the order asked");
+    let twice: Vec<String> = all.iter().chain(&all).cloned().collect();
+    assert_eq!(many(&twice), all, "each once");
+
+    // Not here, removed, denied: left out, and the request for it alone says why.
+    let none = cids::raw_cid(b"nobody has this").to_string();
+    kunai_cli::unpin(&inst, &seed, &PinId::parse(&ps[0].pin).unwrap(), None).unwrap();
+    rt().block_on(kunai_server::admin::deny(srv.cfg.clone(), &ps[1].content, "test")).unwrap();
+    let left = many(&[vec![none.clone()], all.clone()].concat());
+    assert_eq!(left, [&all[2..3], &all[4..]].concat());
+    let status = |c: &str| get(&format!("{}/ipfs/{c}", srv.base), &[]).status().as_u16();
+    assert_eq!((status(&none), status(&all[1]), status(&all[3])), (404, 404, 451));
+    assert!(many(&[none]).is_empty());
+
+    // An answer ends at 4 MiB; what is left is asked for again.
+    let mut plain = Instance::new(&srv.base);
+    plain.plain = true;
+    let big: Vec<String> = (0..6)
+        .map(|i| kunai_cli::publish_new(&plain, &seed, format!("{i} a line\n").repeat(100_000).as_bytes(), meta_for("text", None), &[]).unwrap().content)
+        .collect();
+    let first = many(&big);
+    assert!(!first.is_empty() && first.len() < big.len() && first[..] == big[..first.len()], "{}", first.len());
+
+    for bad in [
+        serde_json::json!({}),
+        serde_json::json!({"cids": []}),
+        serde_json::json!({"cids": vec![&all[0]; 257]}),
+        serde_json::json!({"cids": ["x"]}),
+        serde_json::json!({"cids": [all[0]], "and": 1}),
+    ] {
+        let r = Client::new().post(format!("{}/api/v1/blocks", srv.base)).json(&bad).send().unwrap();
+        assert_eq!(r.status(), 400, "{bad}");
+    }
+}
+
 #[test]
 fn removed_blocks_leave_the_store_before_the_purge() {
     let hook = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

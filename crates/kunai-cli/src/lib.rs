@@ -447,12 +447,13 @@ impl Instance {
 
     /// Fetches one block, for [`blocks::Ahead`].
     pub fn getter(&self) -> blocks::Get {
-        let at = self.blocks.clone();
-        std::sync::Arc::new(move |c| match at.get(c)? {
+        let (at, all) = (self.blocks.clone(), self.blocks.clone());
+        blocks::Get::new(move |c| match at.get(c)? {
             blocks::Got::Bytes(b) => Ok(b),
             blocks::Got::Missing => bail!("GET {}/ipfs/{c}: 404 Not Found (its author may have removed it)", at.at()),
             blocks::Got::Gone => bail!("GET {}/ipfs/{c}: 410 Gone: removed by its author or the instance", at.at()),
         })
+        .with(move |cids| all.many(cids))
     }
 
     fn get(&self, path: &str) -> kunai_core::Result<Vec<u8>> {
@@ -483,7 +484,7 @@ impl Source for Instance {
         Ok(rec)
     }
     fn block(&self, cid: &Cid) -> kunai_core::Result<Vec<u8>> {
-        self.getter()(cid).map_err(blocks::core)
+        self.getter().one(cid).map_err(blocks::core)
     }
 }
 

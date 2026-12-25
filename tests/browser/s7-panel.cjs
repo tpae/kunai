@@ -19,7 +19,7 @@ run('s7-panel', async (browser, ok) => {
   await go(page, a.own);
   await synced(page);
   const posts = [];
-  page.on('request', (r) => { if (r.method() === 'POST') posts.push([new URL(r.url()).pathname, (r.postDataBuffer() || []).length]); });
+  page.on('request', (r) => { if (r.method() === 'POST' && !r.url().endsWith('/api/v1/blocks')) posts.push([new URL(r.url()).pathname, (r.postDataBuffer() || []).length]); });
   await page.click('#star');
   await page.waitForSelector('#star[aria-pressed="true"]');
   await has(page, '#favorites', ['alpha.md']);

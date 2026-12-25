@@ -286,8 +286,12 @@ fn page_problems(m: &Manifest, r: &Answer) -> Result<Vec<String>> {
             wrong.push(format!("it lacks the release's {}", a.chars().take(48).collect::<String>()));
         }
     }
+    // Files that the browser may get ahead of time: only the release's own
+    // scripts, with their hashes. Loading one ahead does not run it.
+    let ahead: Vec<String> =
+        (m.files.keys()).filter(|n| n.ends_with(".js")).map(|n| format!("<link rel=\"modulepreload\" href=\"{}\" integrity=\"{}\">", at(n), hash(n))).collect();
     let lower = html.to_ascii_lowercase();
-    let known = |i: usize| allowed.iter().any(|a| html.get(i..).is_some_and(|h| h.starts_with(a.as_str())));
+    let known = |i: usize| allowed.iter().chain(&ahead).any(|a| html.get(i..).is_some_and(|h| h.starts_with(a.as_str())));
     for tag in ["<script", "<iframe", "<object", "<embed", "<base", "<style", "http-equiv", "stylesheet", "modulepreload"] {
         for (i, _) in lower.match_indices(tag) {
             // A word counts inside a tag, not in what a page says.

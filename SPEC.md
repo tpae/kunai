@@ -765,6 +765,7 @@ Writes are authenticated by the signed records themselves, so the API has no ses
 | `GET /s/<token>` and below | Read through a share link (see [Share links](#share-links)) |
 | `GET /p/<pin id>`, `/v/<version CID>` and below | That the pin is private; the owner's page in a browser |
 | `GET /api/v1/car/<version CID>` | One version's record, trees and blocks as a CAR stream of ciphertext (see One-stream fetch) |
+| `POST /api/v1/blocks` | Up to 256 blocks in one answer (see Several blocks in one request) |
 | `POST /api/v1/car` | The same for up to 256 versions of a history, each block once (see Many versions in one stream) |
 | `GET /api/v1/pins/<pin id>` | JSON: head and version list |
 | `GET /ipfs/<cid>` | Raw block bytes, ciphertext or signed records (see [The block address](#the-block-address)) |
@@ -836,6 +837,16 @@ The body is the exact content bytes. Provenance goes in headers, so nothing is m
 - **Limits.** At most `KUNAI_MAX_STREAMS` streams at once, uploads included (default 64), a quarter of them per address; more get 503 `busy` with `Retry-After`. A client that takes nothing for `KUNAI_STREAM_IDLE_SECS` (default 30) is dropped. Uploads have the same idle limit and `KUNAI_STREAM_TIMEOUT_SECS` (default 1800) in all.
 - **Clients** (`kunai get` of a whole version, `git-remote-kunai`) check every block against its CID as it arrives, take only blocks that a block before them links to, and then verify and decrypt as with single requests. A block the streams did not bring (no such endpoint, 503, a stream cut short, a corrupted or denied block) is requested on its own. `KUNAI_TRANSFER=per-block` never uses streams; `KUNAI_TRANSFER=stream` fails where it could not.
 - **IPFS gateways.** With a gateway as the source, a whole version comes from `/ipfs/<root>?format=car&dag-scope=all`. It is asked for from the root tree, not the version record, whose `prev` a gateway would follow. A gateway cannot leave out what the client has, so updates from one go block by block.
+
+### Several blocks in one request
+
+`POST /api/v1/blocks` answers with blocks whose hashes the client knows, for a client that walks a tree and learns the hashes of each level from the one above. The body is JSON: `{"cids": ["<cid>", …]}`, 1 to 256 of them; a body that is anything else is 400.
+
+- **What comes.** A CARv1 without roots, with the blocks in the order asked, each once, until 4 MiB are full; the first always comes.
+- **What is left out.** What did not fit, and every block that `GET /ipfs/<cid>` would not serve: not here, removed or denied. The client asks for the rest in another request, and when an answer brings none of them, for each on its own, which says why.
+- **It is a read.** It does not count as a write, and `Cache-Control` is `no-store`: a cache in between cannot use it. A block asked for on its own is cacheable for ever, as before.
+- **Clients** use it for two or more blocks, and only while the server itself is the block address. Where the instance names another one (`KUNAI_BLOCK_URL`), they go on asking there, block by block: those requests never reach the server, and must not begin to.
+- **What the server learns.** Which hashes one client asks for together. It learned the same from requests one by one, which came from one address within the same moment.
 
 ### Many versions in one stream
 
@@ -1028,7 +1039,7 @@ Server-rendered pages, then plain ES modules on top. No framework, no bundler, n
 - A star is on each row and in the header of an own pin. In the same place a reader's page has "Save this link", which asks for a name.
 - A saved link is not looked up to list it. When it is opened and the instance says that it was turned off, the entry is marked as ended. Any other failure changes nothing.
 
-**What the browser keeps.** The seed, the newest records of the account pin and the operations not yet written to it are in IndexedDB; the account pin's sealed blocks are in the browser's HTTP cache. Search filters that list in the browser; nothing about it is sent. Usage comes from `/api/v1/usage`, for the account and for pins of this key not linked to it, as a share of the plan's `live_bytes_per_account`. The account pin is not in the figure.
+**What the browser keeps.** The seed, the newest records of the account pin and the operations not yet written to it are in IndexedDB; the sealed blocks it read last are in the browser's caches (its HTTP cache, and up to 1,024 blocks of at most 64 KiB in one of the app's own, which signing out deletes). Search filters that list in the browser; nothing about it is sent. Usage comes from `/api/v1/usage`, for the account and for pins of this key not linked to it, as a share of the plan's `live_bytes_per_account`. The account pin is not in the figure.
 
 **Pinning**
 

@@ -766,8 +766,7 @@ impl Writer<'_> {
             Ok(b)
         };
         let leaves: Vec<Cid> = tree::spans(&mut |c: &Cid| fetch_list(c), c, 0, c.entry.size)?.iter().map(|s| s.cid).collect();
-        let from = self.blocks.clone();
-        let ahead = Ahead::these(&leaves, Arc::new(move |cid| from.block(cid)?.ok_or_else(|| anyhow!("block {cid} is missing on {}", from.describe()))));
+        let ahead = Ahead::these(&leaves, super::remote::getter(self.blocks.clone()));
         let mut src = |cid: &Cid| -> kunai_core::Result<Vec<u8>> {
             if let Some(b) = lists.lock().unwrap().get(cid) {
                 return Ok(b.clone());

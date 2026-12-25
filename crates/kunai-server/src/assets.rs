@@ -118,6 +118,42 @@ pub fn import_map() -> &'static str {
     &APP.import_map
 }
 
+/// The module that app.js loads for a kind of page.
+fn part(page: &str) -> Option<&'static str> {
+    match page {
+        "editor" => Some("compose.js"),
+        "pin" | "own" => Some("pin.js"),
+        "me" | "signin" | "pins" => Some("account.js"),
+        _ => None,
+    }
+}
+
+/// Every module that a page of this kind runs, app.js first: what it loads and
+/// what those import. A page names them all, so that the browser asks for them
+/// at once and does not learn of each from the one before.
+pub fn modules(page: &str) -> &'static [&'static str] {
+    static ALL: LazyLock<BTreeMap<Option<&'static str>, Vec<&'static str>>> =
+        LazyLock::new(|| [None, Some("compose.js"), Some("pin.js"), Some("account.js")].map(|p| (p, imported(p))).into());
+    ALL.get(&part(page)).map_or(&[], |m| m)
+}
+
+fn imported(part: Option<&'static str>) -> Vec<&'static str> {
+    let mut all = vec!["app.js"];
+    all.extend(part);
+    let mut i = 0;
+    while let Some(a) = all.get(i).and_then(|n| APP.files.get(n)) {
+        let text = std::str::from_utf8(a.bytes).unwrap_or_default();
+        for l in text.lines().filter(|l| l.starts_with("import ")) {
+            let name = l.split_once(" from './").and_then(|(_, r)| r.split_once('\'')).map(|(n, _)| n);
+            if let Some((n, _)) = name.and_then(|n| APP.files.get_key_value(n)).filter(|(n, _)| !all.contains(*n)) {
+                all.push(n);
+            }
+        }
+        i += 1;
+    }
+    all
+}
+
 /// `sha256-…` of [`import_map`], for the content security policy.
 pub fn import_map_hash() -> &'static str {
     &APP.import_map_hash
@@ -156,4 +192,27 @@ pub async fn robots() -> Response {
     let text: String = ["/p/", "/v/", "/s/", "/api/", "/ipfs/", "/ipns/", "/report"].iter().map(|p| format!("Disallow: {p}\n")).collect();
     let h = [(header::CONTENT_TYPE, "text/plain; charset=utf-8"), (header::CACHE_CONTROL, "public, max-age=86400")];
     (h, format!("User-agent: *\n{text}")).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Pages name the modules that app.js will load for them, and those that
+    /// these import.
+    #[test]
+    fn pages_name_their_modules() {
+        let app = std::str::from_utf8(APP.files["app.js"].bytes).unwrap();
+        for page in ["editor", "pin", "own", "me", "signin", "pins"] {
+            let line = app.lines().find(|l| l.trim_start().starts_with(&format!("{page}: "))).unwrap();
+            let loads = line.split_once("kunai.part('").unwrap().1.split_once('\'').unwrap().0;
+            assert_eq!(part(page), Some(loads), "{page}");
+            let all = modules(page);
+            for m in ["app.js", loads, "kunai.js", "kunai_wasm.js", "shell.js", "panel.js", "book.js", "ui.js"] {
+                assert!(all.contains(&m), "{page} lacks {m}: {all:?}");
+            }
+        }
+        assert!(modules("pin").contains(&"repo.js") && !modules("pin").contains(&"compose.js"));
+        assert!(!modules("notice").contains(&"pin.js"));
+    }
 }

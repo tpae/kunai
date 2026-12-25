@@ -306,7 +306,7 @@ impl Store {
             None => (Self::block_path(cid), self.get_block(cid).await?.context("not in the store")?.len() - 1),
         };
         let mut b = self.objects.get(&at).await?.bytes().await?.to_vec();
-        b[i] ^= 1;
+        *b.get_mut(i).context("shorter than it should be")? ^= 1;
         self.put_raw_for_tests(at.as_ref(), b).await?;
         *self.packs.kept() = Kept::default();
         Ok(())

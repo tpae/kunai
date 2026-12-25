@@ -15,6 +15,7 @@ use axum::extract::{Path, RawQuery, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
+use futures::StreamExt;
 use kunai_core::cids::Cid;
 
 #[derive(PartialEq, Clone, Copy)]
@@ -110,6 +111,57 @@ pub async fn ipfs(State(s): State<AppState>, method: Method, Path(rest): Path<St
         }
     };
     Ok(described(r, &rest, format, q))
+}
+
+/// Blocks in one request, and the bytes in which an answer ends.
+const MANY: usize = 256;
+const MANY_BYTES: usize = 4 << 20;
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ask {
+    cids: Vec<String>,
+}
+
+/// `POST /api/v1/blocks`: blocks whose hashes the client knows, in one
+/// answer (SPEC "Several blocks in one request"). One that cannot be served
+/// is left out: asking for it alone says why.
+pub async fn blocks(State(s): State<AppState>, body: Bytes) -> ApiResult<Response> {
+    let ask: Ask = serde_json::from_slice(&body).map_err(|e| ApiError::bad(format!("the blocks to send: {e}")))?;
+    if ask.cids.is_empty() || ask.cids.len() > MANY {
+        return Err(ApiError::bad(format!("1 to {MANY} blocks")));
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut open = vec![];
+    for text in &ask.cids {
+        let c = gateway_cid(text)?;
+        if seen.insert(c) && s.db.block_servable(text)? == Some(true) {
+            open.push(c);
+        }
+    }
+    let mut out = kunai_core::car::header(&[]);
+    // A few ahead: what does not fit was read for nothing.
+    let mut got = std::pin::pin!(
+        futures::stream::iter(open.into_iter().map(|c| {
+            let s = &s;
+            async move { s.store.get_block_near(&c.to_string()).await.map(|b| (c, b)) }
+        }))
+        .buffered(8)
+    );
+    let mut any = false;
+    while let Some(r) = got.next().await {
+        let (c, Some(b)) = r? else { continue };
+        if any && out.len() + b.len() > MANY_BYTES {
+            break;
+        }
+        any = true;
+        kunai_core::car::put_block(&mut out, &c, &b);
+    }
+    let mut r = Bytes::from(out).into_response();
+    let h = r.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/vnd.ipld.car; version=1; order=unk; dups=n"));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(r)
 }
 
 fn etag(cid: &str, f: Format) -> String {

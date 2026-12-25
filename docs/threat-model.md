@@ -226,6 +226,10 @@ client address. It cannot promise that an operator runs that server.
   A core dump or swap file of a machine in use may hold keys.
 - **Traffic.** Who fetches which blocks, and when, shows to whoever carries the
   traffic. An owner who writes to several pins from one address links them.
+- **Which blocks belong together.** The app and the CLI ask the server for many blocks in one request
+  (`POST /api/v1/blocks`), so it reads in one line what it could already put together from requests that came
+  from one address within a moment. They do this only where the server is itself the block address: with one
+  of its own (`KUNAI_BLOCK_URL`), the server still does not hear which blocks are read.
 - **Sizes.** What a block takes when sealed shows to the byte. For a file stored without compression that is
   its size plus 40; for a compressed one it is the compressed size plus 41, which says less about its size and
   something about its content (next section). Only grants and the owner's notes are padded.

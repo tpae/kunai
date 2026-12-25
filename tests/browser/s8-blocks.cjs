@@ -7,8 +7,7 @@ const AT = base.replace('localhost', '127.0.0.1');
 const isBlock = (u) => u.startsWith(`${AT}/ipfs/`);
 
 run('s8-blocks', async (browser, ok) => {
-  const mid = Buffer.alloc(9 * 1048536 + 5);
-  for (let i = 0; i < mid.length; i++) mid[i] = (i * 2654435761 + (i >>> 20)) >>> 24;
+  const mid = require('crypto').randomBytes(9 * 1048536 + 5); // does not compress
   const huge = Buffer.alloc(101 * 1024 * 1024, 7);
   const dir = folder('model', { 'README.md': '# Weights\n', 'mid.bin': mid, "it's huge.bin": huge });
 
@@ -20,10 +19,9 @@ run('s8-blocks', async (browser, ok) => {
   const own = `/p/${cli('publish', dir).match(/\/p\/([a-z0-9]+)/)[1]}`;
 
   const seen = [];
-  let now = 0;
-  let most = 0;
-  page.on('request', (r) => { seen.push(r.url()); if (isBlock(r.url())) most = Math.max(most, ++now); });
-  for (const e of ['requestfinished', 'requestfailed']) page.on(e, (r) => { if (isBlock(r.url())) now--; });
+  const when = [];
+  page.on('request', (r) => { seen.push(r.url()); });
+  page.on('requestfinished', (r) => { if (isBlock(r.url())) when.push(r.timing()); });
   await go(page, own);
   assert.equal((await verdict(page)).state, 'verified');
   await go(page, `${own}#/mid.bin`);
@@ -33,6 +31,9 @@ run('s8-blocks', async (browser, ok) => {
   const atServer = seen.filter((x) => x.startsWith(`${base}/ipfs/`));
   // Records are CBOR, everything encrypted is raw.
   assert(atServer.every((x) => x.includes('/ipfs/bafyrei')), `the server was asked for ${atServer}`);
+  // By the browser's own clock: its events come here in any order.
+  const spans = when.filter((t) => t.responseEnd >= 0).map((t) => [t.startTime, t.startTime + t.responseEnd]);
+  const most = Math.max(...spans.map(([at]) => spans.filter(([from, to]) => from <= at && at < to).length));
   assert(most > 1 && most <= 6, `${most} at a time`);
   ok(`the owner's page reads blocks from the block address, ${most} at a time; the server gives the records`);
 
@@ -85,7 +86,11 @@ run('s8-blocks', async (browser, ok) => {
   r.clean('the reader');
 
   // One byte of one block is wrong, at the address and nowhere else.
-  const bad = blocks[blocks.length - 1];
+  // A large one: a small one that the address lacks may share an object with
+  // others, and is the server's to give.
+  const sizes = await Promise.all(blocks.map(async (x) => Number((await fetch(x, { method: 'HEAD' })).headers.get('content-length'))));
+  const bad = blocks.findLast((_, i) => sizes[i] > 65536);
+  assert(bad, `blocks of ${sizes}`);
   await page.route(bad, async (route) => {
     const got = await route.fetch();
     const b = Buffer.from(await got.body());
@@ -106,10 +111,17 @@ run('s8-blocks', async (browser, ok) => {
   assert.equal((await verdict(page)).state, 'failed');
   assert(seen.includes(bad.replace(AT, base)), 'the server was not asked why');
   await page.unroute(bad);
+  const small = blocks.findLast((x, i) => sizes[i] <= 65536 && x.includes('/bafkrei'));
+  await page.route(small, (route) => route.fulfill({ status: 403, headers: { 'Access-Control-Allow-Origin': '*' }, body: 'AccessDenied' }));
+  seen.length = 0;
+  await go(page, `${own}#/mid.bin`);
+  assert.equal((await verdict(page)).state, 'verified');
+  assert(seen.includes(small.replace(AT, base)), 'the server was not asked for a small block');
+  await page.unroute(small);
   let failures = 2;
   await page.route(bad, (route) => (failures-- > 0 ? route.fulfill({ status: 503, headers: { 'Access-Control-Allow-Origin': '*' }, body: '' }) : route.continue()));
   await go(page, `${own}#/mid.bin`);
   assert.equal((await verdict(page)).state, 'verified');
-  ok('a block missing at the address: the server is asked why; a 503 is tried again');
+  ok('a large block missing at the address: the server is asked why; a small one it gives; a 503 is tried again');
   u.clean('the owner');
 });

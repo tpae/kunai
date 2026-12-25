@@ -49,6 +49,9 @@ fn world() -> World {
     let token = Token::from_bytes(super::TOKEN);
     let t = Terms { key: &key, path: "", route: &[], version: None, follow: None, label: None, expires: None, window: None };
     let g = prepare_grant(&seed, 0, BASE, &token, &t, now).expect("a link");
+    if std::env::var_os("KUNAI_FUZZ_SAYS").is_some() {
+        eprintln!("the pin's blocks: {} {}", root.cid, p.version_cid);
+    }
     let w = World { rt, app, starts: vec![] };
     for (path, body) in [
         ("/api/v1/stage", prepare_stage(&seed, 0, BASE, &blocks, now).expect("blocks").encode()),
@@ -110,7 +113,9 @@ pub fn http(b: &[u8]) {
     let Some((pick, b)) = b.split_first() else { return };
     WORLD.with(|w| {
         let w = w.get_or_init(world);
-        let (method, start) = &w.starts[*pick as usize % w.starts.len()];
+        // The last pick is a route that came later: the others keep their inputs.
+        let blocks = (Method::POST, "/api/v1/blocks".to_string());
+        let (method, start) = if *pick == 255 { &blocks } else { &w.starts[*pick as usize % w.starts.len()] };
         let get = method == Method::GET;
         let mut parts = b.splitn(if get { 5 } else { 1 }, |c| *c == b'\n');
         let mut rq = Request::builder().method(method.clone());

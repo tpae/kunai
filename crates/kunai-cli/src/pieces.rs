@@ -149,7 +149,7 @@ impl Piece {
                 }
                 b
             }
-            From::Again { get, kind, old, new, cid } => tree::reseal_leaf(*kind, old, new, cid, &get(cid)?)?,
+            From::Again { get, kind, old, new, cid } => tree::reseal_leaf(*kind, old, new, cid, &get.one(cid)?)?,
         };
         if got != *cid {
             bail!("block {cid} came out as {got}");

@@ -70,6 +70,9 @@ pub fn shell(s: &AppState, title: &str, page: &str, main: Markup) -> Markup {
                 link rel="stylesheet" href=(assets::url("style.css")) integrity=(assets::integrity("style.css"));
                 // The hashes of everything that scripts load, before the first of them.
                 script type="importmap" { (Markup::from_already_escaped(assets::import_map().into())) }
+                @for m in assets::modules(page).iter().skip(1) {
+                    link rel="modulepreload" href=(assets::url(m)) integrity=(assets::integrity(m));
+                }
                 script type="module" src=(assets::url("app.js")) integrity=(assets::integrity("app.js")) {}
             }
             body data-page=(page) data-plan=(plan) data-accounts=(if s.plans.accounts == crate::plans::Accounts::Optional { "optional" } else { "required" }) data-limits=(crate::plans::limits_json(&limits).to_string()) data-install=(s.cfg.install_command) {

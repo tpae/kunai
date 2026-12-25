@@ -3380,3 +3380,23 @@ A pin's content, version and head are now written at once and not one after the 
 
 An unpin and a revocation empty SQLite's log before they answer, so that the deleted rows are gone from it. That is a checkpoint, a wait for readers, and it stops the writer. Whoever comes while one is under way now shares the next one, as with the flush.
 Releases of one pin's blocks go in one commit instead of one each.
+
+### D322: many blocks in one request
+
+`POST /api/v1/blocks`, not a longer list of parallel requests: a browser opens six connections to a server that speaks HTTP/1.1, so 60 blocks take ten round trips. A `GET` with the hashes in its address would be cacheable by nobody in practice and end at the
+limits of addresses. Only small answers (4 MiB), held in memory: the streams (`/api/v1/car`) stay the way to move much.
+
+- **Where the instance names another block address, clients do not use it.** The operator put it there so that the server does not carry the reads, and the server would begin to learn which blocks are read.
+- **The browser cannot cache an answer to a POST**, so the app keeps small blocks itself, in a cache of 1,024 blocks. They are sealed, as they were in the browser's own cache, and unlike those they go when somebody signs out.
+
+### D323: the CLI and the git helper ask for up to 128 blocks at once
+
+What reads ahead (`blocks::Ahead`) knows the hashes it will need. It now takes up to 128 of them for one request and counts 5 MiB against its window meanwhile. A block that did not come is asked for alone, which also says why. Where less than a quarter came, the blocks are large, or the server does not know the request (404): from then on each goes alone, as before. `KUNAI_TRANSFER=per-block` still means one block, one request.
+
+### D324: the app has no switch for compression
+
+The switch is the CLI's (`kunai publish --no-compress`, `kunai compression <pin> off`), and works for pins that the app made, with the same recovery phrase. The app keeps to it when it publishes, and says nothing about it. A checkbox beside every note would have to explain an attack that needs somebody else's text beside a secret in one file, changed again and again; how that is said to people who write notes is left to whoever designs the page.
+
+### D325: a page names the modules it will run
+
+`app.js` imports three modules, these import others, and each level was a round trip before the next was known. The page now lists all of them (`modulepreload`, with their hashes), computed from the files themselves, so that no list can fall behind. The WebAssembly is still loaded when something first needs it, and the renderer, the editor and the folder chooser when they are used. `kunai check-app` accepts such a line only for a script of the signed release and with its hash; a `kunai` built from an earlier commit would report it as something the release does not write.

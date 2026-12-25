@@ -93,6 +93,10 @@ pub trait Blocks: Send + Sync {
     /// The pin's IPNS record, or `None` if the source has no such pin.
     fn ipns(&self, pin: &PinId) -> Result<Option<Vec<u8>>>;
     fn describe(&self) -> String;
+    /// As many of these blocks as this source gives in one answer.
+    fn many(&self, _cids: &[Cid]) -> Vec<(Cid, Vec<u8>)> {
+        vec![]
+    }
     /// The records of these versions, given with their bodies, and with
     /// `bodies` those too, as far as this source has them in one stream.
     fn records(&self, _versions: &[[Cid; 2]], _bodies: bool) -> HashMap<Cid, Vec<u8>> {
@@ -115,6 +119,12 @@ pub trait Blocks: Send + Sync {
     fn versions(&self, _pin: &PinId, _before: u64, _limit: usize) -> Option<Vec<[Cid; 2]>> {
         None
     }
+}
+
+/// `from`, for reading ahead.
+pub fn getter(from: Arc<dyn Blocks>) -> crate::blocks::Get {
+    let (one, many) = (from.clone(), from);
+    crate::blocks::Get::new(move |c| one.block(c)?.ok_or_else(|| anyhow!("block {c} is missing on {}", one.describe()))).with(move |c| many.many(c))
 }
 
 /// Blocks from streams, and one at a time from `rest` when no stream
@@ -207,6 +217,9 @@ impl Blocks for InstanceBlocks {
     fn elsewhere(&self) -> bool {
         self.at.elsewhere()
     }
+    fn many(&self, cids: &[Cid]) -> Vec<(Cid, Vec<u8>)> {
+        self.at.many(cids)
+    }
     fn records(&self, versions: &[[Cid; 2]], bodies: bool) -> HashMap<Cid, Vec<u8>> {
         // The store's own address, if there is one, carries the load.
         if self.elsewhere() { HashMap::new() } else { self.car().records(versions, bodies) }
@@ -259,6 +272,9 @@ impl Once {
 }
 
 impl Blocks for Once {
+    fn many(&self, cids: &[Cid]) -> Vec<(Cid, Vec<u8>)> {
+        self.inner.many(cids)
+    }
     fn block(&self, cid: &Cid) -> Result<Option<Vec<u8>>> {
         if let Some(b) = self.kept.lock().unwrap().0.get(cid) {
             return Ok(Some(b.clone()));

@@ -90,7 +90,14 @@ static LEFT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 /// connection that writes must not stand still for it at every unpin. So it
 /// waits a little, and not at all if the last time was in vain. `sweep` tries
 /// again.
-pub fn erase(c: &Connection) {
+///
+/// Whoever calls it has let go of the connection; many who come at once
+/// share one (D321).
+pub fn erase(db: &crate::db::Db) {
+    db.emptied(erase_now);
+}
+
+fn erase_now(c: &Connection) {
     use std::sync::atomic::Ordering::Relaxed;
     let before = LEFT.load(Relaxed);
     let _ = c.busy_timeout(std::time::Duration::from_millis(if before { 0 } else { 250 }));
@@ -112,13 +119,13 @@ pub fn erase(c: &Connection) {
 pub fn sweep(s: &AppState) -> anyhow::Result<usize> {
     let c = s.db.conn();
     if LEFT.load(std::sync::atomic::Ordering::Relaxed) {
-        erase(&c);
+        erase_now(&c);
     }
     if !c.prepare_cached("SELECT 1 FROM grants WHERE ends <= ?1 LIMIT 1")?.exists([now()])? {
         return Ok(0);
     }
     let n = delete(&c, "ends <= ?1", &[&now()])?;
-    erase(&c);
+    erase_now(&c);
     Ok(n)
 }
 
@@ -176,7 +183,8 @@ pub fn find(s: &AppState, lookup: &[u8; 32]) -> ApiResult<Option<Grant>> {
     if ended(ends) {
         delete(&tx, "lookup = ?1", &[&&lookup[..]])?;
         tx.commit()?;
-        erase(&c);
+        drop(c);
+        erase(&s.db);
         return Ok(None);
     }
     let g = open(&record)?;
@@ -301,7 +309,7 @@ pub async fn list(State(s): State<AppState>, headers: HeaderMap, addr: Addr, bod
     let limit = plan_of(&s, &pin)?.plan.grants_per_pin;
     let c = s.db.conn();
     if delete(&c, "pin = ?1 AND ends <= ?2", &[&pin, &now()])? > 0 {
-        erase(&c);
+        erase_now(&c);
     }
     let mut st = c.prepare_cached("SELECT id, record, first_used, last_used, ends FROM grants WHERE pin = ?1 ORDER BY created DESC, rowid DESC")?;
     let rows: Vec<_> = st
@@ -331,8 +339,9 @@ pub async fn revoke(State(s): State<AppState>, headers: HeaderMap, addr: Addr, b
     step("grant.revoke.written");
     tx.commit()?;
     step("grant.revoke.committed");
+    drop(c);
     // Also when nothing was deleted: a crash may have come before this.
-    erase(&c);
+    erase(&s.db);
     step("grant.revoke.erased");
     Ok(no_store(Json(json!({ "revoked": id }))))
 }

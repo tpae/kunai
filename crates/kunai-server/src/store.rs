@@ -68,6 +68,8 @@ pub struct Store {
     dir: Option<std::path::PathBuf>,
     /// Its changes are written through (KUNAI_STORE_FSYNC).
     fsync: bool,
+    /// Writes its small files, where they are written through.
+    together: Option<crate::together::Together>,
     /// The store has said once that it is kunai's: `meta/layout` was there.
     /// From then on it must be (see [`Store::present`]).
     known: Arc<std::sync::atomic::AtomicBool>,
@@ -150,7 +152,9 @@ impl Store {
             }
             other => bail!("unknown block store {other}"),
         };
+        let together = if dir.is_some() && cfg.store_fsync { Some(crate::together::Together::start()?) } else { None };
         Ok(Store {
+            together,
             objects: s,
             packs: crate::packs::Packs::new(cfg.packs()),
             counters: Default::default(),
@@ -224,7 +228,7 @@ impl Store {
         r
     }
 
-    fn block_path(cid: &str) -> Path {
+    pub(crate) fn block_path(cid: &str) -> Path {
         Path::from(format!("ipfs/{cid}"))
     }
     fn ipns_path(pin: &str) -> Path {
@@ -322,7 +326,22 @@ impl Store {
         bump(&self.counters.writes);
         self.for_writing().await?;
         let o = self.options(RAW, IMMUTABLE.into(), format!("{cid}.bin"));
-        self.seen("write", self.objects.put_opts(&Self::block_path(cid), PutPayload::from(bytes), o).await)?;
+        self.write(Self::block_path(cid), bytes, o).await
+    }
+
+    async fn write(&self, at: Path, bytes: Bytes, o: PutOptions) -> Result<()> {
+        if let (Some(t), Some(d), true) = (&self.together, &self.dir, bytes.len() <= crate::together::SMALL) {
+            match t.write(d.join(at.as_ref()), bytes.clone()).await {
+                Ok(()) => return Ok(()),
+                // The first file of its folder: object_store makes that.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    self.counters.errors.add("write");
+                    return Err(anyhow::Error::new(e).context(format!("writing {at}")));
+                }
+            }
+        }
+        self.seen("write", self.objects.put_opts(&at, PutPayload::from(bytes), o).await)?;
         Ok(())
     }
 
@@ -356,7 +375,7 @@ impl Store {
                 let s = self.clone();
                 async move { s.put(&c.to_string(), b).await }
             })
-            .buffer_unordered(16)
+            .buffer_unordered(if self.together.is_some() { 64 } else { 16 })
             .try_collect()
             .await
     }
@@ -474,8 +493,7 @@ impl Store {
     pub async fn put_ipns(&self, pin: &str, record: &[u8]) -> Result<()> {
         self.for_writing().await?;
         let o = self.options(IPNS_RECORD, record_cache(record), format!("{pin}.ipns-record"));
-        self.seen("write", self.objects.put_opts(&Self::ipns_path(pin), PutPayload::from(Bytes::copy_from_slice(record)), o).await)?;
-        Ok(())
+        self.write(Self::ipns_path(pin), Bytes::copy_from_slice(record), o).await
     }
 
     pub async fn get_ipns(&self, pin: &str) -> Result<Option<Bytes>> {

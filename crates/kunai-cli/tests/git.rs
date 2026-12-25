@@ -1544,12 +1544,7 @@ fn a_corrupted_block_fails_the_clone_and_writes_nothing() {
     let at = kunai_core::fetch::at(&inst, &pin, Which::Latest, kunai_cli::now()).unwrap();
     let access = Reader::owner(&seed, &pin, Which::Latest).unwrap().access;
     let readme = access.find(&mut |c| kunai_core::fetch::Source::block(&inst, c), &at.version, "README.md").unwrap().unwrap();
-    let store = kunai_server::store::Store::open_for_tests(&srv.cfg).unwrap();
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let cid = readme.child.cid.to_string();
-    let mut stored = rt.block_on(store.get_block(&cid)).unwrap().unwrap().to_vec();
-    *stored.last_mut().unwrap() ^= 1;
-    rt.block_on(store.put_blocks(vec![(readme.child.cid, stored.into())])).unwrap();
+    tokio::runtime::Runtime::new().unwrap().block_on(srv._state.store.damage_for_tests(&readme.child.cid.to_string())).unwrap();
     let t = tempfile::tempdir().unwrap();
     let o = git_in(t.path(), &Who::reader(), &["init", "-q", "r"]);
     assert!(o.ok);

@@ -64,6 +64,7 @@ pub mod state;
 pub mod stats;
 pub mod steady;
 pub mod store;
+pub mod together;
 pub mod work;
 
 use std::sync::atomic::Ordering::Relaxed;
@@ -81,6 +82,7 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
     let _lock = state::serving(&cfg.data)?.ok_or_else(|| anyhow::anyhow!("another kunai-server serves {}", cfg.data))?;
     let (mut term, mut int) = (signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?);
     let state = AppState::open_as(cfg.clone(), true).await?;
+    backup::after_a_cut(&state).await?;
     let (tell, told) = tokio::sync::watch::channel(false);
     tokio::spawn(async move {
         for n in 0.. {
@@ -241,7 +243,7 @@ pub async fn serve_until(listener: tokio::net::TcpListener, state: AppState, mut
     if tokio::time::timeout(Duration::from_secs(10), state.writing.write()).await.is_err() {
         tracing::warn!("a write did not end: kunai-server fsck finds what it left");
     }
-    grants::erase(&state.db.conn());
+    grants::erase(&state.db);
     tracing::info!("stopped");
     Ok(())
 }

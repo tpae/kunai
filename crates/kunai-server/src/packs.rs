@@ -298,6 +298,20 @@ impl Store {
         Ok(None)
     }
 
+    /// Change a byte of a block where it lies, in a pack or not.
+    #[doc(hidden)]
+    pub async fn damage_for_tests(&self, cid: &str) -> Result<()> {
+        let (at, i) = match self.packed(cid)? {
+            Some(at) => (path(&at.pack), (at.from + at.len - 1) as usize),
+            None => (Self::block_path(cid), self.get_block(cid).await?.context("not in the store")?.len() - 1),
+        };
+        let mut b = self.objects.get(&at).await?.bytes().await?.to_vec();
+        b[i] ^= 1;
+        self.put_raw_for_tests(at.as_ref(), b).await?;
+        *self.packs.kept() = Kept::default();
+        Ok(())
+    }
+
     /// Blocks go: their rows now, a pack with nothing left in it now too, and
     /// the bytes in other packs with the next sweep.
     pub(crate) async fn delete_packed(&self, cids: &[String]) -> Result<()> {

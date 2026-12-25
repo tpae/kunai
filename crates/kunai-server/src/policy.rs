@@ -147,7 +147,7 @@ pub fn ends(s: &AppState, pin: &str) -> ApiResult<Option<u64>> {
     let Some(days) = s.plans.unclaimed.unopened_days else { return Ok(None) };
     let updated: Option<u64> = s
         .db
-        .conn()
+        .read()
         .prepare_cached("SELECT updated FROM pins WHERE id = ?1 AND removed = 0 AND opened IS NULL AND NOT EXISTS (SELECT 1 FROM claims WHERE pin = pins.id)")?
         .query_row([pin], |r| r.get(0))
         .optional()?;

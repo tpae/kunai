@@ -92,7 +92,8 @@ pub async fn pin(s: &AppState, r: &PinRow, by: By, reason: &str) -> Result<Optio
     crate::grants::delete_of_pin(&tx, id)?;
     crate::purge::add(s, &tx, &purge, crate::purge::HOLD)?;
     tx.commit()?;
-    crate::grants::erase(&c);
+    drop(c);
+    crate::grants::erase(&s.db);
     Ok(Some(purge))
 }
 
@@ -119,7 +120,8 @@ pub async fn version(s: &AppState, v: &VersionRow, by: By, reason: &str) -> Resu
     crate::grants::delete_of_version(&tx, &v.cid)?;
     crate::purge::add(s, &tx, &purge, crate::purge::HOLD)?;
     tx.commit()?;
-    crate::grants::erase(&c);
+    drop(c);
+    crate::grants::erase(&s.db);
     Ok(Some(purge))
 }
 
@@ -161,7 +163,8 @@ pub fn prune(s: &AppState, r: &PinRow, gone: &[VersionRow]) -> Result<Option<Vec
     crate::grants::step("prune.written");
     tx.commit()?;
     crate::grants::step("prune.committed");
-    crate::grants::erase(&c);
+    drop(c);
+    crate::grants::erase(&s.db);
     Ok(Some(purge))
 }
 

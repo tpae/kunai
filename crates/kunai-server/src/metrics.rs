@@ -109,6 +109,9 @@ pub async fn get(State(s): State<AppState>) -> Response {
         p.line("kunai_store_errors_total", &[("op", op)], errors.get(op).copied().unwrap_or(0));
     }
 
+    let (commits, flushes) = s.db.commits();
+    p.one("kunai_index_commits_total", "counter", "Writes to the index.", commits);
+    p.one("kunai_index_flushes_total", "counter", "Flushes that brought them to the disk; one can serve many.", flushes);
     match s.store.packs_waiting() {
         Ok((n, oldest)) => {
             p.one("kunai_packs", "gauge", "Objects in the store that hold many small blocks.", n);

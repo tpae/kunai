@@ -18,10 +18,11 @@ own cache.
 
 | What | How | Order |
 | --- | --- | --- |
-| Index (`kunai.db`) | SQLite, write-ahead log, `synchronous = FULL`: each commit flushes the log (`fdatasync`) before it returns. It was SQLite's default and is now set | Commit, flush, answer |
-| Blocks, IPNS records, notes of removals, `meta/layout` (local store) | A file under another name, `fsync`, rename, `fsync` of the folder, by `object_store` (`KUNAI_STORE_FSYNC`, on) | Before the commit that names them; the IPNS record before the answer |
+| Index (`kunai.db`) | SQLite, write-ahead log. A commit is written to the log; whoever wrote it lets the next one write and waits until the log was flushed (`fdatasync`) after their commit. One flush serves all who wait (`db::Writing`, D319). While the index is opened and migrated, `synchronous = FULL` | Commit, flush, answer |
+| Blocks, IPNS records, notes of removals, `meta/layout` (local store) | A file under another name, `fsync`, rename, `fsync` of the folder: files up to 64 KiB in groups by kunai (`together`, D320), larger ones by `object_store` (`KUNAI_STORE_FSYNC`, on). In a group every file is still flushed itself; the folder is flushed once for all | Before the commit that names them; the IPNS record before the answer |
 | The same in a bucket | The store's answer to the PUT. What that promises is the store's to say (S3 and R2: durable) | As above |
 | A pack of small blocks | A row that names it, the object as above, then its blocks' rows in one commit | Before the commit that names the blocks, and the answer. A kill in between leaves an object that nothing uses, deleted after an hour |
+| Packs that a restore writes | A file `restoring` in `KUNAI_DATA` first, gone when the restore has ended. The next start of the server finds it after a kill, and takes packs that its index does not know into it: what is removed later is then removed from them too | Before the first block |
 | A pack written again without removed blocks | The new object, then one commit that moves the rows, then the old one is deleted | At every step each block's row names an object that is there |
 | Deleted blocks and records (local store) | `unlink`, `fsync` of the folder. **The flush was missing**: after a power cut a deleted block could be back while the index had forgotten that it was to go. Fixed | Before the queue's row goes; before an unpin is answered |
 | Backup | Blocks as above, the snapshot of the index last | A run cut short leaves the backup before it |
@@ -32,6 +33,12 @@ own cache.
 
 Not durable on purpose: the CLI's cache, resumable uploads and downloads,
 `history` hints, files that `kunai get` writes, metrics, rate limits, and lock files.
+
+**Seen before it is on the disk.** Between a commit and its flush, a few milliseconds, another request can read what
+was committed: somebody may see a version that a power cut then takes back. Whoever wrote it was not told that
+it is stored. Requests that change something, or say what is stored (`have`, a publish sent twice), wait for the flush of
+everything they saw. Work that follows from the index, such as deleting a block, waits for it too. The log is written
+in order, so a commit on the disk never lacks an earlier one. If a flush of the log fails, the server ends at once: nobody can say what is on the disk then, and the next start reads it.
 
 ## What a power cut can still lose
 

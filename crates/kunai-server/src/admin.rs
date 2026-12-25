@@ -99,7 +99,8 @@ pub async fn deny(cfg: Config, target: &str, reason: &str) -> Result<()> {
             crate::kubo_queue::drop_block(&s, &tx, "", &t)?;
         }
         tx.commit()?;
-        crate::grants::erase(&c);
+        drop(c);
+        crate::grants::erase(&s.db);
     }
     let mut evicted: Vec<String> = vec![];
     for c in &candidates {

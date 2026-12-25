@@ -472,6 +472,7 @@ async fn commit(s: &AppState, ip: &str, head: Head, versions: Vec<BatchVersion>,
         }
         if r.head_cid == hs {
             // Posting the same records twice is a no-op.
+            s.db.settle();
             return published(s, &pin_s, ids.last(), &hs, StatusCode::OK);
         }
     }
@@ -539,17 +540,11 @@ async fn commit(s: &AppState, ip: &str, head: Head, versions: Vec<BatchVersion>,
     let keys = ids.iter().flat_map(|(v, c)| [format!("cid:{v}"), format!("cid:{c}")]).chain([format!("cid:{hs}")]);
     let block_locks = s.locks.lock_all(keys).await;
     let checked = started.elapsed();
-    let puts: Vec<_> = vs
-        .iter()
-        .map(|v| async move {
-            if let Some(c) = &v.content {
-                s.store.put_block(&v.body.to_string(), c).await?;
-            }
-            s.store.put_block(&v.cid.to_string(), &v.bytes).await
-        })
-        .collect();
+    //    Until the pin's record says so, nobody can know of any of them, so
+    //    their order does not matter; the record comes after all.
+    let puts = vs.iter().zip(&ids).flat_map(|(v, (vcid, body))| [v.content.as_ref().map(|c| (body, &c[..])), Some((vcid, &v.bytes[..]))]);
+    let puts: Vec<_> = puts.flatten().chain([(&hs, &head.bytes[..])]).map(|(c, b)| s.store.put_block(c, b)).collect();
     futures::stream::iter(puts).buffer_unordered(16).try_collect::<Vec<_>>().await?;
-    s.store.put_block(&hs, &head.bytes).await?;
     s.store.put_ipns(&pin_s, &head.ipns).await?;
 
     crate::grants::step("publish.stored");

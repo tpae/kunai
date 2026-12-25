@@ -322,6 +322,23 @@ pub enum Source<'a> {
     Replica(&'a str),
 }
 
+/// A file next to the index while a restore is under way.
+const RESTORING: &str = "restoring";
+
+/// A restore was cut short: its packs may be in the store and in no index, and
+/// what is removed from the store later would stay in them. For the server's
+/// start, when nobody else writes. Blocks that no pin names are left to `fsck`:
+/// they can belong to a pin that only the store knows.
+pub async fn after_a_cut(s: &AppState) -> Result<()> {
+    let under_way = std::path::Path::new(&s.cfg.data).join(RESTORING);
+    if under_way.exists() {
+        let found = s.store.adopt(true, true).await?;
+        tracing::warn!("a restore was cut short: {} packs it left are in the index now. Run it again, or kunai-server fsck", found.unknown.len());
+        std::fs::remove_file(&under_way)?;
+    }
+    Ok(())
+}
+
 /// Restore a backup into the data directory and the block store, with the
 /// server stopped. The index is replaced last: cut short, this leaves the old
 /// one and can be run again.
@@ -369,6 +386,11 @@ pub async fn restore(cfg: Config, from: Source<'_>, how: &Restore) -> Result<()>
     for t in removals.iter().filter(|t| t.n.is_none()) {
         c.execute("INSERT OR IGNORE INTO gone VALUES (?1)", [&t.pin])?;
     }
+
+    // Until this has ended, the index in place does not know what it writes.
+    let under_way = std::path::Path::new(&cfg.data).join(RESTORING);
+    std::fs::File::create(&under_way)?.sync_all()?;
+    crate::store::sync_dir(std::path::Path::new(&cfg.data))?;
 
     // 1. Blocks.
     let (mut blocks, mut missing, mut after) = (0u64, vec![], String::new());
@@ -505,6 +527,7 @@ pub async fn restore(cfg: Config, from: Source<'_>, how: &Restore) -> Result<()>
     }
     s.store.forget_unused(&s.db)?;
     while crate::gc::run(&s, 5000).await? {}
+    std::fs::remove_file(&under_way)?;
     if grants > 0 {
         println!("dropped {grants} share links: some may have been revoked since the backup (--keep-grants keeps them)");
     }

@@ -10,6 +10,7 @@
 
 use crate::state::AppState;
 use anyhow::Result;
+use futures::{StreamExt, TryStreamExt};
 use kunai_core::cids::{self, Cid};
 use kunai_core::tree::Linking;
 use rusqlite::{OptionalExtension, params};
@@ -89,12 +90,22 @@ async fn releases(s: &AppState, budget: usize, only: Option<&str>) -> Result<(us
         // One pin at a time, under its write lock, in queue order.
         let Some(pin) = batch.first().map(|b| b.1.clone()) else { return Ok((steps, false)) };
         let _p = s.locks.lock(format!("pin:{pin}")).await;
-        for (id, p, cid, op) in batch.into_iter().filter(|b| b.1 == pin) {
-            steps += release(s, id, &p, &cid, &op).await?;
-            if steps >= budget {
-                break;
+        let mut decs: Vec<(i64, String)> = vec![];
+        for (id, _, cid, op) in batch.into_iter().filter(|b| b.1 == pin) {
+            if op != "drop" && !decs.iter().any(|d| d.1 == cid) {
+                decs.push((id, cid));
+                continue;
+            }
+            // In queue order: those before it first. A block that is here
+            // twice is counted down once a turn.
+            steps += lower(s, &pin, std::mem::take(&mut decs)).await?;
+            if op == "drop" {
+                steps += drop_held(s, id, &pin)?;
+            } else {
+                decs.push((id, cid));
             }
         }
+        steps += lower(s, &pin, decs).await?;
     }
     let c = s.db.read();
     let more = match only {
@@ -104,79 +115,83 @@ async fn releases(s: &AppState, budget: usize, only: Option<&str>) -> Result<(us
     Ok((steps, more))
 }
 
-/// One queue item. Returns the steps it cost.
-async fn release(s: &AppState, id: i64, pin: &str, cid: &str, op: &str) -> Result<usize> {
-    if op == "drop" {
-        // Up to 1000 of the pin's rows per step; the item stays queued
-        // until none is left.
-        let mut c = s.db.conn();
-        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        // Somebody else was here first.
-        if !tx.prepare_cached("SELECT 1 FROM gc_queue WHERE id = ?1")?.exists([id])? {
-            return Ok(1);
-        }
-        let rows: Vec<(String, Option<u64>)> = {
-            let mut st = tx.prepare_cached("SELECT cid, size FROM held WHERE pin = ?1 LIMIT 1000")?;
-            st.query_map([pin], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
-        };
-        for (cid, size) in &rows {
-            tx.prepare_cached("DELETE FROM held WHERE pin = ?1 AND cid = ?2")?.execute(params![pin, cid])?;
-            tx.prepare_cached("INSERT OR IGNORE INTO gc_blocks (cid) VALUES (?1)")?.execute([cid])?;
-            crate::db::add_usage(&tx, pin, -1, -(size.unwrap_or(0) as i64))?;
-        }
-        if rows.len() < 1000 {
-            tx.execute("DELETE FROM gc_queue WHERE id = ?1", [id])?;
-            tx.execute("DELETE FROM usage WHERE pin = ?1", [pin])?;
-        }
-        tx.commit()?;
-        return Ok(rows.len().max(1));
-    }
-    // dec: read the block's links before taking the count to zero.
-    let row: Option<(i64, bool, Option<u64>)> =
-        s.db.read()
-            .prepare_cached("SELECT count, data, size FROM held WHERE pin = ?1 AND cid = ?2")?
-            .query_row(params![pin, cid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-            .optional()?;
-    let last = matches!(row, Some((1, _, _)) | Some((i64::MIN..=0, _, _)));
-    let children = match (&row, last) {
-        (Some((_, true, _)), true) => match cids::parse(cid) {
-            Ok(c) if c.codec() == cids::DAG_CBOR => match s.store.get_block(cid).await? {
-                Some(b) => links(&c, &b),
-                None => {
-                    tracing::warn!("gc: block {cid} is missing from the store; its links cannot be released");
-                    vec![]
-                }
-            },
-            _ => vec![],
-        },
-        _ => vec![],
-    };
+/// A pin's `drop`: up to 1000 of its rows per step; the item stays queued
+/// until none is left. Returns the steps it cost.
+fn drop_held(s: &AppState, id: i64, pin: &str) -> Result<usize> {
     let mut c = s.db.conn();
     let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    if tx.execute("DELETE FROM gc_queue WHERE id = ?1", [id])? == 0 {
+    // Somebody else was here first.
+    if !tx.prepare_cached("SELECT 1 FROM gc_queue WHERE id = ?1")?.exists([id])? {
         return Ok(1);
     }
-    // An operator's command works on the queue too, in another process.
-    let count: Option<i64> = tx.prepare_cached("SELECT count FROM held WHERE pin = ?1 AND cid = ?2")?.query_row(params![pin, cid], |r| r.get(0)).optional()?;
-    if count != row.map(|r| r.0) {
-        return Ok(1); // rolled back: it stays queued
+    let rows: Vec<(String, Option<u64>)> = {
+        let mut st = tx.prepare_cached("SELECT cid, size FROM held WHERE pin = ?1 LIMIT 1000")?;
+        st.query_map([pin], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
+    };
+    for (cid, size) in &rows {
+        tx.prepare_cached("DELETE FROM held WHERE pin = ?1 AND cid = ?2")?.execute(params![pin, cid])?;
+        tx.prepare_cached("INSERT OR IGNORE INTO gc_blocks (cid) VALUES (?1)")?.execute([cid])?;
+        crate::db::add_usage(&tx, pin, -1, -(size.unwrap_or(0) as i64))?;
     }
-    match row {
-        None => {}
-        Some((_, _, size)) if last => {
-            tx.prepare_cached("DELETE FROM held WHERE pin = ?1 AND cid = ?2")?.execute(params![pin, cid])?;
-            tx.prepare_cached("INSERT OR IGNORE INTO gc_blocks (cid) VALUES (?1)")?.execute([cid])?;
-            crate::db::add_usage(&tx, pin, -1, -(size.unwrap_or(0) as i64))?;
-            for l in &children {
-                crate::db::enqueue(&tx, pin, &l.to_string(), "dec")?;
+    if rows.len() < 1000 {
+        tx.execute("DELETE FROM gc_queue WHERE id = ?1", [id])?;
+        tx.execute("DELETE FROM usage WHERE pin = ?1", [pin])?;
+    }
+    tx.commit()?;
+    Ok(rows.len().max(1))
+}
+
+/// `dec` items of one pin, each of another block, in one commit. Returns the
+/// steps they cost.
+async fn lower(s: &AppState, pin: &str, items: Vec<(i64, String)>) -> Result<usize> {
+    if items.is_empty() {
+        return Ok(0);
+    }
+    // Read the links of a block before its count goes to zero.
+    let seen = items.into_iter().map(|(id, cid)| async move {
+        let row: Option<(i64, bool, Option<u64>)> =
+            s.db.read()
+                .prepare_cached("SELECT count, data, size FROM held WHERE pin = ?1 AND cid = ?2")?
+                .query_row(params![pin, cid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .optional()?;
+        let last = row.is_some_and(|r| r.0 <= 1);
+        let mut children = vec![];
+        if last && row.is_some_and(|r| r.1) && cids::parse(&cid).is_ok_and(|c| c.codec() == cids::DAG_CBOR) {
+            match s.store.get_block(&cid).await? {
+                Some(b) => children = links(&cids::parse(&cid)?, &b),
+                None => tracing::warn!("gc: block {cid} is missing from the store; its links cannot be released"),
             }
         }
-        Some(_) => {
-            tx.prepare_cached("UPDATE held SET count = count - 1 WHERE pin = ?1 AND cid = ?2")?.execute(params![pin, cid])?;
+        anyhow::Ok((id, cid, row, last, children))
+    });
+    let seen: Vec<_> = futures::stream::iter(seen.collect::<Vec<_>>()).buffered(16).try_collect().await?;
+    let mut c = s.db.conn();
+    let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    for (id, cid, row, last, children) in &seen {
+        // An operator's command works on the queue too, in another process:
+        // what it changed since stays queued.
+        let count: Option<i64> =
+            tx.prepare_cached("SELECT count FROM held WHERE pin = ?1 AND cid = ?2")?.query_row(params![pin, cid], |r| r.get(0)).optional()?;
+        if count != row.map(|r| r.0) || tx.prepare_cached("DELETE FROM gc_queue WHERE id = ?1")?.execute([id])? == 0 {
+            continue;
+        }
+        match row {
+            None => {}
+            Some((_, _, size)) if *last => {
+                tx.prepare_cached("DELETE FROM held WHERE pin = ?1 AND cid = ?2")?.execute(params![pin, cid])?;
+                tx.prepare_cached("INSERT OR IGNORE INTO gc_blocks (cid) VALUES (?1)")?.execute([cid])?;
+                crate::db::add_usage(&tx, pin, -1, -(size.unwrap_or(0) as i64))?;
+                for l in children {
+                    crate::db::enqueue(&tx, pin, &l.to_string(), "dec")?;
+                }
+            }
+            Some(_) => {
+                tx.prepare_cached("UPDATE held SET count = count - 1 WHERE pin = ?1 AND cid = ?2")?.execute(params![pin, cid])?;
+            }
         }
     }
     tx.commit()?;
-    Ok(1)
+    Ok(seen.len())
 }
 
 /// Blocks deleted from the store in one request.
@@ -191,6 +206,8 @@ pub async fn delete_freed(s: &AppState, budget: usize) -> Result<bool> {
         let mut st = c.prepare_cached("SELECT cid FROM gc_blocks LIMIT ?1")?;
         st.query_map([budget as i64], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
     };
+    // That these are free must outlast a power cut before they are gone.
+    s.db.settle();
     let mut failures = 0;
     for part in batch.chunks(DELETES) {
         // Under the blocks' locks: a stage or publish adding one back takes

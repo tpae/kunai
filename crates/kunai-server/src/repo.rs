@@ -301,7 +301,7 @@ fn staged_json(pin: &str, r: Stored) -> Response {
 
 /// Which of `cids` the pin neither holds nor has staged.
 fn fresh_for<'a>(s: &AppState, pin: &str, cids: impl Iterator<Item = &'a Cid>) -> ApiResult<HashSet<Cid>> {
-    let c = s.db.conn();
+    let c = s.db.read();
     let mut fresh = HashSet::new();
     for cid in cids {
         let k = cid.to_string();
@@ -669,7 +669,7 @@ pub async fn have(State(s): State<AppState>, headers: HeaderMap, addr: Option<Ex
     // Held blocks come with everything below them; staged ones may not
     // (an upload cut short), so the two are told apart.
     let (held, staged) = {
-        let c = s.db.conn();
+        let c = s.db.read();
         let (mut held, mut staged) = (vec![], vec![]);
         for cid in &b.cids {
             let k = cid.to_string();
@@ -681,6 +681,9 @@ pub async fn have(State(s): State<AppState>, headers: HeaderMap, addr: Option<Ex
         }
         (held, staged)
     };
+    if !(held.is_empty() && staged.is_empty()) {
+        s.db.settle(); // what another request stored is on the disk before anybody is told
+    }
     Ok(Json(json!({ "pin": pin_s, "held": held, "staged": staged })).into_response())
 }
 
@@ -744,7 +747,7 @@ impl Walker<'_> {
     fn admit(&mut self, cid: &Cid) -> ApiResult<&Seen> {
         if let std::collections::hash_map::Entry::Vacant(at) = self.seen.entry(*cid) {
             let k = cid.to_string();
-            let c = self.s.db.conn();
+            let c = self.s.db.read();
             let seen = match db::held_size(&c, &self.pin, &k)? {
                 Some(size) => Seen { new: false, size },
                 None => match db::staged_size(&c, &self.pin, &k)? {
@@ -770,7 +773,7 @@ impl Walker<'_> {
         let mut want = vec![];
         let mut covered = 0;
         {
-            let c = self.s.db.conn();
+            let c = self.s.db.read();
             let mut bytes = 0u64;
             for cid in queue.iter().take(AHEAD_BLOCKS) {
                 if bytes >= AHEAD_BYTES {

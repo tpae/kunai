@@ -146,7 +146,8 @@ pub async fn close_report(cfg: Config, id: i64) -> Result<()> {
     if n == 0 {
         bail!("there is no open report {id}");
     }
-    crate::grants::erase(&c);
+    drop(c);
+    crate::grants::erase(&s.db);
     println!("closed {n} report(s) of this link, and erased it from the queue");
     Ok(())
 }

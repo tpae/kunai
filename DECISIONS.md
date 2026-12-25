@@ -3354,3 +3354,29 @@ is left where it is and named each time.
 
 zstd is C, and what it writes has to be the same bytes in the browser and in the CLI, so the browser runs the same C, compiled to WebAssembly with clang 18. Rust decoders exist; no other encoder
 would write the same frames. `scripts/build-web.sh` refuses another major version, since the committed files must be reproducible. Building the server and the CLI needs only a C compiler, as SQLite did before.
+
+## Session 12, milestone D: the write path
+
+### D319: one flush for many commits
+
+Every write went through one connection that held its lock while the disk flushed. Considered: a queue of jobs that one thread runs in one transaction (what docs/scaling.md had proposed), and splitting the commit from its flush.
+
+- **Split.** `synchronous = NORMAL` makes a commit an append to the log. The guard that `Db::conn` returns waits for the flush when it is dropped, after it has given the connection back. All ninety places that write stay as
+  they are, each with its own transaction and its own error, and none can forget to wait. One transaction for many jobs would have made one job's error the others', and needed all of them rewritten.
+- **The first who waits flushes; those who come meanwhile share the next flush.** No timer: alone, a write takes what it took.
+- **A failed flush ends the process.** After a failed `fsync` Linux may report success for the same lost pages. The next start reads what is there.
+- **Readers can see a commit before its flush** (docs/durability.md). Hiding it would need the readers to wait as well.
+
+### D320: small files of the local store in groups
+
+A publish writes four files, and each was flushed with its folder on its own: on this disk about 1,100 to 2,800 files a second whatever the number of threads, measured beside other work, which is also about what 780 publishes a second need. The
+database was half of the limit at most. One thread now writes all files that wait, asks the kernel to start writing them, flushes each one, renames them, and flushes the folder once: 15,000 to 27,000 a second in the same measurement.
+
+Considered: `syncfs`, which is one call for all, but also waits for whatever else is being written to that disk; and blocks in the index or in packs, which a plain web server could no longer hand out. Files over 64 KiB go as before.
+
+A pin's content, version and head are now written at once and not one after the other: nothing names them until the IPNS record does, which still comes after all three.
+
+### D321: one emptying of the log for many removals
+
+An unpin and a revocation empty SQLite's log before they answer, so that the deleted rows are gone from it. That is a checkpoint, a wait for readers, and it stops the writer. Whoever comes while one is under way now shares the next one, as with the flush.
+Releases of one pin's blocks go in one commit instead of one each.

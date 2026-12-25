@@ -20,6 +20,113 @@ struct Conns {
     write: Mutex<Connection>,
     read: Vec<Mutex<Connection>>,
     turn: std::sync::atomic::AtomicUsize,
+    disk: Disk,
+    /// The commits up to which the log was emptied (`grants::erase`).
+    erased: Mutex<Option<u64>>,
+}
+
+/// Gets commits onto the disk, many with one flush (D319). SQLite writes a
+/// commit to its log and does not wait (`synchronous = NORMAL`). Whoever
+/// wrote gives the connection back and then waits here until the log was
+/// flushed after their commit; those who wait while a flush runs share the next.
+struct Disk {
+    /// The write-ahead log. None: the index has none, and SQLite flushes.
+    log: Option<String>,
+    file: Mutex<Option<std::fs::File>>,
+    /// Commits written, in the order of the log.
+    written: std::sync::atomic::AtomicU64,
+    /// Commits that are on the disk, and whether somebody is flushing.
+    down: Mutex<(u64, bool)>,
+    changed: std::sync::Condvar,
+    flushes: std::sync::atomic::AtomicU64,
+}
+
+impl Disk {
+    /// Wait until commit `n` is on the disk.
+    fn wait(&self, n: u64) {
+        let lock = || self.down.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = lock();
+        while s.0 < n {
+            if s.1 {
+                s = self.changed.wait(s).unwrap_or_else(|e| e.into_inner());
+                continue;
+            }
+            s.1 = true;
+            drop(s);
+            let covers = self.written.load(std::sync::atomic::Ordering::SeqCst);
+            if let Err(e) = self.flush() {
+                // Nobody can say what is on the disk now, and asking again
+                // would be told that all is well. The next start reads what is.
+                tracing::error!("flushing the index's log: {e}: this server stops, since it can promise nothing");
+                std::process::abort();
+            }
+            s = lock();
+            *s = (s.0.max(covers), false);
+            self.changed.notify_all();
+        }
+    }
+    fn flush(&self) -> std::io::Result<()> {
+        let Some(log) = &self.log else { return Ok(()) };
+        let mut f = self.file.lock().unwrap_or_else(|e| e.into_inner());
+        if f.is_none() {
+            *f = Some(std::fs::File::open(log)?);
+        }
+        self.flushes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        f.as_ref().map_or(Ok(()), |f| f.sync_data())
+    }
+}
+
+/// The connection that writes. Letting go of it waits until what was
+/// committed on it is on the disk, so that nobody is told of it before.
+pub struct Writing<'a> {
+    /// Some until it is dropped.
+    c: Option<MutexGuard<'a, Connection>>,
+    disk: &'a Disk,
+    changes: u64,
+}
+
+impl std::ops::Deref for Writing<'_> {
+    type Target = Connection;
+    #[allow(clippy::expect_used)]
+    fn deref(&self) -> &Connection {
+        self.c.as_ref().expect("held until the drop")
+    }
+}
+
+impl std::ops::DerefMut for Writing<'_> {
+    #[allow(clippy::expect_used)]
+    fn deref_mut(&mut self) -> &mut Connection {
+        self.c.as_mut().expect("held until the drop")
+    }
+}
+
+impl Drop for Writing<'_> {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let Some(c) = self.c.take() else { return };
+        if self.disk.log.is_none() {
+            return;
+        }
+        // Under the lock, so that the numbers are in the order of the log. One
+        // who wrote nothing may have read what another has just committed, and
+        // waits for that.
+        let n = if c.total_changes() == self.changes { self.disk.written.load(SeqCst) } else { self.disk.written.fetch_add(1, SeqCst) + 1 };
+        drop(c);
+        if self.disk.down.lock().unwrap_or_else(|e| e.into_inner()).0 >= n {
+            return;
+        }
+        waiting(|| self.disk.wait(n));
+    }
+}
+
+/// Wait for the disk or for others who do. The threads that answer requests
+/// are few: another takes over the work of this one, and can bring its own
+/// commit to the same flush.
+fn waiting<T>(f: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current() {
+        Ok(h) if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => tokio::task::block_in_place(f),
+        _ => f(),
+    }
 }
 
 /// How long a connection waits for a lock of another process.
@@ -602,11 +709,24 @@ impl Db {
         let mut c = Connection::open(path)?;
         check_version(&c)?;
         // Deleted rows are overwritten: a revoked grant leaves no bytes.
-        // FULL: the log is on the disk before a commit returns. It is SQLite's
-        // default, which a build option can change, and what a client is told
-        // rests on it (docs/durability.md).
-        c.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
+        // FULL: the log is on the disk before a commit returns.
+        let mode: String = c.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
+        c.execute_batch("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
         migrate(&mut c)?;
+        // From here on `Disk` flushes the log, before anybody is told
+        // (docs/durability.md).
+        let log = (mode == "wal").then(|| format!("{path}-wal"));
+        if log.is_some() {
+            c.execute_batch("PRAGMA synchronous = NORMAL;")?;
+        }
+        let disk = Disk {
+            log,
+            file: Default::default(),
+            written: Default::default(),
+            down: Default::default(),
+            changed: Default::default(),
+            flushes: Default::default(),
+        };
         c.execute_batch(&format!("PRAGMA cache_size = -{CACHE_KIB};"))?;
         c.set_prepared_statement_cache_capacity(STATEMENTS);
         let readers = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(4, 16);
@@ -618,12 +738,45 @@ impl Db {
                 Ok(Mutex::new(r))
             })
             .collect::<Result<_>>()?;
-        Ok(Db(Arc::new(Conns { write: Mutex::new(c), read, turn: Default::default() })))
+        Ok(Db(Arc::new(Conns { write: Mutex::new(c), read, turn: Default::default(), disk, erased: Default::default() })))
     }
 
-    /// The connection that writes.
-    pub fn conn(&self) -> MutexGuard<'_, Connection> {
-        self.0.write.lock().unwrap_or_else(|e| e.into_inner())
+    /// The connection that writes. Dropping it waits for the disk: do not
+    /// tell anybody of a commit, or act on it elsewhere, while holding it.
+    pub fn conn(&self) -> Writing<'_> {
+        let c = self.0.write.lock().unwrap_or_else(|e| e.into_inner());
+        Writing { changes: c.total_changes(), c: Some(c), disk: &self.0.disk }
+    }
+
+    /// Wait until everything that was committed so far is on the disk. For
+    /// whoever acts on what a reader saw: a reader can see a commit that is
+    /// still on its way there.
+    pub fn settle(&self) {
+        drop(self.conn());
+    }
+
+    /// Commits so far, and the flushes that brought them to the disk.
+    pub fn commits(&self) -> (u64, u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        (self.0.disk.written.load(Relaxed), self.0.disk.flushes.load(Relaxed))
+    }
+
+    /// Have `empty` empty the log, unless that was done since the last
+    /// commit: of many who deleted something, one does it for all. The
+    /// caller has let go of the connection.
+    pub fn emptied(&self, empty: impl FnOnce(&Connection)) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let mine = self.0.disk.written.load(SeqCst);
+        waiting(|| {
+            let mut e = self.0.erased.lock().unwrap_or_else(|e| e.into_inner());
+            if e.is_some_and(|e| e >= mine) {
+                return;
+            }
+            let c = self.conn();
+            let covers = self.0.disk.written.load(SeqCst);
+            empty(&c);
+            *e = Some(covers);
+        });
     }
 
     /// A connection for reading alone.
@@ -1039,5 +1192,58 @@ mod tests {
         c.execute("DELETE FROM staged WHERE pin = 'q'", []).unwrap();
         drop(c);
         assert_eq!((db.staged_usage("p").unwrap(), db.staged_usage("q").unwrap()), ((1, 10), (0, 0)));
+    }
+
+    /// While the disk is busy, commits go on being written; none of them is
+    /// reported, and one flush serves them all.
+    #[test]
+    fn nobody_is_told_before_the_disk_has_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(dir.path().join("k.db").to_str().unwrap()).unwrap();
+        db.set_meta("first", "1").unwrap();
+        let before = db.commits();
+        assert_eq!(before.0, before.1, "one at a time, each has a flush of its own");
+        let told = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let busy = db.0.disk.file.lock().unwrap(); // a flush waits here
+        let all: Vec<_> = (0..20)
+            .map(|i| {
+                let (db, told) = (db.clone(), told.clone());
+                std::thread::spawn(move || {
+                    db.set_meta(&format!("k{i}"), "x").unwrap();
+                    told.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                })
+            })
+            .collect();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while db.commits().0 < before.0 + 20 {
+            assert!(std::time::Instant::now() < until, "writers wait for the disk while they hold the connection");
+            std::thread::yield_now();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(told.load(std::sync::atomic::Ordering::SeqCst), 0, "told before it was on the disk");
+        drop(busy);
+        all.into_iter().for_each(|t| t.join().unwrap());
+        let (commits, flushes) = db.commits();
+        assert_eq!(commits, before.0 + 20);
+        assert!(flushes <= before.1 + 2, "{} flushes for 20 commits", flushes - before.1);
+    }
+
+    /// Whoever only read what another had just committed waits for it too,
+    /// and many who erase share one emptying of the log.
+    #[test]
+    fn a_reader_can_wait_and_the_log_is_emptied_once_for_many() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(dir.path().join("k.db").to_str().unwrap()).unwrap();
+        db.set_meta("a", "1").unwrap();
+        db.settle();
+        assert!(db.0.disk.down.lock().unwrap().0 >= db.commits().0);
+        let n = std::cell::Cell::new(0);
+        let count = |_: &Connection| n.set(n.get() + 1);
+        db.emptied(count);
+        db.emptied(count);
+        assert_eq!(n.get(), 1, "nothing was written since");
+        db.set_meta("a", "2").unwrap();
+        db.emptied(count);
+        assert_eq!(n.get(), 2);
     }
 }

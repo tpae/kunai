@@ -143,3 +143,11 @@ test = false
 doc = false
 bench = false
 required-features = ["fuzzer"]
+
+[[bin]]
+name = "names"
+path = "fuzz_targets/names.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzer"]

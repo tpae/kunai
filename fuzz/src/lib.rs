@@ -5,23 +5,28 @@
 //! signs or seals the input itself: a stranger holds the keys of their own
 //! pins and links, so they can too.
 
+use kunai_core::build::{Draft, prepare_publish};
 use kunai_core::cids::{self, Cid, cbor_cid};
-use kunai_core::crypto::{AD_GRANT_BODY, AD_GRANT_OWN, ad_grant, ad_tree, seal_det, seal_padded};
+use kunai_core::crypto::{AD_GRANT_BODY, AD_GRANT_OWN, ad_grant, ad_names, ad_names_own, ad_tree, seal_det, seal_padded};
 use kunai_core::grant::{Grant, Terms, Token, prepare_grant};
 use kunai_core::keychain::{self, KeychainKeys, KeychainPut};
 use kunai_core::keys::{NodeKey, Seed};
+use kunai_core::names::{self, Names, tag_target};
 use kunai_core::pinid::PinId;
-use kunai_core::records::{Claim, Command, HeadRecord, Note, Signed, VersionRecord, from_cbor_strict, to_cbor};
+use kunai_core::records::{Claim, Command, HeadNames, HeadRecord, Note, Signed, VersionRecord, from_cbor_strict, to_cbor};
 use kunai_core::tree::{self, Child, ChunkList, Entry, Kind, TreeBlock};
-use kunai_core::wire::{BatchBody, ClaimBody, CommandBody, GrantBody, HaveBody, PublishBody, StageBody};
+use kunai_core::verify::PinState;
+use kunai_core::wire::{BatchBody, ClaimBody, CommandBody, GrantBody, HaveBody, PruneBody, PublishBody, StageBody};
 use kunai_core::{Error, Result, account, car, git, ipns, links, verify};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 type Target = fn(&[u8]);
-pub const TARGETS: [(&str, Target); 13] = [
+pub const TARGETS: [(&str, Target); 14] = [
     ("records", records),
     ("signed", signed),
     ("heads", heads),
+    ("names", names),
     ("tree", tree),
     ("chunk_lists", chunk_lists),
     ("grants", grants),
@@ -53,6 +58,7 @@ pub fn records(b: &[u8]) {
     let _ = BatchBody::decode(b);
     let _ = StageBody::decode(b);
     let _ = HaveBody::decode(b);
+    let _ = PruneBody::decode(b);
     let _ = CommandBody::decode(b);
     let _ = ClaimBody::decode(b);
     let _ = GrantBody::decode(b);
@@ -80,7 +86,7 @@ pub fn signed(b: &[u8]) {
     if let Ok(m) = from_cbor_strict::<kunai_core::records::Meta>(&v.enc.meta) {
         let _ = m.check_shape(v.is_tree());
         let _ = m.git.check_shape();
-        let _ = git::version_commit(&m, "k51", v.created, &[1; 20], None);
+        let _ = git::version_commit(&m, "k51", v.created, &[1; 20], &[[2; 20]]);
         let _ = git::single_file_name(&m);
         let _ = git::single_file_tree(&m, b"text");
         let _ = kunai_core::lang::lang_of(&m);
@@ -100,6 +106,52 @@ pub fn heads(b: &[u8]) {
     let rec = ipns::IpnsRecord::sign(&k, &c, h.seq, NOW + 60, h.seq).encode();
     let _ = verify::verify_ipns(&k.pin_id(), &rec, NOW);
     let _ = verify::verify_state(&k.pin_id(), &rec, &hb, &hb, NOW);
+}
+
+/// The list of names inside a head record: what an owner's client opens, and
+/// the holder of a leaked key could have written.
+#[derive(Serialize, Deserialize)]
+pub struct Sealed {
+    pub default: Option<String>,
+    pub refs: Vec<SealedRef>,
+}
+#[derive(Serialize, Deserialize)]
+pub struct SealedRef {
+    pub name: String,
+    #[serde(with = "serde_bytes")]
+    pub id: Vec<u8>,
+    pub tags: Vec<serde_bytes::ByteBuf>,
+    pub what: Option<String>,
+}
+
+/// A sealed list of names that is the input, in a record with the handles
+/// that it needs. What opens can be written and opens as the same names.
+pub fn names(b: &[u8]) {
+    let _ = tag_target(b);
+    if let Ok(s) = std::str::from_utf8(b) {
+        let _ = names::check_ref(s);
+    }
+    let (s, k, key) = (seed(), seed().pin_key(0), root());
+    static FIRST: std::sync::OnceLock<PinState> = std::sync::OnceLock::new();
+    let first = FIRST.get_or_init(|| {
+        let d = Draft { text: b"x", meta: kunai_core::lang::meta_for("text", None), findings: vec![] };
+        let p = prepare_publish(&s, 0, None, &d, NOW).expect("a version").body;
+        verify::verify_state(&k.pin_id(), &p.ipns, &p.head, &p.version, NOW).expect("a state").0
+    });
+    let listed = from_cbor_strict::<Sealed>(b).map(|l| l.refs).unwrap_or_default();
+    let mut refs: Vec<_> = listed.iter().map(|r| (serde_bytes::ByteBuf::from(names::handle(&key, &r.name).to_vec()), first.version)).collect();
+    refs.sort_by(|a, b| a.0.cmp(&b.0));
+    let sealed = seal_padded(&names::names_key(&key), &ad_names(&k.public()), b);
+    let own = seal_padded(&s.owner_key(0), &ad_names_own(&k.public()), b);
+    let head = HeadNames { replaces: Some(first.head_record), last: 1, epoch: 0, refs, kept: vec![], sealed, own };
+    let state = PinState { names: Some(head), ..first.clone() };
+    let _ = Names::of_owner(&s, 0, &state);
+    let Ok(n) = Names::open(&state, &key) else { return };
+    let h = n.head_record(&s, 0, 2, None, first.version).expect("names that were read can be written");
+    let (c, b) = h.to_block();
+    let h = verify::verify_head(&k.pin_id(), &c, &b).expect("what is written is read");
+    let again = Names::open(&PinState { names: h.names, ..first.clone() }, &key).expect("it opens");
+    assert_eq!(again, n);
 }
 
 /// Blocks a stranger made, by CID; the reads of them are counted.
@@ -183,7 +235,7 @@ pub fn chunk_lists(b: &[u8]) {
         blocks.held.insert(cbor_cid(&l), l);
     }
     let Some(top) = made.last().copied() else { return };
-    let entry = Entry { name: "f".into(), kind: Kind::Chunked, size, exec: false, git: vec![1; 20], epoch: 0 };
+    let entry = Entry { name: "f".into(), kind: Kind::Chunked, size, exec: false, git: vec![1; 20], epoch: 0, mode: None };
     let c = Child { entry, cid: top, key };
     let mut src = |x: &Cid| blocks.get(x);
     let _ = tree::read_file_param(&mut src, &c, 4, 3, &mut |_| Ok(()));
@@ -198,7 +250,7 @@ pub fn grants(b: &[u8]) {
     let _ = Grant::decode(b);
     let token = Token::from_bytes([7; 32]);
     let (s, key) = (seed(), root());
-    let t = Terms { key: &key, path: "", route: &[], version: None, label: None, expires: None, window: None };
+    let t = Terms { key: &key, path: "", route: &[], version: None, follow: None, label: None, expires: None, window: None };
     let mut g = prepare_grant(&s, 0, "https://kunai.example", &token, &t, NOW).expect("a grant");
     let (p, l) = (*pin().public(), token.lookup());
     g.body = seal_padded(&token.wrap(), &ad_grant(AD_GRANT_BODY, &p, &l), b);

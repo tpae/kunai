@@ -47,7 +47,7 @@ fn world() -> World {
     let root = tree::build_root(files, &key, &mut |b| blocks.push(b)).expect("a tree");
     let p = prepare_publish_tree(&seed, 0, None, &root, None, &[], now).expect("a version");
     let token = Token::from_bytes(super::TOKEN);
-    let t = Terms { key: &key, path: "", route: &[], version: None, label: None, expires: None, window: None };
+    let t = Terms { key: &key, path: "", route: &[], version: None, follow: None, label: None, expires: None, window: None };
     let g = prepare_grant(&seed, 0, BASE, &token, &t, now).expect("a link");
     let w = World { rt, app, starts: vec![] };
     for (path, body) in [
@@ -87,6 +87,7 @@ fn world() -> World {
     let mut starts: Vec<_> = gets.into_iter().map(|p| (get.clone(), p)).collect();
     starts.extend(posts.map(|p| (Method::POST, format!("/api/v1/{p}"))));
     starts.push((Method::PUT, "/api/v1/keychain".into()));
+    starts.extend(["car", "prune"].map(|p| (Method::POST, format!("/api/v1/{p}"))));
     World { starts, ..w }
 }
 

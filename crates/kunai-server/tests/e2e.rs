@@ -313,7 +313,8 @@ fn end_to_end() {
     if let Some(k) = kubo() {
         kubo_done(&srv.cfg);
         let rt = rt();
-        assert!(rt.block_on(k.is_pinned(&p2.version)).unwrap());
+        assert!(rt.block_on(k.is_pinned(&p3.version_cid.to_string())).unwrap());
+        assert!(!rt.block_on(k.has_block(&p2.version)), "only what a branch points at is announced");
         assert!(!rt.block_on(k.has_block(&q.content)), "Kubo holds no content");
         if let Ok(gw) = std::env::var("KUNAI_TEST_GATEWAY") {
             fetched_by(&std::env::var("KUNAI_TEST_KUBO").unwrap(), &srv.cfg);
@@ -338,7 +339,7 @@ fn end_to_end() {
     assert_eq!(hist.iter().map(|e| (e.n, e.available)).collect::<Vec<_>>(), vec![(3, true), (2, true), (1, false)]);
     if let Some(k) = kubo() {
         kubo_done(&srv.cfg);
-        assert!(rt().block_on(k.is_pinned(&p.version)).unwrap(), "the version record stays in Kubo too");
+        assert!(rt().block_on(k.is_pinned(&p3.version_cid.to_string())).unwrap(), "the branch still points at it");
     }
     // A stale unpin command is refused.
     let idx = kunai_cli::index_of(&seed, &pin).unwrap();
@@ -1272,7 +1273,7 @@ fn shared_blocks_survive_backup_restore_and_resync() {
     let a = kunai_cli::publish_new(&inst, &s1, b"A\n", meta_for("text", None), &[]).unwrap();
     let pin = PinId::parse(&a.pin).unwrap();
     kunai_cli::update(&inst, &s1, &pin, b"B\n", None, &[]).unwrap();
-    kunai_cli::update(&inst, &s1, &pin, b"A\n", None, &[]).unwrap();
+    let tip = kunai_cli::update(&inst, &s1, &pin, b"A\n", None, &[]).unwrap();
     kunai_cli::unpin(&inst, &s1, &pin, Some(1)).unwrap();
     // Another pin that held the same block, and is gone.
     let other = forge_copy(&s2, &inst.block(&kunai_core::cids::parse(&a.content).unwrap()).unwrap());
@@ -1307,10 +1308,11 @@ fn shared_blocks_survive_backup_restore_and_resync() {
     if let Some(k) = kubo() {
         // Remove a record from Kubo, then resync puts it back.
         kubo_done(&srv.cfg);
-        rt().block_on(k.remove(&a.version)).unwrap();
-        assert!(!rt().block_on(k.has_block(&a.version)));
+        rt().block_on(k.remove(&tip.version)).unwrap();
+        assert!(!rt().block_on(k.has_block(&tip.version)));
         rt().block_on(kunai_server::admin::resync_kubo(srv.cfg.clone())).unwrap();
-        assert!(rt().block_on(k.is_pinned(&a.version)).unwrap());
+        assert!(rt().block_on(k.is_pinned(&tip.version)).unwrap());
+        assert!(!rt().block_on(k.has_block(&a.version)), "an older version is not put there");
     }
 }
 

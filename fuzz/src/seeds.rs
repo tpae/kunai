@@ -7,7 +7,7 @@ use kunai_core::cids::raw_cid;
 use kunai_core::grant::{Terms, Token, grant_body, prepare_grant};
 use kunai_core::keychain::{Keychain, KeychainKeys, KeychainPut};
 use kunai_core::keys::Seed;
-use kunai_core::records::{Finding, Git, Meta, Note, VersionRecord, from_cbor_strict, to_cbor};
+use kunai_core::records::{Finding, Git, Meta, Note, Signed, VersionRecord, from_cbor_strict, to_cbor};
 use kunai_core::tree::{Entry, Kind};
 use kunai_core::{git, tree};
 use serde::Serialize;
@@ -39,7 +39,7 @@ fn main() {
     let root = tree::build_root(vec![("a.txt".into(), file), ("b".into(), link)], &key, &mut |b| blocks.push(b)).unwrap();
     let repo = prepare_publish_tree(&seed, 0, None, &root, None, &[], NOW).unwrap();
     let token = Token::from_bytes([7; 32]);
-    let t = Terms { key: &key, path: "", route: &[], version: None, label: Some("for a friend"), expires: Some(NOW + 60), window: Some(60) };
+    let t = Terms { key: &key, path: "", route: &[], version: None, follow: None, label: Some("for a friend"), expires: Some(NOW + 60), window: Some(60) };
     let g = prepare_grant(&seed, 0, at, &token, &t, NOW).unwrap();
     let cids = [text.content_cid, text.version_cid];
     let stage = prepare_stage(&seed, 0, at, &blocks, NOW).unwrap();
@@ -82,8 +82,15 @@ fn main() {
     put("ipns", text.body.ipns.clone());
 
     // A directory in two blocks: each entry list with its two bytes before it.
-    let e =
-        |name: &str, kind| Entry { name: name.into(), kind, size: 4, exec: false, git: if kind == Kind::Part { vec![0; 20] } else { vec![1; 20] }, epoch: 0 };
+    let e = |name: &str, kind| Entry {
+        name: name.into(),
+        kind,
+        size: 4,
+        exec: false,
+        git: if kind == Kind::Part { vec![0; 20] } else { vec![1; 20] },
+        epoch: 0,
+        mode: None,
+    };
     let part = |pick: u8, es: &[Entry]| {
         let mut b = to_cbor(&es);
         b.resize(b.len().next_multiple_of(4), 0);
@@ -112,7 +119,7 @@ fn main() {
     }
     put("grants", to_cbor(&Wrapped { key: vec![1; 32], epoch: 0, name: None, route: vec![] }));
     put("grants", to_cbor(&Wrapped { key: vec![1; 32], epoch: 1, name: Some("a".into()), route: vec![serde_bytes::ByteBuf::from(vec![2; 8])] }));
-    put("grants", to_cbor(&kunai_core::grant::Note { path: "a/b".into(), label: Some("l".into()) }));
+    put("grants", to_cbor(&kunai_core::grant::Note { path: "a/b".into(), label: Some("l".into()), follows: None }));
     put("grants", to_cbor(&g));
 
     let keys = KeychainKeys::from_prf(&[5; 32]).unwrap();
@@ -168,4 +175,56 @@ fn main() {
     for (i, b) in bodies.into_iter().enumerate() {
         put("http", [vec![22 + [0u8, 2, 7, 5, 8][i]], b].concat());
     }
+
+    // Session 10: names, merges, submodules, links that follow, many versions.
+    let sr = |name: &str, id: Vec<u8>, tags: Vec<Vec<u8>>, what: Option<&str>| kunai_fuzz::SealedRef {
+        name: name.into(),
+        id,
+        tags: tags.into_iter().map(serde_bytes::ByteBuf::from).collect(),
+        what: what.map(Into::into),
+    };
+    let tag = format!("object {}\ntype commit\ntag v1\ntagger T <t@u> 1 +0000\n\nm\n", git::hex(&[1; 20])).into_bytes();
+    let tag_id = git::oid_of("tag", &tag).to_vec();
+    let refs = vec![
+        sr("refs/heads/main", vec![1; 20], vec![], None),
+        sr("refs/heads/a/b", vec![1; 20], vec![], None),
+        sr("refs/notes/commits", vec![1; 20], vec![], None),
+        sr("refs/tags/tree", vec![1; 20], vec![], Some("tree")),
+        sr("refs/tags/v1", tag_id, vec![tag.clone()], None),
+    ];
+    let sorted = |mut r: Vec<kunai_fuzz::SealedRef>| {
+        r.sort_by(|a, b| a.name.cmp(&b.name));
+        r
+    };
+    put("names", to_cbor(&kunai_fuzz::Sealed { default: Some("refs/heads/main".into()), refs: sorted(refs) }));
+    put("names", to_cbor(&kunai_fuzz::Sealed { default: None, refs: vec![sr("refs/heads/x", vec![1; 20], vec![], None)] }));
+    put("names", tag);
+    put("names", b"refs/heads/topic/one".to_vec());
+    let names = kunai_core::names::Names {
+        default: Some("refs/heads/main".into()),
+        refs: [("refs/heads/main".to_string(), kunai_core::names::Ref::commit(text.version_cid, [1; 20]))].into(),
+        last: 1,
+        ..Default::default()
+    };
+    let head = names.head_record(&seed, 0, 2, Some(raw_cid(b"h")), text.version_cid).unwrap().encode();
+    put("heads", head.clone());
+    put("records", head);
+    let prune = prepare_prune(&seed, 0, at, &cids, NOW).unwrap().encode();
+    put("records", prune.clone());
+    put("tree", part(0, &[Entry { mode: Some("100664".into()), ..e("a", Kind::File) }]));
+    let follow = kunai_core::names::handle(&key, "refs/heads/x");
+    let t = Terms { version: None, follow: Some((follow, "refs/heads/x")), label: None, ..t };
+    put("grants", to_cbor(&prepare_grant(&seed, 0, at, &token, &t, NOW).unwrap()));
+    #[derive(Serialize)]
+    struct Follows {
+        #[serde(with = "serde_bytes")]
+        key: Vec<u8>,
+        epoch: u64,
+        name: Option<String>,
+        route: Vec<serde_bytes::ByteBuf>,
+        follow: serde_bytes::ByteBuf,
+    }
+    put("grants", to_cbor(&Follows { key: vec![1; 32], epoch: 0, name: None, route: vec![], follow: serde_bytes::ByteBuf::from(follow.to_vec()) }));
+    put("http", [&[34][..], format!("{{\"versions\":[[\"{}\"]],\"send\":\"records\"}}", text.version_cid).as_bytes()].concat());
+    put("http", [vec![35], prune].concat());
 }

@@ -48,8 +48,8 @@ curl -sD - -o /dev/null "$LINK" | grep -qi '^cache-control: no-store' && pass "i
 # New version, history, one version by number, JSON output.
 J=$(echo 'v1' | $BIN/kunai --json publish --title Notes --share never - 2>/dev/null)
 field() { sed -n "s/.*\"$1\": \"\([^\"]*\)\".*/\1/p" | head -1; }
-PUB=$(echo "$J" | field address); PIN=$(echo "$J" | field pin); CONTENT1=$(echo "$J" | field content); PUBLINK=$(echo "$J" | field link)
-[ -n "$PUB" ] && [ -n "$PIN" ] && [ -n "$CONTENT1" ] && [ -n "$PUBLINK" ] || fail "publish --json: $J"
+PUB=$(echo "$J" | field address); PIN=$(echo "$J" | field pin); CONTENT1=$(echo "$J" | field content); VERSION1=$(echo "$J" | field version); PUBLINK=$(echo "$J" | field link)
+[ -n "$PUB" ] && [ -n "$PIN" ] && [ -n "$CONTENT1" ] && [ -n "$VERSION1" ] && [ -n "$PUBLINK" ] || fail "publish --json: $J"
 echo 'v2' | $BIN/kunai update "$PUB" - >/dev/null
 [ "$(curl -s "$PUBLINK")" = v2 ] && pass "a share link follows the new version" || fail latest
 [ "$(curl -s "$PUBLINK/v/1")" = v1 ] && [ "$($BIN/kunai get "$PUB/v/1")" = v1 ] && pass "version 1 stays readable by number" || fail "version 1"
@@ -60,10 +60,14 @@ kubo_done
 # somebody who has read the pins.
 RPC=$KUNAI_KUBO_API/api/v0
 curl -s -X POST "$RPC/block/stat?offline=true&arg=$CONTENT1" | grep -q '"Size"' && fail "Kubo holds content" || pass "Kubo holds no content"
+curl -s -X POST "$RPC/block/stat?offline=true&arg=$VERSION1" | grep -q '"Size"' && fail "Kubo holds an older version" || pass "Kubo holds the record of the latest version, not of the one before"
 fetched() {
   for f in "$KUNAI_DATA"/store/ipfs/bafk*; do
     curl -sf -X POST -F "data=@$f" "$RPC/block/put?cid-codec=raw&mhtype=sha2-256" >/dev/null
   done
+  # A node that walked back from the tip has the older version too
+  # (scripts/stranger.sh shows the walk). The tip must come from kunai.
+  curl -sf -X POST -F "data=@$KUNAI_DATA/store/ipfs/$VERSION1" "$RPC/block/put?cid-codec=dag-cbor&mhtype=sha2-256" >/dev/null
 }
 fetched
 SAID=$($BIN/kunai verify "$PUB" --gateway "$GW"); grep -q 'v2 of 2' <<< "$SAID" && pass "the owner verifies through the gateway of a node that fetched the pin" || fail gateway

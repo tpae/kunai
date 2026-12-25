@@ -30,7 +30,7 @@ pub fn handle(root: &NodeKey, name: &str) -> Handle {
     h
 }
 
-fn names_key(root: &NodeKey) -> [u8; 32] {
+pub fn names_key(root: &NodeKey) -> [u8; 32] {
     hkdf32(root.secret(), "kunai/v3/names")
 }
 

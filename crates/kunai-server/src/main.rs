@@ -86,7 +86,13 @@ enum Cmd {
     /// stopped). A store that survived knows what was published and removed
     /// since; that is kept.
     Restore {
-        target: String,
+        #[arg(required_unless_present = "replica")]
+        target: Option<String>,
+        /// Not a backup but a copy of the index as it was moments ago
+        /// (`litestream restore`): the blocks are in the bucket, and share
+        /// links are kept.
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["target", "exact", "index", "keep_grants"])]
+        replica: Option<String>,
         /// Replace the index that is there.
         #[arg(long)]
         force: bool,
@@ -188,8 +194,12 @@ async fn main() -> anyhow::Result<()> {
         Cmd::Reindex => admin::reindex(cli.cfg).await,
         Cmd::ResyncKubo => admin::resync_kubo(cli.cfg).await,
         Cmd::Backup { target, keep } => backup::backup(cli.cfg, &target, keep).await,
-        Cmd::Restore { target, force, keep_grants, exact, index } => {
-            backup::restore(cli.cfg, &target, &backup::Restore { force, keep_grants, exact, index }).await
+        Cmd::Restore { target, replica, force, keep_grants, exact, index } => {
+            let from = match (&replica, &target) {
+                (Some(f), _) => backup::Source::Replica(f),
+                (None, t) => backup::Source::Backup(t.as_deref().unwrap_or_default()),
+            };
+            backup::restore(cli.cfg, from, &backup::Restore { force, keep_grants, exact, index }).await
         }
         Cmd::Fsck { repair, read, all } => fsck::command(cli.cfg, fsck::Options { repair, read, all }).await,
         Cmd::Plan { cmd: PlanCmd::Set { account, plan } } => admin::plan_set(cli.cfg, &account, &plan).await,

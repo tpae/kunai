@@ -42,6 +42,11 @@ pub struct Config {
     pub s3_bucket: Option<String>,
     #[arg(long, env = "KUNAI_S3_ENDPOINT")]
     pub s3_endpoint: Option<String>,
+    /// How long one read or write of a block may take with `s3`, retries
+    /// included. After a few that failed in a row, requests that need the
+    /// store are refused at once until it answers again.
+    #[arg(long, env = "KUNAI_STORE_TIMEOUT_SECS", default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..=600))]
+    pub store_timeout_secs: u64,
     /// The public address blocks are read from, as an IPFS gateway would
     /// serve them: `<address>/ipfs/<cid>`. A public address of the block
     /// store, with a CDN in front. Unset: this server (KUNAI_PUBLIC_URL).
@@ -269,6 +274,7 @@ impl Config {
             shutdown_secs: 5,
             s3_bucket: None,
             s3_endpoint: None,
+            store_timeout_secs: 10,
             block_url: None,
             link_max_bytes: 1 << 30,
             purge_hook: None,

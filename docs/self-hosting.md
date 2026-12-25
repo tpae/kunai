@@ -637,6 +637,49 @@ A backup from an older kunai-server is brought up to date as it is restored.
 `scripts/m7-compose.sh` runs both scripts on the real stack. Run it yourself
 too, on a second machine, before you need it.
 
+### Losing the disk loses seconds
+
+A nightly backup can be a day old. [Litestream](https://litestream.io) can copy the
+index to a bucket as it changes. It is off by default, runs beside the server and
+needs nothing from it:
+
+```bash
+# deploy/.env
+COMPOSE_PROFILES=replica
+KUNAI_REPLICA_BUCKET=kunai-index          # not the bucket of the blocks: that one is public
+KUNAI_REPLICA_PATH=index
+KUNAI_REPLICA_ENDPOINT=https://<account>.r2.cloudflarestorage.com
+KUNAI_REPLICA_ACCESS_KEY_ID=
+KUNAI_REPLICA_SECRET_ACCESS_KEY=
+```
+
+**It is worth something only if the blocks are in a bucket too**
+(`KUNAI_BLOCKSTORE=s3`). It copies the index alone; with local blocks the content is
+as old as the last backup, and `restore --replica` refuses an empty store.
+
+After the disk is lost, on the new one, with the same `deploy/.env`:
+
+```bash
+scripts/restore.sh --replica
+```
+
+| Done in the last seconds before the loss | Afterwards |
+| --- | --- |
+| A pin or version published; a pin or version removed | As it was: the bucket with the blocks knows |
+| A share link made | 404. Its owner makes it again |
+| **A share link turned off** | **Works again.** Its owner has to turn it off again: tell your users the time of the loss |
+| A pin linked to an account, a passkey added or removed, a plan set, a key blocked | Done again |
+
+In the drill (`tests/replica.rs`: the disk destroyed under load, against MinIO on the
+same machine) 0.4 to 0.5 seconds of links were lost, and no pin. Over a real network
+it is that and the time of an upload; `sync-interval` is a second.
+
+Keep the nightly backup. A replica follows every mistake within a second, and goes
+back 24 hours at most (`litestream restore -timestamp`). It is as sensitive as the
+index, and what was deleted from the index stays in it for those 24 hours. A server
+beside a replica also cannot empty SQLite's log at each removal, so the bytes of
+a link that was turned off stay in `kunai.db-wal` until the log starts over.
+
 ## Checking what is stored
 
 ```bash

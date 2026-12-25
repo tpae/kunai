@@ -3222,3 +3222,29 @@ What there was: a passkey could be made while the account had none, and that was
 ### D301: "ways back"
 
 The number is passkeys that the instance lists, plus a key file and a phrase *that this browser saw being kept*. Another browser cannot know of the paper, and the page says that only the person knows whether they still have it. The browser itself is not counted: it is what gets lost. With one or none there is a warning.
+
+## Session 11, milestone C: losing the disk
+
+### D302: a store that does not answer
+
+- `object_store` tried ten times over three minutes, so every reader of a store that hangs waited for the request's own limit and the server filled with them. Now every operation ends within `KUNAI_STORE_TIMEOUT_SECS`, two attempts of half of it each, and after three failures in a row nothing is
+  asked for until a look (once a second, by kunai itself and not by a reader) finds the store well. Three, so that one lost packet closes nothing.
+- Reads and writes are judged apart. A store that is full refuses writes; readers should not notice.
+- An answer that says no (not found, forbidden) is an answer. Only silence and errors of the store itself count.
+- A body counts only when it came whole: a store whose headers come and whose bodies stop would look well otherwise.
+- Local disk: no limit. See docs/durability.md.
+
+### D303: Litestream
+
+- **Why it:** it is maintained (v0.5.21), Apache 2.0, one static binary, works on SQLite's log from outside the process, and speaks S3. LiteFS is a file system with a leader election for several nodes; rqlite and dqlite are other databases; a copy loop of our own (`backup` every few seconds) would read the whole index
+  each time; the session API or the update hook would put replication into the write path, which this session must not touch.
+- It runs from its image, pinned by digest, as the server's user, without capabilities, behind a compose profile.
+- **What it cost:** it always holds a read of the index, so `wal_checkpoint(TRUNCATE)`, which a removal used to wipe the deleted grant from the log, waited its full 5 s with the only writing connection in hand: every unpin stood the whole instance still. Found by the drill. The server now waits a quarter of a second, and not at all
+  after it was in vain once; the sweep tries again. The price: beside a replica, deleted rows stay in the log until it starts over. docs/self-hosting.md says so.
+- `restore --replica` is the restore there was, with the index from a file and the blocks left where they are. Share links are kept, unlike after a backup: a day of revoked links that work again is a danger, half a second of them is a sentence in the runbook, and killing every link of an instance for it is not in proportion.
+- **Not done:** revoking a link could leave a note in the store, as a removal does, and then even those seconds would be safe. That is a new kind of object in the store's layout.
+
+### D304: the audit of writes
+
+docs/durability.md has the table. Four flushes were missing (folders after a delete; restore; evidence copies; the CLI's replaced files). The test reads the order out of `strace`: killing the process, as `tests/data.rs` does, cannot show a missing flush, because the kernel still has the pages. A
+simulated power cut (a scratch ext4 image that is shut down without its journal) was not run: this session's sandbox does not permit mounting one.

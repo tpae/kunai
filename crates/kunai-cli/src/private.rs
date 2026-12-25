@@ -37,7 +37,11 @@ pub fn write(path: &Path, text: &str) -> Result<()> {
     let mut f = options().create_new(true).open(&tmp)?;
     f.write_all(text.as_bytes())?;
     f.sync_all()?;
-    std::fs::rename(&tmp, path)
+    std::fs::rename(&tmp, path)?;
+    if let Some(d) = path.parent() {
+        sync_dir(d);
+    }
+    Ok(())
 }
 
 /// The name of a new file is in its directory, which is written apart from it.

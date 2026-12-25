@@ -22,6 +22,7 @@ tracing-subscriber.workspace = true
 futures.workspace = true
 bytes.workspace = true
 clap.workspace = true
+async-trait = "0.1"
 maud = "0.28"
 kunai-render.workspace = true
 sha2.workspace = true

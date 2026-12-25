@@ -59,6 +59,7 @@ pub mod reports;
 pub mod serve;
 pub mod state;
 pub mod stats;
+pub mod steady;
 pub mod store;
 
 use std::sync::atomic::Ordering::Relaxed;
@@ -234,7 +235,7 @@ pub async fn serve_until(listener: tokio::net::TcpListener, state: AppState, mut
     if tokio::time::timeout(Duration::from_secs(10), state.writing.write()).await.is_err() {
         tracing::warn!("a write did not end: kunai-server fsck finds what it left");
     }
-    state.db.conn().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    grants::erase(&state.db.conn());
     tracing::info!("stopped");
     Ok(())
 }

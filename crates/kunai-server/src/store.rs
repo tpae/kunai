@@ -64,11 +64,15 @@ pub struct Store {
     headers: bool,
     /// The folder of a store on local disk.
     dir: Option<std::path::PathBuf>,
+    /// Its changes are written through (KUNAI_STORE_FSYNC).
+    fsync: bool,
     /// The store has said once that it is kunai's: `meta/layout` was there.
     /// From then on it must be (see [`Store::present`]).
     known: Arc<std::sync::atomic::AtomicBool>,
     /// When it last was, for a store that is asked over a network.
     seen_at: Arc<std::sync::Mutex<Option<std::time::Instant>>>,
+    /// What stands between here and a store over a network.
+    steady: Option<crate::steady::Steady>,
 }
 
 /// The block store as a whole does not answer, or is not the one it was: its
@@ -103,6 +107,16 @@ impl Counters {
     }
 }
 
+/// Write a folder itself to the disk: the names in it. A folder that is not
+/// there has none.
+pub fn sync_dir(d: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::File::open(d) {
+        Ok(f) => f.sync_all(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 fn bump(c: &std::sync::atomic::AtomicU64) {
     c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 }
@@ -110,6 +124,7 @@ fn bump(c: &std::sync::atomic::AtomicU64) {
 impl Store {
     pub fn open(cfg: &Config) -> Result<Self> {
         let dir = (cfg.blockstore == "local").then(|| std::path::Path::new(&cfg.data).join("store"));
+        let mut steady = None;
         let s: Arc<dyn ObjectStore> = match cfg.blockstore.as_str() {
             "local" => {
                 let dir = std::path::Path::new(&cfg.data).join("store");
@@ -122,14 +137,24 @@ impl Store {
                 let mut b =
                     object_store::aws::AmazonS3Builder::from_env().with_bucket_name(cfg.s3_bucket.clone().context("KUNAI_S3_BUCKET is required for s3")?);
                 if let Some(e) = &cfg.s3_endpoint {
-                    // A store on the same machine or network has no TLS.
-                    b = b.with_endpoint(e).with_allow_http(e.starts_with("http://"));
+                    b = b.with_endpoint(e);
                 }
-                Arc::new(b.build()?)
+                let limit = std::time::Duration::from_secs(cfg.store_timeout_secs);
+                // A store on the same machine or network has no TLS.
+                b = crate::steady::client(b, limit, cfg.s3_endpoint.as_ref().is_some_and(|e| e.starts_with("http://")));
+                let s = crate::steady::Steady::new(Arc::new(b.build()?), limit);
+                steady = Some(s.clone());
+                Arc::new(s)
             }
             other => bail!("unknown block store {other}"),
         };
-        Ok(Store { objects: s, counters: Default::default(), headers: cfg.blockstore == "s3", dir, known: Default::default(), seen_at: Default::default() })
+        Ok(Store { objects: s, counters: Default::default(), headers: cfg.blockstore == "s3", dir, fsync: cfg.store_fsync, known: Default::default(), seen_at: Default::default(), steady })
+    }
+
+    /// Whether the store answered when it was last asked. One on local disk
+    /// always does.
+    pub fn answers(&self) -> bool {
+        self.steady.as_ref().is_none_or(|s| s.answers())
     }
 
     /// Count an operation that failed. Not finding something is no failure.
@@ -286,6 +311,17 @@ impl Store {
         if self.dir.is_some() { self.or_gone("write").await } else { Ok(()) }
     }
 
+    /// Files were deleted from a folder of a store on local disk: make that
+    /// last. Else a power cut brings them back when the index has forgotten
+    /// that they were to go. (object_store does this for writes alone.)
+    async fn deleted_from(&self, folder: &'static str) -> Result<()> {
+        if let (Some(d), true) = (&self.dir, self.fsync) {
+            let d = d.join(folder);
+            tokio::task::spawn_blocking(move || sync_dir(&d)).await??;
+        }
+        Ok(())
+    }
+
     /// Several blocks, a few at a time.
     pub async fn put_blocks(&self, blocks: Vec<(kunai_core::cids::Cid, Bytes)>) -> Result<()> {
         futures::stream::iter(blocks)
@@ -371,6 +407,9 @@ impl Store {
         for _ in &failed {
             self.counters.errors.add("delete");
         }
+        if let Err(e) = self.deleted_from("ipfs").await {
+            return cids.iter().map(|c| (c.clone(), anyhow::anyhow!("flushing the store's folder: {e}"))).collect();
+        }
         failed.extend(cids.iter().skip(answered).map(|c| (c.clone(), anyhow::anyhow!("the store did not answer for it"))));
         failed
     }
@@ -398,7 +437,7 @@ impl Store {
 
     pub async fn delete_ipns(&self, pin: &str) -> Result<()> {
         match self.seen("delete", self.objects.delete(&Self::ipns_path(pin)).await) {
-            Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
+            Ok(()) | Err(object_store::Error::NotFound { .. }) => self.deleted_from("ipns").await,
             Err(e) => Err(e.into()),
         }
     }

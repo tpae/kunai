@@ -22,6 +22,9 @@ struct Conns {
     turn: std::sync::atomic::AtomicUsize,
 }
 
+/// How long a connection waits for a lock of another process.
+pub const BUSY: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// KiB of the database each connection keeps in memory. SQLite's own 2 MiB
 /// is not enough to walk down an index of tens of millions of rows.
 const CACHE_KIB: i64 = 16 << 10;
@@ -585,7 +588,10 @@ impl Db {
         let mut c = Connection::open(path)?;
         check_version(&c)?;
         // Deleted rows are overwritten: a revoked grant leaves no bytes.
-        c.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
+        // FULL: the log is on the disk before a commit returns. It is SQLite's
+        // default, which a build option can change, and what a client is told
+        // rests on it (docs/durability.md).
+        c.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
         migrate(&mut c)?;
         c.execute_batch(&format!("PRAGMA cache_size = -{CACHE_KIB};"))?;
         c.set_prepared_statement_cache_capacity(STATEMENTS);
@@ -625,7 +631,7 @@ impl Db {
         let _ = c.busy_timeout(std::time::Duration::from_secs(1));
         let r = c.execute_batch("BEGIN IMMEDIATE; INSERT OR REPLACE INTO meta (key, value) VALUES ('health', '');");
         let _ = c.execute_batch("ROLLBACK");
-        let _ = c.busy_timeout(std::time::Duration::from_secs(5));
+        let _ = c.busy_timeout(BUSY);
         r.is_ok()
     }
 

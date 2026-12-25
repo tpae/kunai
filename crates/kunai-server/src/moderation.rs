@@ -245,12 +245,14 @@ impl Out<'_> {
         println!("  {:>12}  {}", c.entry.size, shown(path));
         let (Some(dir), true) = (to, matches!(c.entry.kind, Kind::File | Kind::Chunked | Kind::Symlink)) else { return Ok(()) };
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(path.rsplit('/').next().unwrap_or("content")))?;
-        if !self.tree {
-            use std::io::Write;
-            f.write_all(&tree::open_text(&c.key, &(self.src)(&c.cid)?)?)?;
-            return Ok(());
+        if self.tree {
+            tree::read_file_with(self.src, c, &mut |b| std::io::Write::write_all(&mut f, b).map_err(|e| kunai_core::Error::Invalid(e.to_string())))?;
+        } else {
+            std::io::Write::write_all(&mut f, &tree::open_text(&c.key, &(self.src)(&c.cid)?)?)?;
         }
-        tree::read_file_with(self.src, c, &mut |b| std::io::Write::write_all(&mut f, b).map_err(|e| kunai_core::Error::Invalid(e.to_string())))?;
+        // A copy that is kept as evidence is often followed by a removal.
+        f.sync_all()?;
+        crate::store::sync_dir(dir)?;
         Ok(())
     }
 }

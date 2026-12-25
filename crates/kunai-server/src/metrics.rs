@@ -47,6 +47,12 @@ pub async fn get(State(s): State<AppState>) -> Response {
     let (disk, room) = crate::api::disk_status(&s);
     p.one("kunai_up", "gauge", "1 while the index and the block store both work.", u8::from(up));
     p.one("kunai_accepting_pins", "gauge", "1 while new pins are taken: the disk is below its high-water mark.", u8::from(up && room));
+    p.one(
+        "kunai_store_answers",
+        "gauge",
+        "0 while the block store fails every request, and those that need it are refused at once.",
+        u8::from(s.store.answers()),
+    );
     if let Some(d) = disk {
         p.one("kunai_disk_used_ratio", "gauge", "How full the disk of KUNAI_DATA is.", d / 100.0);
     }

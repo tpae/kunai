@@ -114,9 +114,19 @@ impl AppState {
             }
         }
         let db = Db::open(&path)?;
+        // An index that names pins beside a store with nothing in it: the
+        // store is somewhere else. Taking it for a new one would hide that.
+        if layout == 0 && db.conn().query_row("SELECT EXISTS (SELECT 1 FROM held)", [], |r| r.get::<_, bool>(0))? {
+            anyhow::bail!(
+                "the block store is empty, and the index in {} names blocks in it. Is the store's disk mounted, or its bucket the right one? \
+                 If the blocks are lost, `kunai-server restore --force <backup>` brings them back",
+                cfg.data
+            );
+        }
         if layout < crate::store::LAYOUT {
             crate::layout::migrate(&db, &store, layout).await?;
         }
+        store.is_known();
         drop(lock);
         let kubo = cfg.kubo_api.as_deref().map(|u| Kubo::new(u, cfg.kubo_offline));
         if kubo.is_none() {

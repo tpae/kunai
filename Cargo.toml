@@ -51,6 +51,11 @@ tempfile = "3"
 [profile.release]
 lto = "thin"
 
+# Backtraces have file and line, and a build of every test takes a third of the
+# disk (D291).
+[profile.dev]
+debug = "line-tables-only"
+
 # Hashing, signing and sealing run thousands of times in the tests of whole
 # folders; without optimisation those take minutes.
 [profile.dev.package.sha1]

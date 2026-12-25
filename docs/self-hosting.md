@@ -381,7 +381,7 @@ protect the server:
 | `KUNAI_RATE_REPORTS_PER_HOUR` | 10 | Reports per client address |
 | `KUNAI_LINK_MAX_BYTES` | 1 GiB | A file or folder larger than this is not read out through a share link's own address: it answers with the `kunai get` command that fetches it |
 | `KUNAI_GRANT_SWEEP_SECS` | 60 | How often ended share links are deleted. One that ended is refused, and deleted, before that too |
-| `KUNAI_DISK_HIGH_WATER_PCT` | 90 | Refuse new pins (507, `instance_full`) while the data directory's disk is fuller than this. Updates to existing pins are still accepted. The operator's `/healthz` shows `disk.used_pct` |
+| `KUNAI_DISK_HIGH_WATER_PCT` | 90 | Refuse new pins (507, `instance_full`) while the data directory's disk is fuller than this, as `df` counts it: space the server may never use is not taken. Updates to existing pins are still accepted. The operator's `/healthz` shows `disk.used_pct` |
 | `KUNAI_MAX_VERSIONS` | 1000000 | Versions per pin, whatever its plan says |
 | `KUNAI_HEADER_TIMEOUT_SECS` | 15 | Time a client has to send request headers |
 | `KUNAI_REQUEST_TIMEOUT_SECS` | 60 | Time for a whole request, body included |

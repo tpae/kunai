@@ -200,6 +200,7 @@ run('s10-refs', async (browser, ok) => {
   await go(page, `/p/${pin}#@heads%2Ftags%2Fokapi/`);
   assert.equal((await verdict(page)).state, 'verified');
   const caught = await make();
+  await page.waitForFunction(() => /kunai added a commit of its own to .*: v\d+/.test(document.querySelector('#links-note').textContent));
   assert.match(await text(`${caught}/raw/src/main.rs`), /old\(\)/);
   await go(stranger.page, caught);
   assert.equal((await verdict(stranger.page)).state, 'verified');

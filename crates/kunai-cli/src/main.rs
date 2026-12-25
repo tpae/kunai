@@ -793,6 +793,7 @@ fn main() -> std::process::ExitCode {
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
+    kunai_cli::return_freed_blocks();
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {

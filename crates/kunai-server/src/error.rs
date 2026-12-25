@@ -82,6 +82,13 @@ impl From<kunai_core::Error> for ApiError {
 
 impl From<anyhow::Error> for ApiError {
     fn from(e: anyhow::Error) -> Self {
+        // Where it was found has logged it.
+        if e.downcast_ref::<crate::store::Unavailable>().is_some() {
+            let mut a =
+                Self::new(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable", "this instance cannot reach its block store now; try again in a minute");
+            a.retry_after = Some(30);
+            return a;
+        }
         ApiError::internal(e)
     }
 }

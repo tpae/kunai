@@ -397,7 +397,42 @@ fuzz() { step "Fuzzing: 30 seconds for each target"; KUNAI_FUZZ_NEW=$(mktemp -d)
 s3store() { (eval "$(scripts/minio.sh env)"; t "$@"); }
 
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"; scripts/minio.sh stop; scripts/kubo-offline.sh stop >/dev/null 2>&1 || true' EXIT
+# Everything a gate puts into a temporary directory goes into this one, which
+# is emptied after each gate, however its tests ended.
+mkdir "$TMP/run"; export TMPDIR=$TMP/run
+stopped() { [ -z "${WATCH:-}" ] || kill "$WATCH" 2>/dev/null || true; scripts/minio.sh stop; scripts/kubo-offline.sh stop >/dev/null 2>&1 || true; rm -rf "$TMP"; }
+trap stopped EXIT
+
+# The disk `all` needs with an empty target/ (scripts/README.md says how it was measured).
+NEEDS_GB=25
+free_mb() { df -Pm . | awk 'NR == 2 { print $4 }'; }
+# What a gate leaves and no later one reads: its temporary files, the state of
+# incremental builds, and the builds that one gate alone uses.
+tidy() {
+  rm -rf "${TMP:?}/run"; mkdir "$TMP/run"
+  rm -rf target/debug/incremental target/release/incremental
+  case "$1" in
+    fuzz) rm -rf fuzz/target ;;
+    s5) rm -rf target/install-test ;;
+  esac
+}
+all() {
+  local have start least g
+  have=$(du -sm target fuzz/target 2>/dev/null | awk '{ n += $1 } END { print n + 0 }')
+  start=$(free_mb)
+  if [ $((start + have)) -lt $((NEEDS_GB * 1024)) ]; then
+    echo "verify all needs $NEEDS_GB GB, and there are $((start / 1024)) GB free beside $((have / 1024)) GB of earlier builds" >&2; exit 1
+  fi
+  echo "$start" > "$TMP/least"
+  (while sleep 5; do n=$(free_mb); [ "$n" -ge "$(cat "$TMP/least")" ] || echo "$n" > "$TMP/least"; done) & WATCH=$!
+  for g in "$@"; do
+    "$g"
+    tidy "$g"
+    echo "done $g: $(($(free_mb) / 1024)) GB free, $((SECONDS / 60)) min so far"
+  done
+  least=$(cat "$TMP/least")
+  echo; echo "disk: $(((start - least) / 1024)) GB more than at the start at the most, beside $((have / 1024)) GB of earlier builds"
+}
 s10() {
   step "S10 A: versions with any parents, sealed names, two pushes at once, a kill at every request, prune, re-keying over branches,"
   step "    limits by plan, pins from before, and what a stranger's node walks"
@@ -423,7 +458,7 @@ case "${1:-all}" in
   i2m0) i2m0 ;; i2b) i2b ;; i2c) i2c ;; s2) s2 ;; s3) s3 ;; s4) s4 ;; s5) s5 ;; s6) s6 ;; s7) s7 ;; s8) s8 ;; s9) s9 ;; s10) s10 ;;
   fuzz) fuzz ;; lint) lint ;; deps) deps ;; debug) debug ;; release) release ;; web) web ;;
   1) m1 ;; 2) m2 ;; 3) m3 ;; 4) m4 ;; 5) m5 ;; 6) m6 ;; 7) m7 ;; fixes) fixes ;;
-  all) lint; deps; debug; release; web; fuzz; m1; m2; m3; m4; m5; m6; m7; fixes; i2m0; i2b; i2c; s2; s3; s4; s5; s6; s7; s8; s9; s10 ;;
+  all) all lint deps debug release web fuzz m1 m2 m3 m4 m5 m6 m7 fixes i2m0 i2b i2c s2 s3 s4 s5 s6 s7 s8 s9 s10 ;;
   *) echo "usage: $0 lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|s10|all" >&2; exit 2 ;;
 esac
 echo; echo "verify ${1:-all}: passed"

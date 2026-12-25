@@ -12,6 +12,7 @@ axum.workspace = true
 tokio.workspace = true
 rusqlite.workspace = true
 object_store.workspace = true
+thiserror.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "multipart", "json", "query"] }
 serde.workspace = true
 serde_bytes.workspace = true

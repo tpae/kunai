@@ -227,7 +227,15 @@ pub async fn all(cfg: &Config) -> Vec<Finding> {
             Ok(v)
         });
         let name = format!("the block store ({})", cfg.blockstore);
-        f.result(&name, store.await, |v| match *v {
+        let store = store.await;
+        let named = path.exists()
+            && rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .and_then(|c| c.query_row("SELECT EXISTS (SELECT 1 FROM held)", [], |r| r.get::<_, bool>(0)))
+                .unwrap_or(false);
+        if named && matches!(store, Ok(0)) {
+            f.say(Is::Wrong, format!("{name} is empty, and the index names blocks in it. Is its disk mounted, or its bucket the right one?"));
+        }
+        f.result(&name, store, |v| match *v {
             0 => "empty; can be written, read and deleted from".into(),
             v => format!("layout {v}; can be written, read and deleted from"),
         });

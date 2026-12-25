@@ -167,7 +167,9 @@ fn next(
     let n = prev.last_n() + 1;
     let mut meta = verify::open_meta(&prev.record, &seed.root_key(index, prev.record.enc.epoch))?;
     let parent = meta.git.id20()?;
-    meta.git = git::unstamped();
+    let f = git::by_kunai(&pin.to_string(), now, "from here on nothing opens with a key that was kept from before");
+    meta.git =
+        crate::records::Git { author: Some(f.author), committer: Some(f.committer), headers: Some(f.headers), message: Some(f.message), ..git::unstamped() };
     git::stamp(&mut meta, &pin.to_string(), now, tree, &[parent], prev.record.enc.epoch != key.epoch);
     let is_tree = content.is_none();
     meta.check_shape(is_tree)?;
@@ -203,7 +205,11 @@ pub fn catch_up(
     use crate::wire::{BatchBody, BatchVersion};
     let at = names.refs.get(name).cloned().ok_or_else(|| Error::Invalid("the pin has no such branch".into()))?;
     let title = verify::open_meta(rec, &seed.root_key(index, rec.enc.epoch))?.title;
-    let fields = git::synthesize(&prev.pin.to_string(), now, title.as_deref());
+    let fields = git::by_kunai(
+        &prev.pin.to_string(),
+        now,
+        "this branch had not moved since. Its files are sealed once more, so that it can be the\ndefault branch or be shared without the older keys",
+    );
     let before = build::found_before(seed, index, rec);
     let parent = build::Parent { cid: at.at, id: at.peeled()?, epoch: rec.enc.epoch, findings: &before };
     names.last += 1;

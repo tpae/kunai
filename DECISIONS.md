@@ -3099,3 +3099,41 @@ A name is one percent-encoded segment, so that `a/b` as a branch and `b` in the 
 `git push` asked git whether a move is a fast-forward, which commits are new, and whether a name still leads to what it left, each with a program of its own: 11 ms of a push that
 takes 90. If every way back from the pushed commits comes to one known commit within 64 steps, reading them through the `cat-file` that is open anyway answers all three, and
 exactly: everything found builds on that commit, so that commit reaches none of it. In every other case git is asked as before.
+
+## Session 11: gaps that need no server and no change of format
+
+### D287: freed blocks go back to the system
+
+Re-key held no more than its 16 MiB budget, and still grew with the file: 130 MiB for 192 MiB, 139 for 576, and up to 176 by hand for 960. What grew was the allocator. glibc
+serves a large block with `mmap` and gives it back on `free`, until the first such `free`: that raises its threshold to the block's size, and from then on every 1 MiB
+block comes from the arena of the thread that asked. Work moves over many threads, each arena keeps what it had at its fullest, and the sum depends on which threads ran, so it differs by machine
+and by run. `MALLOC_MMAP_THRESHOLD_=131072` made it flat at 91 MiB, which shows the cause.
+
+The binaries now set that threshold themselves (`mallopt`, on glibc only), as their first act. After it: 89 MiB for 192 MiB and 90 MiB for 576. The cost is a system call and fresh pages for each
+large block, which is small beside hashing and sealing it. A pool of buffers was the other way; it would have to be threaded through every caller, `reqwest` included, and the allocator does it already.
+
+The test runs the child on two cores, whatever the machine has, as that is where it failed. It allows 24 MiB of growth and 124 MiB in all. With a re-key made to hold every block it
+measures 404 and 861 MiB and fails.
+
+### D288: how full a disk is, as df says it
+
+The refusal at `KUNAI_DISK_HIGH_WATER_PCT` took used space as total minus what is available. Space that the process may never use, such as the blocks reserved for root or the rest of a container's
+allowance, counted as taken, and a machine with 25 GB free was "90% full". It is now used / (used + available), which is what `df` prints and what can still change by writing.
+
+### D289: a store that is gone is an error
+
+A block that is not found is a 404 only in a store that is there. When something is not found, the server looks for the store's own mark, `meta/layout`, and answers 503 `store_unavailable` with
+`Retry-After` when that is gone too; the operator's health and metrics count it. It costs one look at a file, or, in S3, one request in ten seconds, and only on a miss. Writes to a local
+store look first, because the library makes the directories it needs: a publish while the disk is not mounted would begin a second store in the mount point. At start, an index that names blocks beside an empty store is refused, and `check` says so.
+
+### D290: what kunai commits says that kunai did
+
+After a re-key a branch gets one more version, with the same files under the new keys. Its author and committer were the pin's owner, and nobody was told: `git pull` brought a commit that nobody had made.
+Now the author is `kunai (automatic) <PIN@kunai>`, the message says that kunai made it, that no file changed and why, and the CLI and the app say it when it happens. The fields were always
+free text that the publisher seals; no format changes. Versions made before keep what they say.
+
+### D291: verify all in one run, on a normal disk
+
+The gate could not finish on the disk of the machine it was run on. Builds carry debug information that no test reads, and each gate left its temporary files to the next. The dev profile now keeps line tables only: backtraces still have
+file and line, and a debugger shows no variables (`CARGO_PROFILE_DEV_DEBUG=2` brings them back). `verify.sh` gives every gate one directory for its temporary files, empties it after the gate, and removes builds that
+only one gate uses. It refuses to start with too little disk and prints the most it took, so the number in scripts/README.md can be checked by every run.

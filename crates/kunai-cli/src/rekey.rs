@@ -65,6 +65,8 @@ pub fn rekey(inst: &Instance, seed: &Seed, pin: &PinId, path: &str, progress: Pr
         match inst.publish(&p) {
             Ok(answer) => {
                 inst.record_seq(pin, p.seq);
+                let on = kunai_core::names::Names::of_owner(seed, index, &state)?.default;
+                say_added(on.as_deref().unwrap_or(kunai_core::names::MAIN), p.n);
                 let above = live.into_iter().filter(|l| !core::ends(&l.path, &path) && core::ends(&path, &l.path) && l.version.is_none()).collect();
                 return Ok(Rekeyed { published: published(inst, &p, &answer), path, ended, above, sent });
             }
@@ -123,6 +125,14 @@ impl tree::Resealing for Again {
     }
 }
 
+/// Said at the moment kunai adds a commit that nobody asked for by name.
+pub fn say_added(branch: &str, n: u64) {
+    eprintln!(
+        "kunai added a commit of its own to {}: version {n}, with the same files under the keys the pin has since its re-key. `git pull` brings it",
+        kunai_core::util::shown(branch.strip_prefix(kunai_core::names::BRANCHES).unwrap_or(branch))
+    );
+}
+
 /// The re-keyed paths of a pin, which the tree of a new version follows.
 pub(crate) type Epochs = (u64, Vec<kunai_core::records::Rekeyed>);
 
@@ -159,6 +169,7 @@ pub fn catch_up(inst: &Instance, seed: &Seed, pin: &PinId, name: &str) -> Result
         match inst.post_signed("/api/v1/publish/batch", &mut || Ok(up.body.clone())) {
             Ok(_) => {
                 inst.record_seq(pin, up.seq);
+                say_added(name, up.n);
                 return Ok(epochs);
             }
             Err(PublishError::Conflict(_)) => continue,

@@ -489,7 +489,8 @@ export async function namesOf(index, state) {
 }
 
 /// The version that the branch or tag `full` is at, a branch's under the
-/// keys the pin has now, and the epoch of those: `{at, epoch}`. A branch that has not moved since a re-key is not: its files are
+/// keys the pin has now, and the epoch of those: `{at, epoch, added}`, `added` the number of
+/// the version that this had to publish, if it did. A branch that has not moved since a re-key is not: its files are
 /// sealed again and published on it, so that a link to it is worth its name.
 export async function caughtUp(index, full) {
   const seed = await getSeed();
@@ -512,7 +513,7 @@ export async function caughtUp(index, full) {
       if (!next) return { at, epoch };
       await postCBOR('/api/v1/publish/batch', next.body);
       recordSeq(pin, next.seq);
-      return { at: next.version, epoch };
+      return { at: next.version, epoch, added: next.n };
     } catch (e) {
       if (e.status !== 409) throw e; // someone published in between
     } finally {

@@ -775,7 +775,7 @@ function linkPanel({ index, names, view, d, version, old }) {
       [['Lock them out', 'really-lock', async (b) => {
         const { n } = await kunai.rekey(index, l.path, (done, of) => { if (of) b.textContent = `Sealing ${done} of ${of}…`; });
         const go = above.length ? ` ${above.join(', ')} still ${above.length === 1 ? 'opens' : 'open'} it, being for a folder above.` : '';
-        try { sessionStorage.setItem('kunai-note', `v${n} seals ${what} under new keys. Links made from now on open it from v${n} on.${go}`); } catch (_) { /* only the words are lost */ }
+        try { sessionStorage.setItem('kunai-note', `v${n} seals ${what} under new keys. kunai added it, a commit of its own with the same files. Links made from now on open it from v${n} on.${go}`); } catch (_) { /* only the words are lost */ }
         if (old) location.href = `/p/${d.pin}`; else location.reload();
         await new Promise(() => {});
       }]]);
@@ -837,10 +837,10 @@ function linkPanel({ index, names, view, d, version, old }) {
         await kunai.resolvePath(now.version, covers);
         return { version: now.version, terms: {} };
       }
-      const { at, epoch } = await kunai.caughtUp(index, follow);
+      const { at, epoch, added } = await kunai.caughtUp(index, follow);
       const v = at === d.version ? version : await kunai.olderVersion(await kunai.ownerAccess(index), at);
       if (v !== version) await kunai.resolvePath(v, covers);
-      return { version: v, terms: { follow, epoch } };
+      return { version: v, terms: { follow, epoch }, added };
     };
     form.addEventListener('changed', () => { anyway = false; $('#share-secrets')?.remove(); $('span', make).textContent = 'Copy new link'; });
     form.onsubmit = async (ev) => {
@@ -868,6 +868,7 @@ function linkPanel({ index, names, view, d, version, old }) {
         await l.made;
         made(l.link, await copied);
         await refresh();
+        if (to.added) note.textContent = `kunai added a commit of its own to ${kindly(to.terms.follow)}: v${to.added}, with the same files under the keys this pin has since it was re-keyed.`;
       } catch (e) {
         make.disabled = false;
         problem.textContent = `No link was made: ${e.message}`;

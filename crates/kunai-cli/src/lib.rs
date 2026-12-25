@@ -34,6 +34,19 @@ pub mod remote_helper;
 pub mod repo;
 pub mod share;
 
+/// Give freed blocks back to the system at once. glibc raises the size from
+/// which it does so each time a larger piece is freed. After the first block of
+/// 1 MiB every later one then stays in the arena of the thread that freed it, and a
+/// program that hands blocks from thread to thread grows with what has passed
+/// through it (D287). The first thing a program does; a size that is set stays.
+pub fn return_freed_blocks() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: a plain call that changes a number of the allocator.
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 << 10);
+    }
+}
+
 pub use open::{Reader, open, own_pin};
 
 pub const DEFAULT_INSTANCE: &str = "https://kunai.io";

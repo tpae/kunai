@@ -2,6 +2,7 @@
 //! URLs and speaks the remote-helper protocol on stdin and stdout.
 
 fn main() {
+    kunai_cli::return_freed_blocks();
     let args: Vec<String> = std::env::args().collect();
     let url = match (args.get(1), args.get(2)) {
         (_, Some(u)) => u.clone(),

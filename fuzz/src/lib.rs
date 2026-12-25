@@ -22,13 +22,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 type Target = fn(&[u8]);
-pub const TARGETS: [(&str, Target); 14] = [
+pub const TARGETS: [(&str, Target); 15] = [
     ("records", records),
     ("signed", signed),
     ("heads", heads),
     ("names", names),
     ("tree", tree),
     ("chunk_lists", chunk_lists),
+    ("pieces", pieces),
     ("grants", grants),
     ("keychain", keychain),
     ("car", car),
@@ -205,7 +206,7 @@ pub fn tree(b: &[u8]) {
         let _ = tree::follow(&mut src, &c, &[key.child("a", 0).tag()], &key.child("a", 0), "a");
         for k in tree::list_dir(&mut src, &node).unwrap_or_default() {
             let _ = tree::read_file(&mut src, &k);
-            let _ = tree::range_leaves(&mut src, &k, 0, k.entry.size);
+            let _ = tree::spans(&mut src, &k, 0, k.entry.size);
             let _ = tree::read_range(&mut src, &k, k.entry.size / 2, k.entry.size.min(k.entry.size / 2 + 100));
         }
     }
@@ -241,8 +242,74 @@ pub fn chunk_lists(b: &[u8]) {
     let _ = tree::read_file_param(&mut src, &c, 4, 3, &mut |_| Ok(()));
     let _ = tree::chunk_leaves(&mut src, &top, size, 1, 5, 4, 3);
     let _ = tree::read_file(&mut src, &c);
-    let _ = tree::range_leaves(&mut src, &c, size / 3, size / 2);
+    let _ = tree::spans(&mut src, &c, size / 3, size / 2);
     let _ = tree::read_range(&mut src, &c, size.saturating_sub(5), size);
+}
+
+/// The sealed side of a piece list, for the target below.
+#[derive(serde::Serialize)]
+struct Inner<'a> {
+    cut: &'a str,
+    #[serde(with = "serde_bytes")]
+    sizes: &'a [u8],
+}
+
+/// Compressed blocks and piece lists whose owner is the stranger: the first
+/// byte says which. What opens is no larger than a block; a file has the bytes
+/// its entry says or is refused; and what is compressed here opens again.
+pub fn pieces(b: &[u8]) {
+    let key = root().squeezing(true);
+    let Some((way, b)) = b.split_first() else { return };
+    let ad = kunai_core::crypto::ad_file_squeezed(&key.pin);
+    let form = if way & 1 == 0 { b.to_vec() } else { [&[1], b].concat() };
+    if let Ok(t) = tree::open_text(&key, &seal_det(&key.seal_key(), &ad, &form)) {
+        assert!(t.len() <= kunai_core::MAX_BLOCK);
+    }
+    assert_eq!(tree::open_text(&key, &tree::seal_text(&key, b).1).expect("what is sealed opens"), b);
+    let _ = tree::decode_block::<tree::PieceList>(b);
+
+    let mut blocks = Blocks { held: HashMap::new(), reads: 0 };
+    let mut made: Vec<Cid> = [&b"abcd"[..], b"ab", b"", &[b'x'; 200]]
+        .map(|t| {
+            let p = tree::seal_piece(&key, t);
+            blocks.held.insert(p.0, p.1);
+            p.0
+        })
+        .to_vec();
+    let mut rest = b;
+    let mut size = 0u64;
+    // A list: how many links, then for each which block and what size it says.
+    while let [n, s @ ..] = rest {
+        let n = (*n as usize % 9).min(s.len() / 3);
+        let (links, next) = s.split_at(n * 3);
+        rest = next;
+        let said: Vec<u64> = links.chunks(3).map(|l| u64::from(l[1]) << (l[2] % 64)).collect();
+        size = said.iter().fold(0, |a: u64, b| a.wrapping_add(*b));
+        let sizes: Vec<u8> = said.iter().flat_map(|s| s.to_be_bytes()).collect();
+        let inner = to_cbor(&Inner { cut: if n % 2 == 0 { "keyed" } else { "fixed" }, sizes: &sizes });
+        let pieces = links.chunks(3).map(|l| made[l[0] as usize % made.len()]).collect();
+        let l = to_cbor(&tree::PieceList { pieces, sealed: seal_det(&key.seal_key(), &kunai_core::crypto::ad_pieces(&key.pin), &inner) });
+        made.push(cbor_cid(&l));
+        blocks.held.insert(cbor_cid(&l), l);
+        if made.len() > 40 {
+            break;
+        }
+    }
+    let Some(top) = made.last().copied().filter(|_| made.len() > 4) else { return };
+    let entry = Entry { name: "f".into(), kind: Kind::Chunked, size, exec: false, git: vec![1; 20], epoch: 0, mode: None };
+    let c = Child { entry, cid: top, key };
+    let mut src = |x: &Cid| blocks.get(x);
+    let mut got = 0;
+    let whole = tree::read_file_with(&mut src, &c, &mut |p| {
+        got += p.len() as u64;
+        Ok(())
+    });
+    assert!(whole.is_err() || got == size);
+    let _ = tree::spans(&mut src, &c, size / 3, size / 2);
+    let (from, to) = (size / 2, size.min((size / 2).saturating_add(5)));
+    if let Ok(r) = tree::read_range(&mut src, &c, from, to) {
+        assert_eq!(r.len() as u64, to - from);
+    }
 }
 
 /// A grant as it comes, and one whose sealed parts are the input.

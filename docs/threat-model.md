@@ -95,7 +95,7 @@ Has the public address and the source.
 **Can:** publish, without an account; fetch any block, record, or IPNS record whose
 name they know; see for a pin ID how many versions it has, when they were made and
 their sealed sizes; walk the shape of its tree (how many entries each folder has,
-sealed sizes, which entries stayed the same, which chunks of one file are equal);
+sealed sizes, which entries stayed the same, which pieces of one file are equal);
 use their address's rate limits, and those for pins without an account ([plans.md](plans.md)); report a link they
 have, which hands its token to the operator; see that a pin or link was removed by the instance.
 
@@ -226,8 +226,68 @@ client address. It cannot promise that an operator runs that server.
   A core dump or swap file of a machine in use may hold keys.
 - **Traffic.** Who fetches which blocks, and when, shows to whoever carries the
   traffic. An owner who writes to several pins from one address links them.
-- **Sizes.** File sizes show to the byte (sealed size less 40). Only grants are padded.
+- **Sizes.** What a block takes when sealed shows to the byte. For a file stored without compression that is
+  its size plus 40; for a compressed one it is the compressed size plus 41, which says less about its size and
+  something about its content (next section). Only grants and the owner's notes are padded.
 - **IPFS.** Once a node elsewhere has fetched a block, no removal reaches it.
 - **Availability.** One server, one database file. See [scaling.md](scaling.md).
 - **SHA-1.** Git object IDs are SHA-1. Kunai never relies on them for integrity: every
   block is named by SHA-256 and signed. A clone is as strong as git itself.
+
+## Compression
+
+Since layout 4 ([SPEC.md](../SPEC.md#compression)) a block's text is compressed before it is sealed. The sealed
+size then depends on what the text says, not only on how long it is. The server, the CDN and any stranger who knows
+a block's name see that size. This is what follows.
+
+**Somebody who can write next to a secret can guess it.** If one block holds a secret and text that an attacker
+chooses, the block gets smaller when the chosen text repeats the secret, or its beginning. By trying values and
+watching sizes the secret can be guessed piece by piece (the attack on compressed web traffic known as CRIME and
+BREACH). For kunai an attacker would need all of:
+
+1. a way to get text of their choice into the *same block* as the secret: the same file (for a file over 1 MiB, the
+   same piece), published by the owner. For example a log, a form's answers or a data export that a job publishes
+   every hour. For names, the same folder: a contributor's file names are compressed with the other names in that folder;
+2. many versions, each with another guess: at least tens for each byte of the secret, since one version gives one
+   size. Zstandard's sizes also move with things other than the match, so in practice more;
+3. the blocks' names and sizes, version by version. Whoever runs the instance or its CDN has them, as has anybody
+   who knows the pin's ID;
+4. nothing else in the block that changes between guesses, or enough versions to average it out.
+
+Every block is compressed alone, so nothing leaks from one file into the size of another, nor from one pin into
+another. Titles, commit messages, share links and the names of branches are not compressed. An account's own
+pin, which lists an owner's pins, never is.
+
+**What to do.** Turn it off for a pin whose files mix a secret with what others can write: `kunai publish
+--no-compress`, or `kunai compression <pin> off` for one that exists. It counts for blocks made from then on and
+is kept through re-keying. `KUNAI_COMPRESS=off` turns it off for every new pin a machine makes, those of a first
+`git push` too. The switch is in the owner's sealed note. That a pin has it off is not written anywhere in the
+clear, but can be seen to be likely when its text files are as large as text files are.
+
+**What else sizes say.**
+
+- How well a block compressed is a weak hint of its kind to somebody who knows, or can guess, how long the
+  text is. Alone, the size of a compressed block does not say whether it is a small text or a large one that compressed well, or
+  something that does not compress.
+- The pieces of a large file are at most 1 MiB, and all but the last at least 512 KiB, before compression. A sealed
+  piece under 512 KiB in the middle of a file shows that the file compresses; so it is probably text or a table, and no archive or video.
+- When a file that was stored before layout 4 changes a little, its old block (not compressed) and its new one are
+  both there: their two sizes show how well this file compresses.
+- A known file at an unknown path: before, its exact size was visible; now its compressed size is, and since compression is
+  the same for everybody, whoever has the file can compute that too. So neither better nor worse.
+
+**A small block that opens to a large one.** A block opens to at most 1 MiB, which is checked before memory is taken. A
+reader who holds a compressed block of a hundred bytes may have to hold 1 MiB for it, and a share link's owner can
+make the server do that: it holds one piece of a file at a time, and the bytes sent count against the same limits as before.
+
+## Where a large file is cut
+
+Large files are cut into pieces where their content says ([SPEC.md](../SPEC.md#cutting)). Done plainly, the sizes
+of the pieces would name the file: anybody with the same file would get the same sizes. Here the places depend on a
+key of the file's own, so two pins, two paths and two epochs cut the same file differently. What remains:
+
+- The number of pieces and the sum of their sizes say about how large the file is (for one that does not compress, exactly), as before.
+- From one version to the next, the pieces that changed show about where a file was edited, within 1 MiB or two. Fixed pieces
+  showed that too for a change in place. After an insertion they changed to the end of the file; now it shows where it was.
+- Content that repeats exactly over more than a few MiB gives pieces that are equal, and so are seen to be. That was
+  so before when the repetition fitted 1 MiB; it is so for more periods now.

@@ -73,6 +73,14 @@ bench = false
 required-features = ["fuzzer"]
 
 [[bin]]
+name = "pieces"
+path = "fuzz_targets/pieces.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzer"]
+
+[[bin]]
 name = "chunk_lists"
 path = "fuzz_targets/chunk_lists.rs"
 test = false

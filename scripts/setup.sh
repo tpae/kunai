@@ -38,6 +38,10 @@ if ! command -v ssh-keygen >/dev/null; then # signatures of releases, scripts/in
   echo "== OpenSSH's client"; apt-get update -qq && apt-get install -y -qq openssh-client >/dev/null
 fi
 
+if ! command -v clang-18 >/dev/null; then # zstd for the browser, scripts/build-web.sh
+  echo "== clang 18"; apt-get update -qq && apt-get install -y -qq clang-18 >/dev/null
+fi
+
 echo "== Rust: the wasm32 target"
 rustup target add wasm32-unknown-unknown
 
@@ -46,9 +50,9 @@ if ! wasm-bindgen --version 2>/dev/null | grep -q " $WASM_BINDGEN$"; then
   cargo install --locked wasm-bindgen-cli --version "$WASM_BINDGEN"
 fi
 
-echo "== Python venv for the independent test-vector generator (cbor2, PyNaCl)"
+echo "== Python venv for the independent test-vector generator (cbor2, PyNaCl, zstandard)"
 if [ ! -x "$VENV/bin/python" ]; then python3 -m venv "$VENV"; fi
-"$VENV/bin/pip" install -q cbor2 PyNaCl
+"$VENV/bin/pip" install -q cbor2 PyNaCl zstandard
 
 echo "== Playwright for the browser tests"
 if ! NODE_PATH=$(npm root -g) node -e "require('playwright')" 2>/dev/null; then

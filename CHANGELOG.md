@@ -28,6 +28,9 @@ The first release that is meant to be installed. Protocol 2, and records of sche
 - Long histories clone and fetch several times faster over a slow connection.
 - The app's page loads the WebAssembly module when something needs it.
 - `kunai links | head` and the like end quietly.
+- Content is compressed before it is encrypted: histories of source code take about a third of the space. `kunai publish --no-compress` and
+  `kunai compression <pin> off` turn it off for a pin.
+- An insertion into a large file uploads the part around it, not all that comes after it.
 - `kunai check-app <instance>` says whether an instance serves exactly a signed release of the app, and which one. The app shows its build under "More".
 - Releases are signed. The installer checks the signature and installs nothing without it.
 - **A recovery phrase:** your key as 24 words to write on paper. The app offers it at the first pin, the CLI with `kunai key new` (or `kunai key phrase` for a key you have). `kunai key restore` and the app's sign-in take it.

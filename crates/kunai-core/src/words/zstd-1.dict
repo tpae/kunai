@@ -1,0 +1,648 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [ -z "${1:-}" ]; then
+  echo "usage: $0 <file>" >&2
+  exit 1
+fi
+for f in "$@"; do
+  echo "$f"
+done
+while read -r line; do
+done < "$1"
+trap 'rm -rf "$tmp"' EXIT
+export PATH="$HOME/.local/bin:$PATH"
+apt-get update && apt-get install -y --no-install-recommends
+docker build -t . && docker run --rm -it -p 8080:8080 -v "$PWD:/app"
+FROM python:3.12-slim
+FROM node:22-alpine AS build
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN pip install --no-cache-dir -r requirements.txt
+EXPOSE 8080
+CMD ["python", "-m", "
+.PHONY: all build test clean
+SELECT * FROM users WHERE id = ? ORDER BY created_at DESC LIMIT 10;
+CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY, name TEXT NOT NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
+INSERT INTO items (name) VALUES (?);
+UPDATE items SET name = ? WHERE id = ?;
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches:
+      - main
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: Linux, python: '3.12', os: ubuntu-latest}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: 'pip'
+      - run: npm ci
+      - run: npm test
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+repos:
+  - repo: https://github.com/
+    rev: v1.0.0
+    hooks:
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "
+version = "0.1.0"
+description = "
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+dependencies = [
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "W"]
+[package]
+edition = "2021"
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+[dev-dependencies]
+{
+  "name": "",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "test": "node --test",
+    "start": "node index.js",
+    "lint": "eslint ."
+  },
+  "dependencies": {
+  },
+  "devDependencies": {
+    "typescript": "^5.0.0"
+  },
+  "license": "MIT"
+}
+{"id": 1, "name": "", "type": "string", "value": null, "enabled": true, "items": [], "url": "https://www.example.com/", "description": "", "created_at": "2026-01-01T00:00:00Z"}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title></title>
+  <link rel="stylesheet" href="style.css">
+  <script src="https://cdn.example.com/script.js"></script>
+</head>
+<body>
+  <header>
+    <nav>
+      <ul>
+        <li><a href="/">Home</a></li>
+        <li><a href="/about">About</a></li>
+      </ul>
+    </nav>
+  </header>
+  <div class="container">
+    <h1></h1>
+    <p></p>
+    <form method="post" action="">
+      <label for="username">Username</label>
+      <input type="text" name="username" id="username" required>
+      <input type="password" name="password" id="password">
+      <input type="submit" value="Submit">
+      <button type="submit" class="btn btn-primary">Save</button>
+    </form>
+    <table>
+      <thead><tr><th></th></tr></thead>
+      <tbody><tr><td></td></tr></tbody>
+    </table>
+    <img src="" alt="" width="100" height="100">
+    <span class=""></span>
+  </div>
+</body>
+</html>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M0 0h24v24H0z"/></svg>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-size: 16px;
+  line-height: 1.5;
+  color: #333;
+  background-color: #fff;
+}
+a { color: #0366d6; text-decoration: none; }
+a:hover { text-decoration: underline; }
+.container { max-width: 960px; margin: 0 auto; padding: 0 1rem; }
+  display: flex;
+  display: grid;
+  align-items: center;
+  justify-content: space-between;
+  border: 1px solid #ccc;
+  border-radius: 4px;
+  position: absolute;
+  overflow: hidden;
+  text-align: center;
+  font-weight: bold;
+  width: 100%;
+  height: auto;
+@media (max-width: 768px) {
+import React, { useState, useEffect } from 'react';
+import { readFile, writeFile } from 'node:fs/promises';
+const express = require('express');
+const app = express();
+export default function App() {
+  const [value, setValue] = useState(null);
+  useEffect(() => {
+  }, []);
+  return (
+    <div className="
+  );
+}
+'use strict';
+(function () {
+  document.addEventListener('DOMContentLoaded', function () {
+  const el = document.querySelector('
+  document.getElementById('
+    el.addEventListener('click', (event) => {
+      event.preventDefault();
+    });
+module.exports = {
+export const 
+export function 
+export async function 
+  try {
+    const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+    if (!response.ok) {
+      throw new Error(`HTTP error: ${response.status}`);
+    }
+    return await response.json();
+  } catch (error) {
+    console.error(error);
+  } finally {
+  }
+  for (let i = 0; i < items.length; i++) {
+  for (const item of items) {
+  if (typeof value === 'undefined' || value === null) {
+    return undefined;
+  } else {
+  this.
+  new Promise((resolve, reject) => {
+  Object.keys(
+  Array.isArray(
+  .map((x) => x.
+  .filter(
+  .then(function (
+interface Props {
+  name: string;
+  value?: number;
+  onChange: (value: string) => void;
+}
+type 
+public class Main {
+    private static final long serialVersionUID = 1L;
+    private final String name;
+    public static void main(String[] args) {
+        System.out.println("Hello, world!");
+    }
+    @Override
+    public String toString() {
+        return 
+    public void set
+    throw new IllegalArgumentException("
+import java.util.List;
+import java.util.ArrayList;
+import java.util.Map;
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <vector>
+#include <string>
+#ifndef 
+#define 
+#endif
+#ifdef __cplusplus
+extern "C" {
+#endif
+static inline int
+int main(int argc, char *argv[]) {
+    if (argc < 2) {
+        fprintf(stderr, "usage: %s <file>\n", argv[0]);
+        return 1;
+    }
+    for (int i = 0; i < n; i++) {
+    printf("%d\n", 
+    return 0;
+}
+typedef struct 
+const char *
+unsigned int 
+size_t 
+struct 
+sizeof(
+    if (ptr == NULL) {
+        return -1;
+    free(
+    memcpy(
+    case 
+        break;
+    default:
+std::string
+std::vector<
+template <typename T>
+namespace 
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+	if err != nil {
+		return nil, fmt.Errorf("
+		return err
+	}
+	defer 
+	for i, x := range 
+	switch 
+	case 
+	default:
+	return nil
+type  struct {
+	mu   sync.Mutex
+	name string `json:"name"`
+}
+func (s *
+func Test(t *testing.T) {
+	t.Run(tt.name, func(t *testing.T) {
+			t.Errorf("got %v, want %v", got, want)
+			t.Fatal(err)
+// Copyright 2026 The Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found in the LICENSE file.
+use std::collections::HashMap;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize)]
+pub struct 
+pub enum 
+impl 
+    pub fn new(
+    fn default() -> Self {
+        Self {
+    let mut 
+    match self {
+        Some(
+        None => 
+        Ok(())
+        Err(e) => return Err(e.into()),
+    }
+    .unwrap()
+    .map_err(|e| 
+    .collect::<Vec<_>>()
+    println!("{}", 
+    assert_eq!(
+    pub(crate) 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn 
+# Title
+
+A short description of the project.
+
+## Installation
+
+```bash
+pip install 
+npm install 
+git clone https://github.com/
+cd 
+```
+
+## Usage
+
+```python
+```
+
+## Development
+
+## Contributing
+
+Pull requests are welcome. For major changes, please open an issue first to discuss what you would like to change.
+
+## License
+
+[MIT](LICENSE)
+
+| Name | Description | Default |
+| --- | --- | --- |
+- [ ] 
+- [x] 
+1. 
+2. 
+> **Note**
+![](https://img.shields.io/
+# Changelog
+## [Unreleased]
+### Added
+### Changed
+### Fixed
+MIT License
+
+Copyright (c) 2026 
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
+Title
+=====
+
+.. toctree::
+   :maxdepth: 2
+
+.. code-block:: python
+
+.. note::
+
+   This is a note.
+
+.. versionadded:: 1.0
+.. versionchanged:: 
+.. deprecated:: 
+:param name: The name of the
+:type name: str
+:return: 
+:rtype: 
+:raises ValueError: 
+:class:`
+:meth:`
+:func:`
+:doc:`
+:ref:`
+.. autoclass:: 
+   :members:
+``None``
+``True``
+``False``
+For example, you can use the following code to create a new one. If you want to change this, see the documentation for more information about how it works and which options are available. This is the default, and it should not be used in production because there is no way to know whether the other one has been called with the same arguments. When this happens, the application will be started again before the next request is handled, so that every function that was registered is also available there.
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""A short description of this module."""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import collections
+import contextlib
+import dataclasses
+import datetime
+import functools
+import inspect
+import itertools
+import json
+import logging
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import threading
+import time
+import unittest
+from collections import defaultdict
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from functools import partial, update_wrapper, wraps
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple, Union
+
+import pytest
+import numpy as np
+
+logger = logging.getLogger(__name__)
+
+if TYPE_CHECKING:
+    from 
+
+T = TypeVar("T", bound=Callable[..., Any])
+
+
+class Example(object):
+    """This class is used to represent
+    
+    :param name: the name of the
+    :param value: the value to
+    """
+
+    default_config = {
+    }
+
+    def __init__(self, name: str, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.name = name
+        self._lock = threading.Lock()
+
+    def __repr__(self) -> str:
+        return f"<{type(self).__name__} {self.name!r}>"
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.close()
+
+    def __call__(self, *args, **kwargs):
+        return self.func(*args, **kwargs)
+
+    def __getattr__(self, name):
+        raise AttributeError(name)
+
+    def __iter__(self):
+        return iter(self.
+
+    @property
+    def value(self) -> str | None:
+        """The value, or ``None`` if it is not set."""
+        return self._value
+
+    @value.setter
+    def value(self, value: Any) -> None:
+        self._value = value
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> 
+        return cls(**data)
+
+    @staticmethod
+    def get(self, key, default=None):
+        try:
+            return self[key]
+        except KeyError:
+            return default
+
+    def setup_method(self):
+    def tearDown(self):
+
+
+@pytest.fixture
+def client():
+    with Client() as client:
+        yield client
+
+
+@pytest.mark.parametrize(
+    ("value", "expect"),
+    [
+        (None, 
+        (True, False),
+    ],
+)
+def test_something(tmp_path, monkeypatch, capsys):
+    with pytest.raises(ValueError, match="
+    with open(os.path.join(os.path.dirname(__file__), "
+        response = client.get("/")
+        assert response.status_code == 200
+    assert result == expected
+    assert isinstance(
+    assert "
+        self.assertEqual(
+        self.assertTrue(
+
+
+def decorator(f):
+    @wraps(f)
+    def wrapper(*args, **kwargs):
+        return f(*args, **kwargs)
+    return wrapper
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--verbose", action="store_true", help="show more output")
+    args = parser.parse_args(argv)
+    if not args:
+        raise TypeError("expected at least one argument")
+    if value is None:
+        return None
+    if value is not None and isinstance(value, str):
+        value = value.encode("utf-8")
+    elif hasattr(value, "
+    elif callable(
+    else:
+        for key, value in options.items():
+            if key not in 
+                continue
+        for i in range(len(
+        while True:
+            break
+    try:
+        import 
+    except ImportError:
+        pass
+    except Exception as e:
+        raise RuntimeError(
+            "This is not supported."
+            " Use the other one instead."
+        ) from e
+    finally:
+    kwargs.setdefault("
+    kwargs.pop("
+    warnings.warn(
+        "is deprecated and will be removed in version 2.0. Use
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    results = []
+    results.append(
+    return ", ".join(
+    return "".join(
+    return tuple(
+    return sorted(
+    return False
+    return True
+    return self
+    return result
+    lambda x: x
+    del 
+    global 
+    print(
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+from setuptools import setup, find_packages
+
+setup(
+    name="
+    packages=find_packages(),
+    include_package_data=True,
+    install_requires=[
+    ],
+    extras_require={
+    entry_points={"console_scripts": [
+)
+README.md LICENSE Makefile setup.py setup.cfg pyproject.toml requirements.txt package.json package-lock.json tsconfig.json Cargo.toml Cargo.lock go.mod go.sum Dockerfile docker-compose.yml .gitignore .gitattributes .editorconfig .github .pre-commit-config.yaml __init__.py __main__.py main.py app.py test_ conftest.py index.html index.js main.rs lib.rs mod.rs main.go CHANGELOG.md CONTRIBUTING.md docs tests src scripts examples templates static
+¦cgitTdexecôdkindgsymlinkdnamedlinkdsizeepoch ¦cgitTdexecôdkindcdirdnamectestsdsizeepoch ¦cgitTdexecôdkinddfilednameiREADME.mddsizeepoch 

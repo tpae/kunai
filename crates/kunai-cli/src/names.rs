@@ -131,6 +131,16 @@ pub fn change(inst: &Instance, seed: &Seed, pin: &PinId, edit: &mut dyn FnMut(&P
     bail!("the pin kept changing; try again")
 }
 
+/// Whether new blocks of a pin are compressed; `on` changes it. Blocks that
+/// are stored stay as they are.
+pub fn compression(inst: &Instance, seed: &Seed, pin: &PinId, on: Option<bool>) -> Result<bool> {
+    if let Some(on) = on {
+        change(inst, seed, pin, &mut |_, names| Ok(std::mem::replace(&mut names.plain, !on) == on))?;
+        return Ok(on);
+    }
+    Ok(!read(inst, seed, pin)?.1.plain)
+}
+
 /// Make another branch the default. Its old name stays where it is.
 pub fn set_default(inst: &Instance, seed: &Seed, pin: &PinId, name: &str) -> Result<()> {
     let full = branch(name);

@@ -3274,3 +3274,57 @@ ends and counts nothing: that is another alert. The size is asked for with one H
 ### D308: Litestream does not count its errors
 
 With the bucket gone, `litestream_sync_error_count` stayed 0 and no error series appeared. `KunaiReplicaBehind` therefore compares what the index did (`litestream_txid`) with what was sent (`PUT` operations). An alert on the error counters would never have fired.
+
+## Session 12, milestone 0: measuring with a network
+
+### D309: a delay proxy, not traffic shaping
+
+The kernel here has no `netem`. `kunai-far` is a TCP proxy that holds each chunk back for half the round trip in each direction, without a
+limit on bandwidth, and charges one round trip for a new connection. It adds no loss and no jitter, so its numbers are a lower bound for a real network of that distance. One
+stands between the clients and the server and one between the server and MinIO, so an upload that waits for the store pays both.
+
+## Session 12, milestone A: compression
+
+### D310: zstd at level 9, with a dictionary of our own
+
+Measured on the whole history of flask (9,555 file blocks and 11,652 tree blocks), as stored bytes against git's own size: level 3 without a dictionary 6.54
+times, level 9 6.25, level 15 6.14; level 9 with the dictionary 5.96. Before, 16.34. The target of 6 is therefore met only with the dictionary, and by little.
+
+- **The dictionary** (`words/zstd-1.dict`, 16,787 bytes) is a text written by hand of what source files and folders have in common, and raw content, not a trained one: small files have nothing of their own to refer to.
+  Phrases that occur in flask only were taken out again, since the measure would otherwise be of itself. It leans to Python and to Git's usual files; other languages gain less.
+- **Level 9** compresses about 50 MB/s on one core here, and gives up on random data at over 1 GB/s. Level 15 saves 2% more and its time was not measured.
+- **Each block starts from nothing**: a new context for every block. A context that was used before may find other matches, and then the bytes would depend on the order of the files.
+- **Form in the label, not in a flag.** A flag in the entry would change the entries of unchanged files' folders; a byte before every text would change every incompressible block. With the label, a block that does not compress is the block it was.
+- **The C library** (zstd-sys, version pinned with `=`), not a Rust port: the ports are decoders, or do not promise the same output from one version to the next. The price is a C compiler for the browser build too.
+
+### D311: sizes that the server is told
+
+The plan's limits count stored bytes, so compressed ones. The plaintext size would have to come from the client, which could say anything, and would tell the server how well each file compresses.
+The upload's announcement (`Kunai-Upload`) carries stored bytes for the same reason. A chunk list had the file's size in the clear, which said no more than its chunks did; a piece list seals it.
+
+### D312: trees are compressed too
+
+They were 28 MB of flask's 208, much of it git IDs, which do not compress; names, modes and field names do. A folder is split by the size of its entries before compression, so that a file added
+moves the same parts as before.
+
+### D313: the switch is in the owner's note
+
+It has to reach every device of the owner and must not show, so it is sealed with the note about names (`plain`, absent when false, so that notes of pins without it are the bytes they were). A reader without it, an older kunai, would ignore an unknown field
+where it is allowed and refuse it where it is not: the note is read strictly, so an older client cannot write to such a pin. It cannot write to one with compressed blocks either.
+
+## Session 12, milestone B: cutting
+
+### D314: marks, ranks and distances
+
+Considered and not built: a cut at the first candidate after a least size (as FastCDC does), whose sizes follow a curve that depends on how often candidates come. Taking the lowest rank in a window
+lines up again after one or two pieces: in ten insertions of 1 KiB near the start of 64 MiB, one whole piece changed besides the last. The table alone would leak (review brief, section 9), hence the distance.
+
+- **512 KiB to 1 MiB**, 768 KiB on average: a third more blocks than fixed pieces of 1 MiB. Smaller ones would line up sooner and cost a request and a row each.
+- **1.5 s for 1 GiB** on one core; candidates are looked for in parallel, the choice is in order.
+- **Re-keying keeps the cuts**, since a re-key reads and seals piece by piece without holding a file. The next change of such a file cuts it anew under the new key and uploads it whole, once.
+
+
+### D318: the browser's module needs clang
+
+zstd is C, and what it writes has to be the same bytes in the browser and in the CLI, so the browser runs the same C, compiled to WebAssembly with clang 18. Rust decoders exist; no other encoder
+would write the same frames. `scripts/build-web.sh` refuses another major version, since the committed files must be reproducible. Building the server and the CLI needs only a C compiler, as SQLite did before.

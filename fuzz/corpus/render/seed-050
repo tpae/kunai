@@ -1,4 +1,3 @@
-a.py
-def f():
-  '''doc'''
-  return 1 # c
+a.html
+<!-- c --><a href="x">t</a>
+<style>b{}</style>

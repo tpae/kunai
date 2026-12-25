@@ -242,6 +242,18 @@ fn rebuilt_tree(dir: &Path) -> String {
     git(&x, &w, &["write-tree"])
 }
 
+/// Bytes that do not compress: limits and sizes count what is stored.
+fn noise(n: usize) -> Vec<u8> {
+    let mut x = 0x9e37_79b9_7f4a_7c15u64;
+    let mut step = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x >> 32) as u32
+    };
+    std::iter::repeat_with(|| step().to_le_bytes()).flatten().take(n).collect()
+}
+
 fn sample(dirs: usize, per: usize, tag: &str) -> BTreeMap<String, FileNode> {
     let mut m = BTreeMap::new();
     for d in 0..dirs {
@@ -249,7 +261,7 @@ fn sample(dirs: usize, per: usize, tag: &str) -> BTreeMap<String, FileNode> {
             m.insert(format!("d{d}/sub/f{f}.txt"), FileNode::File { data: format!("{tag} {d}/{f}\n").into_bytes(), exec: false });
         }
     }
-    let big: Vec<u8> = (0..(2 * (1 << 20) + 12345)).map(|i: u32| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
+    let big = noise(2 * (1 << 20) + 12345);
     m.insert("assets/big.bin".into(), FileNode::File { data: big, exec: false });
     m.insert("bin/run.sh".into(), FileNode::File { data: b"#!/bin/sh\necho hi\n".to_vec(), exec: true });
     m.insert("latest".into(), FileNode::Symlink(b"d0/sub/f0.txt".to_vec()));
@@ -762,7 +774,7 @@ fn refused_pushes_publish_nothing() {
     write(&d, "ok.txt", b"fine\n");
     git(&d, &me, &["add", "-A"]);
     git(&d, &me, &["commit", "-q", "-m", "fine"]);
-    write(&d, "huge.bin", &vec![7u8; 5 << 20]);
+    write(&d, "huge.bin", &noise(5 << 20));
     git(&d, &me, &["add", "-A"]);
     git(&d, &me, &["commit", "-q", "-m", "huge"]);
     refused(&d, &["push", "origin", "main"], "file_size");

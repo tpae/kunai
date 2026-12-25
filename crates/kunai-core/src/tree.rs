@@ -10,7 +10,8 @@
 //!
 //! Kinds of entry and the block their link names:
 //! * `file`: one raw block with the whole file (at most one chunk).
-//! * `chunked`: a chunk-list block linking fixed-size raw chunks.
+//! * `chunked`: a piece-list block linking the raw blocks of its pieces, or a
+//!   chunk-list block of before layout 4, linking fixed-size raw chunks.
 //! * `dir`: a tree block.
 //! * `symlink`: one raw block holding the link target.
 //! * `gitlink`: a submodule, one raw block holding the commit ID it points at.
@@ -19,10 +20,11 @@
 //!   split such directories; see [`build_dir`]).
 
 use crate::cids::{Cid, DAG_CBOR, RAW, cbor_cid, check, raw_cid, sha256};
-use crate::crypto::{ad_file, ad_gitlink, ad_symlink, ad_tree, open_det, seal_det};
+use crate::crypto::{ad_file, ad_file_squeezed, ad_gitlink, ad_pieces, ad_symlink, ad_tree, ad_tree_squeezed, open_det, seal_det};
 use crate::git::{self, BlobHasher, GitEntry, Oid};
 use crate::keys::{NodeKey, Tag};
 use crate::records::to_cbor;
+use crate::squeeze::{squeeze, unsqueeze};
 use crate::{Error, MAX_BLOCK, Result, SEAL_OVERHEAD};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use unicode_normalization::{IsNormalized, is_nfc_quick};
@@ -124,6 +126,72 @@ pub struct ChunkList {
     pub size: u64,
 }
 
+/// A piece-list block: the pieces of one large file, or (for files of more
+/// than [`FANOUT`] pieces) lower lists. Links are in the clear, so that an
+/// instance can count and collect them; what they hold is sealed.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct PieceList {
+    pub pieces: Vec<Cid>,
+    /// [`Cuts`], sealed under the file's key.
+    #[serde(with = "serde_bytes")]
+    pub sealed: Vec<u8>,
+}
+
+/// How a file was cut.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Cut {
+    /// Every [`CHUNK`] bytes.
+    Fixed,
+    /// Where the content and the file's key say (see [`crate::cut`]).
+    Keyed,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Cuts {
+    cut: Cut,
+    /// The plaintext bytes under each link, 8 bytes each (big-endian), so
+    /// that the length of the list says nothing of them.
+    #[serde(with = "serde_bytes")]
+    sizes: Vec<u8>,
+}
+
+/// One piece of a file: the block, and which of the file's bytes it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Span {
+    pub cid: Cid,
+    pub at: u64,
+    pub len: u64,
+}
+
+/// Most piece lists inside each other. Two hold more than a file can.
+const MAX_LIST_DEPTH: usize = 4;
+
+/// What a DAG-CBOR block of a pin's content links to, without a key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Linking {
+    Tree(TreeBlock),
+    Chunks(ChunkList),
+    Pieces(PieceList),
+}
+
+impl Linking {
+    pub fn decode(bytes: &[u8]) -> Result<Linking> {
+        decode_block(bytes)
+            .map(Linking::Tree)
+            .or_else(|_| decode_block(bytes).map(Linking::Chunks))
+            .or_else(|_| decode_block(bytes).map(Linking::Pieces))
+            .map_err(|_: Error| Error::Record("neither a tree block nor a list of a file's pieces".into()))
+    }
+    pub fn links(self) -> Vec<Cid> {
+        match self {
+            Linking::Tree(t) => t.links,
+            Linking::Chunks(c) => c.chunks,
+            Linking::Pieces(p) => p.pieces,
+        }
+    }
+}
+
 /// Plaintext bytes of one chunk: sealed, it is one whole block.
 pub const CHUNK: usize = MAX_BLOCK - SEAL_OVERHEAD;
 /// Most links in one chunk-list block.
@@ -207,7 +275,15 @@ fn check_order<'a>(names: impl Iterator<Item = &'a str>) -> Result<()> {
 
 // ---------------------------------------------------------------- sealing
 
+/// The one form of a file's block under a key: compressed where the key says so
+/// and it helps, else as it is.
 fn leaf_block(key: &NodeKey, pt: &[u8]) -> Block {
+    if key.squeezes()
+        && let Some(z) = squeeze(pt)
+    {
+        let b = seal_det(&key.seal_key(), &ad_file_squeezed(&key.pin), &z);
+        return (raw_cid(&b), b);
+    }
     let b = seal_det(&key.seal_key(), &ad_file(&key.pin), pt);
     (raw_cid(&b), b)
 }
@@ -234,7 +310,12 @@ fn open_leaf(kind: Kind, key: &NodeKey, bytes: &[u8]) -> Result<Vec<u8>> {
     let ad = match kind {
         Kind::Symlink => ad_symlink(&key.pin),
         Kind::Gitlink => ad_gitlink(&key.pin),
-        _ => ad_file(&key.pin),
+        _ => {
+            if let Ok(z) = open_det(&key.seal_key(), &ad_file_squeezed(&key.pin), bytes, "file block") {
+                return unsqueeze(&z);
+            }
+            ad_file(&key.pin)
+        }
     };
     open_det(&key.seal_key(), &ad, bytes, "file block")
 }
@@ -295,8 +376,9 @@ pub fn chunk_lists(leaves: &[Cid], size: u64, chunk: usize, fanout: usize, out: 
     cid
 }
 
-/// A file, with chunk size and fanout as parameters (for tests and test
-/// vectors; [`build_file`] uses the fixed values).
+/// A file as it was stored before layout 4: chunks of one size, under lists
+/// that say in the clear how large it is. Nothing makes these any more but
+/// tests and test vectors, which show that they stay readable.
 pub fn build_file_with(name: &str, data: &[u8], exec: bool, key: &NodeKey, chunk: usize, fanout: usize) -> (Child, Vec<Block>) {
     let mut blocks: Vec<Block> = if data.is_empty() { vec![leaf_block(key, data)] } else { data.chunks(chunk).map(|c| leaf_block(key, c)).collect() };
     let leaves: Vec<Cid> = blocks.iter().map(|b| b.0).collect();
@@ -319,21 +401,44 @@ pub fn seal_piece(key: &NodeKey, bytes: &[u8]) -> Block {
 }
 
 /// The entry of a file whose pieces were sealed with [`seal_piece`], one
-/// after the other: what [`build_file`] makes of a file held in memory. The
-/// chunk lists go to `out`.
-pub fn file_of_pieces(name: &str, leaves: &[Cid], size: u64, exec: bool, git: Oid, key: &NodeKey, out: &mut Vec<Block>) -> Result<Child> {
+/// after the other: what [`build_file`] makes of a file held in memory.
+/// `pieces` has the plaintext bytes of each. The lists go to `out`.
+pub fn file_of_pieces(name: &str, pieces: &[(Cid, u64)], cut: Cut, exec: bool, git: Oid, key: &NodeKey, out: &mut Vec<Block>) -> Result<Child> {
     check_name(name)?;
-    if leaves.len() as u64 != size.div_ceil(CHUNK as u64).max(1) {
-        return Err(Error::Invalid(format!("{} pieces do not make a file of {size} bytes", leaves.len())));
+    let size = pieces.iter().map(|p| p.1).sum();
+    match pieces {
+        [] => Err(Error::Invalid("a file has at least one piece".into())),
+        [(cid, _)] => Ok(child(name, Kind::File, size, exec, git, key, *cid)),
+        _ => Ok(child(name, Kind::Chunked, size, exec, git, key, piece_lists(pieces, cut, key, FANOUT, out))),
     }
-    Ok(over_pieces(name, leaves, size, exec, git, key, CHUNK, FANOUT, out))
 }
 
-/// A regular file, sealed under its own `key`: one block, or chunks of
-/// [`CHUNK`] bytes under chunk lists of at most [`FANOUT`] links.
+/// The lists over `pieces`, by the rule of [`chunk_span`]. Returns the top
+/// one's CID.
+pub fn piece_lists(pieces: &[(Cid, u64)], cut: Cut, key: &NodeKey, fanout: usize, out: &mut Vec<Block>) -> Cid {
+    let under: Vec<(Cid, u64)> = match chunk_span(pieces.len(), fanout) {
+        None => pieces.to_vec(),
+        Some(span) => pieces.chunks(span).map(|p| (piece_lists(p, cut, key, fanout, out), p.iter().map(|p| p.1).sum())).collect(),
+    };
+    let cuts = Cuts { cut, sizes: under.iter().flat_map(|p| p.1.to_be_bytes()).collect() };
+    let sealed = seal_det(&key.seal_key(), &ad_pieces(&key.pin), &to_cbor(&cuts));
+    let b = to_cbor(&PieceList { pieces: under.iter().map(|p| p.0).collect(), sealed });
+    let cid = cbor_cid(&b);
+    out.push((cid, b));
+    cid
+}
+
+/// A regular file, sealed under its own `key`: one block, or pieces of at
+/// most [`CHUNK`] bytes, cut as [`crate::cut`] says, under lists of at most
+/// [`FANOUT`] links.
 pub fn build_file(name: &str, data: &[u8], exec: bool, key: &NodeKey) -> Result<(Child, Vec<Block>)> {
-    check_name(name)?;
-    Ok(build_file_with(name, data, exec, key, CHUNK, FANOUT))
+    let ends = if data.len() <= CHUNK { vec![data.len() as u64] } else { crate::cut::cuts(key, data) };
+    let starts = std::iter::once(0).chain(ends.iter().copied());
+    let cuts: Vec<&[u8]> = starts.zip(&ends).map(|(a, b)| &data[a as usize..*b as usize]).collect();
+    let mut blocks: Vec<Block> = cuts.iter().map(|p| leaf_block(key, p)).collect();
+    let pieces: Vec<(Cid, u64)> = blocks.iter().zip(&cuts).map(|(b, p)| (b.0, p.len() as u64)).collect();
+    let c = file_of_pieces(name, &pieces, Cut::Keyed, exec, git::blob_id(data), key, &mut blocks)?;
+    Ok((c, blocks))
 }
 
 /// A symbolic link. The target is 1 byte to one chunk, with no NUL.
@@ -372,12 +477,31 @@ pub fn dir_summary(children: &[Child]) -> Result<(Oid, u64)> {
     Ok((git::tree_id(&ge), size))
 }
 
-fn encode_node(children: &[Child], key: &NodeKey) -> Vec<u8> {
+/// A tree block, and the size it has or would have uncompressed: directories
+/// are split by that, so that where depends on nothing but their entries.
+fn encode_node(children: &[Child], key: &NodeKey) -> (Vec<u8>, usize) {
     let links = children.iter().map(|c| c.cid).collect();
     let tags = children.iter().flat_map(|c| if c.entry.kind == Kind::Part { [0; 8] } else { c.key.tag() }).collect();
     let entries: Vec<&Entry> = children.iter().map(|c| &c.entry).collect();
-    let sealed = seal_det(&key.seal_key(), &ad_tree(&key.pin), &to_cbor(&entries));
-    to_cbor(&TreeBlock { links, tags, sealed })
+    let text = to_cbor(&entries);
+    let (sealed, saved) = match key.squeezes().then(|| squeeze(&text)).flatten() {
+        Some(z) => (seal_det(&key.seal_key(), &ad_tree_squeezed(&key.pin), &z), text.len() - z.len()),
+        None => (seal_det(&key.seal_key(), &ad_tree(&key.pin), &text), 0),
+    };
+    // The length before a byte string is part of it: at most 4 bytes more.
+    let b = to_cbor(&TreeBlock { links, tags, sealed });
+    let whole = b.len() + saved + cbor_head(text.len() + SEAL_OVERHEAD) - cbor_head(text.len() + SEAL_OVERHEAD - saved);
+    (b, whole)
+}
+
+/// Bytes that DAG-CBOR writes before a string of `n` bytes.
+fn cbor_head(n: usize) -> usize {
+    match n {
+        0..24 => 1,
+        24..256 => 2,
+        256..65536 => 3,
+        _ => 5,
+    }
 }
 
 /// Builder convention for splitting a large directory: close a part after
@@ -400,7 +524,7 @@ fn split(children: Vec<Child>, key: &NodeKey, out: &mut Vec<Block>) -> Vec<Child
     let mut cur: Vec<Child> = Vec::new();
     let mut cur_size = 0usize;
     let mut close = |cur: &mut Vec<Child>, parts: &mut Vec<Child>| {
-        let b = encode_node(cur, key);
+        let b = encode_node(cur, key).0;
         let cid = cbor_cid(&b);
         out.push((cid, b));
         let size = cur.iter().map(|c| c.entry.size).fold(0u64, u64::saturating_add);
@@ -450,8 +574,8 @@ pub fn build_dir(name: &str, mut children: Vec<Child>, key: &NodeKey) -> Result<
     let mut blocks = Vec::new();
     let mut level = children;
     loop {
-        let b = encode_node(&level, key);
-        if b.len() <= MAX_BLOCK {
+        let (b, whole) = encode_node(&level, key);
+        if whole <= MAX_BLOCK {
             let cid = cbor_cid(&b);
             blocks.push((cid, b));
             return Ok((child(name, Kind::Dir, size, false, oid, key, cid), blocks));
@@ -619,7 +743,11 @@ fn check_part_depth(depth: usize) -> Result<()> {
 pub fn open_node(cid: &Cid, bytes: &[u8], key: &NodeKey) -> Result<Node> {
     check_depth(key)?;
     let block = tree_block(cid, bytes)?;
-    let entries: Vec<Entry> = decode_block(&open_det(&key.seal_key(), &ad_tree(&key.pin), &block.sealed, "tree block")?)?;
+    let text = match open_det(&key.seal_key(), &ad_tree_squeezed(&key.pin), &block.sealed, "tree block") {
+        Ok(z) => unsqueeze(&z)?,
+        Err(_) => open_det(&key.seal_key(), &ad_tree(&key.pin), &block.sealed, "tree block")?,
+    };
+    let entries: Vec<Entry> = decode_block(&text)?;
     if entries.len() != block.links.len() {
         return Err(Error::Record("a tree block has one entry per link".into()));
     }
@@ -859,6 +987,13 @@ pub fn follow(src: &mut Fetch, root: &Cid, route: &[Tag], key: &NodeKey, name: &
             return Ok(None);
         }
         child(name, Kind::Chunked, list.size, false, [0; 20], key, at)
+    } else if let Ok(list) = decode_block::<PieceList>(&bytes) {
+        let size = match open_pieces(&list, key) {
+            Ok((_, sizes)) => sizes.iter().try_fold(0u64, |a, n| a.checked_add(*n)).ok_or_else(|| Error::TooLarge("file".into()))?,
+            Err(Error::Decrypt(_)) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        child(name, Kind::Chunked, size, false, [0; 20], key, at)
     } else {
         let node = match open_node(&at, &bytes, key) {
             Ok(n) => n,
@@ -902,8 +1037,82 @@ fn find_tag(src: &mut Fetch, dir: &Cid, tag: &Tag, depth: usize, seen: &mut std:
     Ok(found.flatten())
 }
 
-/// The leaf CIDs `from..to` of a chunked file of `size` bytes, opening
-/// only the chunk lists that hold them.
+fn open_pieces(list: &PieceList, key: &NodeKey) -> Result<(Cut, Vec<u64>)> {
+    let c: Cuts = decode_block(&open_det(&key.seal_key(), &ad_pieces(&key.pin), &list.sealed, "piece list")?)?;
+    if c.sizes.len() != 8 * list.pieces.len() || list.pieces.is_empty() {
+        return Err(Error::Record("a piece list has one size per link".into()));
+    }
+    Ok((c.cut, c.sizes.chunks(8).map(|b| u64::from_be_bytes(b.try_into().unwrap())).collect()))
+}
+
+/// The pieces of a file, or of the target of a symlink, that hold its bytes
+/// `start..end`, opening only the lists that name them.
+pub fn spans(src: &mut Fetch, c: &Child, start: u64, end: u64) -> Result<Vec<Span>> {
+    Ok(spans_cut(src, c, start, end)?.1)
+}
+
+fn spans_cut(src: &mut Fetch, c: &Child, start: u64, end: u64) -> Result<(Cut, Vec<Span>)> {
+    let e = &c.entry;
+    let end = end.min(e.size);
+    match e.kind {
+        Kind::File | Kind::Symlink if e.size > CHUNK as u64 => Err(Error::Record(format!("entry {:?}: kind does not match its size", e.name))),
+        Kind::File | Kind::Symlink => Ok((Cut::Fixed, vec![Span { cid: c.cid, at: 0, len: e.size }])),
+        Kind::Chunked if e.size <= CHUNK as u64 => Err(Error::Record(format!("entry {:?}: kind does not match its size", e.name))),
+        Kind::Chunked if start >= end => Ok((Cut::Fixed, vec![])),
+        Kind::Chunked => {
+            let bytes = src(&c.cid)?;
+            check(&c.cid, &bytes)?;
+            if decode_block::<ChunkList>(&bytes).is_ok() {
+                let chunk = CHUNK as u64;
+                let first = start / chunk;
+                let leaves = chunk_leaves(src, &c.cid, e.size, first as usize, end.div_ceil(chunk) as usize, CHUNK, FANOUT)?;
+                let at = |i: usize| (first + i as u64) * chunk;
+                return Ok((Cut::Fixed, leaves.into_iter().enumerate().map(|(i, cid)| Span { cid, at: at(i), len: chunk.min(e.size - at(i)) }).collect()));
+            }
+            let mut out = vec![];
+            let cut = piece_spans(src, &c.key, &c.cid, &bytes, (0, e.size), (start, end), 0, &mut out)?;
+            Ok((cut, out))
+        }
+        _ => Err(Error::Invalid(format!("{:?} is not a file", e.name))),
+    }
+}
+
+/// What one list says of the bytes `held` (from, to) of a file, as far as
+/// `want` needs it.
+#[allow(clippy::too_many_arguments)]
+fn piece_spans(src: &mut Fetch, key: &NodeKey, cid: &Cid, bytes: &[u8], held: (u64, u64), want: (u64, u64), depth: usize, out: &mut Vec<Span>) -> Result<Cut> {
+    let bad = |m: &str| Error::Record(format!("piece list {cid}: {m}"));
+    if depth >= MAX_LIST_DEPTH || cid.codec() != DAG_CBOR {
+        return Err(bad("too many lists inside each other, or not a list"));
+    }
+    let list: PieceList = decode_block(bytes)?;
+    let (cut, sizes) = open_pieces(&list, key)?;
+    let leaves = list.pieces[0].codec() == RAW;
+    if list.pieces.iter().any(|p| (p.codec() == RAW) != leaves) || sizes.iter().any(|n| *n == 0 || (leaves && *n > CHUNK as u64)) {
+        return Err(bad("a piece has 1 byte to one chunk, and a list holds pieces or lists"));
+    }
+    if sizes.iter().try_fold(held.0, |a, n| a.checked_add(*n)) != Some(held.1) {
+        return Err(bad("its pieces do not add up to the file's size"));
+    }
+    let mut at = held.0;
+    for (p, len) in list.pieces.iter().zip(sizes) {
+        let to = at + len;
+        if to > want.0 && at < want.1 {
+            if leaves {
+                out.push(Span { cid: *p, at, len });
+            } else {
+                let b = src(p)?;
+                check(p, &b)?;
+                piece_spans(src, key, p, &b, (at, to), want, depth + 1, out)?;
+            }
+        }
+        at = to;
+    }
+    Ok(cut)
+}
+
+/// The leaf CIDs `from..to` of a file of `size` bytes stored before layout 4,
+/// opening only the chunk lists that hold them.
 pub fn chunk_leaves(src: &mut Fetch, list: &Cid, size: u64, from: usize, to: usize, chunk: usize, fanout: usize) -> Result<Vec<Cid>> {
     let bytes = src(list)?;
     check(list, &bytes)?;
@@ -943,35 +1152,51 @@ pub fn chunk_leaves(src: &mut Fetch, list: &Cid, size: u64, from: usize, to: usi
 }
 
 /// Read a file or symlink target, checking every block, the size and the
-/// git blob ID. The bytes go to `sink` one chunk at a time.
+/// git blob ID. The bytes go to `sink` one piece at a time.
 pub fn read_file_with(src: &mut Fetch, c: &Child, sink: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> {
-    read_file_param(src, c, CHUNK, FANOUT, sink)
+    let spans = spans(src, c, 0, c.entry.size)?;
+    read_spans(src, c, &spans, sink)
 }
 
+/// [`read_file_with`] for a file stored before layout 4 with another chunk
+/// size and fanout (tests and test vectors).
 pub fn read_file_param(src: &mut Fetch, c: &Child, chunk: usize, fanout: usize, sink: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> {
     let e = &c.entry;
     let size = usize::try_from(e.size).map_err(|_| Error::TooLarge("file".into()))?;
-    let mut hasher = BlobHasher::new(e.size);
     let leaves = match e.kind {
         Kind::File | Kind::Symlink if size <= chunk => vec![c.cid],
-        Kind::Chunked if size > chunk => {
-            let n = size.div_ceil(chunk);
-            chunk_leaves(src, &c.cid, e.size, 0, n, chunk, fanout)?
-        }
-        Kind::File | Kind::Symlink | Kind::Chunked => {
-            return Err(Error::Record(format!("entry {:?}: kind does not match its size", e.name)));
-        }
-        _ => return Err(Error::Invalid(format!("{:?} is not a file", e.name))),
+        Kind::Chunked if size > chunk => chunk_leaves(src, &c.cid, e.size, 0, size.div_ceil(chunk), chunk, fanout)?,
+        _ => return Err(Error::Record(format!("entry {:?}: kind does not match its size", e.name))),
     };
-    let n = leaves.len();
-    for (i, leaf) in leaves.iter().enumerate() {
-        let bytes = src(leaf)?;
-        check(leaf, &bytes)?;
-        let pt = open_leaf(e.kind, &c.key, &bytes)?;
-        let want = if i + 1 < n { chunk } else { size - (n - 1) * chunk };
-        if pt.len() != want {
-            return Err(Error::Record(format!("entry {:?}: a block has the wrong size", e.name)));
-        }
+    let at = |i: usize| (i * chunk) as u64;
+    let spans: Vec<Span> = leaves.into_iter().enumerate().map(|(i, cid)| Span { cid, at: at(i), len: (chunk as u64).min(e.size - at(i)) }).collect();
+    read_spans(src, c, &spans, sink)
+}
+
+/// One piece, checked and opened.
+fn open_span(src: &mut Fetch, c: &Child, s: &Span) -> Result<Vec<u8>> {
+    let bytes = src(&s.cid)?;
+    check(&s.cid, &bytes)?;
+    let pt = open_leaf(c.entry.kind, &c.key, &bytes)?;
+    if pt.len() as u64 != s.len {
+        return Err(Error::Record(format!("entry {:?}: a block has the wrong size", c.entry.name)));
+    }
+    Ok(pt)
+}
+
+/// The bytes of `start..end` that one piece of the file holds.
+pub fn read_span(src: &mut Fetch, c: &Child, s: &Span, start: u64, end: u64) -> Result<Vec<u8>> {
+    let mut pt = open_span(src, c, s)?;
+    pt.truncate(end.saturating_sub(s.at).min(s.len) as usize);
+    pt.drain(..(start.saturating_sub(s.at) as usize).min(pt.len()));
+    Ok(pt)
+}
+
+fn read_spans(src: &mut Fetch, c: &Child, spans: &[Span], sink: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> {
+    let e = &c.entry;
+    let mut hasher = BlobHasher::new(e.size);
+    for s in spans {
+        let pt = open_span(src, c, s)?;
         hasher.update(&pt);
         sink(&pt)?;
     }
@@ -1004,38 +1229,14 @@ pub fn read_range(src: &mut Fetch, c: &Child, start: u64, end: u64) -> Result<Ve
     Ok(out)
 }
 
-/// The blocks that hold bytes `start..end` of a file, in order.
-pub fn range_leaves(src: &mut Fetch, c: &Child, start: u64, end: u64) -> Result<Vec<Cid>> {
-    let e = &c.entry;
-    let end = end.min(e.size);
-    if start >= end {
-        return Ok(vec![]);
-    }
-    let chunk = CHUNK as u64;
-    match e.kind {
-        Kind::File | Kind::Symlink => Ok(vec![c.cid]),
-        Kind::Chunked => chunk_leaves(src, &c.cid, e.size, (start / chunk) as usize, end.div_ceil(chunk) as usize, CHUNK, FANOUT),
-        _ => Err(Error::Invalid(format!("{:?} is not a file", e.name))),
-    }
-}
-
-/// [`read_range`], a block at a time.
+/// [`read_range`], a piece at a time.
 pub fn read_range_with(src: &mut Fetch, c: &Child, start: u64, end: u64, sink: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> {
-    let e = &c.entry;
-    let end = end.min(e.size);
-    let chunk = CHUNK as u64;
-    let leaves = range_leaves(src, c, start, end)?;
-    let first = if e.kind == Kind::Chunked { start / chunk * chunk } else { 0 };
-    for (i, leaf) in leaves.iter().enumerate() {
-        let bytes = src(leaf)?;
-        check(leaf, &bytes)?;
-        let pt = open_leaf(e.kind, &c.key, &bytes)?;
-        let base = first + i as u64 * chunk;
-        let lo = start.saturating_sub(base) as usize;
-        let hi = ((end - base) as usize).min(pt.len());
-        if lo < hi {
-            sink(&pt[lo..hi])?;
-        }
+    let end = end.min(c.entry.size);
+    if start >= end {
+        return Ok(());
+    }
+    for s in spans(src, c, start, end)? {
+        sink(&read_span(src, c, &s, start, end)?)?;
     }
     Ok(())
 }
@@ -1096,13 +1297,10 @@ pub fn reseal(io: &mut dyn Resealing, old: &Child, key: &NodeKey) -> Result<Chil
         Kind::Gitlink if crate::cids::is_identity(&old.cid) => old.cid,
         Kind::Gitlink => io.leaf(old, key, &old.cid)?,
         Kind::Chunked => {
-            let n = usize::try_from(e.size.div_ceil(CHUNK as u64)).map_err(|_| Error::TooLarge("file".into()))?;
-            let mut leaves = chunk_leaves(&mut |c| io.block(c), &old.cid, e.size, 0, n, CHUNK, FANOUT)?;
-            for l in &mut leaves {
-                *l = io.leaf(old, key, l)?;
-            }
+            let (cut, spans) = spans_cut(&mut |c| io.block(c), old, 0, e.size)?;
+            let pieces = spans.iter().map(|s| Ok((io.leaf(old, key, &s.cid)?, s.len))).collect::<Result<Vec<_>>>()?;
             let mut lists = vec![];
-            let top = chunk_lists(&leaves, e.size, CHUNK, FANOUT, &mut lists);
+            let top = piece_lists(&pieces, cut, key, FANOUT, &mut lists);
             lists.into_iter().try_for_each(|b| io.put(b))?;
             top
         }

@@ -389,7 +389,9 @@ fn size_caps() {
     let seed = Seed::generate();
     let big = vec![b'a'; kunai_core::MAX_TEXT];
     let p = prepare_publish(&seed, 0, None, &plain(&big), 1).unwrap();
-    assert_eq!(p.body.content.unwrap().len(), kunai_core::MAX_BLOCK);
+    // The largest text fits its block when nothing of it is saved.
+    assert!(p.body.content.unwrap().len() < 1000);
+    assert_eq!(tree::seal_text(&seed.root_key(0, 0), &big).1.len(), kunai_core::MAX_BLOCK);
     let over = vec![b'a'; kunai_core::MAX_TEXT + 1];
     assert!(prepare_publish(&seed, 0, None, &plain(&over), 1).is_err());
     assert!(prepare_publish(&seed, 0, None, &plain(b"a\0b"), 1).is_err());
@@ -594,7 +596,7 @@ fn demo_tree(r: &NodeKey) -> (Child, BTreeMap<&'static str, Child>, Blocks) {
     let src = keep(tree::build_dir("src", vec![main, lib.clone()], &k("src")).unwrap());
     let run = keep(tree::build_file("run.sh", b"#!/bin/sh\necho hi\n", true, &k("bin/run.sh")).unwrap());
     let bin = keep(tree::build_dir("bin", vec![run], &k("bin")).unwrap());
-    let big = keep(tree::build_file("big.bin", &big_file(), false, &k("data/big.bin")).unwrap());
+    let big = keep(tree::build_file_with("big.bin", &big_file(), false, &k("data/big.bin"), tree::CHUNK, tree::FANOUT));
     let data = keep(tree::build_dir("data", vec![big], &k("data")).unwrap());
     let mut top = vec![];
     for (n, t) in [("README.md", &b"# demo\n"[..]), ("B.txt", b"upper\n"), ("a.txt", b""), ("caf\u{e9}.txt", "caf\u{e9}\n".as_bytes())] {
@@ -892,4 +894,108 @@ fn lists_of_a_very_large_file() {
     let map: BTreeMap<String, Vec<u8>> = blocks.into_iter().map(|(c, b)| (c.to_string(), b)).collect();
     let got = tree::chunk_leaves(&mut |c| Ok(map[&c.to_string()].clone()), &top, size, n - 1, n, tree::CHUNK, tree::FANOUT).unwrap();
     assert_eq!(got.len(), 1);
+}
+
+// ------------------------------------------------------------------ layout 4
+
+/// The texts of `vectors/v4.json`, by its recipes.
+fn recipe(v: &Value, r: &Value) -> Vec<u8> {
+    let size = r["size"].as_u64().unwrap() as usize;
+    let mut x = r["start"].as_u64().unwrap();
+    let mut step = || {
+        x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        x
+    };
+    let mut out = Vec::with_capacity(size + 32);
+    match s(&r["kind"]) {
+        "text" => return s(&r["text"]).into(),
+        "noise" => {
+            while out.len() < size {
+                out.extend_from_slice(&((step() >> 32) as u32).to_be_bytes());
+            }
+        }
+        "words" => {
+            let words: Vec<&str> = v["words"].as_array().unwrap().iter().map(s).collect();
+            while out.len() < size {
+                let x = step();
+                out.extend_from_slice(words[((x >> 33) % words.len() as u64) as usize].as_bytes());
+                out.push(if x >> 61 == 0 { b'\n' } else { b' ' });
+            }
+        }
+        k => panic!("{k}"),
+    }
+    out.truncate(size);
+    out
+}
+
+fn v4() -> (Value, NodeKey) {
+    let v: Value = serde_json::from_str(include_str!("../vectors/v4.json")).unwrap();
+    let seed = Seed::from_bytes(hex(&v["seed"]).try_into().unwrap());
+    (v.clone(), seed.root_key(v["index"].as_u64().unwrap(), 0).squeezing(true))
+}
+
+fn b64(b: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(b)
+}
+
+/// Compression gives the bytes it gave when the vectors were written, here and
+/// under wasm32. If this fails after an update of zstd, unchanged files would
+/// be stored again: see SPEC.md, "Compression".
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn layout_4_blocks() {
+    let (v, root) = v4();
+    let mut kids = vec![];
+    for f in v["files"].as_array().unwrap() {
+        let name = s(&f["name"]);
+        let (c, blocks) = tree::build_file(name, &recipe(&v, f), false, &root.child(name, 0)).unwrap();
+        assert_eq!((c.cid.to_string().as_str(), b64(&blocks[0].1).as_str()), (s(&f["cid"]), s(&f["block"])), "{name}");
+        kids.push(c);
+    }
+    for (what, key) in [("dir", &root), ("dir_plain", &root.clone().squeezing(false))] {
+        let (c, blocks) = tree::build_dir("", kids.clone(), key).unwrap();
+        assert_eq!((c.cid.to_string().as_str(), b64(&blocks[0].1).as_str()), (s(&v[what]["cid"]), s(&v[what]["block"])), "{what}");
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn layout_4_cuts() {
+    let (v, root) = v4();
+    for f in v["large"].as_array().unwrap() {
+        let name = s(&f["name"]);
+        let (key, data) = (root.child(name, 0), recipe(&v, f));
+        let ends: Vec<Value> = kunai_core::cut::cuts(&key, &data).into_iter().map(Value::from).collect();
+        assert_eq!(&ends, f["ends"].as_array().unwrap(), "{name}");
+        let (c, _) = tree::build_file(name, &data, false, &key).unwrap();
+        assert_eq!(c.cid.to_string(), s(&f["cid"]), "{name}");
+    }
+}
+
+/// Write `vectors/v4.json` again from its recipes, for a new decision about
+/// the format: then run `vectors/check_v4.py`, which shares no code with this.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "writes vectors/v4.json"]
+fn layout_4_write() {
+    let (mut v, root) = v4();
+    let from = v.clone();
+    let mut kids = vec![];
+    for f in v["files"].as_array_mut().unwrap() {
+        let name = s(&f["name"]).to_string();
+        let (c, blocks) = tree::build_file(&name, &recipe(&from, f), false, &root.child(&name, 0)).unwrap();
+        (f["cid"], f["block"]) = (c.cid.to_string().into(), b64(&blocks[0].1).into());
+        kids.push(c);
+    }
+    for (what, key) in [("dir", &root), ("dir_plain", &root.clone().squeezing(false))] {
+        let (c, blocks) = tree::build_dir("", kids.clone(), key).unwrap();
+        v[what] = serde_json::json!({ "cid": c.cid.to_string(), "block": b64(&blocks[0].1) });
+    }
+    for f in v["large"].as_array_mut().unwrap() {
+        let name = s(&f["name"]).to_string();
+        let (key, data) = (root.child(&name, 0), recipe(&from, f));
+        (f["ends"], f["cid"]) = (kunai_core::cut::cuts(&key, &data).into(), tree::build_file(&name, &data, false, &key).unwrap().0.cid.to_string().into());
+    }
+    std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/vectors/v4.json"), serde_json::to_string_pretty(&v).unwrap() + "\n").unwrap();
 }

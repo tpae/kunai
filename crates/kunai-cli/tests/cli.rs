@@ -284,3 +284,56 @@ fn a_reader_that_leaves_ends_the_command_quietly() {
     assert_eq!(String::from_utf8_lossy(&o.stderr), "");
     assert_eq!(o.status.signal(), Some(libc::SIGPIPE));
 }
+
+/// New content is compressed unless the owner turns that off for the pin.
+/// The switch changes what is made from then on: nothing that is stored, and
+/// no block of a file that did not change.
+#[test]
+fn compression_is_a_switch_of_each_pin() {
+    let s = start();
+    let m = Machine::new(&s);
+    let text = |w: &str| (0..4_000).map(|i| format!("{w} line {i}\n")).collect::<String>();
+    let dir = m.dir.path().join("d");
+    write(&dir, &[("a.txt", &text("first")), ("sub/b.txt", &text("second"))]);
+    let d = dir.to_str().unwrap();
+    // Bytes that a pin's blocks take on the instance.
+    m.ok(&["key", "new"]);
+    let seed = kunai_core::keys::Seed::from_text(&m.ok(&["key", "export"])).unwrap();
+    let inst = kunai_cli::Instance::new(&s.base);
+    let stored = |pin: &str| {
+        let id = kunai_core::pinid::PinId::parse(pin.rsplit('/').next().unwrap()).unwrap();
+        let index = kunai_cli::index_of(&seed, &id).unwrap();
+        inst.usage(&seed, Some(index)).unwrap()["usage"]["bytes"].as_u64().unwrap()
+    };
+    let small = m.ok(&["publish", d]);
+    let plain = m.ok(&["publish", "--no-compress", d]);
+    assert!(stored(&small) * 3 < stored(&plain), "{} and {}", stored(&small), stored(&plain));
+    assert_eq!((m.ok(&["compression", &small]), m.ok(&["compression", &plain])), ("on".into(), "off".into()));
+    let f = m.file("one.txt", &text("alone"));
+    let one = m.ok(&["publish", "--no-compress", &f]);
+    assert!(stored(&one) > text("alone").len() as u64);
+    // It stays off for the next version.
+    std::fs::write(&f, text("again")).unwrap();
+    let was = stored(&one);
+    m.ok(&["update", &one, &f]);
+    assert!(stored(&one) > was + text("again").len() as u64);
+
+    // Off, for a pin that was compressed: one file changes and grows to its
+    // size, the other keeps its block, and all of it is read as before.
+    assert_eq!(m.ok(&["compression", &small, "off"]), "off");
+    let was = stored(&small);
+    std::fs::write(dir.join("a.txt"), text("third")).unwrap();
+    m.ok(&["update", &small, d]);
+    let grown = stored(&small) - was;
+    let (n, rest) = (text("third").len() as u64, 6_000);
+    assert!((n..n + rest).contains(&grown), "{grown} for a file of {n}");
+    assert_eq!(m.ok(&["get", &format!("{small}/files/sub/b.txt")]), text("second").trim_end());
+    m.ok(&["rekey", &small]);
+    assert_eq!(m.ok(&["compression", &small]), "off");
+    assert_eq!(m.ok(&["get", &format!("{small}/files/a.txt")]), text("third").trim_end());
+    assert_eq!(m.ok(&["compression", &small, "on"]), "on");
+    let was = stored(&small);
+    std::fs::write(dir.join("a.txt"), text("fourth")).unwrap();
+    m.ok(&["update", &small, d]);
+    assert!(stored(&small) - was < n / 3);
+}

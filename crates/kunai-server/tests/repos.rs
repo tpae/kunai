@@ -92,6 +92,18 @@ fn kubo() -> Option<kunai_server::kubo::Kubo> {
 
 fn no_progress(_: usize, _: usize, _: u64, _: u64) {}
 
+/// Bytes that do not compress: limits and sizes count what is stored.
+fn noise(n: usize, tag: u32) -> Vec<u8> {
+    let mut x = u64::from(tag) * 2 + 0x9e37_79b9_7f4a_7c15;
+    let mut step = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x >> 32) as u32
+    };
+    std::iter::repeat_with(|| step().to_le_bytes()).flatten().take(n).collect()
+}
+
 /// A repository: `dirs` × `subs` directories of `per` small text files,
 /// a chunked binary file, an executable and a symlink.
 fn sample(dirs: usize, subs: usize, per: usize, tag: &str) -> BTreeMap<String, FileNode> {
@@ -104,7 +116,7 @@ fn sample(dirs: usize, subs: usize, per: usize, tag: &str) -> BTreeMap<String, F
             }
         }
     }
-    let big: Vec<u8> = (0..(2 * (1 << 20) + 12345)).map(|i: u32| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
+    let big = noise(2 * (1 << 20) + 12345, 0);
     m.insert("assets/big.bin".into(), FileNode::File { data: big, exec: false });
     m.insert("bin/run.sh".into(), FileNode::File { data: b"#!/bin/sh\necho hi\n".to_vec(), exec: true });
     m.insert("latest".into(), FileNode::Symlink(b"d0/s0/f0.txt".to_vec()));
@@ -117,7 +129,7 @@ fn draft(files: &BTreeMap<String, FileNode>, root: &NodeKey) -> TreeDraft {
 
 /// The root key of a pin this seed made.
 fn key(seed: &Seed, pin: &PinId) -> NodeKey {
-    seed.root_key(kunai_cli::index_of(seed, pin).unwrap(), 0)
+    seed.root_key(kunai_cli::index_of(seed, pin).unwrap(), 0).squeezing(true)
 }
 
 /// The key of a path under `k`, all of one epoch.
@@ -314,7 +326,7 @@ fn the_same_files_in_two_pins() {
     // error says nothing about who holds the blocks.
     let c = Seed::generate();
     let mut root = d.root.clone();
-    root.key = c.root_key(0, 0);
+    root.key = c.root_key(0, 0).squeezing(true);
     let p = kunai_core::build::prepare_publish_tree(&c, 0, None, &root, None, &[], kunai_cli::now()).unwrap();
     let e = format!("{:?}", inst.publish(&p).unwrap_err());
     assert!(e.contains("not staged for this pin"), "{e}");
@@ -472,7 +484,7 @@ fn plans_limits_and_downgrade() {
     // large file, which would not even be staged: see below.)
     let idx = 900;
     let many: BTreeMap<_, _> = files.iter().filter(|(p, _)| *p != "assets/big.bin").map(|(p, f)| (p.clone(), f.clone())).collect();
-    let d = draft(&many, &seed.root_key(idx, 0));
+    let d = draft(&many, &seed.root_key(idx, 0).squeezing(true));
     let blocks: Vec<(Cid, Vec<u8>)> = d.blocks.iter().map(|(c, b)| (*c, b.clone())).collect();
     for chunk in blocks.chunks(32) {
         inst.stage(&seed, idx, chunk).unwrap();
@@ -1062,7 +1074,7 @@ fn cli_publishes_directories() {
     let (files, _) = kunai_cli::dir::read_dir(&src, kunai_cli::dir::Keep::Source).unwrap();
     let state = kunai_core::fetch::latest(&inst, &pin, kunai_cli::now()).unwrap().0;
     let mut fetch = |c: &Cid| inst.block(c);
-    let draft = kunai_cli::dir::build_update(&mut fetch, state.record.tree, &Default::default(), &files, &seed.root_key(index, 0)).unwrap();
+    let draft = kunai_cli::dir::build_update(&mut fetch, state.record.tree, &Default::default(), &files, &seed.root_key(index, 0).squeezing(true)).unwrap();
     let (need, _) = repo::missing(&inst, &seed, index, &draft.root.cid, &draft.blocks).unwrap();
     assert_eq!(need.len(), 4, "README.md (changed for the pin above), src/new.rs, src/ and the root");
     repo::stage_all(&inst, &seed, index, &need[..2], &draft.blocks, &serde_json::Value::Null, &no_progress).unwrap();
@@ -1096,7 +1108,7 @@ live_bytes_per_account = "8 MiB"
 fn five_mb(tag: u32) -> BTreeMap<String, FileNode> {
     let mut m = BTreeMap::new();
     for f in 0..5u32 {
-        let data: Vec<u8> = (0..1_000_000u32).map(|i| (i.wrapping_add(f * 7919 + tag * 104_729).wrapping_mul(2654435761) >> 11) as u8).collect();
+        let data = noise(1_000_000, f * 7919 + tag * 104_729);
         m.insert(format!("f{f}.bin"), FileNode::File { data, exec: false });
     }
     m
@@ -1165,7 +1177,7 @@ fn unclaim_cannot_park_storage_outside_the_account() {
     // A pin with a file over the default plan's file size cannot be
     // unlinked either, though it is under the per-pin bytes.
     let mut one = BTreeMap::new();
-    one.insert("big.bin".to_string(), FileNode::File { data: vec![9u8; 1_500_000], exec: false });
+    one.insert("big.bin".to_string(), FileNode::File { data: noise(1_500_000, 9), exec: false });
     let p3 = publish_new(&inst, &seed, &one, true).unwrap();
     let pin3 = PinId::parse(&p3.published.pin).unwrap();
     let e = repo::claim(&inst, &seed, &pin3, "unclaim").unwrap_err().to_string();
@@ -1211,10 +1223,10 @@ fn claims_check_the_receiving_account() {
     // An unlinked pin claimed into a full account: refused the same way.
     let small = {
         let mut m = BTreeMap::new();
-        m.insert("a.bin".to_string(), FileNode::File { data: (0..900_000u32).map(|i| (i.wrapping_mul(2246822519) >> 9) as u8).collect(), exec: false });
-        m.insert("b.bin".to_string(), FileNode::File { data: (0..900_000u32).map(|i| (i.wrapping_mul(3266489917) >> 9) as u8).collect(), exec: false });
-        m.insert("c.bin".to_string(), FileNode::File { data: (0..900_000u32).map(|i| (i.wrapping_mul(668265263) >> 9) as u8).collect(), exec: false });
-        m.insert("d.bin".to_string(), FileNode::File { data: (0..900_000u32).map(|i| (i.wrapping_mul(374761393) >> 9) as u8).collect(), exec: false });
+        m.insert("a.bin".to_string(), FileNode::File { data: noise(900_000, 101), exec: false });
+        m.insert("b.bin".to_string(), FileNode::File { data: noise(900_000, 102), exec: false });
+        m.insert("c.bin".to_string(), FileNode::File { data: noise(900_000, 103), exec: false });
+        m.insert("d.bin".to_string(), FileNode::File { data: noise(900_000, 104), exec: false });
         m
     };
     let pu = publish_new(&inst, &a, &small, false).unwrap(); // 3.6 MB on the free plan

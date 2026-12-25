@@ -752,9 +752,7 @@ impl Writer<'_> {
 
     fn large_file(&mut self, c: &Child) -> Result<()> {
         let blocks = self.blocks.clone();
-        let chunk = tree::CHUNK as u64;
-        let n = c.entry.size.div_ceil(chunk) as usize;
-        // The chunk lists, read once and kept for `read_file_with`.
+        // The lists, read once and kept for `read_file_with`.
         let lists: Mutex<HashMap<Cid, Vec<u8>>> = Mutex::new(HashMap::new());
         let fetch_list = |cid: &Cid| -> kunai_core::Result<Vec<u8>> {
             if let Some(b) = lists.lock().unwrap().get(cid) {
@@ -767,7 +765,7 @@ impl Writer<'_> {
             lists.lock().unwrap().insert(*cid, b.clone());
             Ok(b)
         };
-        let leaves = tree::chunk_leaves(&mut |c: &Cid| fetch_list(c), &c.cid, c.entry.size, 0, n, tree::CHUNK, tree::FANOUT)?;
+        let leaves: Vec<Cid> = tree::spans(&mut |c: &Cid| fetch_list(c), c, 0, c.entry.size)?.iter().map(|s| s.cid).collect();
         let from = self.blocks.clone();
         let ahead = Ahead::these(&leaves, Arc::new(move |cid| from.block(cid)?.ok_or_else(|| anyhow!("block {cid} is missing on {}", from.describe()))));
         let mut src = |cid: &Cid| -> kunai_core::Result<Vec<u8>> {

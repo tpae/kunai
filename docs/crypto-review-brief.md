@@ -12,7 +12,7 @@ browser `crypto.getRandomValues`). All uses of them are in `crates/kunai-core`, 
 400 lines: `crypto.rs`, `keys.rs`, `grant.rs`, `keychain.rs`, and the opening and
 sealing calls in `tree.rs`, `verify.rs`, `rekey.rs`.
 
-Vectors are in `crates/kunai-core/vectors/v2.json`. They were made by a second
+Vectors are in `crates/kunai-core/vectors/v2.json`, and those of sections 8 and 9 in `v4.json`. The first were made by a second
 implementation in Python (`scripts/verify.sh 1`) and are checked by
 `crates/kunai-core/tests/vectors.rs`, natively and in WebAssembly.
 
@@ -32,6 +32,8 @@ nonce     = HMAC-SHA256(nonce key, AD ‖ plaintext)[0..24]
 sealed    = nonce ‖ XChaCha20-Poly1305(K, nonce, AD, plaintext)
 AD        = "kunai/v2/file" ‖ pin   or   "kunai/v2/symlink" ‖ pin   or   "kunai/v2/tree" ‖ pin
             or   "kunai/v3/gitlink" ‖ pin   (session 10: the commit ID of a submodule)
+            or   "kunai/v4/file" ‖ pin   or   "kunai/v4/tree" ‖ pin   (session 12: compressed, section 8)
+            or   "kunai/v4/pieces" ‖ pin   (session 12: the sizes of a large file's pieces, section 9)
 ```
 
 `K` is one path's sealing key (section 2). Used for file blocks, chunks, symlink
@@ -47,7 +49,7 @@ that opens to two texts under two keys.
 
 1. Every use of one `K` with a deterministic nonce has a nonce that is a function of
    `(K, AD ‖ plaintext)`. `AD ‖ plaintext` determines both: the three labels of `v2` differ in
-   their tenth byte, that of `v3` differs from them in its eighth, and each has one fixed length, so no AD with its plaintext reads as
+   their tenth byte, those of `v3` and `v4` differ from them in the eighth, those of `v4` from each other in the tenth (`f`, `t`, `p`), and each has one fixed length, so no AD with its plaintext reads as
    another AD with another plaintext.
 2. If two uses have the same AD and plaintext, nonce, key and message are all equal, and
    so is the output. The keystream is reused on the *same* message, which shows equality
@@ -235,6 +237,69 @@ Commands carry the instance's origin and a time within five minutes. Those that 
 something are refused the second time: a removal has nothing left to remove, a grant is
 unique, and claims are remembered (D242).
 
+## 8. Compression inside the seal
+
+Session 12. SPEC.md, "Compression"; `squeeze.rs`; vectors `layout_4_blocks`, checked by `vectors/check_v4.py`.
+
+**Built.** `P` is the text of a file block, or the CBOR entries of a folder. `Z = 0x01 ‖ zstd(P)`, one frame, a fixed
+level and a fixed public dictionary. If `|Z| < |P|`, the block is `seal_det(K, "kunai/v4/file" ‖ pin, Z)` (or `tree`),
+else `seal_det(K, "kunai/v2/file" ‖ pin, P)` as always. The nonce is over `Z`, not `P`. A reader tries the `v4` label,
+then the `v2` one; it opens at most one of them, but for a forgery.
+
+**Must guarantee.** What section 1 does, but for one thing given up on purpose: the size of the block is now a
+function of the content. Which of the two labels a block has must not show. Equal texts must still give equal blocks.
+
+**What we considered.** Commitment: the block commits to `(K, label, Z)`, and `Z` opens to one `P` with one decompressor.
+Zstandard has many frames for one text, so an owner can make several blocks for one `P`; they could do so before with
+chunk lists of old shapes, and nothing relies on the reverse. The git blob ID in the entry, over `P`, is checked where it was.
+Trying two labels takes longer for a `v2` block than for a `v4` one: whoever can time a reader learns which it was. The
+server opens blocks only for share links, whose tokens it holds then, so this is about somebody timing downloads through a link they can read.
+
+**For the reviewer.**
+
+- Is the list of what an attacker needs for the size attack ([threat-model.md](threat-model.md#compression)) complete? Is there a way
+  through the *names* in a folder, or through a repository where strangers' contributions are merged, that needs fewer versions than we say?
+- On by default, with a switch for each pin: is that the right default? Would padding sizes to steps be worth its cost?
+- Does the two-label trial, with a decompressor behind the first, give an oracle of any kind to somebody who can make a reader open chosen blocks under a key they do not hold?
+
+## 9. Where a large file is cut
+
+Session 12. SPEC.md, "Cutting"; `cut.rs`; vectors `layout_4_cuts`, with a second implementation in `check_v4.py`.
+
+**Built.** With `F` the file's node key (section 2):
+
+```
+T  = HKDF(F, "kunai/v4/cut/table"), 2048 bytes: 256 words of 64 bits
+C  = HKDF(F, "kunai/v4/cut/key")
+h  = 2h + T[byte]  mod 2^64            a rolling hash of the last 64 bytes
+where h < 2^56, at position p:   r = HChaCha20(C, h ‖ 0^8)
+     rank = r[0..8]      place = p + (r[8..12] mod 2^18)
+a piece ends at the place of the lowest rank between 512 KiB and 1 MiB from its start
+```
+
+The sizes of the pieces are sealed in the piece list (`"kunai/v4/pieces"`). For pieces that do not compress, the
+sizes of the blocks show them all the same.
+
+**Must guarantee.** Somebody who has a file, or can choose it, but not `F`, cannot tell from the sizes of the pieces
+whether a pin holds that file, beyond what its total size says. And they learn nothing of `F` or of other keys.
+
+**What we considered.** The rolling hash alone is linear: a cut directly at `p` says that the top 8 bits of a known
+sum of table words are zero, and some hundred cuts of known files give the table (known attacks on content-defined
+chunking work so). Hence the last step: a place is `p` plus a pseudorandom distance of up to 256 KiB, about a thousand times
+the distance between candidates, and which candidate wins is pseudorandom. We believe that with HChaCha20 as a pseudorandom function a cut
+is as good as uniform in its window, as long as the 64-byte windows of the candidates differ. Where a file repeats, equal
+windows give equal distances, and the cuts repeat with it.
+
+`F` has six uses now, all by HKDF with different labels: sealing key, tag, metadata key (root only), children, `T`, `C`.
+
+**For the reviewer.**
+
+- Is "as good as uniform" right, and with what advantage, for one file, and for many versions of a file that the attacker chooses?
+- Files that are crafted so that few or no candidates occur, or one winner always does, need the table. Can it be learnt by an attacker
+  who chooses content and sees sizes over many versions, through the *presence* of candidates and not their places?
+- `h` has 64 bits and only its values under `2^56` reach the function. Does the reuse of `C` over all of a file's versions matter?
+- HChaCha20 is used as a pseudorandom function with 256 bits out, as XChaCha20 does. Is reading only 12 of its bytes, one part modulo a power of two, beyond question?
+
 ## Questions we could not answer
 
 1. Is there a reduction, or an attack, for `K` as the key of both XChaCha20-Poly1305 and
@@ -257,6 +322,10 @@ unique, and claims are remembered (D242).
 
 9. Is a 16-byte `HKDF` output of the root key enough as a public handle for a ref name, given that names like
    `refs/heads/main` are guessed at once, and that the same handle stays until the pin is re-keyed?
+
+## Since session 11
+
+Session 12 made two additions to what is sealed: compression (section 8) and keyed piece boundaries (section 9). Nothing that existed is sealed, signed or derived differently.
 
 ## Since session 10
 

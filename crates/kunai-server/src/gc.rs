@@ -11,7 +11,7 @@
 use crate::state::AppState;
 use anyhow::Result;
 use kunai_core::cids::{self, Cid};
-use kunai_core::tree::{ChunkList, TreeBlock, decode_block};
+use kunai_core::tree::Linking;
 use rusqlite::{OptionalExtension, params};
 
 /// The CIDs a repository block links to, with repeats (a directory can
@@ -20,13 +20,7 @@ pub fn links(cid: &Cid, bytes: &[u8]) -> Vec<Cid> {
     if cid.codec() != cids::DAG_CBOR {
         return vec![];
     }
-    if let Ok(t) = decode_block::<TreeBlock>(bytes) {
-        return t.links;
-    }
-    if let Ok(c) = decode_block::<ChunkList>(bytes) {
-        return c.chunks;
-    }
-    vec![]
+    Linking::decode(bytes).map(Linking::links).unwrap_or_default()
 }
 
 /// How long an unpin works on the queue before it answers and leaves the rest

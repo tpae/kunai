@@ -39,9 +39,18 @@ fn ipns_for(seed: &Seed, index: u64, head: &Cid, seq: u64, now: u64) -> Vec<u8> 
 }
 
 /// The root key new blocks of a pin are sealed under: that of the epoch its
-/// head names, 0 for a new pin.
+/// head names, 0 for a new pin. What is built with it is compressed, unless
+/// [`plain`] says no.
 pub fn root_key(seed: &Seed, index: u64, prev: Option<&PinState>) -> NodeKey {
-    seed.root_key(index, prev.map_or(0, PinState::epoch))
+    seed.root_key(index, prev.map_or(0, PinState::epoch)).squeezing(!plain(seed, index, prev))
+}
+
+/// Whether new blocks of a pin stay uncompressed: its owner said so, or what
+/// they said cannot be read. An account pin's always do: it keeps the tokens
+/// of share links beside titles that others may have chosen, and how small a
+/// block gets would tell of both.
+pub fn plain(seed: &Seed, index: u64, prev: Option<&PinState>) -> bool {
+    crate::account::is_account(index) || prev.is_some_and(|p| Names::of_owner(seed, index, p).map_or(true, |n| n.plain))
 }
 
 /// The names of a pin at `prev`, for its owner; those of a new pin have only
@@ -119,6 +128,12 @@ pub fn findings(path: &str, found: &[crate::scan::Finding]) -> Vec<Finding> {
 /// record and IPNS record. `prev` is the verified current state of the pin,
 /// or `None` for a new pin.
 pub fn prepare_publish(seed: &Seed, index: u64, prev: Option<&PinState>, draft: &Draft, now: u64) -> Result<Prepared> {
+    prepare_publish_with(seed, index, prev, draft, &root_key(seed, index, prev), now)
+}
+
+/// [`prepare_publish`] with the root key to seal under: [`root_key`]'s, which
+/// for a new pin may say not to compress. The pin then remembers that.
+pub fn prepare_publish_with(seed: &Seed, index: u64, prev: Option<&PinState>, draft: &Draft, root: &NodeKey, now: u64) -> Result<Prepared> {
     let pin = seed.pin_key(index).pin_id();
     check_text(draft.text)?;
     if draft.text.len() > MAX_TEXT {
@@ -132,12 +147,11 @@ pub fn prepare_publish(seed: &Seed, index: u64, prev: Option<&PinState>, draft: 
     let mut meta = draft.meta.clone();
     let parents = parent_commits(seed, index, prev)?;
     let tree = git::single_file_tree(&meta, draft.text);
-    let root = root_key(seed, index, prev);
     git::stamp(&mut meta, &pin.to_string(), now, &tree, &parents, older(prev, root.epoch));
     meta.check_shape(false)?;
-    let (cid, content) = crate::tree::seal_text(&root, draft.text);
-    let enc = enc(seed, index, prev, n, &root, &meta, &draft.findings);
-    finish(seed, index, prev, n, Some(content), cid, None, enc, &meta, None, now)
+    let (cid, content) = crate::tree::seal_text(root, draft.text);
+    let enc = enc(seed, index, prev, n, root, &meta, &draft.findings);
+    finish(seed, index, prev, n, Some(content), cid, None, enc, &meta, None, !root.squeezes(), now)
 }
 
 /// Publish a repository version whose blocks were built with
@@ -188,7 +202,7 @@ pub fn prepare_publish_commit(
     git::stamp(&mut meta, &pin.to_string(), now, &root.entry.oid(), &parents, older(prev, root.key.epoch));
     meta.check_shape(true)?;
     let enc = enc(seed, index, prev, n, &root.key, &meta, findings);
-    finish(seed, index, prev, n, None, root.cid, Some(root.cid), enc, &meta, None, now)
+    finish(seed, index, prev, n, None, root.cid, Some(root.cid), enc, &meta, None, !root.key.squeezes(), now)
 }
 
 /// Whether the version before was sealed under an older key than `epoch`'s.
@@ -261,10 +275,15 @@ pub(crate) fn finish(
     enc: Enc,
     meta: &Meta,
     rekeyed: Option<Vec<Rekeyed>>,
+    plain: bool,
     now: u64,
 ) -> Result<Prepared> {
     let pin = seed.pin_key(index).pin_id();
     let mut names = names_of(seed, index, prev)?;
+    if prev.is_none() {
+        // An account pin's blocks are never compressed; that needs no note.
+        names.plain = plain && !crate::account::is_account(index);
+    }
     names.epoch = enc.epoch;
     if let Some(r) = rekeyed {
         names.rekeyed = r;
@@ -359,7 +378,7 @@ pub fn prepare_commit(seed: &Seed, index: u64, n: u64, parents: &[Parent], c: &C
 pub fn prepare_commit_text(
     seed: &Seed,
     index: u64,
-    epoch: u64,
+    root: &NodeKey,
     n: u64,
     parents: &[Parent],
     text: &[u8],
@@ -374,15 +393,14 @@ pub fn prepare_commit_text(
     let mut meta = meta.clone();
     let ids: Vec<Oid> = parents.iter().map(|p| p.id).collect();
     let tree = git::single_file_tree(&meta, text);
-    git::stamp(&mut meta, &seed.pin_key(index).pin_id().to_string(), now, &tree, &ids, parents.iter().any(|p| p.epoch != epoch));
+    git::stamp(&mut meta, &seed.pin_key(index).pin_id().to_string(), now, &tree, &ids, parents.iter().any(|p| p.epoch != root.epoch));
     meta.check_shape(false)?;
-    let root = seed.root_key(index, epoch);
-    let (content_cid, content) = crate::tree::seal_text(&root, text);
+    let (content_cid, content) = crate::tree::seal_text(root, text);
     let old: Vec<&[Finding]> = parents.iter().map(|p| p.findings).collect();
     let note = note(&old, n, findings);
     let cids: Vec<Cid> = parents.iter().map(|p| p.cid).collect();
     let at = Place { n, parents: &cids, content: Some(content_cid), tree: None };
-    let (cid, bytes) = sign_version(seed, index, at, seal_enc(seed, index, n, &root, &meta, &note), now)?;
+    let (cid, bytes) = sign_version(seed, index, at, seal_enc(seed, index, n, root, &meta, &note), now)?;
     Ok((Made { n, cid, bytes, id: meta.git.id20()?, findings: note.findings }, content))
 }
 

@@ -197,6 +197,8 @@ A pin is a git repository of one owner: versions with any number of parents, and
 
 Clients write schema 3. Everything signed under schema 2 stays valid and is read as it was; nothing is signed again. The first change to an old pin puts a schema 3 head on top of its schema 2 versions. After that an instance refuses a schema 2 head for the pin. Domains and derivations of schema 2 stay as they are, since the schema is inside what is signed; new ones begin with `kunai/v3/`. Request bodies, commands, claims, tree blocks and chunk lists have not changed and stay at schema 2.
 
+**Layout 4** changes blocks and no signed record. What is inside a file block or a tree block may be [compressed](#compression), and a large file is a [piece list](#pieces) in place of a chunk list. Blocks carry no schema number; the layout is in the labels, which begin with `kunai/v4/`. Clients write layout 4; every block of an older layout stays valid for ever and is read as it is. Nothing is sealed again for the change: a file that did not change, at a path that did not change, keeps the blocks it has, and a file that changed is written in the new layout. A kunai from before layout 4 cannot open such a block and says that it cannot decrypt it.
+
 **Numbers.** `n` counts versions in the order they arrived at the pin, over all branches. Every parent has a lower number than its child. Nothing follows from two numbers being next to each other. A number is never given twice, also after its version was pruned. An address with a number keeps naming the same version for ever.
 
 ### The head record's names
@@ -288,13 +290,15 @@ A repository pin's version names a root **tree block**. Every directory is one D
 | Kind | Link | Git mode |
 | --- | --- | --- |
 | `file` | One raw block with the whole file: size at most one chunk | `100644`, or `100755` with `exec` |
-| `chunked` | A chunk-list block (dag-cbor) | `100644` / `100755` |
+| `chunked` | A piece list, or before layout 4 a chunk list (dag-cbor) | `100644` / `100755` |
 | `dir` | A tree block | `40000` (printed as `040000` by `git ls-tree`) |
 | `symlink` | One raw block holding the target: 1 byte to one chunk, no NUL | `120000` |
 | `gitlink` | A submodule: one raw block holding the 20 bytes of the commit ID, sealed like a file's. kunai keeps the pointer and never asks for the other repository. (Before schema 3 this kind was reserved, to be linked by an identity CID of the commit; no client ever wrote one, and that would have shown the ID in the clear) | `160000` |
 | `part` | A tree block holding a run of a large directory's entries, sealed under the directory's own key | none |
 
-**Chunks.** The chunk size is 1 MiB − 40 bytes (1,048,536), so that a sealed chunk is one block. A file of at most one chunk is `file`; a larger one is `chunked`. A chunk-list block is `{chunks: [CID], size}`, where `size` is the plaintext bytes beneath it. A list over n ≤ 16384 leaves links the n raw chunks in order; over more, its links are lower chunk lists, each a full subtree of 16384^(h−1) leaves except the last, where h is the least height with 16384^h ≥ n. All chunks are full except the last. The shape follows from the size, so a reader checks it and finds the chunks of any byte range by arithmetic. `size` is in the clear; it says no more than the chunks' own sizes do.
+**Chunks** (before layout 4; read for ever, no longer written). The chunk size is 1 MiB − 40 bytes (1,048,536), so that a sealed chunk is one block. A file of at most one chunk is `file`; a larger one is `chunked`. A chunk-list block is `{chunks: [CID], size}`, where `size` is the plaintext bytes beneath it. A list over n ≤ 16384 leaves links the n raw chunks in order; over more, its links are lower chunk lists, each a full subtree of 16384^(h−1) leaves except the last, where h is the least height with 16384^h ≥ n. All chunks are full except the last. The shape follows from the size, so a reader checks it and finds the chunks of any byte range by arithmetic. `size` is in the clear; it says no more than the chunks' own sizes do.
+
+<a id="pieces"></a>**Pieces** (layout 4). A file of more than 1,048,536 bytes is cut into pieces of at most that many. A **piece list** is the DAG-CBOR block `{pieces: [CID], sealed}`, with 1 to 16,384 links: all to pieces (raw blocks), or all to lower piece lists. Every list but the last under one parent is full, a file has at least two pieces, and there are at most two levels of lists over the pieces' own. `sealed` is, under the file's sealing key, `{cut, sizes}`: how the file was cut (`"fixed"`: every 1,048,536 bytes; `"keyed"`: by content, see [Cutting](#cutting)) and the plaintext bytes beneath each link, 8 bytes big-endian each. A list has no size in the clear, because pieces may be compressed and their sizes would then tell how well. Readers find the pieces of a range from `sizes` and check each piece against its own; they accept any cut whose pieces hold 1 to 1,048,536 bytes.
 
 **Names.** A name is 1 to 255 bytes of UTF-8 in Unicode NFC, with no `/` or NUL, and is not `.`, `..` or `.git` in any case. Names in one directory are unique ignoring case (Unicode lowercase). Clients normalize file-system names to NFC before building.
 
@@ -315,6 +319,8 @@ Every directory and every file has its own 32-byte **node key**. The key of a di
 | Sealing key of a node | from its key: info `kunai/v2/seal` |
 | Tag of a node | from its key: the first 8 bytes of info `kunai/v2/tag` |
 | Metadata key | from the root key: info `kunai/v2/meta` |
+| Cutting table of a file (layout 4) | from its key: info `kunai/v4/cut/table`, 2,048 bytes out |
+| Cutting key of a file (layout 4) | from its key: info `kunai/v4/cut/key` |
 
 - HKDF is one-way, so a key says nothing about its parent, and two children's keys are independent. A directory's key does not reveal the directory's own name.
 - Keys depend on the path and the epochs along it, not on contents or the version. So an unchanged file at an unchanged path keeps its blocks, and a key for a path keeps working in later versions.
@@ -331,6 +337,9 @@ Everything is sealed with XChaCha20-Poly1305; a sealed value is a 24-byte nonce,
 | Symlink target | the node's sealing key | `kunai/v2/symlink` ‖ pin | deterministic |
 | A submodule's commit ID | the node's sealing key | `kunai/v3/gitlink` ‖ pin | deterministic |
 | Entries of a tree block | the directory's sealing key | `kunai/v2/tree` ‖ pin | deterministic |
+| The same, compressed (layout 4) | the node's sealing key | `kunai/v4/file` ‖ pin | deterministic |
+| Entries of a tree block, compressed (layout 4) | the directory's sealing key | `kunai/v4/tree` ‖ pin | deterministic |
+| `sealed` of a piece list (layout 4) | the file's sealing key | `kunai/v4/pieces` ‖ pin | deterministic |
 | `enc.meta` | the metadata key | `kunai/v2/meta` ‖ pin ‖ `n` (u64 BE) | random |
 | `enc.own` | the owner's key | `kunai/v2/own` ‖ pin ‖ `n` (u64 BE) | random |
 | A grant's `body` and `own` | see [Share links](#share-links) | | random |
@@ -339,6 +348,30 @@ The deterministic nonce is the first 24 bytes of HMAC-SHA256(nonce key, AD ‖ p
 
 **What ciphertext shows.** Anyone who can fetch a pin's blocks sees the shape of its tree: how many entries each directory has, the sealed sizes, and, from links and tags, which entries stayed the same from one version to the next. It shows no name, git ID, mode, title or byte of content.
 
+### Compression
+
+(Layout 4.) The text of a file block and the entries of a tree block are compressed before they are sealed, each block on its own.
+
+- **Form.** The sealed plaintext is the byte 1, then one zstd frame (RFC 8878): level 9, window as zstd chooses it for the size, content size in the frame, no checksum, no dictionary ID, with [`zstd-1.dict`](crates/kunai-core/src/words/zstd-1.dict) as its raw-content dictionary. It is sealed under the `kunai/v4/…` label of its kind.
+- **Only when smaller.** If the form is not smaller than the text, the text itself is sealed under its `kunai/v2/…` label, exactly as before layout 4. A block that does not compress is therefore the same block in both layouts.
+- **Which it is** follows from the label that opens it. Labels are authenticated and not visible, so nobody without the key can tell; a reader tries `v4` first. A link, a submodule's commit, `enc.meta`, `enc.own` and grants are never compressed.
+- **Reading.** Exactly one frame, whose stated size is at most 1 MiB and is what comes out, and nothing after it. A reader refuses all else, so one block opens to at most 1 MiB. A byte range opens only the blocks that hold it.
+- **The cap** of 1,048,536 bytes stays one on the plaintext of a block. A directory is split by the size of its entries before compression, so where parts begin does not depend on how well they compress.
+- **The same input gives the same block** on every machine and release: zstd 1.6.0 at a pinned version and one level, single-threaded, with a dictionary that is part of this protocol. `vectors/v4.json` fixes what comes out, native and as WebAssembly. A reader does not need any of this: it accepts every valid frame. If a later kunai compressed differently, all data would stay readable, but whoever seals an unchanged file again would get another block: the next `kunai update` of a folder would upload every file that compresses once more, and a `git push` those in the folders it touches. After that, reuse would work as before. That is why another version, level or dictionary needs a decision, new vectors and a new form byte.
+- **The switch.** The owner's note has `plain: true` when the owner turned compression off for the pin (`kunai publish --no-compress`, `kunai compression <pin> off`). Blocks are then sealed as before layout 4. It counts for new blocks only. Every client of the owner reads it before it builds a version. An account pin is never compressed, since its texts are padded to hide their sizes.
+
+What sizes tell when content is compressed is in [the threat model](docs/threat-model.md#compression).
+
+### Cutting
+
+(Layout 4.) A file of more than 1,048,536 bytes is cut where its content says, as seen through a secret of its own key, so that an insertion changes only the pieces near it and the sizes of the pieces are no fingerprint of a known file.
+
+1. The cutting table gives 256 values T of 64 bits (little-endian). Over the file runs h ← 2h + T[byte] mod 2⁶⁴, from 0, so h depends on the last 64 bytes. (It has no value from before the start of the file.)
+2. After each byte where the top 8 bits of h are zero, at position p (the bytes so far), there is a **mark**. HChaCha20 with the cutting key and the 16-byte input h (little-endian) ‖ 0⁸ gives 32 bytes: the first 8, little-endian, are the mark's rank; the next 4, little-endian, modulo 262,144, are added to p and give the mark's place.
+3. From the start s of a piece: if at most 1,048,536 bytes are left, they are the last piece. Otherwise the piece ends at the place of the mark with the lowest rank (of equal ranks the first place) in (s + 524,288, s + 1,048,536], or at s + 1,048,536 if there is none.
+
+Pieces are 768 KiB on average. The distance in step 2 hides where the marks are: without it, each cut would tell whoever knows the file an equation about the table. Two paths, or two epochs, cut the same file at different places. Re-keying keeps the pieces as they are cut, so the first change of a large file after a re-key uploads it whole, once. A file that is stored with chunks stays so until it changes.
+
 ### Verifying a path
 
 Given a version record and the pin's root key, a reader verifies any one path with only the blocks on that path:
@@ -346,7 +379,7 @@ Given a version record and the pin's root key, a reader verifies any one path wi
 1. Each tree block's hash matches the link that named it; it decodes as canonical DAG-CBOR with no unknown fields; its entries open under the directory's key.
 2. Each block's entries follow the rules: one per link, valid and ordered names, unique ignoring case, link codec matching the kind, `exec` only on files, and each tag equal to the one derived from the entry's name and epoch.
 3. Each directory on the path has the git tree ID and size its parent's entry claims (a split directory reads its parts for this). The root's tree ID gives the commit, checked against `meta.git.id` when the previous record is available.
-4. A file's chunks match their hashes, have the expected sizes, and together hash to the entry's blob ID. A byte range checks the hashes of the chunks it reads.
+4. A file's pieces (or chunks) match their hashes, have the sizes their lists state, and together hash to the entry's blob ID. A byte range checks the hashes of the chunks it reads.
 
 ### Verifying with one path's key
 
@@ -403,10 +436,10 @@ Every command is a `Command` record (schema, op, origin, pin, target, ts, sig), 
 
 - Every block reached must be held by the pin or staged by it. Anything else is refused as `missing_block`, worded the same whether or not another pin has the block.
 - Every new block is well formed: a tree block or a chunk list, canonical, within the block cap.
-- The server cannot open a tree block, so it checks what it can see: a tree block has one tag per link; the chunks of a file are full blocks but the last and add up to the `size` of its list. Files are counted as file blocks and chunk lists under tree blocks; bytes are the text's own, which is a sealed block's size less its 40 bytes of nonce and tag. Names, git IDs and the version's commit are the readers' to check, and every client does (see [Verifying a path](#verifying-a-path)).
+- The server cannot open a tree block, so it checks what it can see: a tree block has one tag per link; the chunks of an old file are full blocks but the last and add up to the `size` of its list; a piece list has the shape [Pieces](#pieces) allows. Files are counted as file blocks and chunk lists under tree blocks; bytes are what is stored: a sealed block's size less its 40 bytes of nonce and tag. For a compressed file that is less than its text, and the plan's `file_size` and `bytes_per_version` count it so; the server does not learn the other number. Names, git IDs and the version's commit are the readers' to check, and every client does (see [Verifying a path](#verifying-a-path)).
 - The version's files, bytes and largest file, and the pin's stored bytes after it, are checked against the plan.
 
-For each checked block the server records what it adds up to (kind; files, bytes and largest file below it), so a later version is checked without reading its unchanged parts. A chunk list must have the one shape its `size` allows (see Chunks): the right number of links, all to chunks or all to lists, each list below of the size its place gives it. So a file of any size is checked from its lists and the sizes of its blocks, and no chunk is read.
+For each checked block the server records what it adds up to (kind; files, bytes and largest file below it), so a later version is checked without reading its unchanged parts. A chunk list must have the one shape its `size` allows (see Chunks): the right number of links, all to chunks or all to lists, each list below of the size its place gives it. So a file of any size is checked from its lists and the sizes of its blocks, and no chunk or piece is read.
 
 ### Storing a repository
 
@@ -847,11 +880,30 @@ One store holds the content. It is object storage: R2, any S3-compatible store, 
 | `ipfs/bafkqaaa` | The empty identity block, which IPFS clients ask for to see if an address is a gateway | Yes |
 | `ipns/<pin id>` | The pin's latest signed IPNS record | Yes |
 | `removed/<pin id>/<n>`, `removed/<pin id>/all` | A marker that version n, or the whole pin, was removed, for `reindex` and `restore`; empty if the owner did it, `instance` if the instance did | **No** |
-| `meta/layout` | The version of this layout (2) | **No** |
+| `packs/<name>` | Many small blocks in one object (see [Packs](#packs)). `<name>` is random | **No** |
+| `meta/layout` | The version of this layout (3) | **No** |
 
 The names are the paths of IPFS's [trustless gateway specification](https://specs.ipfs.tech/http-gateways/trustless-gateway/), so a CDN or the store's own public address answers the same requests as the server, with no server in the path. Each object carries its `Content-Type` (`application/vnd.ipld.raw`, `application/vnd.ipfs.ipns-record`), its `Cache-Control` and, for a block, `Content-Disposition: attachment; filename="<cid>.bin"`.
 
 The index, grants, keychains and denylist are never in the store. A store with objects under `blocks/` was made by a kunai before this layout and is refused by name.
+
+### Packs
+
+In object storage each request costs a round trip, and a repository is thousands of blocks of a few hundred bytes. Small ones that arrive together are written as one object. Packs are how the server stores blocks; no hash, record, answer or client format knows of them.
+
+- **What goes in.** The blocks of one group of an upload (`stage`, a stage stream, `restore`) that are at most 64 KiB, if they are at least 4. Larger blocks and signed records (heads, versions, and the block of a single text) stay one object each. `KUNAI_PACKS` is `on`, `off` or `auto`: `auto` packs with `s3`, unless `KUNAI_BLOCK_URL` names another address than the server's, since such an address has no packed block until its CDN is told (below). A local directory gains nothing and is not packed. What is packed is read whatever the switch says.
+- **The object** is a CARv1 stream without roots, of at most 4 MiB of blocks: it says by itself what it holds, and every block in it can be checked against its hash.
+- **The index** has `packed(cid, pack, start, size)` and `packs(name, size, created, finished, wasted)`. A block is in the store if it has a row in `packed` or an object of its own.
+- **Writing.** (1) A row in `packs`, unfinished. (2) The object. (3) In one transaction: the pack is finished and each block has its row. (4) The upload's own rows, then the answer. After a kill between any two, nothing was promised; an unfinished pack is deleted after an hour.
+- **Reading.** `/ipfs/<cid>` answers as for any block, by a range read of the pack. A stream of a version reads packs whole and keeps the last 32 MiB of them. A look at `packed` comes before each read, also of a pack in memory.
+- **Removing.** The row goes first, and from then on nobody is given the block: at once, as before. A pack with no rows left is deleted at the same time. Otherwise the bytes are in an object that has no public address, and the pack is written again without them: one minute after the first removal, so that a wave of them costs one rewrite, and **within an hour** on a server that is up and whose store answers. A takedown (`deny`, `remove`) does not wait. `kunai_packs_oldest_seconds` is the longest wait, with an alert over an hour.
+- **Rewriting.** The new pack is stored, then the rows move that still point at the old one, then the old one is deleted. A reader that finds the old one gone looks at the row again. A block removed during the rewrite keeps its place in the queue.
+- **Without the index** packs are found by listing `packs/` and reading them. `reindex` and `restore` do that first, so that all blocks are there; what no pin names is then released as usual. `fsck` reports packs the index does not know and packs that are gone, and `--repair` takes in the first and forgets the second.
+- **Backups** hold blocks one by one under their hash, as before, whatever the store does. A backup can be restored into a store of either kind.
+- **Layout 3** differs from 2 only in allowing `packs/`. The migration writes the number; no object moves. A kunai-server that knows only 2 refuses the store, since it would not find packed blocks.
+- **At a public address** of the store a packed block is 404. The CDN then asks kunai-server for the same path, and may cache the answer: with that rule every block has its address there, for strangers too. kunai's own clients ask the server themselves.
+
+What this tells whom: the store's operator sees which small blocks arrived together, which the times of the objects told it before. A stranger sees nothing new.
 
 ### The block address
 
@@ -877,14 +929,14 @@ The server adds what a plain store cannot: 410 for a removed block and 451 for a
 - Where the block address is the server itself, the CLI may take a whole version as [one stream](#one-stream-fetch) instead. Where it is not, it never does.
 - A block that does not match its hash is an error. It is not asked for elsewhere.
 - The app reads files of up to 100 MiB. For its owner a larger one is a name, a size and the `kunai get` command, as at a link.
-- A block that the address does not have (404, or the 403 of a store that lists nothing) is asked for once at the server with `HEAD`, only for the reason: removed, denied, or lost.
+- A block that the address does not have (404, or the 403 of a store that lists nothing) is asked for once at the server with `HEAD`. If the server has it and it is at most 64 KiB, it may be in a [pack](#packs) and is fetched there; of the others the answer says why not: removed, denied, or lost.
 - **A range** of a file needs the trees on the way to it, the file's chunk lists that cover the range, and the chunks in it: `kunai get --range <first>-<last>`, and `read_range` in the library.
 - **Through a share link's address** (`curl`) the server decrypts and streams, with `Range`. It holds one chunk at a time. Above `KUNAI_LINK_MAX_BYTES` (default 1 GiB) a file or a bundle is answered with 413 and plain text: the `kunai get` command that reads it.
 
 ### Big files
 
-- The tree format carries a file of 64 GiB unchanged: 65,539 chunks in five chunk lists under one, each at most 672 KiB.
-- **Upload.** The CLI reads a file of more than one chunk twice, and never holds it. The first pass computes the CIDs and the git ID; the second reads each missing chunk again, seals it again (sealing the same bytes at the same path gives the same block) and sends it. A chunk that changed in between is an error. Four streams of up to 64 MiB run in parallel, and each has one chunk in memory. The program stays under 160 MiB whatever the size of the file.
+- A file of 64 GiB is about 87,000 pieces in six piece lists under one, each at most 800 KiB.
+- **Upload.** The CLI reads a file of more than one piece twice, and never holds it. The first pass finds the cuts and computes the CIDs and the git ID; the second reads each missing piece again, seals it again (sealing the same bytes at the same path gives the same block) and sends it. A piece that changed in between is an error. Four streams of up to 64 MiB run in parallel, and each has one piece in memory. The program stays under 160 MiB whatever the size of the file.
 - `kunai publish <file>` of a file that is over one block, or is not text, makes a folder with that one file. `kunai update <pin> <file>` replaces it, if the pin holds that file and nothing else.
 - **git push** reads a blob over 256 KiB from git once, into an unnamed file in the repository's folder, since git hands out a blob only from its start. From there it goes the same way. **Re-keying** seals a chunk again as it comes in; beyond the first 16 MiB it keeps only the new CID, and reads the chunk again when it is sent.
 - **Resume.** Before sending, the client asks which blocks the pin already has or has staged (`have`). After a kill, the same command sends the rest.
@@ -1044,6 +1096,8 @@ kunai publish notes.md             prints the pin's address; nobody else can ope
 cat context.md | kunai publish -
 kunai publish ./project            a folder
 kunai publish --share 7d notes.md  publishes, then makes a share link
+kunai publish --no-compress ./logs a pin whose content is never compressed
+kunai compression <pin> [on|off]   says or changes that for blocks made from now on
 
 kunai share <pin> [path]           makes a share link for the pin, or for one file or folder
       --expires 1h|1d|7d|never     default 7d

@@ -132,6 +132,9 @@ pub struct NodeKey {
     key: Secret,
     /// How many times [`NodeKey::child`] led here. Not part of the key.
     depth: u16,
+    /// Whether what is sealed under it from here on is compressed first. Not
+    /// part of the key, and nothing to a reader.
+    squeeze: bool,
 }
 
 impl PartialEq for NodeKey {
@@ -149,7 +152,17 @@ impl std::fmt::Debug for NodeKey {
 
 impl NodeKey {
     pub fn new(pin: [u8; 32], epoch: u64, key: [u8; 32]) -> Self {
-        NodeKey { pin, epoch, key: Secret(key), depth: 0 }
+        NodeKey { pin, epoch, key: Secret(key), depth: 0, squeeze: false }
+    }
+    /// The same key, for building blocks that are compressed or are not. A key
+    /// says no unless told: [`crate::build::root_key`] knows what the pin's
+    /// owner wants, and the keys below follow the one above.
+    pub fn squeezing(mut self, on: bool) -> Self {
+        self.squeeze = on;
+        self
+    }
+    pub fn squeezes(&self) -> bool {
+        self.squeeze
     }
     pub fn depth(&self) -> usize {
         self.depth.into()
@@ -160,7 +173,7 @@ impl NodeKey {
     }
     /// The key of the child `name`, whose entry has `epoch`.
     pub fn child(&self, name: &str, epoch: u64) -> NodeKey {
-        NodeKey { pin: self.pin, epoch, key: Secret(hkdf32(&self.key.0, &info_node(epoch, name))), depth: self.depth.saturating_add(1) }
+        NodeKey { pin: self.pin, epoch, key: Secret(hkdf32(&self.key.0, &info_node(epoch, name))), depth: self.depth.saturating_add(1), squeeze: self.squeeze }
     }
     /// What this node's blocks are sealed under.
     pub fn seal_key(&self) -> [u8; 32] {
@@ -169,6 +182,13 @@ impl NodeKey {
     /// This node's tag in its directory's block.
     pub fn tag(&self) -> Tag {
         hkdf32(&self.key.0, INFO_TAG)[..8].try_into().unwrap()
+    }
+    /// What decides where a large file is cut (see [`crate::cut`]): a table for
+    /// the rolling hash, and the key of the function that ranks positions.
+    pub fn cut_keys(&self) -> ([u8; 2048], [u8; 32]) {
+        let mut table = [0; 2048];
+        Hkdf::<Sha256>::new(None, &self.key.0).expand(b"kunai/v4/cut/table", &mut table).expect("under 255 hashes");
+        (table, hkdf32(&self.key.0, "kunai/v4/cut/key"))
     }
     /// What a version's metadata is sealed under. Only of use on a root key.
     pub fn meta_key(&self) -> [u8; 32] {

@@ -315,6 +315,8 @@ pub struct Instance {
     /// against the remembered sequences, and every head this machine
     /// publishes through it is remembered.
     fresh: Option<Fresh>,
+    /// New pins are made with compression off.
+    pub plain: bool,
     patience: Patience,
 }
 
@@ -332,6 +334,7 @@ impl Instance {
             blocks: blocks::BlockAddress::new(base, http.clone()),
             http,
             fresh: None,
+            plain: plain_wanted(),
             patience: Patience::cli(),
         }
     }
@@ -597,6 +600,12 @@ pub fn new_pin(inst: &Instance, seed: &Seed) -> Result<PinId> {
     bail!("could not find a free pin index")
 }
 
+/// `KUNAI_COMPRESS=off`: new pins are made with compression off, by `kunai
+/// publish` and by a first `git push` alike (SPEC.md, "Compression").
+pub fn plain_wanted() -> bool {
+    std::env::var("KUNAI_COMPRESS").is_ok_and(|v| matches!(v.trim(), "off" | "0" | "false" | "no"))
+}
+
 /// Publish a new pin under the next free index of this seed.
 pub fn publish_new(inst: &Instance, seed: &Seed, text: &[u8], meta: Meta, findings: &[Finding]) -> Result<Published> {
     publish_new_in(inst, seed, text, meta, findings, false)
@@ -614,7 +623,8 @@ pub fn publish_new_in(inst: &Instance, seed: &Seed, text: &[u8], meta: Meta, fin
             st.skip(inst, seed);
             continue;
         }
-        let p = prepare_publish(seed, index, None, &Draft { text, meta: meta.clone(), findings: findings.to_vec() }, now())?;
+        let root = kunai_core::build::root_key(seed, index, None).squeezing(!inst.plain);
+        let p = kunai_core::build::prepare_publish_with(seed, index, None, &Draft { text, meta: meta.clone(), findings: findings.to_vec() }, &root, now())?;
         if account {
             inst.claim(seed, index, "claim")?;
         }

@@ -792,9 +792,7 @@ impl Version {
             self.commit(&f)?;
             let c = f.child;
             if c.entry.kind == Kind::Chunked {
-                let n = usize::try_from(c.entry.size.div_ceil(tree::CHUNK as u64)).unwrap_or(usize::MAX);
-                let leaves = tree::chunk_leaves(src, &c.cid, c.entry.size, 0, n, tree::CHUNK, tree::FANOUT)?;
-                let missing: Vec<Cid> = leaves.into_iter().filter(|l| !self.blocks.contains_key(l)).collect();
+                let missing: Vec<Cid> = tree::spans(src, &c, 0, c.entry.size)?.into_iter().map(|s| s.cid).filter(|l| !self.blocks.contains_key(l)).collect();
                 if !missing.is_empty() {
                     return Ok(Err(missing));
                 }

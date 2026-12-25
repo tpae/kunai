@@ -94,6 +94,9 @@ struct Sealed {
 #[derive(Serialize, Deserialize, Default)]
 struct Own {
     rekeyed: Vec<Rekeyed>,
+    /// Said only where it is true.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    plain: bool,
 }
 
 /// Rules for the name of a ref: git's (`git check-ref-format`), and below
@@ -134,19 +137,23 @@ pub struct Names {
     /// The paths whose epoch is not 0. Only the owner can read them; empty
     /// when somebody else opened this.
     pub rekeyed: Vec<Rekeyed>,
+    /// The owner wants new blocks of this pin not to be compressed. Only the
+    /// owner can read it.
+    pub plain: bool,
 }
 
 impl Names {
     /// The names of a pin at `state`, for its owner.
     pub fn of_owner(seed: &Seed, index: u64, state: &PinState) -> Result<Names> {
         let mut n = Names::open(state, &seed.root_key(index, state.epoch()))?;
-        n.rekeyed = match &state.names {
+        let own = match &state.names {
             Some(h) => {
                 let pin = *state.pin.public();
-                from_cbor_strict::<Own>(&open_padded(&seed.owner_key(index), &ad_names_own(&pin), &h.own, "re-keyed paths")?)?.rekeyed
+                from_cbor_strict::<Own>(&open_padded(&seed.owner_key(index), &ad_names_own(&pin), &h.own, "owner's names")?)?
             }
-            None => verify::open_note(&state.record, &seed.owner_key(index)).unwrap_or_default().rekeyed,
+            None => Own { rekeyed: verify::open_note(&state.record, &seed.owner_key(index)).unwrap_or_default().rekeyed, plain: false },
         };
+        (n.rekeyed, n.plain) = (own.rekeyed, own.plain);
         Ok(n)
     }
 
@@ -163,6 +170,7 @@ impl Names {
                 last: state.latest_n,
                 epoch: state.record.enc.epoch,
                 rekeyed: vec![],
+                plain: false,
             });
         };
         if root.pin != *state.pin.public() || root.epoch != h.epoch {
@@ -195,7 +203,7 @@ impl Names {
         {
             return Err(bad("the default branch is not what the head names"));
         }
-        Ok(Names { default: s.default, refs, kept: h.kept.clone(), last: h.last, epoch: h.epoch, rekeyed: vec![] })
+        Ok(Names { default: s.default, refs, kept: h.kept.clone(), last: h.last, epoch: h.epoch, rekeyed: vec![], plain: false })
     }
 
     /// The version of the default branch, if there is one.
@@ -253,7 +261,7 @@ impl Names {
                 refs,
                 kept: self.kept.iter().filter(|k| !tips.contains(k)).copied().collect(),
                 sealed: seal_padded(&names_key(&root), &ad_names(&pin), &to_cbor(&Sealed { default: self.default.clone(), refs: sealed })),
-                own: seal_padded(&seed.owner_key(index), &ad_names_own(&pin), &to_cbor(&Own { rekeyed: self.rekeyed.clone() })),
+                own: seal_padded(&seed.owner_key(index), &ad_names_own(&pin), &to_cbor(&Own { rekeyed: self.rekeyed.clone(), plain: self.plain })),
             }),
             sig: vec![],
         }

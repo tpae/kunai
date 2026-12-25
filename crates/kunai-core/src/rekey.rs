@@ -54,8 +54,10 @@ pub fn reseal(
 pub fn reseal_with(seed: &Seed, index: u64, prev: &PinState, root: &Child, path: &str, io: &mut dyn Resealing) -> Result<Resealed> {
     let segs = tree::segments(path)?;
     let path = segs.join("/");
+    let on = !crate::build::plain(seed, index, Some(prev));
+    let root = &Child { key: root.key.clone().squeezing(on), ..root.clone() };
     if segs.is_empty() {
-        let key = seed.root_key(index, prev.epoch() + 1);
+        let key = seed.root_key(index, prev.epoch() + 1).squeezing(on);
         return Ok(Resealed { root: tree::reseal(io, root, &key)?, path, rekeyed: vec![] });
     }
     let floors = floors(seed, index, Some(prev));
@@ -74,9 +76,9 @@ pub fn reseal_with(seed: &Seed, index: u64, prev: &PinState, root: &Child, path:
 /// sealed under an older key is sealed again, so that no key from before a
 /// re-key opens a version made after it, on any branch. `names` are the owner's.
 pub fn raise(seed: &Seed, index: u64, names: &crate::names::Names, root: &Child, io: &mut dyn Resealing) -> Result<Child> {
-    let mut at = root.clone();
+    let mut at = Child { key: root.key.clone().squeezing(!names.plain), ..root.clone() };
     if at.key.epoch < names.epoch {
-        at = tree::reseal(io, &at, &seed.root_key(index, names.epoch))?;
+        at = tree::reseal(io, &at, &seed.root_key(index, names.epoch).squeezing(!names.plain))?;
     }
     // A folder before what is in it: sealing it again starts those epochs anew.
     let mut paths: Vec<&Rekeyed> = names.rekeyed.iter().collect();
@@ -145,7 +147,7 @@ pub fn prepare(seed: &Seed, index: u64, prev: &PinState, r: &Resealed, now: u64)
 pub fn prepare_text(seed: &Seed, index: u64, prev: &PinState, content: &[u8], now: u64) -> Result<Prepared> {
     let epoch = prev.record.enc.epoch;
     let o = verify::open_version(&prev.record, &seed.root_key(index, epoch), content)?;
-    let key = seed.root_key(index, prev.epoch() + 1);
+    let key = seed.root_key(index, prev.epoch() + 1).squeezing(!crate::build::plain(seed, index, Some(prev)));
     let (cid, block) = tree::seal_text(&key, &o.text);
     next(seed, index, prev, &key, &git::single_file_tree(&o.meta, &o.text), Some(block), cid, vec![], now)
 }
@@ -174,7 +176,7 @@ fn next(
     let is_tree = content.is_none();
     meta.check_shape(is_tree)?;
     let enc = enc(seed, index, Some(prev), n, key, &meta, &[]);
-    finish(seed, index, Some(prev), n, content, cid, is_tree.then_some(cid), enc, &meta, Some(rekeyed), now)
+    finish(seed, index, Some(prev), n, content, cid, is_tree.then_some(cid), enc, &meta, Some(rekeyed), !key.squeezes(), now)
 }
 
 /// A branch brought up to the keys the pin has now, ready to be published once

@@ -108,6 +108,12 @@ fn main() {
     put("chunk_lists", list(6, &[0, 1]));
     put("chunk_lists", [list(12, &[0, 0, 0]), list(6, &[0, 1]), list(18, &[3, 4])].concat());
 
+    let lines = "a line of text\n".repeat(20);
+    put("pieces", [&[0], &kunai_core::squeeze::squeeze(lines.as_bytes()).expect("it gets smaller")[..]].concat());
+    // Links as (block, size, shift): two pieces, and a list of two lists.
+    put("pieces", vec![0, 2, 0, 4, 0, 1, 2, 0]);
+    put("pieces", vec![0, 2, 0, 4, 0, 1, 2, 0, 2, 3, 200, 0, 0, 4, 0, 2, 4, 6, 0, 5, 204, 0]);
+
     // What a link's token opens, and what its owner notes.
     #[derive(Serialize)]
     struct Wrapped {

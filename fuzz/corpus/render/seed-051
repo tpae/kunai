@@ -1,2 +1,3 @@
-a.json
-{"a": [1, null, "b"]}
+a.csv
+a,b
+"x, y",1

@@ -77,6 +77,19 @@ fn post(s: &Server, path: &str, body: Vec<u8>) -> (u16, Value, Option<u64>) {
     (r.status().as_u16(), r.json().unwrap_or(Value::Null), wait)
 }
 
+/// Text that takes `n` bytes when stored, a little more or less: limits count
+/// what is stored, and 64 symbols in no order compress to three quarters.
+fn dense(n: usize) -> Vec<u8> {
+    let mut x = 88_172_645_463_325_252u64;
+    let mut next = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        b' ' + 1 + (x >> 58) as u8
+    };
+    (0..n / 3 * 4).map(|_| next()).collect()
+}
+
 fn first_version(seed: &Seed, index: u64, text: &[u8]) -> Vec<u8> {
     let d = build::Draft { text, meta: meta_for("text", None), findings: vec![] };
     build::prepare_publish(seed, index, None, &d, now()).unwrap().body.encode()
@@ -108,7 +121,7 @@ fn an_address_gets_so_many_new_pins_a_day_without_an_account() {
 fn an_address_gets_so_many_bytes_a_day_without_an_account() {
     let s = with("", "bytes_per_address_per_day = \"300 KiB\"");
     let seed = Seed::generate();
-    let big = vec![b'a'; 200 << 10];
+    let big = dense(210 << 10);
     assert_eq!(post(&s, "/api/v1/publish", first_version(&seed, 0, &big)).0, 201);
     let (status, e, _) = post(&s, "/api/v1/publish", first_version(&seed, 1, &big));
     assert_eq!((status, e["error"].as_str()), (429, Some("unclaimed_limit")), "{e}");
@@ -119,7 +132,7 @@ fn an_address_gets_so_many_bytes_a_day_without_an_account() {
     let (status, e, _) = post(&s, "/api/v1/stage", body);
     assert_eq!((status, e["error"].as_str()), (429, Some("unclaimed_limit")), "{e}");
     // More than a day's worth never fits: that is no matter of waiting.
-    let (status, e, _) = post(&s, "/api/v1/publish", first_version(&seed, 3, &vec![b'b'; 400 << 10]));
+    let (status, e, _) = post(&s, "/api/v1/publish", first_version(&seed, 3, &dense(400 << 10)));
     assert_eq!((status, e["error"].as_str()), (403, Some("plan_limit")), "{e}");
     s.inst().claim(&seed, 1, "claim").unwrap();
     assert_eq!(post(&s, "/api/v1/publish", first_version(&seed, 1, &big)).0, 201);
@@ -129,7 +142,7 @@ fn an_address_gets_so_many_bytes_a_day_without_an_account() {
 fn pins_without_an_account_share_one_total() {
     let s = with("", "total_bytes = \"300 KiB\"");
     let seed = Seed::generate();
-    let big = vec![b'a'; 200 << 10];
+    let big = dense(210 << 10);
     let (a, _) = publish(&s, &seed, std::str::from_utf8(&big).unwrap()).unwrap();
     let total = "SELECT bytes FROM unclaimed";
     let real = "SELECT coalesce(sum(bytes), 0) FROM usage WHERE pin NOT IN (SELECT pin FROM claims)";

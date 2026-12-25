@@ -25,7 +25,7 @@ use kunai_core::SEAL_OVERHEAD;
 use kunai_core::cids::{self, Cid};
 use kunai_core::pinid::PinId;
 use kunai_core::records::{Claim, Command, Signed, from_cbor_strict};
-use kunai_core::tree::{self, ChunkList, FANOUT, decode_block};
+use kunai_core::tree::{self, ChunkList, FANOUT, PieceList, decode_block};
 use kunai_core::wire::{COMMAND_HEADER, ClaimBody, CommandBody, HaveBody, MAX_CAR_BLOCKS, MAX_CAR_BYTES, StageBody, UPLOAD_HEADER, batch_target};
 use rusqlite::params;
 use serde_json::{Value, json};
@@ -872,6 +872,13 @@ impl Walker<'_> {
                 continue;
             }
             let bytes = self.read(&cid).await?;
+            if let Ok(list) = decode_block::<PieceList>(&bytes) {
+                self.piece_list(&cid, &list, &mut done).await?;
+                if is_new {
+                    self.new.push(NewBlock { cid, size: bytes.len() as u64, links: list.pieces });
+                }
+                continue;
+            }
             if let Ok(list) = decode_block::<ChunkList>(&bytes) {
                 self.chunk_list(&cid, &list, &mut done).await?;
                 if is_new {
@@ -879,7 +886,7 @@ impl Walker<'_> {
                 }
                 continue;
             }
-            let block = tree::tree_block(&cid, &bytes).map_err(|e| ApiError::bad(format!("block {cid} is neither a tree block nor a chunk list: {e}")))?;
+            let block = tree::tree_block(&cid, &bytes).map_err(|e| ApiError::bad(format!("block {cid} is neither a tree block nor a list of pieces: {e}")))?;
             self.count(block.links.len())?;
             queue.extend(block.links.iter().copied());
             if is_new {
@@ -908,7 +915,76 @@ impl Walker<'_> {
         }
     }
 
-    /// Check the lists of a large file: the one shape its size allows
+    /// Check the lists of a large file as far as can be done without its key:
+    /// pieces that could be sealed ones, under lists of the one shape their
+    /// number allows (`tree::chunk_span`). How long the file is, and how it was
+    /// cut, is sealed; it is counted by what it takes. No piece is read.
+    async fn piece_list(&mut self, top: &Cid, list: &PieceList, done: &mut HashSet<Cid>) -> ApiResult<()> {
+        let bad = |cid: &Cid, what: &str| ApiError::bad(format!("piece list {cid}: {what}"));
+        // One piece is a plain file and has no list.
+        if list.pieces.len() < 2 {
+            return Err(bad(top, "a file of one piece has no list"));
+        }
+        self.count(list.pieces.len())?;
+        if list.pieces.iter().all(|c| c.codec() == cids::RAW) {
+            let st = self.pieces_under(top, list, done).await?;
+            self.memo.insert(*top, st);
+            return Ok(());
+        }
+        let mut all = Stats { kind: "chunks".into(), files: 1, bytes: 0, largest: 0 };
+        for (i, c) in list.pieces.iter().enumerate() {
+            if c.codec() != cids::DAG_CBOR {
+                return Err(bad(top, "it links pieces and lists"));
+            }
+            let new = self.admit(c)?.new;
+            let bytes = self.read(c).await?;
+            let sub = decode_block::<PieceList>(&bytes).map_err(|_| bad(top, &format!("{c} is not a piece list")))?;
+            if sub.pieces.iter().any(|p| p.codec() != cids::RAW) {
+                return Err(bad(c, "more than two lists inside each other"));
+            }
+            if i + 1 < list.pieces.len() && sub.pieces.len() != FANOUT {
+                return Err(bad(c, "only the last list of a file may have room"));
+            }
+            self.count(sub.pieces.len())?;
+            let st = self.pieces_under(c, &sub, done).await?;
+            all.bytes = all.bytes.saturating_add(st.bytes);
+            self.memo.insert(*c, st);
+            if new && done.insert(*c) {
+                self.new.push(NewBlock { cid: *c, size: bytes.len() as u64, links: sub.pieces });
+            }
+        }
+        all.largest = all.bytes;
+        self.memo.insert(*top, all);
+        Ok(())
+    }
+
+    /// The pieces one list links, and what they add up to.
+    async fn pieces_under(&mut self, cid: &Cid, list: &PieceList, done: &mut HashSet<Cid>) -> ApiResult<Stats> {
+        if list.pieces.is_empty() || list.pieces.len() > FANOUT {
+            return Err(ApiError::bad(format!("piece list {cid}: it has 1 to {FANOUT} pieces")));
+        }
+        let mut bytes = 0u64;
+        for p in &list.pieces {
+            let (new, size) = {
+                let seen = self.admit(p)?;
+                (seen.new, seen.size)
+            };
+            let size = match size {
+                Some(z) => z,
+                None => self.read(p).await?.len() as u64,
+            };
+            if size <= SEAL_OVERHEAD as u64 {
+                return Err(ApiError::bad(format!("piece list {cid}: {p} is too short to be a sealed piece")));
+            }
+            bytes = bytes.saturating_add(size - SEAL_OVERHEAD as u64);
+            if new && done.insert(*p) {
+                self.new.push(NewBlock { cid: *p, size, links: vec![] });
+            }
+        }
+        Ok(Stats { kind: "chunks".into(), files: 1, bytes, largest: bytes })
+    }
+
+    /// Check the lists of a large file of before layout 4: the one shape its size allows
     /// (`tree::chunk_span`), and full sealed chunks but the last, which add
     /// up to the size it names. No chunk is read for this.
     async fn chunk_list(&mut self, cid: &Cid, list: &ChunkList, done: &mut HashSet<Cid>) -> ApiResult<()> {

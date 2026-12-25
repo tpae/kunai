@@ -17,7 +17,7 @@ use kunai_core::keys::{NodeKey, Seed};
 use kunai_core::pinid::PinId;
 use kunai_core::records::Finding;
 use kunai_core::rekey;
-use kunai_core::tree::{Child, ChunkList, TreeBlock, decode_block};
+use kunai_core::tree::{Child, Linking};
 use kunai_core::verify::PinState;
 use kunai_core::wire::MAX_HAVE;
 use serde_json::Value;
@@ -37,6 +37,7 @@ pub struct TreeDraft {
     /// Blocks that are not in memory: they are made when they are sent.
     pub pieces: Pieces,
     pub summary: Summary,
+    pub least: Least,
     /// What the secret scan found, for the owner's note.
     pub findings: Vec<Finding>,
 }
@@ -63,6 +64,25 @@ impl Summary {
         if !matches!(f, FileNode::Symlink(_)) {
             self.largest = self.largest.max(f.size());
         }
+    }
+}
+
+/// What a version takes on the instance at least: its files that were built
+/// here, by the bytes of their blocks. A plan counts those. How large the
+/// files are is not said to the instance, as it would tell what compresses.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Least {
+    pub bytes: u64,
+    pub largest: u64,
+}
+
+impl Least {
+    /// One file: its blocks, wherever they are.
+    pub fn add<'a>(&mut self, blocks: impl IntoIterator<Item = &'a (Cid, Vec<u8>)>, pieces: &Pieces) {
+        let here = blocks.into_iter().filter(|b| b.0.codec() == kunai_core::cids::RAW).map(|b| b.1.len());
+        let n = here.chain(pieces.values().map(|p| p.size as usize)).map(|n| n.saturating_sub(kunai_core::SEAL_OVERHEAD) as u64).sum();
+        self.bytes += n;
+        self.largest = self.largest.max(n);
     }
 }
 
@@ -111,13 +131,7 @@ pub(crate) fn links_of(cid: &Cid, bytes: &[u8]) -> Vec<Cid> {
     if cid.codec() != kunai_core::cids::DAG_CBOR {
         return vec![];
     }
-    if let Ok(t) = decode_block::<TreeBlock>(bytes) {
-        return t.links;
-    }
-    if let Ok(c) = decode_block::<ChunkList>(bytes) {
-        return c.chunks;
-    }
-    vec![]
+    Linking::decode(bytes).map(Linking::links).unwrap_or_default()
 }
 
 impl Instance {
@@ -162,7 +176,8 @@ pub(crate) fn err(e: PublishError) -> anyhow::Error {
 /// instance can refuse it before it takes the bytes.
 pub(crate) struct Declaring<'a> {
     pub to: &'a dyn Signed,
-    pub version: Summary,
+    pub files: u64,
+    pub least: Least,
 }
 
 impl Signed for Declaring<'_> {
@@ -170,7 +185,7 @@ impl Signed for Declaring<'_> {
         self.to.base()
     }
     fn post(&self, path: &str, build: &mut dyn FnMut() -> Result<Body>) -> Result<Value> {
-        let Summary { files, bytes, largest } = self.version;
+        let (files, Least { bytes, largest }) = (self.files, self.least);
         self.to.post(path, &mut || {
             let mut b = build()?;
             b.headers.push((kunai_core::wire::UPLOAD_HEADER, format!("files={files}; bytes={bytes}; largest={largest}")));
@@ -381,13 +396,13 @@ pub fn stage_all(to: &dyn Signed, seed: &Seed, index: u64, need: &[Cid], blocks:
 
 /// Refuse early, before uploading, what the pin's plan would refuse at
 /// publish. `adding` is the bytes the pin lacks.
-pub fn precheck(usage: &Value, s: &Summary, adding: u64) -> Result<()> {
+pub fn precheck(usage: &Value, files: u64, s: &Least, adding: u64) -> Result<()> {
     let plan = usage["plan"].as_str().unwrap_or("?");
     let l = &usage["limits"];
     let h = |n: u64| human(n);
     let checks: [(&str, u64, String); 3] = [
         ("file_size", s.largest, format!("its largest file is {}", h(s.largest))),
-        ("files_per_version", s.files, format!("it has {} files", s.files)),
+        ("files_per_version", files, format!("it has {files} files")),
         ("bytes_per_version", s.bytes, format!("it holds {}", h(s.bytes))),
     ];
     for (k, v, what) in checks {
@@ -452,12 +467,12 @@ pub struct TreePublished {
 pub(crate) fn upload(inst: &Instance, seed: &Seed, index: u64, draft: &TreeDraft, progress: Progress) -> Result<Sent> {
     // A version that cannot fit is refused before anything is asked or sent.
     let usage = inst.usage(seed, Some(index))?;
-    precheck(&usage, &draft.summary, 0)?;
+    precheck(&usage, draft.summary.files, &draft.least, 0)?;
     let stock = draft.stock();
     let (need, mut sent) = missing(inst, seed, index, &draft.root.cid, &stock)?;
     let adding = total(&need, &stock);
-    precheck(&usage, &draft.summary, adding)?;
-    let (n, bytes) = stage_all(&Declaring { to: inst, version: draft.summary }, seed, index, &need, &stock, &usage, progress)?;
+    precheck(&usage, draft.summary.files, &draft.least, adding)?;
+    let (n, bytes) = stage_all(&Declaring { to: inst, files: draft.summary.files, least: draft.least }, seed, index, &need, &stock, &usage, progress)?;
     sent.blocks = n;
     sent.bytes = bytes;
     Ok(sent)
@@ -501,7 +516,7 @@ pub fn publish_tree_new(
             st.skip(inst, seed);
             continue;
         }
-        let draft = build(&build::root_key(seed, index, None))?;
+        let draft = build(&build::root_key(seed, index, None).squeezing(!inst.plain))?;
         if account {
             inst.claim(seed, index, "claim")?;
         }
@@ -629,8 +644,10 @@ pub fn build_files(files: &std::collections::BTreeMap<String, FileNode>, root_ke
     let built = build_each(&list, |(_, _, f)| f, |(p, n, f)| f.build(n, &tree::path_key(root_key, p)?));
     let (mut blocks, mut pieces) = (HashMap::new(), Pieces::new());
     let mut entries = vec![];
+    let mut least = Least::default();
     for ((path, _, _), b) in list.into_iter().zip(built) {
         let (c, bl, p) = b?;
+        least.add(&bl, &p);
         blocks.extend(bl);
         pieces.extend(p);
         entries.push((path, c));
@@ -638,7 +655,7 @@ pub fn build_files(files: &std::collections::BTreeMap<String, FileNode>, root_ke
     let root = tree::build_root(entries, root_key, &mut |(c, b)| {
         blocks.insert(c, b);
     })?;
-    Ok(TreeDraft { root, blocks, pieces, summary, findings: vec![] })
+    Ok(TreeDraft { root, blocks, pieces, summary, least, findings: vec![] })
 }
 
 /// The root directory of a version as a child entry, for `tree::apply`.
@@ -681,14 +698,14 @@ pub fn apply_changes(
         let mut keys = tree::PathKeys::new(&old).starting_at(floors.clone());
         let (mut blocks, mut pieces) = (HashMap::new(), Pieces::new());
         let mut list = vec![];
-        let mut adds = Summary::default();
+        let mut least = Least::default();
         for (path, node) in changes {
             let name = tree::segments(path)?.last().copied().ok_or_else(|| anyhow!("empty path"))?.to_string();
             match node {
                 None => list.push(Change::Delete(path.clone())),
                 Some(f) => {
-                    adds.add(f);
                     let (c, b, p) = f.build(&name, &keys.key(&mut src, path)?)?;
+                    least.add(&b, &p);
                     blocks.extend(b);
                     pieces.extend(p);
                     list.push(Change::Put(path.clone(), c));
@@ -697,8 +714,8 @@ pub fn apply_changes(
         }
         let (new_root, b) = tree::apply_with(&mut src, &old, &floors, list)?;
         blocks.extend(b);
-        let summary = Summary { files: 0, bytes: new_root.entry.size, largest: adds.largest };
-        Ok(TreeDraft { root: new_root, blocks, pieces, summary, findings: findings.clone() })
+        let summary = Summary { files: 0, bytes: new_root.entry.size, largest: 0 };
+        Ok(TreeDraft { root: new_root, blocks, pieces, summary, least, findings: findings.clone() })
     };
     update_tree(inst, seed, pin, title, &build, progress)
 }

@@ -421,7 +421,15 @@ fn varied() -> (Server, Seed, PinId, PinId) {
     let pin = text(&s, &seed, "a text");
     update(&s.inst(), &seed, &pin, b"a text, again", None, &[]).unwrap();
     share::create(&s.inst(), &seed, &pin, &Ask::default()).unwrap();
-    let big = vec![9u8; 3 << 20];
+    let mut x = 9u32; // a block of over 500 kB is looked for below, so nothing that compresses
+    let big: Vec<u8> = (0..3 << 20)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            (x >> 24) as u8
+        })
+        .collect();
     let files: std::collections::BTreeMap<String, FileNode> = [("sub/a", &b"the same"[..]), ("sub/b", b"the same"), ("big", &big)]
         .into_iter()
         .map(|(p, d)| (p.to_string(), FileNode::File { data: d.to_vec(), exec: false }))
@@ -498,7 +506,7 @@ fn fsck_finds_damage_and_repairs_what_it_can() {
 
     // What only a backup has: a lost block, and one that rotted in place.
     let held = |q: &str| -> String { rusqlite::Connection::open(s.data().join("kunai.db")).unwrap().query_row(q, [], |r| r.get(0)).unwrap() };
-    let rotten = held(&format!("SELECT cid FROM held WHERE pin = '{folder}' AND size > 1000000 AND cid LIKE 'bafk%' LIMIT 1"));
+    let rotten = held(&format!("SELECT cid FROM held WHERE pin = '{folder}' AND size > 500000 AND cid LIKE 'bafk%' LIMIT 1"));
     let lost = held(&format!("SELECT content_cid FROM versions WHERE pin = '{pin}' AND n = 1"));
     let mut b = std::fs::read(store.join("ipfs").join(&rotten)).unwrap();
     b[1000] ^= 1;

@@ -163,7 +163,7 @@ pub fn catch_up(inst: &Instance, seed: &Seed, pin: &PinId, name: &str) -> Result
         }
         let summary = Summary { files: 0, bytes: root.entry.size, largest: 0 };
         let (blocks, pieces) = io.done();
-        let draft = TreeDraft { root: root.clone(), blocks, pieces, summary, findings: vec![] };
+        let draft = TreeDraft { root: root.clone(), blocks, pieces, summary, least: Default::default(), findings: vec![] };
         upload(inst, seed, index, &draft, &|_, _, _, _| {})?;
         let up = core::catch_up(seed, index, &state, names, name, &rec, root, now())?;
         match inst.post_signed("/api/v1/publish/batch", &mut || Ok(up.body.clone())) {
@@ -189,6 +189,6 @@ fn reseal(inst: &Instance, seed: &Seed, index: u64, state: &PinState, root: &Cid
     let mut io = Again::new(Ahead::below(&[top], get.clone()), get);
     let r = core::reseal_with(seed, index, state, &old, path, &mut io)?;
     let summary = Summary { files: 0, bytes: r.root.entry.size, largest: 0 };
-    let draft = TreeDraft { root: r.root.clone(), blocks: io.blocks, pieces: io.pieces, summary, findings: vec![] };
+    let draft = TreeDraft { root: r.root.clone(), blocks: io.blocks, pieces: io.pieces, summary, least: Default::default(), findings: vec![] };
     Ok((r, draft))
 }

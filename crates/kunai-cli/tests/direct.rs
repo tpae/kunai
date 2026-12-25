@@ -58,7 +58,7 @@ fn blocks_come_from_the_block_address() {
     let (sent, asked) = s.counts();
     assert!(sent < one, "{sent}");
     let leaves = asked.iter().filter(|c| c.starts_with("bafk")).count();
-    assert_eq!(leaves, 25, "each chunk once");
+    assert_eq!(leaves, pieces(&s, &addr, &big).len(), "each piece once");
     assert!(s.ok(&["get", &file]) == big, "to stdout");
 
     let o = s.cmd("other", "kunai", &["get", &link, "-o", "shared"], &[]);
@@ -79,6 +79,15 @@ fn blocks_come_from_the_block_address() {
     assert!(asked.len() >= 25 + 41);
 }
 
+/// Where the pieces of `weights.bin` in this pin end: that takes its key.
+fn pieces(s: &Srv, addr: &str, big: &[u8]) -> Vec<usize> {
+    let seed = kunai_core::keys::Seed::from_text(&s.line(&["key", "export"])).unwrap();
+    let pin = kunai_core::pinid::PinId::parse(addr.rsplit('/').next().unwrap()).unwrap();
+    let root = seed.root_key(kunai_cli::index_of(&seed, &pin).unwrap(), 0);
+    let key = kunai_core::tree::path_key(&root, "weights.bin").unwrap();
+    kunai_core::cut::cuts(&key, big).into_iter().map(|c| c as usize).collect()
+}
+
 /// A range costs the trees on its path, the chunk list and the chunks it
 /// touches.
 #[test]
@@ -88,13 +97,16 @@ fn a_range_reads_only_its_blocks() {
     let file = format!("{addr}/files/weights.bin");
     s.counts();
     let c = CHUNK;
-    for (range, from, to, leaves) in [
-        (format!("{}-{}", 5 * c + 10, 5 * c + 19), 5 * c + 10, 5 * c + 20, 1),
-        (format!("{}-{}", 3 * c - 1, 3 * c), 3 * c - 1, 3 * c + 1, 2),
-        (format!("{}-", 11 * c), 11 * c, big.len(), 2),
-        ("-100".to_string(), big.len() - 100, big.len(), 1),
-        (format!("{}-{}", big.len() - 1, big.len() + 500), big.len() - 1, big.len(), 1),
+    let ends = pieces(&s, &addr, &big);
+    for (range, from, to) in [
+        (format!("{}-{}", ends[5] + 10, ends[5] + 19), ends[5] + 10, ends[5] + 20),
+        (format!("{}-{}", ends[2] - 1, ends[2]), ends[2] - 1, ends[2] + 1),
+        (format!("{}-", 11 * c), 11 * c, big.len()),
+        ("-100".to_string(), big.len() - 100, big.len()),
+        (format!("{}-{}", big.len() - 1, big.len() + 500), big.len() - 1, big.len()),
     ] {
+        let before = |at: usize| ends.iter().filter(|e| **e <= at).count();
+        let leaves = before(to - 1) - before(from) + 1;
         let got = s.ok(&["get", &file, &format!("--range={range}")]);
         assert!(got == big[from..to], "{range}: {} bytes", got.len());
         let (_, asked) = s.counts();

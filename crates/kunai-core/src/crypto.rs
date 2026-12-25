@@ -65,6 +65,18 @@ pub fn ad_names_own(pin: &[u8; 32]) -> Vec<u8> {
 pub fn ad_tree(pin: &[u8; 32]) -> Vec<u8> {
     ad(AD_TREE, pin, &[])
 }
+/// The same three with what is sealed in another form (SPEC.md, layout 4):
+/// a file block or a tree block's entries compressed, and the list of a large
+/// file's pieces. The label says which form it is, to whoever can open it.
+pub fn ad_file_squeezed(pin: &[u8; 32]) -> Vec<u8> {
+    ad(b"kunai/v4/file", pin, &[])
+}
+pub fn ad_tree_squeezed(pin: &[u8; 32]) -> Vec<u8> {
+    ad(b"kunai/v4/tree", pin, &[])
+}
+pub fn ad_pieces(pin: &[u8; 32]) -> Vec<u8> {
+    ad(b"kunai/v4/pieces", pin, &[])
+}
 /// A sealed part of a grant (`AD_GRANT_BODY` or `AD_GRANT_OWN`): purpose ‖
 /// pin ‖ lookup ID.
 pub fn ad_grant(what: &[u8], pin: &[u8; 32], lookup: &[u8; 32]) -> Vec<u8> {

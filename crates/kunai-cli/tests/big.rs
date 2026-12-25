@@ -11,7 +11,7 @@ use kunai_cli::repo::{self, FileNode, Summary, TreeDraft};
 use kunai_core::MAX_BLOCK;
 use kunai_core::cids::{self, Cid, RAW};
 use kunai_core::keys::Seed;
-use kunai_core::tree::{self, ChunkList, FANOUT};
+use kunai_core::tree::{self, ChunkList, FANOUT, PieceList};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::process::Command;
@@ -282,7 +282,8 @@ fn a_large_file_with_a_history() {
     assert!(stored < (size + size / 50 + (8 << 20)) as u64, "{stored} bytes for {size}");
     let pieces = size.div_ceil(CHUNK);
     let shallow = timed("shallow clone", &["clone", "-q", "--depth", "1", &url, "shallow"]);
-    assert!(shallow < pieces + 40, "{shallow} blocks for a file of {pieces}");
+    // Three quarters of a MiB each, more or less.
+    assert!(shallow < pieces * 3 / 2 + 40, "{shallow} blocks for a file of {pieces} MiB");
     assert!(same_file(&s.at("work/.git"), "main", &s.at("shallow/weights.bin")));
     std::fs::remove_dir_all(s.at("shallow")).unwrap();
     let full = timed("full clone", &["clone", "-q", &url, "clone"]);
@@ -401,8 +402,10 @@ fn a_file_of_64_gib_has_small_blocks_only() {
     let n = size.div_ceil(CHUNK as u64) as usize;
     assert_eq!(n, 65_539);
     let last = (size - (n as u64 - 1) * CHUNK as u64) as usize;
-    let make = |root: &kunai_core::keys::NodeKey, wrong: &str| {
-        let key = tree::path_key(root, "model.bin").unwrap();
+    // As it is stored now, and as it was before layout 4 (`old`), when the
+    // lists said in the clear how much they hold.
+    let make = |root: &kunai_core::keys::NodeKey, wrong: &str, old: bool| {
+        let key = tree::path_key(root, "model.bin").unwrap().squeezing(false);
         let (full, end) = (tree::seal_piece(&key, &vec![7u8; CHUNK]), tree::seal_piece(&key, &vec![7u8; last]));
         let mut leaves = vec![full.0; n - 1];
         leaves.push(end.0);
@@ -411,33 +414,51 @@ fn a_file_of_64_gib_has_small_blocks_only() {
             leaves.swap(FANOUT + 5, n - 1);
         }
         let mut lists = vec![];
-        let mut c = tree::file_of_pieces("model.bin", &leaves, size, false, [1; 20], &key, &mut lists).unwrap();
+        let pieces: Vec<(Cid, u64)> = leaves.iter().map(|l| (*l, if *l == end.0 { last as u64 } else { CHUNK as u64 })).collect();
+        let mut c = tree::file_of_pieces("model.bin", &pieces, tree::Cut::Fixed, false, [1; 20], &key, &mut lists).unwrap();
+        if old {
+            lists.clear();
+            c.cid = tree::chunk_lists(&leaves, size, CHUNK, FANOUT, &mut lists);
+        }
         assert!(lists.len() >= 3 && lists.iter().all(|b| b.1.len() <= MAX_BLOCK), "{:?}", lists.iter().map(|b| b.1.len()).collect::<Vec<_>>());
         let top = lists.last().unwrap().1.clone();
-        let mut top: ChunkList = tree::decode_block(&top).unwrap();
-        match wrong {
-            "order" => top.chunks.swap(0, 4),
-            "short" => drop(top.chunks.pop()),
-            "size" => top.size -= 1,
+        let change = |links: &mut Vec<Cid>| match wrong {
+            "order" => links.swap(0, 4),
+            "short" => drop(links.pop()),
             // The chunks of a list where the list belongs.
-            "flat" => top.chunks[4] = leaves[n - 1],
+            "flat" => links[4] = leaves[n - 1],
             _ => {}
-        }
+        };
         if !wrong.is_empty() {
-            let b = kunai_core::records::to_cbor(&top);
+            let b = if old {
+                let mut top: ChunkList = tree::decode_block(&top).unwrap();
+                change(&mut top.chunks);
+                top.size -= u64::from(wrong == "size");
+                kunai_core::records::to_cbor(&top)
+            } else {
+                let mut top: PieceList = tree::decode_block(&top).unwrap();
+                change(&mut top.pieces);
+                kunai_core::records::to_cbor(&top)
+            };
             c.cid = cids::cbor_cid(&b);
             lists.push((c.cid, b));
         }
         let (root, dirs) = tree::build_dir("", vec![c], root).unwrap();
         let blocks: HashMap<Cid, Vec<u8>> = [full, end].into_iter().chain(lists).chain(dirs).collect();
         let summary = Summary { files: 1, bytes: size, largest: size };
-        TreeDraft { root, blocks, summary, findings: vec![], pieces: Default::default() }
+        TreeDraft { root, blocks, summary, least: Default::default(), findings: vec![], pieces: Default::default() }
     };
     for wrong in ["piece", "order", "short", "size", "flat"] {
-        let e = repo::publish_tree_new(&inst, &seed, None, false, &|k| Ok(make(k, wrong)), &no_progress).unwrap_err();
+        let e = repo::publish_tree_new(&inst, &seed, None, false, &|k| Ok(make(k, wrong, true)), &no_progress).unwrap_err();
         assert!(format!("{e:#}").contains("chunk list"), "{wrong}: {e:#}");
     }
-    let p = repo::publish_tree_new(&inst, &seed, None, false, &|k| Ok(make(k, "")), &no_progress).unwrap();
+    // What the sealed part says is for readers to check.
+    for wrong in ["order", "flat"] {
+        let e = repo::publish_tree_new(&inst, &seed, None, false, &|k| Ok(make(k, wrong, false)), &no_progress).unwrap_err();
+        assert!(format!("{e:#}").contains("piece list"), "{wrong}: {e:#}");
+    }
+    repo::publish_tree_new(&inst, &seed, None, false, &|k| Ok(make(k, "", true)), &no_progress).unwrap();
+    let p = repo::publish_tree_new(&inst, &seed, None, false, &|k| Ok(make(k, "", false)), &no_progress).unwrap();
     std::fs::create_dir_all(s.at("owner")).unwrap();
     std::fs::write(s.at("owner/seed"), format!("{}\n", seed.to_text())).unwrap();
     let file = format!("{}/files/model.bin", p.published.address);

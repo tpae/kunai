@@ -7,7 +7,7 @@ use crate::blocks::{self, Ahead, Whole};
 use crate::car::Job;
 use crate::open::Reader;
 use crate::pieces::{self, Content, Pieces};
-use crate::repo::{FileNode, Summary, TreeDraft};
+use crate::repo::{FileNode, Least, Summary, TreeDraft};
 use crate::{Instance, now};
 use anyhow::{Context, Result, anyhow, bail};
 use kunai_core::access::Access;
@@ -242,11 +242,11 @@ pub fn build_update(
     let mut local = tree_of(files)?;
     summarize(&mut local)?;
     let old = old_root.map(|cid| tree::load_node(src, &cid, root_key)).transpose()?;
-    let mut out = (HashMap::new(), Pieces::new());
+    let mut out = (HashMap::new(), Pieces::new(), Least::default());
     let mut summary = Summary::default();
     files.values().for_each(|f| summary.add(f));
     let root = build_against("", "", &local, old.as_ref(), floors, src, root_key, &mut out)?;
-    Ok(TreeDraft { root, blocks: out.0, pieces: out.1, summary, findings: vec![] })
+    Ok(TreeDraft { root, blocks: out.0, pieces: out.1, summary, least: out.2, findings: vec![] })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -258,7 +258,7 @@ fn build_against(
     floors: &tree::Floors,
     src: &mut tree::Fetch,
     key: &NodeKey,
-    out: &mut (HashMap<Cid, Vec<u8>>, Pieces),
+    out: &mut (HashMap<Cid, Vec<u8>>, Pieces, Least),
 ) -> Result<Child> {
     let old_children: HashMap<String, Child> = match old {
         Some(n) => tree::list_dir(src, n)?.into_iter().map(|c| (c.entry.name.clone(), c)).collect(),
@@ -279,6 +279,7 @@ fn build_against(
             continue;
         }
         let (c, b, p) = f.build(n, &key_of(n))?;
+        out.2.add(&b, &p);
         out.0.extend(b);
         out.1.extend(p);
         children.push(c);
@@ -460,7 +461,7 @@ pub fn read_file(src: &dyn Source, c: &Child) -> Result<Vec<u8>> {
 pub fn read_file_to(inst: &Instance, c: &Child, range: Option<std::ops::Range<u64>>, out: &mut dyn Write) -> Result<()> {
     let mut lists: HashMap<Cid, Vec<u8>> = HashMap::new();
     let r = range.clone().unwrap_or(0..c.entry.size);
-    let leaves = tree::range_leaves(
+    let spans = tree::spans(
         &mut |x: &Cid| {
             let b = inst.block(x)?;
             lists.insert(*x, b.clone());
@@ -470,7 +471,7 @@ pub fn read_file_to(inst: &Instance, c: &Child, range: Option<std::ops::Range<u6
         r.start,
         r.end,
     )?;
-    let ahead = Ahead::these(&leaves, inst.getter());
+    let ahead = Ahead::these(&spans.iter().map(|s| s.cid).collect::<Vec<_>>(), inst.getter());
     let mut src = |x: &Cid| match lists.get(x) {
         Some(b) => Ok(b.clone()),
         // An empty file has a block all the same.

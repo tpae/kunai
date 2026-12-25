@@ -12,6 +12,8 @@ serde_ipld_dagcbor.workspace = true
 ipld-core.workspace = true
 ed25519-dalek.workspace = true
 chacha20poly1305.workspace = true
+# HChaCha20 alone, for src/cut.rs: the crate the cipher is made of.
+chacha20 = { version = "0.10", default-features = false, features = ["xchacha"] }
 hkdf.workspace = true
 sha2.workspace = true
 base64.workspace = true
@@ -25,6 +27,10 @@ serde_json.workspace = true
 sha1 = { version = "0.11", default-features = false }
 hmac = "0.13"
 unicode-normalization = { version = "0.1", default-features = false }
+# The bytes it writes are part of the format: another version may make other
+# blocks of the same file. See src/squeeze.rs before changing either.
+zstd-safe = { version = "=8.5.0", default-features = false, features = ["std", "experimental"] }
+zstd-sys = { version = "=2.2.1", default-features = false }
 
 # Its .gitignore matcher, for `pick`.
 ignore = { version = "0.4", optional = true }

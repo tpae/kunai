@@ -45,4 +45,11 @@ says what the licence asks for.
 
 `cargo update`, then `scripts/verify.sh all`. The WebAssembly files change when a
 crate in them does: `scripts/build-web.sh`, and commit what it wrote. They are the
-same bytes on every machine with the same Rust version, which CI checks.
+same bytes on every machine with the same versions of Rust and clang (18), which CI checks.
+
+**zstd is different.** What it writes is part of the format: a file that did not
+change keeps its blocks only while the same text gives the same bytes. `zstd-safe`
+and `zstd-sys` are pinned to one version in `Cargo.toml`, and a test compares what
+they write with stored vectors. An upgrade that fails that test loses nothing that is
+stored, and makes each pin's next version upload its files again: do it only for a
+reason that is worth this, as a layout of its own (SPEC.md, "Compression").

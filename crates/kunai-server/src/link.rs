@@ -553,17 +553,19 @@ async fn raw_large(s: &AppState, ip: &str, c: Child, headers: &HeaderMap) -> Api
             let slot = s.link_streams.open(ip)?;
             let b = b.min(a.saturating_add(MAX_RANGE));
             // The first piece before the answer begins, to say what is wrong.
-            let piece = |at: u64| at.saturating_add(tree::CHUNK as u64).min(b);
-            let (cc, z) = (c.clone(), piece(a));
-            let first = blocking(s, move |src| tree::read_range(src, &cc, a, z)).await?;
-            let next = futures::stream::unfold((s.clone(), c.clone(), z, slot), move |(s, c, at, slot)| async move {
-                if at >= b {
-                    return None;
-                }
-                let (cc, z) = (c.clone(), at.saturating_add(tree::CHUNK as u64).min(b));
-                match blocking(&s, move |src| tree::read_range(src, &cc, at, z)).await {
-                    Ok(v) => Some((Ok(Bytes::from(v)), (s, c, z, slot))),
-                    Err(_) => Some((Err(cut_short()), (s, c, b, slot))),
+            let cc = c.clone();
+            let (first, rest) = blocking(s, move |src| {
+                let spans = tree::spans(src, &cc, a, b)?;
+                let first = spans.first().map(|p| tree::read_span(src, &cc, p, a, b)).transpose()?.unwrap_or_default();
+                Ok((first, spans.into_iter().skip(1).collect::<Vec<_>>()))
+            })
+            .await?;
+            let next = futures::stream::unfold((s.clone(), c.clone(), rest.into_iter(), slot), move |(s, c, mut rest, slot)| async move {
+                let p = rest.next()?;
+                let cc = c.clone();
+                match blocking(&s, move |src| tree::read_span(src, &cc, &p, a, b)).await {
+                    Ok(v) => Some((Ok(Bytes::from(v)), (s, c, rest, slot))),
+                    Err(_) => Some((Err(cut_short()), (s, c, vec![].into_iter(), slot))),
                 }
             });
             let body = futures::StreamExt::chain(futures::stream::iter([Ok(Bytes::from(first))]), next);

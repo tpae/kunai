@@ -10,6 +10,7 @@ Every parser of data that can come from a stranger has a target in `fuzz/`:
 | `names` | The sealed list of branches and tags in a head record; tag objects; ref names |
 | `tree` | Directories whose sealed entries, links and nesting are the input |
 | `chunk_lists` | Chunk lists that name each other, read as a file and by range |
+| `pieces` | Compressed blocks, and piece lists whose sealed sizes and links are the input |
 | `grants` | A grant, and what its token opens |
 | `keychain` | The passkey's sealed keychain and its requests; the account's own files |
 | `car` | A CAR stream in pieces |

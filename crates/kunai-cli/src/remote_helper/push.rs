@@ -20,7 +20,7 @@ use crate::remote_helper::Options;
 use crate::remote_helper::fetch::Session;
 use crate::remote_helper::gitdb::{Blob, GitDb, Spool};
 use crate::remote_helper::remote::{Blocks, InstanceBlocks, Once, Src};
-use crate::repo::Summary;
+use crate::repo::{Least, Summary};
 use anyhow::{Context, Result, anyhow, bail};
 use kunai_core::build::{self, Made, Parent};
 use kunai_core::cids::Cid;
@@ -247,6 +247,7 @@ struct Built {
     parents: Vec<Oid>,
     data: Data,
     summary: Summary,
+    least: Least,
 }
 
 enum Data {
@@ -356,7 +357,7 @@ impl<'a> Pusher<'a> {
             usage,
             db,
             state: None,
-            names: Names::default(),
+            names: Names { plain: crate::plain_wanted(), ..Names::default() },
             then,
             moves,
             refused: HashMap::new(),
@@ -646,7 +647,7 @@ impl<'a> Pusher<'a> {
     }
 
     fn root_key(&self) -> kunai_core::keys::NodeKey {
-        self.seed.root_key(self.index, self.names.epoch)
+        self.seed.root_key(self.index, self.names.epoch).squeezing(!self.names.plain)
     }
 
     fn floors(&self) -> tree::Floors {
@@ -654,7 +655,7 @@ impl<'a> Pusher<'a> {
     }
 
     /// Build the tree of git tree `want` on `base`.
-    fn build_tree(&mut self, base: (Child, Option<Oid>), want: Oid, store: &mut Store, secrets: &mut Secrets) -> Result<Child> {
+    fn build_tree(&mut self, base: (Child, Option<Oid>), want: Oid, store: &mut Store, secrets: &mut Secrets) -> Result<(Child, Least)> {
         let (base, base_tree) = base;
         let floors = self.floors();
         let (mut changes, mut fresh) = (vec![], HashMap::new());
@@ -667,9 +668,18 @@ impl<'a> Pusher<'a> {
             },
         };
         let mut keys = PathKeys::new(&base).starting_at(floors.clone());
-        let mut found =
-            Found { src: &mut src, keys: &mut keys, changes: &mut changes, blocks: &mut fresh, pieces: &mut store.large, spool: &mut store.spool, secrets };
+        let mut found = Found {
+            src: &mut src,
+            keys: &mut keys,
+            changes: &mut changes,
+            blocks: &mut fresh,
+            pieces: &mut store.large,
+            least: Least::default(),
+            spool: &mut store.spool,
+            secrets,
+        };
         diff(&mut self.db, base_tree, want, "", &mut found)?;
+        let least = found.least;
         let (root, new) = tree::apply_with(&mut src, &base, &floors, changes)?;
         store.add(fresh);
         store.add(new);
@@ -682,7 +692,7 @@ impl<'a> Pusher<'a> {
                 short(&root.entry.oid())
             );
         }
-        Ok(root)
+        Ok((root, least))
     }
 
     fn build_commit(&mut self, id: &Oid, store: &mut Store, stats: &mut TreeStats) -> Result<Built> {
@@ -690,14 +700,14 @@ impl<'a> Pusher<'a> {
         let r = (|| {
             let mut secrets = Secrets::default();
             let base = self.base(c.parents.first(), store)?;
-            let root = self.build_tree(base, c.tree, store, &mut secrets)?;
+            let (root, least) = self.build_tree(base, c.tree, store, &mut secrets)?;
             self.roots.insert(*id, root.clone());
             let commit = build::Commit { root, title: title_of(&c.fields.message), fields: c.fields.clone(), findings: secrets.report(id) };
             // Catch what the builder refuses (a version record over the
             // record cap) before anything of this piece is sent.
             let none: Vec<Parent> = vec![];
             build::prepare_commit(&self.seed, self.index, 1, &none, &commit, crate::now())?;
-            Ok(Built { id: *id, parents: c.parents.clone(), data: Data::Tree(commit), summary: stats.of(&mut self.db, &c.tree)? })
+            Ok(Built { id: *id, parents: c.parents.clone(), data: Data::Tree(commit), summary: stats.of(&mut self.db, &c.tree)?, least })
         })();
         r.map_err(|e: anyhow::Error| anyhow!("commit {}: {e:#}", short(id)))
     }
@@ -717,12 +727,12 @@ impl<'a> Pusher<'a> {
         };
         let mut secrets = Secrets::default();
         let (base, _) = self.base(None, store)?;
-        let root = self.build_tree((base, None), want, store, &mut secrets)?;
+        let (root, least) = self.build_tree((base, None), want, store, &mut secrets)?;
         let mut stats = TreeStats::default();
         let summary = stats.of(&mut self.db, &want)?;
         let fields = git::Fields { author: b"kunai <kunai> 0 +0000".to_vec(), committer: b"kunai <kunai> 0 +0000".to_vec(), headers: vec![], message: vec![] };
         let commit = build::Commit { root, title: None, fields, findings: secrets.report(id) };
-        Ok(Built { id: *id, parents: vec![], data: Data::Tree(commit), summary })
+        Ok(Built { id: *id, parents: vec![], data: Data::Tree(commit), summary, least })
     }
 
     /// A commit for a single-file pin: it must hold exactly the pin's one
@@ -754,10 +764,12 @@ impl<'a> Pusher<'a> {
         }
         let found = build::findings("", &kunai_core::scan::scan(&String::from_utf8_lossy(&text)));
         warn(&found, &name, id);
-        build::prepare_commit_text(&self.seed, self.index, self.names.epoch, 1, &[], &text, &meta, &found, crate::now())
+        let (_, content) = build::prepare_commit_text(&self.seed, self.index, &self.root_key(), 1, &[], &text, &meta, &found, crate::now())
             .map_err(|e| anyhow!("commit {}: {e}", short(id)))?;
         let n = text.len() as u64;
-        Ok(Built { id: *id, parents: c.parents, data: Data::Text(text, meta, found), summary: Summary { files: 1, bytes: n, largest: n } })
+        let mut least = Least::default();
+        least.add(&[(kunai_core::cids::raw_cid(&content), content)], &Pieces::new());
+        Ok(Built { id: *id, parents: c.parents, data: Data::Text(text, meta, found), summary: Summary { files: 1, bytes: n, largest: n }, least })
     }
 
     /// Send what the pin lacks of a piece, once its plan was checked.
@@ -776,10 +788,10 @@ impl<'a> Pusher<'a> {
             let set: HashSet<&str> = ["held", "staged"].iter().flat_map(|k| v[*k].as_array().into_iter().flatten()).filter_map(Value::as_str).collect();
             need.extend(chunk.iter().filter(|c| !set.contains(&*c.to_string())).copied());
         }
-        let texts: u64 = piece.iter().map(|b| if let Data::Text(t, ..) = &b.data { t.len() as u64 } else { 0 }).sum();
+        let texts: u64 = piece.iter().map(|b| if let Data::Text(..) = &b.data { b.least.bytes } else { 0 }).sum();
         let adding = crate::repo::total(&need, &stock) + texts;
         for b in piece {
-            crate::repo::precheck(&self.usage, &b.summary, adding)
+            crate::repo::precheck(&self.usage, b.summary.files, &b.least, adding)
                 .map_err(|e| anyhow!("commit {}: {e} (kunai rule: the instance's plan limits)", short(&b.id)))?;
         }
         if self.dry_run {
@@ -789,12 +801,9 @@ impl<'a> Pusher<'a> {
             self.s.note(&format!("{} version(s): sending {} block(s), {}", piece.len(), need.len(), crate::repo::human(adding)));
         }
         let show: crate::repo::Progress = if self.s.progress { &crate::repo::show_progress } else { &|_, _, _, _| {} };
-        let version = piece.iter().fold(Summary::default(), |a, d| Summary {
-            files: a.files.max(d.summary.files),
-            bytes: a.bytes.max(d.summary.bytes),
-            largest: a.largest.max(d.summary.largest),
-        });
-        crate::repo::stage_all(&crate::repo::Declaring { to: &self.poster, version }, &self.seed, self.index, &need, &stock, &self.usage, show)?;
+        let files = piece.iter().map(|b| b.summary.files).max().unwrap_or(0);
+        let least = piece.iter().fold(Least::default(), |a, d| Least { bytes: a.bytes.max(d.least.bytes), largest: a.largest.max(d.least.largest) });
+        crate::repo::stage_all(&crate::repo::Declaring { to: &self.poster, files, least }, &self.seed, self.index, &need, &stock, &self.usage, show)?;
         if let Some(b) = self.usage["usage"]["bytes"].as_u64() {
             self.usage["usage"]["bytes"] = (b + adding).into();
         }
@@ -851,7 +860,17 @@ impl<'a> Pusher<'a> {
                 let (m, content) = match &b.data {
                     Data::Tree(c) => (build::prepare_commit(&self.seed, self.index, names.last, &parents, c, now)?, None),
                     Data::Text(text, meta, found) => {
-                        let (m, content) = build::prepare_commit_text(&self.seed, self.index, names.epoch, names.last, &parents, text, meta, found, now)?;
+                        let (m, content) = build::prepare_commit_text(
+                            &self.seed,
+                            self.index,
+                            &self.seed.root_key(self.index, names.epoch).squeezing(!names.plain),
+                            names.last,
+                            &parents,
+                            text,
+                            meta,
+                            found,
+                            now,
+                        )?;
                         (m, Some(content))
                     }
                 };
@@ -1150,6 +1169,7 @@ struct Found<'a, 'b> {
     blocks: &'a mut HashMap<Cid, Vec<u8>>,
     /// Blocks of large files, which wait in `spool`.
     pieces: &'a mut Pieces,
+    least: Least,
     spool: &'a mut Spool,
     secrets: &'a mut Secrets,
 }
@@ -1206,6 +1226,7 @@ fn diff(db: &mut GitDb, old: Option<Oid>, new: Oid, prefix: &str, out: &mut Foun
                         let (c, b) =
                             if e.mode == "120000" { tree::build_symlink(&n, &data, &key) } else { tree::build_file(&n, &data, e.mode == "100755", &key) }
                                 .map_err(|err| anyhow!("{path}: {err}"))?;
+                        out.least.add(&b, &Pieces::new());
                         out.blocks.extend(b);
                         if e.mode.starts_with("100") && !known {
                             out.secrets.file(&path, data);
@@ -1218,6 +1239,7 @@ fn diff(db: &mut GitDb, old: Option<Oid>, new: Oid, prefix: &str, out: &mut Foun
                             out.secrets.large(&path, &data, size)?;
                         }
                         let (c, p) = pieces::file(&n, data, size, e.mode == "100755", &key, out.blocks)?;
+                        out.least.add(&[], &p);
                         out.pieces.extend(p);
                         c
                     }

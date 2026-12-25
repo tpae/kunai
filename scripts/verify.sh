@@ -74,6 +74,7 @@ m1() {
   PY=${KUNAI_VECTOR_PYTHON:-python3}
   "$PY" -I crates/kunai-core/vectors/gen_vectors.py > "$TMP/v2.json"
   diff -q "$TMP/v2.json" crates/kunai-core/vectors/v2.json
+  "$PY" -I crates/kunai-core/vectors/check_v4.py
   step "M1: kunai-core tests (native)"
   t -p kunai-core
   step "M1: kunai-core vectors under wasm32 (Node)"

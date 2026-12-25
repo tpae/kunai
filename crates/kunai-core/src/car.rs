@@ -8,7 +8,7 @@
 
 use crate::cids::{Cid, DAG_CBOR, RAW, check};
 use crate::records::to_cbor;
-use crate::tree::{ChunkList, TreeBlock};
+use crate::tree::{ChunkList, PieceList, TreeBlock};
 use crate::{Error, MAX_BLOCK, Result};
 use serde::{Deserialize, Serialize};
 
@@ -179,6 +179,9 @@ pub fn links(cid: &Cid, bytes: &[u8]) -> Result<Links> {
     }
     if let Ok(c) = serde_ipld_dagcbor::from_slice::<ChunkList>(bytes) {
         return Ok(Links::Chunks(c.chunks));
+    }
+    if let Ok(p) = serde_ipld_dagcbor::from_slice::<PieceList>(bytes) {
+        return Ok(Links::Chunks(p.pieces));
     }
     Err(Error::Record(format!("block {cid} is neither a tree block nor a chunk list")))
 }

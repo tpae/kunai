@@ -102,6 +102,7 @@ kunai pins --search notes                 # your pins, from the encrypted list i
 kunai links <pin>                         # the pin's links: what each covers, when it ends, last use
 kunai unshare <pin> <link or its ID>      # turn one off
 kunai publish --share 7d notes.md         # publish and share at once
+kunai publish --no-compress ./logs        # see below; kunai compression <pin> on|off for one that exists
 ```
 
 A link is printed once: the instance cannot show it again, so make another one
@@ -112,6 +113,12 @@ it on purpose (see "What revoking does and does not do" in [SPEC.md](SPEC.md)).
 `publish` and `update` look for secrets such as API keys, say what they found,
 and go on, since nobody else can open the pin. `share` refuses a link that
 would show them, in older versions too, until you add `--allow-secrets`.
+
+Content is compressed before it is encrypted, so the size of a block says a little
+about what is in it. That matters where one file holds a secret beside text that
+somebody else can choose: turn it off for such a pin
+([docs/threat-model.md](docs/threat-model.md), "Compression"). `KUNAI_COMPRESS=off`
+does it for every new pin of this machine.
 
 Other commands: `kunai get <pin or link>`, `kunai update <pin> <file or folder>`,
 `kunai history <pin or link>`, `kunai diff <pin or link>`,

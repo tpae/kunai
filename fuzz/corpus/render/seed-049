@@ -1,12 +1,3 @@
-README.md
-# T
-
-- a
-- [x](y)
-
-```rs
-fn
-```
-|a|b|
-|-|-|
-|1|2|
+a.rs
+fn main() { let s = "a\"b"; } // c
+/* x */ 'a' 0x1f

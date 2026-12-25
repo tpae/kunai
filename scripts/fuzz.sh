@@ -10,7 +10,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 MIN=; [ "${1:-}" = --minimize ] && { MIN=1; shift; set -- 0 "$@"; }
 SECS=${1:-600}; shift || true
-[ $# -gt 0 ] || set -- records signed heads names tree chunk_lists grants keychain car git links ipns render http
+[ $# -gt 0 ] || set -- records signed heads names tree chunk_lists pieces grants keychain car git links ipns render http
 LOGS=${KUNAI_FUZZ_LOGS:-$(mktemp -d)}
 mkdir -p "$LOGS"
 cargo +nightly fuzz build >"$LOGS/build" 2>&1 || { tail -30 "$LOGS/build"; exit 1; }

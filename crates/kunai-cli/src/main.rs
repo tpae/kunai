@@ -42,6 +42,10 @@ enum Cmd {
         /// account's plan applies to it (see `kunai account`). Off by default.
         #[arg(long)]
         account: bool,
+        /// Do not compress what this pin holds, now or in later versions (see
+        /// `kunai compression`).
+        #[arg(long)]
+        no_compress: bool,
         /// Make a share link too, which ends after 1h, 7d, ... or never.
         #[arg(long, value_name = "EXPIRES")]
         share: Option<String>,
@@ -181,6 +185,16 @@ enum Cmd {
         /// and share links that follow the default branch show.
         #[arg(long, value_name = "BRANCH")]
         default: Option<String>,
+    },
+    /// Say whether new content of a pin you own is compressed before it is
+    /// encrypted, or change it. Compression makes a pin smaller. Turn it off
+    /// for a pin where a stranger can add text to a file that also holds a
+    /// secret: how much a block shrinks can then tell of the secret. What is
+    /// stored already stays as it is.
+    Compression {
+        pin: String,
+        #[arg(value_parser = ["on", "off"])]
+        set: Option<String>,
     },
     /// List the tags of a pin you own.
     Tags { pin: String },
@@ -359,6 +373,7 @@ fn publish_text(
     title: Option<String>,
     lang: Option<String>,
     account: bool,
+    no_compress: bool,
     life: Option<Option<u64>>,
     allow_secrets: bool,
 ) -> Result<()> {
@@ -366,7 +381,8 @@ fn publish_text(
     let found = scan_text(&text);
     let lang = lang.unwrap_or_else(|| guess(&String::from_utf8_lossy(&text)).to_string());
     let seed = load_seed(true)?;
-    let inst = Instance::new(instance).with_fresh(fresh(false));
+    let mut inst = Instance::new(instance).with_fresh(fresh(false));
+    inst.plain |= no_compress;
     let p = publish_new_in(&inst, &seed, &text, meta_for(&lang, title), &found, account)?;
     let pin = kunai_core::pinid::PinId::parse(&p.pin)?;
     account::pin_changed(&inst.base, &seed, &pin);
@@ -865,14 +881,15 @@ fn run() -> Result<()> {
     let cli = Cli::parse();
     let json = cli.json;
     match cli.cmd {
-        Cmd::Publish { file, title, lang, account, share, allow_secrets, take } => {
+        Cmd::Publish { file, title, lang, account, no_compress, share, allow_secrets, take } => {
             let life = share.as_deref().map(lifetime).transpose()?;
             let Some(files) = folder(&file, &take)? else {
-                return publish_text(&cli.instance, json, &file, title, lang, account, life, allow_secrets);
+                return publish_text(&cli.instance, json, &file, title, lang, account, no_compress, life, allow_secrets);
             };
             let found = scan_repo(&files)?;
             let seed = load_seed(true)?;
-            let inst = Instance::new(&cli.instance).with_fresh(fresh(false));
+            let mut inst = Instance::new(&cli.instance).with_fresh(fresh(false));
+            inst.plain |= no_compress;
             let p = repo::publish_tree_new(
                 &inst,
                 &seed,
@@ -1101,6 +1118,12 @@ fn run() -> Result<()> {
                 account::pin_changed(&inst.base, &seed, &pin);
             }
             list_names(json, &names::list(&inst, &seed, &pin, false)?)
+        }
+        Cmd::Compression { pin, set } => {
+            let (inst, seed, pin) = mine(&pin, &cli.instance)?;
+            account::not_account(&seed, &pin)?;
+            let on = names::compression(&inst, &seed, &pin, set.map(|s| s == "on"))?;
+            print(json, &serde_json::json!({ "pin": pin.to_string(), "compression": on }), |_| println!("{}", if on { "on" } else { "off" }))
         }
         Cmd::Tags { pin } => {
             let (inst, seed, pin) = mine(&pin, &cli.instance)?;

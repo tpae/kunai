@@ -665,6 +665,19 @@ fn garbage_publish(c: &Client, base: &str, ip: Option<&str>) -> u16 {
     r.send().unwrap().status().as_u16()
 }
 
+/// Text that takes about `n` bytes when stored: budgets count what is sent,
+/// and 64 symbols in no order compress to three quarters.
+fn dense(n: usize, tag: u8) -> Vec<u8> {
+    let mut x = u64::from(tag) + 88_172_645_463_325_252;
+    let mut step = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        b'!' + (x >> 58) as u8
+    };
+    (0..n / 3 * 4).map(|_| step()).collect()
+}
+
 /// Every 429 says when to come back, and coming back then works.
 #[test]
 fn a_429_carries_retry_after() {
@@ -694,7 +707,7 @@ fn a_429_carries_retry_after() {
 
     // Per pin, bytes per address, bytes per pin.
     let seed = Seed::generate();
-    let prep = |i: u64, n: usize| prepare_publish(&seed, i, None, &draft(&vec![b'x'; n]), kunai_cli::now()).unwrap();
+    let prep = |i: u64, n: usize| prepare_publish(&seed, i, None, &draft(&dense(n, 0)), kunai_cli::now()).unwrap();
     let publish = |srv: &Server, p: &kunai_core::build::Prepared| c.post(format!("{}/api/v1/publish", srv.base)).body(p.body.encode()).send().unwrap();
     let srv = start(|c| {
         c.rate_pin_burst = 1.0;
@@ -1768,7 +1781,7 @@ fn publish_raw(base: &str, p: &kunai_core::build::Prepared) -> (u16, serde_json:
 /// counts, and new pins are refused once the disk is past a high-water mark.
 #[test]
 fn byte_budgets_and_disk_high_water() {
-    let text = |c: u8| vec![c; 40_000];
+    let text = |c: u8| dense(40_000, c);
     let prep = |seed: &Seed, prev: Option<&kunai_core::verify::PinState>, t: &[u8]| prepare_publish(seed, 0, prev, &draft(t), kunai_cli::now()).unwrap();
     // Per address: 100 KB of burst holds two 40 KB pins, not three.
     let srv = start(|c| {

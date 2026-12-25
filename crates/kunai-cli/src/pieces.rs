@@ -12,10 +12,11 @@ use bytes::Bytes;
 use kunai_core::SEAL_OVERHEAD;
 use kunai_core::car;
 use kunai_core::cids::Cid;
+use kunai_core::cut::{BEFORE, Cuts, Knife, LEAST};
 use kunai_core::git::{BlobHasher, Oid};
 use kunai_core::keys::NodeKey;
 use kunai_core::scan::{self, Finding};
-use kunai_core::tree::{self, CHUNK, Child, Kind};
+use kunai_core::tree::{self, CHUNK, Child, Cut, Kind};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs::File;
@@ -96,7 +97,6 @@ enum From {
     File {
         content: Content,
         key: NodeKey,
-        size: u64,
     },
     /// A block that is stored already, to be sealed under another key.
     Again {
@@ -112,8 +112,9 @@ enum From {
 #[derive(Clone)]
 pub struct Piece {
     from: Arc<From>,
-    /// Which piece of the file.
-    n: u64,
+    /// Where it is in the file, and how long there.
+    at: u64,
+    len: u32,
     /// The size of the sealed block.
     pub size: u32,
 }
@@ -122,7 +123,7 @@ pub type Pieces = HashMap<Cid, Piece>;
 
 impl Piece {
     pub fn again(get: Get, kind: Kind, old: NodeKey, new: NodeKey, cid: Cid, size: usize) -> Self {
-        Piece { from: Arc::new(From::Again { get, kind, old, new, cid }), n: 0, size: size as u32 }
+        Piece { from: Arc::new(From::Again { get, kind, old, new, cid }), at: 0, len: 0, size: size as u32 }
     }
 
     /// Where it starts in what it is read from.
@@ -131,16 +132,17 @@ impl Piece {
             From::File { content: Content::Spool(_, start, _), .. } => *start,
             _ => 0,
         };
-        start + self.n * CHUNK as u64
+        start + self.at
     }
 
     /// The block, which has to be `cid`.
     pub fn seal(&self, cid: &Cid) -> Result<Vec<u8>> {
         let (got, block) = match &*self.from {
-            From::File { content, key, size } => {
-                let at = self.n * CHUNK as u64;
-                let mut buf = vec![0; (size - at).min(CHUNK as u64) as usize];
-                content.read_at(&mut buf, at).map_err(|e| anyhow!("reading {} again: {e}", content.name()))?;
+            From::File { content, key } => {
+                let mut buf = vec![0; self.len as usize];
+                // What was not worth compressing the first time is not tried again.
+                let key = &key.clone().squeezing(key.squeezes() && self.size < self.len + SEAL_OVERHEAD as u32);
+                content.read_at(&mut buf, self.at).map_err(|e| anyhow!("reading {} again: {e}", content.name()))?;
                 let b = tree::seal_piece(key, &buf);
                 if b.0 != *cid {
                     bail!("{} changed while it was being uploaded; run the same command again", content.name());
@@ -175,26 +177,56 @@ fn say_read(name: &str, done: u64, size: u64) {
 pub fn file(name: &str, content: Content, size: u64, exec: bool, key: &NodeKey, blocks: &mut HashMap<Cid, Vec<u8>>) -> Result<(Child, Pieces)> {
     let what = content.name();
     let mut hasher = BlobHasher::new(size);
-    let mut leaves = Vec::with_capacity(size.div_ceil(CHUNK as u64).max(1) as usize);
+    // Its CID, its length and that of its block.
+    let mut made: Vec<(Cid, u64, u32)> = Vec::with_capacity(size.div_ceil(LEAST as u64).max(1) as usize);
+    let seal = |p: &[u8]| {
+        let (cid, b) = tree::seal_piece(key, p);
+        (cid, p.len() as u64, b.len() as u32)
+    };
+    let (knife, mut cuts) = (Knife::new(key), Cuts::new(size));
+    // What was read of the piece that is not ended yet, and a little before it.
+    let (mut left, mut left_at, mut start): (Vec<u8>, u64, u64) = (vec![], 0, 0);
     each_batch(&content, size, TOGETHER, |parts| {
         std::thread::scope(|s| {
             s.spawn(|| parts.iter().for_each(|p| hasher.update(p)));
-            leaves.extend(par::map(parts, |p| tree::seal_piece(key, p).0));
+            if size <= CHUNK as u64 {
+                made.push(seal(parts[0]));
+                return;
+            }
+            let old = left.len();
+            left.reserve_exact(TOGETHER * CHUNK + CHUNK);
+            parts.iter().for_each(|p| left.extend_from_slice(p));
+            let new: Vec<usize> = (old..left.len()).step_by(CHUNK).collect();
+            let marks = par::map(&new, |from| {
+                let to = left.len().min(from + CHUNK);
+                knife.marks(&left[from.saturating_sub(BEFORE)..*from], &left[*from..to], left_at + *from as u64)
+            });
+            marks.into_iter().for_each(|m| cuts.add(m));
+            let seen = left_at + left.len() as u64;
+            let mut ready = vec![];
+            while let Some(end) = cuts.next(seen) {
+                ready.push((start - left_at) as usize..(end - left_at) as usize);
+                start = end;
+            }
+            made.extend(par::map(&ready, |r| seal(&left[r.clone()])));
+            let done = (start - left_at) as usize;
+            let done = done.saturating_sub(BEFORE);
+            left.drain(..done);
+            left_at += done as u64;
         });
     })
     .with_context(|| format!("reading {what}"))?;
     let mut lists = vec![];
-    let child = tree::file_of_pieces(name, &leaves, size, exec, hasher.finish()?, key, &mut lists)?;
+    let child = tree::file_of_pieces(name, &made.iter().map(|m| (m.0, m.1)).collect::<Vec<_>>(), Cut::Keyed, exec, hasher.finish()?, key, &mut lists)?;
     blocks.extend(lists);
-    let from = Arc::new(From::File { content, key: key.clone(), size });
-    let last = leaves.len() as u64 - 1;
-    let pieces = leaves
+    let from = Arc::new(From::File { content, key: key.clone() });
+    let mut at = 0;
+    let pieces = made
         .into_iter()
-        .enumerate()
-        .map(|(n, c)| {
-            let n = n as u64;
-            let len = if n == last { size - n * CHUNK as u64 } else { CHUNK as u64 };
-            (c, Piece { from: from.clone(), n, size: len as u32 + SEAL_OVERHEAD as u32 })
+        .map(|(c, len, sealed)| {
+            let p = Piece { from: from.clone(), at, len: len as u32, size: sealed };
+            at += len;
+            (c, p)
         })
         .collect();
     Ok((child, pieces))

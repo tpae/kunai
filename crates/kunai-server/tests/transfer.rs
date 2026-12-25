@@ -91,8 +91,16 @@ fn file(data: impl Into<Vec<u8>>) -> FileNode {
     FileNode::File { data: data.into(), exec: false }
 }
 
+/// Bytes that do not compress: limits and sizes count what is stored.
 fn noise(n: usize, tag: u32) -> Vec<u8> {
-    (0..n as u32).map(|i| (i.wrapping_add(tag).wrapping_mul(2654435761) >> 13) as u8).collect()
+    let mut x = u64::from(tag) * 2 + 0x9e37_79b9_7f4a_7c15;
+    let mut step = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x >> 32) as u32
+    };
+    std::iter::repeat_with(|| step().to_le_bytes()).flatten().take(n).collect()
 }
 
 /// `dirs` × `per` small files two levels down, and one chunked file.
@@ -114,7 +122,7 @@ fn draft(files: &BTreeMap<String, FileNode>, root: &NodeKey) -> TreeDraft {
 
 /// The root key of a pin this seed made.
 fn key(seed: &Seed, pin: &PinId) -> NodeKey {
-    seed.root_key(kunai_cli::index_of(seed, pin).unwrap(), 0)
+    seed.root_key(kunai_cli::index_of(seed, pin).unwrap(), 0).squeezing(true)
 }
 
 fn publish(inst: &Instance, seed: &Seed, files: &BTreeMap<String, FileNode>) -> PinId {
@@ -529,7 +537,7 @@ fn fake(status: &'static str, ctype: &'static str, body: Vec<u8>, promised: usiz
 fn a_bad_stream_brings_nothing_bad() {
     let files = sample(2, 3, "bad");
     let seed = Seed::generate();
-    let k = seed.root_key(0, 0);
+    let k = seed.root_key(0, 0).squeezing(true);
     let d = draft(&files, &k);
     let p = build::prepare_publish_tree(&seed, 0, None, &d.root, None, &[], kunai_cli::now()).unwrap();
     let (v, root) = (p.version_cid, d.root.cid);
@@ -669,7 +677,9 @@ fn get_is_the_same_by_stream_and_by_block() {
 fn kunai_bin() -> std::path::PathBuf {
     static BIN: OnceLock<std::path::PathBuf> = OnceLock::new();
     BIN.get_or_init(|| {
-        let dir = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_path_buf();
+        // How deep a test lies below target/debug depends on the version of cargo.
+        let exe = std::env::current_exe().unwrap();
+        let dir = exe.ancestors().find(|d| d.join(".cargo-lock").exists()).unwrap().to_path_buf();
         let release = dir.file_name().is_some_and(|n| n == "release");
         let mut c = std::process::Command::new(env!("CARGO"));
         c.args(["build", "-q", "-p", "kunai-cli", "--bin", "kunai"]);
@@ -737,7 +747,7 @@ fn blocks_are_staged_from_one_stream() {
 
     // The client's way: one request for a repository that takes many batches.
     let files = sample(20, 20, "bulk");
-    let d = draft(&files, &seed.root_key(0, 0));
+    let d = draft(&files, &seed.root_key(0, 0).squeezing(true));
     let (need, _) = repo::missing(&inst, &seed, 0, &d.root.cid, &d.blocks).unwrap();
     assert!(need.len() > 4 * wire::MAX_STAGE_BLOCKS);
     let usage = inst.usage(&seed, Some(0)).unwrap();
@@ -937,7 +947,7 @@ fn versions_are_published_as_a_batch() {
     let b = batch(&inst, &seed, index, &st, &six);
     assert_eq!(post_batch(&srv, &b.body).0, 400);
     let fresh = index + 1000;
-    let d = draft(&sample(1, 1, "first"), &seed.root_key(fresh, 0));
+    let d = draft(&sample(1, 1, "first"), &seed.root_key(fresh, 0).squeezing(true));
     let first = build::prepare_publish_tree(&seed, fresh, None, &d.root, None, &[], kunai_cli::now()).unwrap();
     let body = wire::BatchBody {
         schema: kunai_core::SCHEMA,
@@ -963,14 +973,7 @@ fn tight(c: &mut Config) {
 }
 
 fn mib(n: usize, tag: u32) -> BTreeMap<String, FileNode> {
-    (0..n * 2)
-        .map(|f| {
-            (
-                format!("{tag}-{f}.bin"),
-                file((0..500_000u32).map(|i| (i.wrapping_add(f as u32 * 7919 + tag * 104_729).wrapping_mul(2654435761) >> 11) as u8).collect::<Vec<u8>>()),
-            )
-        })
-        .collect()
+    (0..n * 2).map(|f| (format!("{tag}-{f}.bin"), file(noise(500_000, f as u32 * 7919 + tag * 104_729)))).collect()
 }
 
 /// Send the head of a stream upload and no body; what the server says.
@@ -1031,7 +1034,7 @@ fn what_a_pin_has_no_room_for_is_not_staged() {
     let left = staged_bytes(&srv, &seed, index);
     assert!(left <= 12 * (1 << 20) - 7_000_000, "{left} bytes staged");
     // A claim to be small gets a large file no further than the publish.
-    let one: BTreeMap<_, _> = [("large.bin".to_string(), file(vec![3u8; 1_200_000]))].into();
+    let one: BTreeMap<_, _> = [("large.bin".to_string(), file(noise(1_200_000, 3)))].into();
     let e = repo::update_tree(
         &inst,
         &seed,
@@ -1039,7 +1042,7 @@ fn what_a_pin_has_no_room_for_is_not_staged() {
         None,
         &|k, _| {
             let mut d = draft(&one, k);
-            d.summary = Default::default();
+            (d.summary, d.least) = Default::default();
             Ok(d)
         },
         &no_progress,
@@ -1067,7 +1070,7 @@ fn uploads_finish_with_little_memory() {
             let (base, running) = (&base, &running);
             s.spawn(move || {
                 let (inst, seed) = (Instance::new(base), Seed::generate());
-                let d = draft(&mib(20, 10 + i), &seed.root_key(0, 0));
+                let d = draft(&mib(20, 10 + i), &seed.root_key(0, 0).squeezing(true));
                 let (need, _) = repo::missing(&inst, &seed, 0, &d.root.cid, &d.blocks).unwrap();
                 repo::stage_all(&inst, &seed, 0, &need, &d.blocks, &inst.usage(&seed, Some(0)).unwrap(), &no_progress).unwrap();
                 assert!(repo::missing(&inst, &seed, 0, &d.root.cid, &d.blocks).unwrap().0.is_empty());

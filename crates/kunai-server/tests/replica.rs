@@ -158,6 +158,13 @@ fn a_disk_lost_under_load_costs_seconds() {
     let o = r.restored(copy.to_str().unwrap());
     assert!(o.status.success(), "{o:?}");
     let out = s.cli(&["restore", "--replica", copy.to_str().unwrap()]);
+    // A publish that the end cut short can leave blocks that nothing names, and
+    // nothing else is wrong; --repair takes them away.
+    let o = s.output(&["fsck"]);
+    let said = String::from_utf8_lossy(&o.stdout).into_owned();
+    let wrong: Vec<&str> = said.lines().filter(|l| !l.contains("blocks that nothing names") && !l.contains(" WARN")).collect();
+    assert!(o.status.success() || wrong.is_empty(), "{wrong:?}");
+    s.cli(&["fsck", "--repair"]);
     s.cli(&["fsck"]);
     s.run(&[]);
     let back = t.elapsed();

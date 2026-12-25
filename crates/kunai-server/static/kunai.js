@@ -883,10 +883,14 @@ export async function passkeyCreate() {
   await ready;
   // A key made for this passkey is kept only once the passkey holds it.
   const seed = (await getSeed()) || K.seed_new();
+  // The browser refuses a second one on a device that has one already.
+  const has = (await waysBack()).passkeys.map((p) => ({ type: 'public-key', id: K.b64url_decode(p.credential) }));
+  const name = `kunai key, ${new Date().toISOString().slice(0, 10)}`;
   const cred = await navigator.credentials.create({
     publicKey: {
       rp: { name: 'kunai' },
-      user: { id: random(16), name: 'kunai key', displayName: 'kunai key' },
+      user: { id: random(16), name, displayName: name },
+      excludeCredentials: has,
       challenge: random(32),
       pubKeyCredParams: [{ type: 'public-key', alg: -8 }, { type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
       authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
@@ -908,7 +912,7 @@ export async function passkeyCreate() {
     await book.madeHere();
   }
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-  await kvSet('passkey', { credential: K.b64url_encode(id), version, created: now() });
+  await kvSet('passkey', { credential: K.b64url_encode(id), version, created: now(), listed: await passkeyTell(id, prf, seed) });
   await book.reopen();
   return { credential: K.b64url_encode(id) };
 }
@@ -916,25 +920,76 @@ export async function passkeyCreate() {
 /// On a new device: pick a passkey, fetch the keychain, unwrap the seed.
 export async function passkeyRestore() {
   const { id, prf } = await prfFor(null);
-  const ts = now();
-  const r = await fetch('/api/v1/keychain', {
-    cache: 'no-store',
-    headers: {
-      'Kunai-Credential': K.b64url_encode(id),
-      'Kunai-Time': String(ts),
-      'Kunai-Signature': K.keychain_get_signature(prf, id, ts),
-    },
-  });
+  const r = await fetch('/api/v1/keychain', { cache: 'no-store', headers: passkeyProof(id, prf) });
   if (r.status === 401) throw new Error('No kunai key is stored with this passkey on this instance.');
   await ok(r);
   const { data, version } = await r.json();
   const kc = K.keychain_open(prf, id, K.b64url_decode(data));
   await replaceable(kc.seed);
   await keepSeed(kc.seed);
-  await kvSet('passkey', { credential: K.b64url_encode(id), version, restored: now() });
+  await kvSet('passkey', { credential: K.b64url_encode(id), version, restored: now(), listed: await passkeyTell(id, prf, kc.seed) });
   await kvSet('usage', null);
   return arrive();
 }
+
+function passkeyProof(id, prf) {
+  const ts = now();
+  return { 'Kunai-Credential': K.b64url_encode(id), 'Kunai-Time': String(ts), 'Kunai-Signature': K.keychain_get_signature(prf, id, ts) };
+}
+
+/// Tell the instance that this passkey holds this account's key, so that it
+/// can be listed and removed from another device. Whether that worked: the
+/// passkey is as good without, and is told of again at the next sign-in.
+async function passkeyTell(id, prf, seed) {
+  try {
+    const body = K.prepare_passkey(seed, 'passkey-add', id, location.origin, now());
+    await ok(await fetch('/api/v1/passkeys/add', { method: 'POST', headers: passkeyProof(id, prf), body }));
+    return true;
+  } catch (e) {
+    console.warn(e);
+    return false;
+  }
+}
+
+/// Every way back into this account that is known here: the passkeys that the
+/// instance lists, this browser's, and whether a key file or the phrase was
+/// kept, which only the browser it was done in knows. `asked` is false when
+/// the instance did not say.
+export async function waysBack() {
+  await ready;
+  const [seed, here, file, phrase] = await Promise.all([getSeed(), kvGet('passkey'), kvGet('keyfile'), kvGet('phrase')]);
+  if (!seed) return { passkeys: [], file: false, phrase: false, count: 0, asked: true };
+  let passkeys = [];
+  let asked = true;
+  try {
+    ({ passkeys } = await postCBOR('/api/v1/passkeys', K.prepare_passkeys(seed, location.origin, now())));
+  } catch (e) {
+    console.warn(e);
+    asked = false;
+  }
+  for (const p of passkeys) p.here = p.credential === here?.credential;
+  if (here && !passkeys.some((p) => p.here)) {
+    // Removed from another device; or never told of, by an older app.
+    if (asked && here.listed) await kvSet('passkey', null);
+    else passkeys.push({ credential: here.credential, created: here.created || here.restored, here: true, unlisted: true });
+  }
+  return { passkeys, file: !!file, phrase: !!phrase, count: passkeys.length + (file ? 1 : 0) + (phrase ? 1 : 0), asked };
+}
+
+/// Take a passkey off this account: the instance forgets the key sealed under it.
+export async function passkeyRemove(credential) {
+  await ready;
+  const body = K.prepare_passkey(await getSeed(), 'passkey-remove', K.b64url_decode(credential), location.origin, now());
+  await ok(await fetch('/api/v1/passkeys/remove', { method: 'POST', body }));
+  if ((await kvGet('passkey'))?.credential === credential) await kvSet('passkey', null);
+}
+
+/// The key as 24 words, and that somebody has them on paper.
+export async function phrase() {
+  await ready;
+  return K.seed_to_phrase(await ensureSeed());
+}
+export const phraseKept = () => kvSet('phrase', now());
 
 /// Refuse to replace a key that has pins here.
 async function replaceable(seed) {
@@ -957,8 +1012,9 @@ export async function ownership() {
   if (!seed) return { state: 'none', pins: 0 };
   await book.open();
   const pins = book.seen()?.live || 0;
-  // `device`: only this browser holds the key. `file`: there is a key file.
-  const file = await kvGet('keyfile');
+  // `device`: only this browser holds the key. `file`: there is a key file, or
+  // the phrase is on paper.
+  const file = (await kvGet('keyfile')) || (await kvGet('phrase'));
   return { state: passkey ? 'secured' : file ? 'file' : 'device', passkey, pins };
 }
 
@@ -990,7 +1046,7 @@ export async function importSeed(text) {
   const seed = K.seed_from_text(text.trim());
   await replaceable(seed);
   await keepSeed(seed);
-  await kvSet('keyfile', now());
+  await kvSet(/\s/.test(text.trim()) ? 'phrase' : 'keyfile', now());
   await kvSet('usage', null);
   return arrive();
 }

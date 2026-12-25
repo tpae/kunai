@@ -77,9 +77,16 @@ pub fn seed_to_text(s: &[u8]) -> R<String> {
     Ok(seed(s)?.to_text())
 }
 
+/// The seed of a key file's text or of a recovery phrase.
 #[wasm_bindgen]
 pub fn seed_from_text(t: &str) -> R<Vec<u8>> {
-    Ok(Seed::from_text(t).map_err(err)?.as_bytes().to_vec())
+    Ok(Seed::from_any(t).map_err(err)?.as_bytes().to_vec())
+}
+
+/// The seed as the 24 words of its recovery phrase.
+#[wasm_bindgen]
+pub fn seed_to_phrase(s: &[u8]) -> R<String> {
+    Ok(seed(s)?.to_phrase().to_string())
 }
 
 #[wasm_bindgen]
@@ -172,6 +179,18 @@ pub fn prepare_usage(s: &[u8], index: Option<u32>, origin: &str, now: f64) -> R<
         None => sd.profile_key(),
     };
     Ok(kunai_core::build::prepare_usage(&key, origin, now as u64).map_err(err)?.encode())
+}
+
+/// A signed question for the account's passkeys.
+#[wasm_bindgen]
+pub fn prepare_passkeys(s: &[u8], origin: &str, now: f64) -> R<Vec<u8>> {
+    Ok(build::prepare_passkeys(&seed(s)?, origin, now as u64).map_err(err)?.encode())
+}
+
+/// A signed `passkey-add` or `passkey-remove`.
+#[wasm_bindgen]
+pub fn prepare_passkey(s: &[u8], op: &str, credential: &[u8], origin: &str, now: f64) -> R<Vec<u8>> {
+    Ok(build::prepare_passkey(&seed(s)?, origin, op, credential, now as u64).map_err(err)?.encode())
 }
 
 // --- Names ---------------------------------------------------------------------

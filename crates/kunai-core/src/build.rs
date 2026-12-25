@@ -480,6 +480,17 @@ pub fn prepare_usage(key: &crate::keys::PinKey, instance: &str, now: u64) -> Res
     Ok(CommandBody { schema: SCHEMA, command: sign_command(key, instance, "usage", None, now)?.encode() })
 }
 
+/// A signed question for the passkeys that hold an account's seed.
+pub fn prepare_passkeys(seed: &Seed, instance: &str, now: u64) -> Result<CommandBody> {
+    Ok(CommandBody { schema: SCHEMA, command: sign_command(&seed.profile_key(), instance, "passkeys", None, now)?.encode() })
+}
+
+/// A signed command about one passkey of an account: `passkey-add` or
+/// `passkey-remove`. It names the credential by its hash.
+pub fn prepare_passkey(seed: &Seed, instance: &str, op: &str, credential: &[u8], now: u64) -> Result<CommandBody> {
+    Ok(CommandBody { schema: SCHEMA, command: sign_command(&seed.profile_key(), instance, op, Some(crate::cids::raw_cid(credential)), now)?.encode() })
+}
+
 /// A signed command that revokes the share link whose grant is `grant`.
 pub fn prepare_unshare(seed: &Seed, index: u64, instance: &str, grant: &Cid, now: u64) -> Result<CommandBody> {
     Ok(CommandBody { schema: SCHEMA, command: sign_command(&seed.pin_key(index), instance, "unshare", Some(*grant), now)?.encode() })

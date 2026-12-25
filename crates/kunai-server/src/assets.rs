@@ -29,6 +29,7 @@ static FILES: &[(&str, &[u8], &str)] = &files![
     "seal.js", "seal.js", JS;
     "pin.js", "pin.js", JS;
     "account.js", "account.js", JS;
+    "phrase.js", "phrase.js", JS;
     "book.js", "book.js", JS;
     "panel.js", "panel.js", JS;
     "repo.js", "repo.js", JS;

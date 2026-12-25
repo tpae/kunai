@@ -28,6 +28,7 @@ pub mod names;
 pub mod open;
 pub mod pace;
 pub mod par;
+pub mod phrase;
 pub mod pieces;
 pub mod private;
 pub mod rekey;
@@ -93,7 +94,7 @@ pub fn load_seed(create: bool) -> Result<Seed> {
             let seed = Seed::generate();
             write_secret(&path, &seed.to_text())?;
             account::remember_made(&seed);
-            eprintln!("created a new key file at {} (back it up: it is the only way to update your pins)", path.display());
+            eprintln!("created a new key file at {} (back it up, or write down `kunai key phrase`: it is the only way to update your pins)", path.display());
             Ok(seed)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {

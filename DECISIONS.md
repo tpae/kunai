@@ -3196,3 +3196,29 @@ What cannot be changed is said and stops nothing.
 - `Cross-Origin-Resource-Policy` is `same-origin`, `cross-origin` at the block address (which is for anybody), and unset for `/s/`, whose files a person may embed.
 - robots.txt disallows the addresses of pins, links, blocks, the API and reports. A link that a crawler finds elsewhere stays out of an index only as far as the crawler obeys; `noindex` was there before.
 - A request's headers may take 16 KiB, else 431. hyper alone would close the connection above its buffer without an answer, so its buffer is larger and the limit is ours.
+
+## Session 11, milestone B: losing a key
+
+### D299: the recovery phrase
+
+- **BIP 39's encoding and its English list, 24 words.** It is the list people and paper forms know, its words differ in four letters, and its test vectors check ours. Only the encoding is used: 256 bits of the seed and 8 of its hash. The PBKDF2 step
+  of BIP 39 makes a wallet's seed *from* the words, which would be another secret; here the words *are* the seed. So nothing about kunai's keys changes, and a phrase can be written for every key there is.
+- The check of 8 bits finds a wrong word or order in 255 of 256 cases. A word that is not on the list is named, with its place.
+- Shown once means: gone from the page (and the terminal) before three words, at random places, are asked for. It can be started over, since the browser holds the seed anyway; a phrase that nobody wrote down is worse than one that was seen twice.
+- `kunai key init` is now `kunai key new`, and the old name goes on working. Without a terminal nothing is asked, so scripts do not hang; `--phrase` asks on stdin all the same.
+- `kunai key restore` reads stdin alone, so the words are in no list of processes and no shell history, and never replaces another key.
+- **Not done:** the secret scanner does not know a phrase. A pasted key file is found by its prefix; 24 ordinary words have none, and looking up every word of every file would slow the scan. Whoever pins their phrase is not warned.
+
+### D300: several passkeys
+
+What there was: a passkey could be made while the account had none, and that was all. Two devices with the key could each make one, but nothing listed them, and none could be removed.
+
+- **The instance keeps the list**, as a column beside each sealed keychain. The other place would have been the account pin, whose format would change. The price is named in the threat model: the instance learns which keychains belong to one account key. It knew the account key
+  already (usage and claims are signed with it).
+- To be tied to an account a passkey must be used: its own signature and the account's are both needed. So nobody can tie, and then delete, somebody else's passkey by knowing its ID. A passkey from before is tied at its next sign-in; until then the page shows it as one that cannot be removed yet.
+- Removing deletes the keychain. It is for a lost device, and does not help against someone who used the passkey before and has the seed: the page says that. The last one asks twice, and the second question says what is left.
+- One device makes one passkey for an account (`excludeCredentials`). A second in the same place would be no second way back.
+
+### D301: "ways back"
+
+The number is passkeys that the instance lists, plus a key file and a phrase *that this browser saw being kept*. Another browser cannot know of the paper, and the page says that only the person knows whether they still have it. The browser itself is not counted: it is what gets lost. With one or none there is a warning.

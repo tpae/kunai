@@ -30,6 +30,8 @@ The first release that is meant to be installed. Protocol 2, and records of sche
 - `kunai links | head` and the like end quietly.
 - `kunai check-app <instance>` says whether an instance serves exactly a signed release of the app, and which one. The app shows its build under "More".
 - Releases are signed. The installer checks the signature and installs nothing without it.
+- **A recovery phrase:** your key as 24 words to write on paper. The app offers it at the first pin, the CLI with `kunai key new` (or `kunai key phrase` for a key you have). `kunai key restore` and the app's sign-in take it.
+- Several passkeys for one key. The account page lists them, removes one, also a lost one from another device, and says how many ways lead back into the account.
 - The key in your browser is sealed under a key that the browser does not hand out.
 - The CLI's configuration directory and its files are readable by you alone; existing ones are put right.
 - The app has one sidebar, a search box over the page (Ctrl K), and one Details

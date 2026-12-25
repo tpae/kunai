@@ -310,8 +310,21 @@ impl Take {
 
 #[derive(Subcommand)]
 enum KeyCmd {
-    /// Create a key file if there is none.
-    Init,
+    /// Create a key file if there is none, and offer its recovery phrase: the
+    /// key as 24 words to write on paper.
+    #[command(alias = "init")]
+    New {
+        /// Show the recovery phrase without asking, and ask on stdin for a few
+        /// of its words.
+        #[arg(long)]
+        phrase: bool,
+    },
+    /// Show the recovery phrase of the key that is here, and check that it was
+    /// written down.
+    Phrase,
+    /// Bring a key back from its recovery phrase (or from a key file's text),
+    /// read from stdin.
+    Restore,
     /// Print the seed (keep it secret: it controls every pin you made).
     Export,
     /// Print where the key file lives.
@@ -1127,11 +1140,9 @@ fn run() -> Result<()> {
         }
         Cmd::CheckApp { address, key } => check_app_cmd(json, address.as_deref().unwrap_or(&cli.instance), key.as_deref()),
         Cmd::Key { cmd } => match cmd {
-            KeyCmd::Init => {
-                load_seed(true)?;
-                println!("{}", config_dir().join("seed").display());
-                Ok(())
-            }
+            KeyCmd::New { phrase } => kunai_cli::phrase::new(phrase),
+            KeyCmd::Phrase => kunai_cli::phrase::write_down(&load_seed(false)?),
+            KeyCmd::Restore => kunai_cli::phrase::restore(),
             KeyCmd::Export => {
                 println!("{}", load_seed(false)?.to_text());
                 Ok(())

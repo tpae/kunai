@@ -14,7 +14,7 @@ until you prune them.
 
    ```bash
    export KUNAI_CONFIG_DIR=~/kunai-mirror KUNAI_INSTANCE=https://<your instance>
-   kunai key init
+   kunai key new
    kunai new            # prints the address of the pin, kunai://<instance>/<pin id>
    ```
 

@@ -319,6 +319,12 @@ const MIGRATIONS: &[&str] = &[
      CREATE INDEX refs_n ON refs(pin, n);
      INSERT INTO refs SELECT id, x'', latest_n FROM pins WHERE latest_n > 0;
      CREATE TABLE kept (pin TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (pin, n)) WITHOUT ROWID;",
+    // 12: which passkeys hold one account's seed (D300). Null for one that has
+    // not been used since; `created` is then when it last changed.
+    "ALTER TABLE keychains ADD COLUMN account TEXT;
+     ALTER TABLE keychains ADD COLUMN created INTEGER NOT NULL DEFAULT 0;
+     UPDATE keychains SET created = updated;
+     CREATE INDEX keychains_account ON keychains(account) WHERE account IS NOT NULL;",
 ];
 
 pub const SCHEMA_VERSION: i64 = OLDEST + MIGRATIONS.len() as i64;

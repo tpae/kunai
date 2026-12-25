@@ -200,7 +200,11 @@ write on, and takes later reads and writes only with a signature by that key ove
 (five minutes) and, for a write, the version it replaces.
 
 **Must guarantee.** The instance's database does not give the seed. Nobody without the
-passkey can replace or fetch the keychain.
+passkey can replace or fetch the keychain. Whoever holds the seed can delete a keychain that was
+tied to the account: `passkey-add`, signed by the account key over the credential ID's CID and by the passkey over the
+request, ties it; `passkey-remove`, signed by the account key, deletes it. Both are the
+signed commands of section 6 with new names, and no new construction. The question to look at: the passkey's
+part is the signature for a read, so a read signed within five minutes can stand as the consent to be tied.
 
 **It does not** protect against the instance's own page, which is given the PRF output.
 A read signed within the last five minutes can be sent again; it returns the same sealed

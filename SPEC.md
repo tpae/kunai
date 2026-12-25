@@ -498,6 +498,7 @@ Every key a user needs derives from one 32-byte seed. The seed lives in the brow
 - **Browser, first use:** generated on first publish and stored in IndexedDB. The UI labels this state “saved on this device only”.
 - **CLI and agents:** a key file at `~/.config/kunai/seed` with mode 0600, or the `KUNAI_SEED` variable.
 - **Export:** the seed can be downloaded as a file at any time.
+- **Recovery phrase:** the seed as 24 words, by the encoding of BIP 39 with its English list: the 256 bits and the first 8 of their SHA-256, eleven bits a word. It is the seed itself; BIP 39's further step to a wallet's seed is not used. The app offers it at the first pin and `kunai key new` with a new key. It is shown once and three words are asked for.
 
 **Passkey backup**
 
@@ -509,6 +510,8 @@ A passkey does not sign records. It unlocks the seed.
 4. On a new device, the same passkey returns the same PRF output, which unwraps the seed.
 
 The server holds only the encrypted keychain. It cannot read the seed or tell which pins belong together.
+
+An account can have up to 50 passkeys, each with a keychain of its own around the same seed. A passkey is tied to the account key when it is made or used: the account key signs `passkey-add` and the passkey signs the request. With that the account can list its passkeys and remove one from any device, also one that is lost. The server learns that those keychains belong to one account key. Removing a passkey deletes its keychain; it does not change the seed.
 
 PRF support is good but uneven, so the device key stays a first-class path. It works in Chrome 116 and later, Safari 18 and later with iCloud Keychain (iOS 18.4 or later for reliability), and desktop Firefox 139 and later. Firefox for Android and some third-party password managers do not support it. Sources: [Corbado PRF guide](https://www.corbado.com/blog/passkeys-prf-webauthn), [caniuse](https://caniuse.com/mdn-api_credentialscontainer_create_publickey_option_extensions_prf).
 
@@ -735,6 +738,7 @@ Writes are authenticated by the signed records themselves, so the API has no ses
 | `GET /ipns/<pin id>` | The signed IPNS record |
 | `GET /api/v1/ipns/<pin id>` | The same, never from a cache |
 | `GET` and `PUT /api/v1/keychain` | Fetch or store the passkey-encrypted keychain |
+| `POST /api/v1/passkeys`, `/passkeys/add`, `/passkeys/remove` | One signed command of the account key: list its passkeys, tie one to it (with the passkey's own signature in the headers of `GET /keychain`), or delete one's keychain |
 | `GET /healthz` | `{"up": …, "accepting_pins": …}` and nothing more. 200 while kunai can serve and accept writes, 503 when the block store does not answer or the index takes no writes. The operator's address (`KUNAI_OPERATOR_BIND`) answers the same path in detail: see docs/self-hosting.md |
 
 **Publish**

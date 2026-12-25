@@ -21,6 +21,7 @@ pub mod keys;
 pub mod lang;
 pub mod links;
 pub mod names;
+pub mod phrase;
 #[cfg(feature = "pick")]
 pub mod pick;
 pub mod pinid;

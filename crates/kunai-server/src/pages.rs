@@ -314,6 +314,8 @@ pub async fn signin(State(s): State<AppState>) -> Response {
                     div.choice #passkey-choice hidden {}
                     button.under.js #keyfile-go type="button" { "Use a key file instead" }
                     input #seed-import type="file" accept=".txt,text/plain" hidden;
+                    button.under.js #phrase-go type="button" { "Use a recovery phrase" }
+                    div.phrasebox #phrase-box hidden {}
                     p #key-status role="status" {}
                     (note_noscript("Signing in needs JavaScript: your key stays in this browser."))
                 }))
@@ -334,6 +336,11 @@ pub async fn me(State(s): State<AppState>) -> Response {
                     div.whoami { h2 #me-name hidden {} p #me-bio hidden {} }
                     button.keycopy.js #copy-key type="button" aria-label="Copy key" hidden { span.mono {} (icon("copy", 16)) }
                     p #ownership { "Your key lives in this browser." }
+                }
+                section.ways #ways aria-labelledby="ways-title" hidden {
+                    h2 #ways-title {}
+                    p #ways-words {}
+                    ul #ways-list {}
                 }
                 ul.rows {
                     li { button.js #edit-profile type="button" aria-expanded="false" aria-controls="profile-form" hidden { (icon("pen", 22)) span { "Edit profile" } }
@@ -357,6 +364,7 @@ pub async fn me(State(s): State<AppState>) -> Response {
                         span.wide { span.meter aria-hidden="true" { span {} } span.val #plan-pct {} }
                     } div #plan hidden {} }
                     li { button.js #passkey-create type="button" hidden { (icon("key", 22)) span { "Add a passkey" } } }
+                    li { button.js #phrase-row type="button" hidden { (icon("pen", 22)) span { "Recovery phrase" } } div.phrasebox #phrase-box hidden {} }
                     li { a #signin-row href="/signin" hidden { (icon("key", 22)) span { "Sign in" } (icon("chev", 18)) } }
                     li { button.js #seed-export type="button" hidden { (icon("down", 22)) span { "Key file" } } }
                     li { button.js #sign-out type="button" hidden { (icon("out", 22)) span { "Sign out" } } }

@@ -9,7 +9,7 @@ is.
 
 | | Where it is | Who can open it |
 | --- | --- | --- |
-| **The seed** | The browser's IndexedDB, sealed under a key that the browser holds and does not hand out, or a key file (mode 0600), or `KUNAI_SEED`; sealed under a passkey on the instance if the user added one | Whoever holds it owns every pin made with it, for ever. There is no rotation |
+| **The seed** | The browser's IndexedDB, sealed under a key that the browser holds and does not hand out, or a key file (mode 0600), or `KUNAI_SEED`; sealed under a passkey on the instance if the user added one | Whoever holds it owns every pin made with it, for ever. There is no rotation. The recovery phrase is the same seed as 24 words: whoever reads the paper has it |
 | **A path's key** | Derived from the seed; wrapped in a grant for each share link | Whoever has a link's token and can ask the instance for the grant |
 | **A link's token** | In the link. Nowhere else but in the visitor's history, and in `.git/config` of a clone by link | Whoever sees the link |
 | **Contents, names, titles, commits** | Sealed blocks, readable by anyone, on the instance, its CDN and any IPFS node that fetched them | Holders of a key for that path |
@@ -180,7 +180,7 @@ Someone runs code as kunai-server, or has its disk.
 
 **With the disk alone:** the links in open reports, with their tokens, and so what those links
 open, until each report is closed; ciphertext and records; grants, which open nothing without a
-token; sealed keychains; the index: pin IDs, sizes, times, which pins an account
+token; sealed keychains, and which of them are for one account key; the index: pin IDs, sizes, times, which pins an account
 claimed, when a link was last used. No seed, token, name or content. Client addresses
 are not stored. Rate limits keep them in memory.
 

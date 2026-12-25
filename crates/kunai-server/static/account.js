@@ -1,6 +1,7 @@
 // Signing in, the account page, and your pins as a page of their own.
 import * as kunai from './kunai.js';
-import { $, $$, el, icon, copy, flash, short, human, count, save, planName } from './ui.js';
+import { $, $$, el, icon, copy, flash, short, human, count, day, save, planName } from './ui.js';
+import { phraseIn, phraseFrom } from './phrase.js';
 import * as book from './book.js';
 import { panel } from './panel.js';
 import { showWho } from './shell.js';
@@ -17,7 +18,10 @@ function say(msg, bad) {
 /// specification; say what happened.
 function passkeyError(e) {
   if (e.name === 'NotAllowedError' || e.name === 'AbortError') return 'The passkey was not used. Nothing changed.';
-  return e.message;
+  if (e.name === 'InvalidStateError') return 'This device or security key already has a passkey for this account. Add the second one on another.';
+  // The words of kunai's own checks, without the kind of error before them.
+  const said = e.message.replace(/^invalid encoding: /, '');
+  return said[0].toUpperCase() + said.slice(1);
 }
 
 export async function addPasskey() {
@@ -77,12 +81,14 @@ export async function signinPage() {
     });
   });
 
+  $('#phrase-go').addEventListener('click', () => phraseFrom($('#phrase-box'), (words, b) => busy(b, async () => done((await kunai.importSeed(words)).pins))));
+
   if (o.state === 'secured' || o.state === 'file') {
-    say(o.state === 'secured' ? 'You are signed in with a passkey on this device.' : 'You are signed in with a key file on this device.');
+    say(o.state === 'secured' ? 'You are signed in with a passkey on this device.' : 'You are signed in on this device, and your key is kept outside it.');
   }
   if (!kunai.passkeySupported()) {
     go.hidden = true;
-    say('This browser has no passkeys. Use a key file instead.');
+    say('This browser has no passkeys. Use a key file or a recovery phrase instead.');
     return;
   }
   if (o.state === 'device' || o.state === 'file') {
@@ -111,7 +117,7 @@ export async function signinPage() {
 const OWNERSHIP = {
   none: 'You have not pinned anything from this browser yet, so there is no key.',
   device: 'Your key lives in this browser only. If its storage is cleared, nobody can edit or unpin your pins again.',
-  file: 'Your key lives in this browser and in your key file.',
+  file: 'Your key lives in this browser, and you keep it outside too.',
   secured: 'Your key is kept with a passkey. The same passkey opens it on your other devices.',
 };
 
@@ -131,6 +137,57 @@ function planDetails(u) {
     u.account.read_only ? el('p', { class: 'strong' }, 'Over the limit: pins linked to this account take no new versions until you unpin something. Reading and unpinning still work.') : null,
     el('p', {}, 'Stored counts every pin made with this key. A pin is linked to the account only when you ask (kunai claim); the limits of one pin hold either way. ', el('a', { href: '/plans' }, 'See plans')),
   ];
+}
+
+/// How many ways lead back into the account when this browser is gone, and
+/// what to do about too few. `again` shows the page anew.
+async function showWays(again) {
+  const w = await kunai.waysBack();
+  const kinds = [w.passkeys.length ? count(w.passkeys.length, 'passkey') : null, w.phrase ? 'your recovery phrase' : null, w.file ? 'your key file' : null].filter(Boolean);
+  const few = w.count < 2;
+  $('#ways').hidden = false;
+  $('#ways').dataset.few = String(few);
+  $('#ways-title').textContent = w.count === 0 ? 'No way back into this account' : `${count(w.count, 'way')} back into this account`;
+  $('#ways-words').replaceChildren(...[
+    kinds.length ? `${kinds.join(', ').replace(/, ([^,]*)$/, ' and $1')}. `.replace(/^y/, 'Y') : null,
+    w.count === 0 ? 'This browser holds the only copy of your key. If its storage is cleared or the device is lost, nobody can edit or unpin your pins again. Add a passkey or write down the recovery phrase.' : null,
+    w.count === 1 ? 'If you lose that and this browser, your pins cannot be edited or unpinned again. Add another.' : null,
+    w.phrase || w.file ? 'Whether you still have what you wrote down or saved, only you know.' : null,
+    w.asked ? null : ' The instance did not say which passkeys there are, so there may be more.',
+  ].filter(Boolean).flatMap((x) => [x.trim(), ' ']));
+  $('#ways-list').replaceChildren(...w.passkeys.map((p) => el('li', { 'data-credential': p.credential },
+    icon('key', 18), el('span', {}, `Passkey ${p.created ? `of ${day(p.created)}` : p.credential.slice(-4)}`, p.here ? el('span', { class: 'small' }, ' used in this browser') : null),
+    p.unlisted ? el('span', { class: 'small' }, 'Sign in with it once more to be able to remove it')
+      : el('button', { type: 'button', class: 'ghost', onclick: (ev) => removing(ev.currentTarget, p, w, again) }, 'Remove'))));
+}
+
+/// Ask before a passkey is removed, and once more when it is the last one.
+function removing(b, p, w, again) {
+  $('#removing')?.remove();
+  const last = w.passkeys.length === 1;
+  const close = () => { box.remove(); b.focus(); };
+  const act = async (ev) => {
+    ev.currentTarget.disabled = true;
+    try {
+      await kunai.passkeyRemove(p.credential);
+      say('The passkey is removed. The instance no longer has the key that was sealed under it. Delete the passkey itself in your device or password manager.');
+      changed();
+      await again();
+    } catch (e) { say(e.message, true); close(); }
+  };
+  const sure = () => {
+    $('.said', box).replaceChildren(el('strong', {}, 'This is the last passkey. Remove it all the same?'),
+      el('span', {}, w.phrase || w.file ? `After this only ${w.phrase ? 'the recovery phrase you wrote down' : 'the key file you saved'} leads back into this account. Have you got it at hand?` : 'After this nothing leads back into this account but this browser.'));
+    yes.replaceWith(el('button', { type: 'button', class: 'ghost', id: 'remove-last', onclick: act }, 'Remove the last passkey'));
+    $('#keep-passkeys').focus();
+  };
+  const yes = el('button', { type: 'button', class: 'ghost', id: 'really-remove', onclick: last ? sure : act }, 'Remove');
+  const box = el('div', { class: 'alert', id: 'removing', role: 'alert' }, icon('alert', 20),
+    el('span', { class: 'said' }, el('strong', {}, `Remove the passkey${p.created ? ` of ${day(p.created)}` : ''}?`),
+      el('span', {}, 'It will not sign anyone in any more. Do this when you lost the device it was on. Whoever used it before may still have the key: this does not change your key.')),
+    yes, el('button', { type: 'button', class: 'ghost', id: 'keep-passkeys', onclick: close }, 'Keep it'));
+  b.closest('li').after(box);
+  $('button', box).focus();
 }
 
 export async function mePage() {
@@ -210,14 +267,17 @@ export async function mePage() {
     edit.hidden = !has;
     showProfile();
     $('#pin-count').textContent = String(o.pins);
-    $('#passkey-create').hidden = !has || o.state === 'secured' || !kunai.passkeySupported();
+    $('#passkey-create').hidden = !has || !kunai.passkeySupported();
+    $('#phrase-row').hidden = !has;
     $('#signin-row').hidden = has;
     $('#seed-export').hidden = !has;
     $('#sign-out').hidden = !has;
     if (!has) {
       row.hidden = true;
+      $('#ways').hidden = true;
       return;
     }
+    await showWays(show);
     const key = kunai.K.account_id(await kunai.getSeed());
     $('#copy-key .mono').textContent = short(key);
     $('#copy-key').dataset.key = key;
@@ -246,6 +306,16 @@ export async function mePage() {
     say(bad || 'Your key is kept with your passkey now.', bad);
     await show();
   });
+  $('#phrase-row').addEventListener('click', () => {
+    const box = $('#phrase-box');
+    if (!box.hidden) { box.replaceChildren(); box.hidden = true; return; }
+    phraseIn(box, async (kept) => {
+      if (kept) say('Your recovery phrase is right. With it you can sign in on any device. Keep the paper where you keep other things that must not be lost.');
+      $('#phrase-row').focus();
+      changed();
+      await show();
+    });
+  });
   $('#seed-export').addEventListener('click', async () => {
     await saveKeyFile();
     say('Key file saved. Keep it secret: whoever has it controls every pin you made.');
@@ -257,8 +327,8 @@ export async function mePage() {
     const old = $('#confirm-out');
     if (old) { old.remove(); return; }
     const words = o.state !== 'device'
-      ? 'Your pins stay up. Sign in again with your passkey or key file.'
-      : 'This browser holds the only copy of your key. If you sign out now, nobody can edit or unpin your pins again, not even you. Save the key file first.';
+      ? 'Your pins stay up. Sign in again with your passkey, key file or recovery phrase.'
+      : 'This browser holds the only copy of your key. If you sign out now, nobody can edit or unpin your pins again, not even you. Save the key file or write down the recovery phrase first.';
     const box = el('div', { class: 'alert', id: 'confirm-out', role: 'alert' }, icon('alert', 20),
       el('span', { class: 'said' }, el('strong', {}, 'Sign out of this browser?'), el('span', {}, words)),
       o.state === 'device' ? el('button', { type: 'button', class: 'ghost strong', onclick: () => $('#seed-export').click() }, 'Save the key file') : null,

@@ -459,6 +459,11 @@ s11() {
   t -p kunai-server --test app
   t -p kunai-cli --test app
   scripts/browser-test.sh tests/browser/s11-app.cjs
+  step "S11 B: the recovery phrase, several passkeys, the ways back, in both themes and at phone width"
+  t -p kunai-core --lib -- phrase
+  t -p kunai-server --test passkeys
+  t -p kunai-cli --test keys
+  scripts/browser-test.sh "tests/browser/s11-ways.cjs dark" "tests/browser/s11-ways.cjs light"
 }
 
 case "${1:-all}" in

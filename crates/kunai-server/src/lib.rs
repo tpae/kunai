@@ -50,6 +50,7 @@ pub mod metrics;
 pub mod moderation;
 pub mod official;
 pub mod operator;
+pub mod packs;
 pub mod pages;
 pub mod plans;
 pub mod policy;

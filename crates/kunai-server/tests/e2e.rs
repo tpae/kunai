@@ -102,7 +102,7 @@ fn kubo() -> Option<kunai_server::kubo::Kubo> {
 #[allow(dead_code)]
 fn fetched_by(kubo: &str, cfg: &Config) {
     let db = kunai_server::db::Db::open(&format!("{}/kunai.db", cfg.data)).unwrap();
-    let store = kunai_server::store::Store::open(cfg).unwrap();
+    let store = kunai_server::store::Store::open_for_tests(cfg).unwrap();
     let k = kunai_server::kubo::Kubo::new(kubo, true);
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         for cid in db.live_cids().unwrap() {
@@ -1256,7 +1256,7 @@ fn deny_spares_blocks_other_pins_use() {
     // Now every pin that references it is denied: the block is denied and purged.
     rt().block_on(kunai_server::admin::deny(srv.cfg.clone(), &pv.pin, "abuse")).unwrap();
     assert_eq!(http().get(&block).send().unwrap().status(), 451);
-    assert!(rt().block_on(kunai_server::store::Store::open(&srv.cfg).unwrap().get_block(&pv.content)).unwrap().is_none(), "purged");
+    assert!(rt().block_on(kunai_server::store::Store::open_for_tests(&srv.cfg).unwrap().get_block(&pv.content)).unwrap().is_none(), "purged");
     if let Some(k) = kubo() {
         kubo_done(&srv.cfg);
         assert!(!rt().block_on(k.has_block(&pv.version)));
@@ -1407,7 +1407,9 @@ fn an_index_made_by_an_older_kunai_is_refused() {
         refused("reindex", rt().block_on(kunai_server::admin::reindex(cfg.clone())).err());
         let bk = tempfile::tempdir().unwrap();
         refused("backup", rt().block_on(kunai_server::admin::backup(cfg.clone(), bk.path().to_str().unwrap())).err());
-        assert!(before == snapshot(data.path()), "schema {schema}: the old data directory was changed");
+        let after = snapshot(data.path());
+        let changed: Vec<_> = before.keys().chain(after.keys()).filter(|k| before.get(*k) != after.get(*k)).collect();
+        assert!(before == after, "schema {schema}: the old data directory was changed: {changed:?}");
     }
 }
 

@@ -163,7 +163,7 @@ fn read(inst: &Instance, seed: &Seed, pin: &PinId, n: Option<u64>, path: &str) -
 }
 
 fn stored(srv: &Srv, cid: &str) -> bool {
-    rt().block_on(kunai_server::store::Store::open(&srv.cfg).unwrap().get_block(cid)).unwrap().is_some()
+    rt().block_on(kunai_server::store::Store::open_for_tests(&srv.cfg).unwrap().get_block(cid)).unwrap().is_some()
 }
 
 fn db(srv: &Srv) -> kunai_server::db::Db {
@@ -228,8 +228,9 @@ fn versions_cost_what_changed() {
     assert!(stored(&srv, &head1));
     assert_eq!(p2.sent.blocks, 4, "only the changed file and the trees above it are uploaded");
     assert!(p2.sent.asked <= 4 + 3 * 15, "the client asked about {} blocks", p2.sent.asked);
-    // Writes: 4 staged blocks, the version record and the head record.
-    assert_eq!(w1 - w0, 6, "server writes");
+    // Writes: 4 staged blocks (one pack, where there are packs), the version
+    // record and the head record.
+    assert_eq!(w1 - w0, if srv.cfg.packs() { 3 } else { 6 }, "server writes");
     // Reads: the 4 new blocks and the previous version record: a fixed
     // handful.
     // (and, with Kubo, the 4 new blocks and the two new records again, for
@@ -261,7 +262,8 @@ fn versions_cost_what_changed() {
     kunai_cli::unpin(&inst, &seed, &pin, Some(2)).unwrap();
     gc(&srv);
     let (r1, _, x1) = counters(&srv);
-    assert_eq!(x1 - x0, 4, "deleted exactly the blocks only version 2 used");
+    let pack = u64::from(srv.cfg.packs()); // which has nothing left in it
+    assert_eq!(x1 - x0, 4 + pack, "deleted exactly the blocks only version 2 used");
     assert!(r1 - r0 <= 8, "the unpin read {} blocks", r1 - r0);
     for c in &only_v2 {
         assert!(!stored(&srv, c), "{c} should be gone");
@@ -411,7 +413,7 @@ fn unpins_at_once_each_wait_for_their_blocks() {
     let seeds: Vec<Seed> = (0..24).map(|_| Seed::generate()).collect();
     // Asked of the store itself, which may be a local one or an S3 one, on
     // connections that no other runtime has made or uses.
-    let (asks, store) = (rt(), kunai_server::store::Store::open(&srv.state.cfg).unwrap());
+    let (asks, store) = (rt(), kunai_server::store::Store::open_for_tests(&srv.state.cfg).unwrap());
     let there = |cid: &str| asks.block_on(store.get_block(cid)).unwrap().is_some();
     std::thread::scope(|t| {
         for (i, seed) in seeds.iter().enumerate() {

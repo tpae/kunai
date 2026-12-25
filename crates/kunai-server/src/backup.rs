@@ -359,6 +359,10 @@ pub async fn restore(cfg: Config, from: Source<'_>, how: &Restore) -> Result<()>
         bail!("the block store is empty: a copy of the index is of no use without the blocks. Restore a backup (kunai-server restore <target>)");
     }
 
+    // Packs the store has now, and not those it had.
+    store.use_index(&crate::db::Db::open(new.0.to_str().unwrap_or_default())?)?;
+    store.adopt(true, true).await?;
+
     // What was removed since, as far as the store remembers it.
     let mut removals: Vec<Tombstone> = if how.exact { vec![] } else { store.list_tombstones().await? };
     c.execute_batch("CREATE TEMP TABLE gone (pin TEXT PRIMARY KEY)")?;
@@ -377,22 +381,32 @@ pub async fn restore(cfg: Config, from: Source<'_>, how: &Restore) -> Result<()>
         )?;
         let Some(last) = part.last() else { break };
         after = last.clone();
-        let got: Vec<(String, bool)> = futures::stream::iter(part)
-            .map(|cid| {
-                let (store, from) = (&store, from);
-                async move {
-                    let Some(b) = from.get(&format!("store/ipfs/{cid}")).await? else { return Ok((cid, false)) };
-                    cids::check(&cids::parse(&cid)?, &b).with_context(|| format!("{cid} in the backup is corrupt"))?;
-                    store.put_block(&cid, &b).await?;
-                    anyhow::Ok((cid, true))
+        let read = futures::stream::iter(part)
+            .map(|cid| async move {
+                let c = cids::parse(&cid)?;
+                let b = from.get(&format!("store/ipfs/{cid}")).await?;
+                if let Some(b) = &b {
+                    cids::check(&c, b).with_context(|| format!("{cid} in the backup is corrupt"))?;
                 }
+                anyhow::Ok((c, b))
             })
-            .buffer_unordered(AT_ONCE)
-            .try_collect()
-            .await?;
-        for (cid, there) in got {
-            if there { blocks += 1 } else { missing.push(cid) }
+            .buffer_unordered(AT_ONCE);
+        let mut read = std::pin::pin!(read);
+        let (mut group, mut size) = (vec![], 0);
+        while let Some((c, b)) = read.try_next().await? {
+            let Some(b) = b else {
+                missing.push(c.to_string());
+                continue;
+            };
+            blocks += 1;
+            size += b.len();
+            group.push((c, b));
+            if size >= 4 * crate::packs::PACK {
+                store.put_blocks(std::mem::take(&mut group)).await?;
+                size = 0;
+            }
         }
+        store.put_blocks(group).await?;
     }
     store.put_probe().await?;
     crate::grants::step("restore.blocks");
@@ -451,6 +465,9 @@ pub async fn restore(cfg: Config, from: Source<'_>, how: &Restore) -> Result<()>
     let grants = if how.keep_grants || from.is_none() { 0 } else { c.execute("DELETE FROM grants", [])? };
     c.execute_batch("DELETE FROM grants_gone; DELETE FROM claims_seen;")?;
     drop(c);
+    // It has the new index open, which moves now.
+    drop(store);
+    let store = Store::open(&cfg)?;
     crate::db::Db::open(new.0.to_str().unwrap_or_default())?.conn().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
     std::fs::File::open(&new.0)?.sync_all()?;
     // The old index takes in its log before that goes: until the rename it is
@@ -486,6 +503,8 @@ pub async fn restore(cfg: Config, from: Source<'_>, how: &Restore) -> Result<()>
         let Some(rec) = s.store.get_ipns(id).await? else { continue };
         taken += u64::from(crate::admin::index_pin(&s, &PinId::parse(id)?, &rec, &tombs).await?.is_some());
     }
+    s.store.forget_unused(&s.db)?;
+    while crate::gc::run(&s, 5000).await? {}
     if grants > 0 {
         println!("dropped {grants} share links: some may have been revoked since the backup (--keep-grants keeps them)");
     }

@@ -328,6 +328,20 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE keychains ADD COLUMN created INTEGER NOT NULL DEFAULT 0;
      UPDATE keychains SET created = updated;
      CREATE INDEX keychains_account ON keychains(account) WHERE account IS NOT NULL;",
+    // 13: small blocks in packs (see `packs`, the module). `finished` is 0
+    // until the pack is in the store, `wasted` when something in it was first
+    // removed, null while all of it is in use.
+    "CREATE TABLE packs (
+        name     TEXT PRIMARY KEY,
+        size     INTEGER NOT NULL,
+        created  INTEGER NOT NULL,
+        finished INTEGER NOT NULL,
+        wasted   INTEGER
+     ) WITHOUT ROWID;
+     CREATE INDEX packs_wasted ON packs(wasted) WHERE wasted IS NOT NULL;
+     CREATE INDEX packs_unfinished ON packs(created) WHERE finished = 0;
+     CREATE TABLE packed (cid TEXT PRIMARY KEY, pack TEXT NOT NULL, start INTEGER NOT NULL, size INTEGER NOT NULL) WITHOUT ROWID;
+     CREATE INDEX packed_pack ON packed(pack);",
 ];
 
 pub const SCHEMA_VERSION: i64 = OLDEST + MIGRATIONS.len() as i64;

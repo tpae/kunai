@@ -804,6 +804,7 @@ async function inSix(f) {
 /// A block by CID, from the block address. Blocks are immutable, so the
 /// browser's cache may keep them. Whoever uses the bytes checks them against
 /// the CID: every call of kunai-core that takes a block does.
+const SHARED = 64 * 1024; // larger blocks are the store's to give
 export async function getBlock(cid) {
   const url = `${blocksAt}/ipfs/${cid}`;
   for (let tries = 0; ; tries++) {
@@ -818,8 +819,12 @@ export async function getBlock(cid) {
       if (tries >= 3) throw new Error(`the block address ${blocksAt || location.origin} cannot be reached (${e.message})`);
     }
     if (r && !r.ok && ((r.status < 500 && r.status !== 429) || tries >= 3)) {
-      // A plain store cannot say why. The server can.
-      if (blocksAt && (r.status === 403 || r.status === 404)) await ok(await fetch(`/ipfs/${cid}`, { method: 'HEAD', cache: 'no-store' }));
+      // Small blocks share an object, which a plain store cannot look into,
+      // and it cannot say why a block is gone. The server can.
+      if (blocksAt && (r.status === 403 || r.status === 404)) {
+        const there = await ok(await fetch(`/ipfs/${cid}`, { method: 'HEAD', cache: 'no-store' }));
+        if (Number(there.headers.get('content-length')) <= SHARED) return new Uint8Array(await (await ok(await fetch(`/ipfs/${cid}`))).arrayBuffer());
+      }
       await ok(r);
     }
     await new Promise((done) => setTimeout(done, 300 * 3 ** tries));

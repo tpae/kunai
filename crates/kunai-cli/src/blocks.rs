@@ -19,6 +19,9 @@ use std::time::Duration;
 
 /// Block requests at once.
 pub const PARALLEL: usize = 16;
+/// A block up to this size may share an object of the store with others, and
+/// is then the server's to give. Larger ones never pass through it.
+const SHARED: u64 = 64 << 10;
 /// Bytes of blocks [`Ahead`] holds or has on the way, at most.
 const WINDOW: u64 = 48 << 20;
 /// Bytes of tree blocks and chunk lists it keeps after they were read:
@@ -86,11 +89,19 @@ impl BlockAddress {
             return Ok(Got::Bytes(b));
         }
         if at != self.0.server && matches!(status, 403 | 404) {
-            // A plain store cannot say why. The server can.
+            // Small blocks share an object, which a plain store cannot look
+            // into, and it cannot say why a block is gone. The server can.
             let there = format!("{}/ipfs/{cid}", self.0.server);
             let r = Patience { retries: 2, ..Patience::cli() }.send(&mut || Ok(self.0.http.head(&there))).with_context(|| format!("HEAD {there}"))?;
             if r.status().is_success() {
-                bail!("GET {url}: {status}, although the instance has this block; try again in a few minutes");
+                // By the header: a HEAD has no body to measure.
+                let size: Option<u64> = r.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse().ok());
+                if size.is_none_or(|n| n > SHARED) {
+                    bail!("GET {url}: {status}, although the instance has this block; try again in a few minutes");
+                }
+                if let (Some(b), _) = fetch(&self.0.http, &there, cid)? {
+                    return Ok(Got::Bytes(b));
+                }
             }
             status = r.status().as_u16();
         }

@@ -123,7 +123,7 @@ fn read<'a>(s: &'a AppState, cids: &'a [Cid]) -> impl futures::Stream<Item = Res
     let here = s.store.is_here() && cids.len() <= READ_AHEAD;
     futures::stream::iter(cids.iter().copied())
         .map(move |c| async move {
-            let b = if here { s.store.block_here(&c) } else { s.store.get_block(&c.to_string()).await };
+            let b = if here { s.store.block_here(&c) } else { s.store.get_block_near(&c.to_string()).await };
             Ok((c, b.map_err(|e| e.to_string())?))
         })
         .buffered(READ_AHEAD)

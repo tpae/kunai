@@ -178,7 +178,7 @@ fn a_block_that_does_not_match_is_refused() {
     let link = s.line(&["share", &addr]);
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
-        let store = kunai_server::store::Store::open(&s.cfg).unwrap();
+        let store = kunai_server::store::Store::open_for_tests(&s.cfg).unwrap();
         let mut b = store.get_block(&leaf).await.unwrap().unwrap().to_vec();
         b[100] ^= 1;
         store.put_raw_for_tests(&format!("ipfs/{leaf}"), b).await.unwrap();
@@ -219,6 +219,32 @@ fn a_missing_block_has_a_reason() {
     s.ok(&["unpin", &text, "--version", "1"]);
     let e = s.fails(&["get", &format!("{text}/v/1")]);
     assert!(e.contains("removed"), "{e}");
+}
+
+/// A block address that knows no packs: small blocks come from the server,
+/// and large ones still do not.
+#[test]
+fn packed_blocks_are_read_where_the_store_alone_is_public() {
+    let s = start(|c| c.packs = "on".into());
+    let (addr, big) = s.folder(6);
+    s.counts();
+    // As a bucket would answer: it has no object by that name.
+    let packed: Vec<String> = {
+        let db = kunai_server::db::Db::open(Path::new(&s.cfg.data).join("kunai.db").to_str().unwrap()).unwrap();
+        let c = db.read();
+        c.prepare("SELECT cid FROM packed").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect()
+    };
+    assert!(packed.len() >= 40, "{}", packed.len());
+    s.front.lost.lock().unwrap().extend(packed);
+    s.ok(&["get", &addr, "-o", "all"]);
+    assert_eq!(files(&s.at("all")), files(&s.at("in")));
+    let seed = s.line(&["key", "export"]);
+    let url = addr.replace("http://", "kunai://").replace("/p/", "/");
+    let o = s.cmd("git", "git", &["clone", "-q", &url, "clone"], &[("KUNAI_SEED", &seed)]);
+    assert!(o.ok, "{}", o.err);
+    assert_eq!(files(&s.at("clone")), files(&s.at("in")));
+    let (sent, _) = s.counts();
+    assert!(sent < big.len() as u64 / 10, "the server sent {sent} bytes");
 }
 
 /// Above KUNAI_LINK_MAX_BYTES a share link's address answers with the

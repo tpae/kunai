@@ -163,7 +163,7 @@ fn all_blocks(srv: &Srv, root: &Cid) -> HashSet<Cid> {
 }
 
 fn block_of(srv: &Srv, cid: &Cid) -> Option<bytes::Bytes> {
-    tokio::runtime::Runtime::new().unwrap().block_on(kunai_server::store::Store::open(&srv.cfg).unwrap().get_block(&cid.to_string())).unwrap()
+    tokio::runtime::Runtime::new().unwrap().block_on(kunai_server::store::Store::open_for_tests(&srv.cfg).unwrap().get_block(&cid.to_string())).unwrap()
 }
 
 fn stored(srv: &Srv, cid: &Cid) -> bool {

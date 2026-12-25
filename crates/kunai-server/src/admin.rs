@@ -114,6 +114,9 @@ pub async fn deny(cfg: Config, target: &str, reason: &str) -> Result<()> {
     for (c, e) in &kept {
         tracing::error!("delete {c}: {e}");
     }
+    if let Err(e) = s.store.sweep_now().await {
+        tracing::error!("the denied blocks are not served, and their bytes are still in the store: {e:#}. The server tries again each minute");
+    }
     if PinId::parse(&t).is_ok() {
         s.store.delete_ipns(&t).await?;
     }
@@ -195,7 +198,12 @@ pub async fn list_denied(cfg: Config) -> Result<()> {
 /// keychains, claims, account plans and the denylist are not in the block
 /// store and come from backups.
 pub async fn reindex(cfg: Config) -> Result<()> {
-    let s = AppState::open(cfg).await?;
+    // One that is refused is left as it is, without even a lock in it.
+    crate::layout::index_is_old(&format!("{}/kunai.db", cfg.data))?;
+    let lock = crate::state::serving(&cfg.data)?;
+    let s = AppState::open_as(cfg, lock.is_some()).await?;
+    // Blocks in packs are found by the index alone.
+    s.store.adopt(true, lock.is_some()).await?;
     let (mut pins, mut versions) = (0, 0);
     let tombstones: std::collections::HashSet<Tombstone> = s.store.list_tombstones().await?.into_iter().collect();
     for name in s.store.list_ipns_names().await? {
@@ -215,6 +223,10 @@ pub async fn reindex(cfg: Config) -> Result<()> {
             "INSERT OR IGNORE INTO pins (id, seq, head_cid, version_cid, latest_n, ipns, created, updated, removed) VALUES (?1, 0, '', '', 0, x'', ?2, ?2, ?3)",
             params![t.pin, now(), mark],
         )?;
+    }
+    if lock.is_some() {
+        s.store.forget_unused(&s.db)?;
+        while crate::gc::run(&s, 5000).await? {}
     }
     println!("reindexed {pins} pins, {versions} versions{}", if gone > 0 { format!("; {gone} removed pins stay removed") } else { String::new() });
     Ok(())
@@ -594,6 +606,22 @@ pub async fn check_block_url(cfg: &Config, base: &str) -> Result<Vec<Check>> {
             let good = PinId::parse(&p.id).is_ok_and(|id| verify::verify_ipns(&id, &body, now()).is_ok());
             say(st.is_success() && good, format!("a pin's signed record is served ({st})"));
         }
+    }
+    // Small blocks in packs, which the server has to cut out (rule 5).
+    let packed: Option<String> = {
+        use rusqlite::OptionalExtension;
+        let sql = "SELECT cid FROM packed p WHERE EXISTS (SELECT 1 FROM held WHERE cid = p.cid) AND cid NOT IN (SELECT target FROM denylist) LIMIT 1";
+        db.read().query_row(sql, [], |r| r.get(0)).optional()?
+    };
+    if let Some(cid) = packed {
+        let (st, _, _, body) = get(&format!("/ipfs/{cid}?format=raw")).await?;
+        let good = st.is_success() && cids::check(&cids::parse(&cid)?, &body).is_ok();
+        say(
+            good,
+            format!(
+                "a small block, which only kunai-server can cut out of its object, matches its hash ({st}): the CDN asks the server for what the store does not have"
+            ),
+        );
     }
     let none = cids::raw_cid(format!("kunai check {}", now()).as_bytes());
     let (st, ..) = get(&format!("/ipfs/{none}?format=raw")).await?;

@@ -109,6 +109,14 @@ pub async fn get(State(s): State<AppState>) -> Response {
         p.line("kunai_store_errors_total", &[("op", op)], errors.get(op).copied().unwrap_or(0));
     }
 
+    match s.store.packs_waiting() {
+        Ok((n, oldest)) => {
+            p.one("kunai_packs", "gauge", "Objects in the store that hold many small blocks.", n);
+            p.one("kunai_packs_oldest_seconds", "gauge", "How long the oldest removed block has been in one; it is out within an hour.", oldest);
+        }
+        Err(e) => tracing::warn!("metrics: {e}"),
+    }
+
     if s.cfg.canary_secs > 0 {
         let c = &s.canary;
         p.family("kunai_canary_runs_total", "counter", "Runs of the canary, by result.");

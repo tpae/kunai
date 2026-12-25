@@ -130,6 +130,7 @@ impl AppState {
             crate::layout::migrate(&db, &store, layout).await?;
         }
         store.is_known();
+        store.use_index(&db)?;
         drop(lock);
         let kubo = cfg.kubo_api.as_deref().map(|u| Kubo::new(u, cfg.kubo_offline));
         if kubo.is_none() {

@@ -291,3 +291,15 @@ key of the file's own, so two pins, two paths and two epochs cut the same file d
   showed that too for a change in place. After an insertion they changed to the end of the file; now it shows where it was.
 - Content that repeats exactly over more than a few MiB gives pieces that are equal, and so are seen to be. That was
   so before when the repetition fitted 1 MiB; it is so for more periods now.
+
+## Small blocks in one object
+
+In an object store kunai keeps small blocks together in packs ([SPEC.md](../SPEC.md#packs)). Hashes, records and answers are the same as without.
+
+- **Whoever can read the bucket or list it** (the store's operator, somebody with its keys) sees which small blocks arrived together, so which of them
+  belong to one publish. Before, the store saw the same from the times at which objects were written, and still does for large blocks. Packs have random names and
+  hold blocks of one request, so blocks of two pins are together only after somebody uploaded them in one request; the server takes a request for one pin.
+- **A stranger** who is given a hash gets that block. No address serves a pack: `packs/` is not under the block address, and the CDN rule passes on `/ipfs/` and `/ipns/` alone.
+  Where a bucket is itself public, a pack could be read by whoever knows its random name; packs are off by default there.
+- **A removed block** is gone from the address when the removal is answered. Its sealed bytes stay in the pack, which nothing serves, until that is written again: after a
+  minute, and within an hour as long as the store answers. A takedown writes the packs again before the command ends. Somebody with the bucket's keys can read the bytes until then; so could they before the removal.

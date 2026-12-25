@@ -593,7 +593,7 @@ fn a_bad_stream_brings_nothing_bad() {
 /// node holds no content.)
 fn fetched_by(kubo: &str, cfg: &Config) {
     let db = kunai_server::db::Db::open(&format!("{}/kunai.db", cfg.data)).unwrap();
-    let store = kunai_server::store::Store::open(cfg).unwrap();
+    let store = kunai_server::store::Store::open_for_tests(cfg).unwrap();
     let k = kunai_server::kubo::Kubo::new(kubo, true);
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         for cid in db.live_cids().unwrap() {

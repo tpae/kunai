@@ -126,7 +126,7 @@ fn a_block_by_its_hash() {
     }
 
     // Also where a web server hands out a local store.
-    assert!(rt().block_on(Store::open(&srv.cfg).unwrap().get_block("bafkqaaa")).unwrap().is_some_and(|b| b.is_empty()));
+    assert!(rt().block_on(Store::open_for_tests(&srv.cfg).unwrap().get_block("bafkqaaa")).unwrap().is_some_and(|b| b.is_empty()));
 
     // What only the server says.
     let url = format!("{}/ipfs/{}", srv.base, p.version);
@@ -176,7 +176,7 @@ fn removed_blocks_leave_the_store_before_the_purge() {
         let (state, seen, reads) = (state.clone(), seen.clone(), state.clone());
         // The block address: the store and nothing else.
         let block = axum::routing::get(move |axum::extract::Path(c): axum::extract::Path<String>| async move {
-            let store = Store::open(reads.get().unwrap()).unwrap();
+            let store = Store::open_for_tests(reads.get().unwrap()).unwrap();
             store.get_block(&c).await.unwrap().ok_or(axum::http::StatusCode::NOT_FOUND)
         });
         let app = axum::Router::new().route("/ipfs/{cid}", block).route(
@@ -185,7 +185,7 @@ fn removed_blocks_leave_the_store_before_the_purge() {
                 let (state, seen) = (state.clone(), seen.clone());
                 async move {
                     // A client of its own: connections belong to a runtime.
-                    let store = Store::open(state.get().unwrap()).unwrap();
+                    let store = Store::open_for_tests(state.get().unwrap()).unwrap();
                     let mut batch = vec![];
                     for u in b["urls"].as_array().unwrap() {
                         let u = u.as_str().unwrap().to_string();
@@ -210,7 +210,7 @@ fn removed_blocks_leave_the_store_before_the_purge() {
     let _ = state.set(srv.cfg.clone());
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
-    let there = |cid: &str| rt().block_on(Store::open(&srv.cfg).unwrap().get_block(cid)).unwrap().is_some();
+    let there = |cid: &str| rt().block_on(Store::open_for_tests(&srv.cfg).unwrap().get_block(cid)).unwrap().is_some();
     let purged = |cid: &str| {
         let want = [format!("{blocks}/ipfs/{cid}"), format!("{blocks}/ipfs/{cid}?format=raw")];
         for _ in 0..100 {

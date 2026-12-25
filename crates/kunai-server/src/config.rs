@@ -38,6 +38,12 @@ pub struct Config {
     /// leave blocks empty that the index names.
     #[arg(long, env = "KUNAI_STORE_FSYNC", default_value_t = true, action = clap::ArgAction::Set)]
     pub store_fsync: bool,
+    /// Whether small blocks that arrive together are written as one object:
+    /// `on`, `off`, or `auto`: with `s3`, unless clients read from the store
+    /// itself (KUNAI_BLOCK_URL), whose address then needs the CDN rule for
+    /// packs. Packs that are there are read in any case.
+    #[arg(long, env = "KUNAI_PACKS", default_value = "auto", value_parser = ["auto", "on", "off"])]
+    pub packs: String,
     #[arg(long, env = "KUNAI_S3_BUCKET")]
     pub s3_bucket: Option<String>,
     #[arg(long, env = "KUNAI_S3_ENDPOINT")]
@@ -251,6 +257,17 @@ pub struct Config {
 }
 
 impl Config {
+    /// Whether to write small blocks as packs. A public address of the store
+    /// itself has no packed block, so that takes the operator's word.
+    pub fn packs(&self) -> bool {
+        let own = self.block_url.as_deref().is_none_or(|u| u.trim_end_matches('/') == self.public_url.trim_end_matches('/'));
+        match self.packs.as_str() {
+            "on" => true,
+            "off" => false,
+            _ => self.blockstore == "s3" && own,
+        }
+    }
+
     /// Tests: this configuration with another data directory and, when the
     /// tests keep blocks in an S3 store (KUNAI_TEST_S3, see
     /// scripts/minio.sh), a bucket that belongs to it.
@@ -290,6 +307,7 @@ impl Config {
             data: data.into(),
             blockstore: "local".into(),
             store_fsync: false,
+            packs: "auto".into(),
             shutdown_secs: 5,
             s3_bucket: None,
             s3_endpoint: None,

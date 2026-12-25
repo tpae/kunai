@@ -200,6 +200,7 @@ the answer (content type, `Cache-Control`, `Content-Disposition`):
 | `ipfs/bafkqaaa` | Nothing, 0 bytes: IPFS nodes ask for it to see whether a gateway answers | yes |
 | `ipns/<pin id>` | A pin's signed IPNS record | yes |
 | `removed/<pin id>/<n>`, `removed/<pin id>/all` | A note that a version or the whole pin was removed, for `reindex` and `restore`. It holds the word `instance` if the instance did it | **no** |
+| `packs/<name>` | Up to 4 MiB of small blocks in one object (`KUNAI_PACKS`) | **no** |
 | `meta/layout` | The version of this layout, a number | **no** |
 
 ### The store's public address
@@ -218,8 +219,8 @@ else is best.
 ### The CDN rule
 
 The rule in one line: **`GET` and `HEAD` for `/ipfs/*` and `/ipns/*` go to the
-bucket under the same name, and everything else is refused.** In full, whatever
-CDN is in front:
+bucket under the same name, what the bucket does not have under `/ipfs/` goes to
+kunai-server, and everything else is refused.** In full, whatever CDN is in front:
 
 1. **Refuse every path that does not start with `/ipfs/` or `/ipns/`**, and
    every method but GET, HEAD and OPTIONS. This is what keeps `removed/` and a
@@ -233,12 +234,22 @@ CDN is in front:
 4. **An object that is not there is 404.** Some stores answer 403 to a reader
    who may not list the bucket (AWS S3 does). Turn that into 404 at the CDN.
    IPFS nodes stop using an address that keeps answering 403.
-5. **Add `X-Content-Type-Options: nosniff`**, and
+5. **What the bucket does not have under `/ipfs/`, ask kunai-server for**: the
+   same path and query at `KUNAI_PUBLIC_URL`, and give its answer with its
+   headers. Small blocks share objects (`packs/`), and only the server can cut
+   one out. Cache a 200 as you would the bucket's; its 404, 410 and 451 as in 3.
+   Do this for a bucket's 403 too, if it answers so for names it does not have.
+   **Then set `KUNAI_PACKS=on`** and restart. Without this rule leave it as it is
+   (`auto`): with `KUNAI_BLOCK_URL` set, every block is then an object of its own,
+   which works and makes the first publish of a large repository several times
+   slower. kunai's own clients ask the server by themselves; other IPFS nodes
+   need the rule.
+6. **Add `X-Content-Type-Options: nosniff`**, and
    `Access-Control-Allow-Origin: *` or the bucket's own CORS rule for GET and
    HEAD from any origin with the `Range` header. The app runs on another origin
    and needs it. Everything there is ciphertext or public by design.
-6. **HTTPS with HTTP/2.** IPFS nodes use nothing else.
-7. **Let kunai purge it** (below).
+7. **HTTPS with HTTP/2.** IPFS nodes use nothing else.
+8. **Let kunai purge it** (below).
 
 Then test it from outside, after the first pin is published:
 
@@ -246,7 +257,7 @@ Then test it from outside, after the first pin is published:
 docker compose -f deploy/compose.yaml exec kunai kunai-server check-block-url
 ```
 
-It reads a block, checks its hash and headers, and tries what must not work: a
+It reads a block, and one from a pack if there is any, checks hash and headers, and tries what must not work: a
 listing, a name outside `ipfs/` and `ipns/`. It exits 1 and says what is wrong
 if anything is. Run it again after you change the CDN.
 
@@ -392,6 +403,7 @@ protect the server:
 | `KUNAI_STREAM_TIMEOUT_SECS` | 1800 | Time for one uploaded stream |
 | `KUNAI_MAX_BATCH_VERSIONS` | 1000 | Versions one batch publish may hold |
 | `KUNAI_STORE_TIMEOUT_SECS` | 10 | Time for one read or write in a bucket, retries included. See [durability.md](durability.md) |
+| `KUNAI_PACKS` | `auto` | Whether small blocks that arrive together are stored as one object: `on`, `off`, or `auto`, which is on with a bucket that only kunai-server reads. With `KUNAI_BLOCK_URL` set, turn it on once the CDN has [rule 5](#the-cdn-rule) |
 | `KUNAI_CANARY_SECS` | 0 (off) | Seconds between two runs of [the canary](#the-canary) |
 | `KUNAI_SAMPLE_BLOCKS`, `KUNAI_SAMPLE_SECS` | 1000, 3600 | How much of [the index is compared with the store](#the-index-against-the-store), and how often. 0 blocks: nothing |
 | `KUNAI_WORK_BITS` | 0 (off) | [Proof of work](#a-flood-from-many-addresses) for pins without an account |

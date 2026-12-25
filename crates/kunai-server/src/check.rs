@@ -77,6 +77,12 @@ pub fn settings(cfg: &Config) -> Vec<Finding> {
         }
         other => f.say(Is::Wrong, format!("KUNAI_BLOCKSTORE: {other:?} is neither local nor s3")),
     }
+    if cfg.blockstore == "s3" && cfg.packs == "auto" && !cfg.packs() {
+        f.say(
+            Is::Note,
+            "KUNAI_PACKS is auto, and KUNAI_BLOCK_URL is the store itself: every small block is an object of its own, which makes large publishes slow. Once the CDN asks this server for what the store does not have (docs/self-hosting.md, \"The CDN rule\"), set it to on",
+        );
+    }
     if let Some(p) = &cfg.plans {
         f.result("KUNAI_PLANS", crate::plans::Plans::load(Some(p)), |v| format!("{p}: {} plans, the default is {:?}", v.plans.len(), v.default));
     }

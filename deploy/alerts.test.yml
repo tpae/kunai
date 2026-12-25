@@ -123,6 +123,18 @@ tests:
       - { series: 'kunai_ipns_oldest_seconds', values: '80000x5' }
     alert_rule_test:
       - { eval_time: 1m, alertname: KunaiRecordsStale, exp_alerts: [] }
+  - name: KunaiPacksWait fires
+    interval: 1m
+    input_series:
+      - { series: 'kunai_packs_oldest_seconds', values: '3700x10' }
+    alert_rule_test:
+      - { eval_time: 6m, alertname: KunaiPacksWait, exp_alerts: [{ exp_labels: {} }] }
+  - name: KunaiPacksWait is quiet
+    interval: 1m
+    input_series:
+      - { series: 'kunai_packs_oldest_seconds', values: '120x10' }
+    alert_rule_test:
+      - { eval_time: 6m, alertname: KunaiPacksWait, exp_alerts: [] }
   - name: KunaiPanic fires
     interval: 1m
     input_series:

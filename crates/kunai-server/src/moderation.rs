@@ -40,6 +40,9 @@ pub async fn remove(cfg: Config, target: &str, reason: &str) -> Result<()> {
         bail!("the {what} {t} was removed before");
     }
     removal::finish(&s, Some(&pin), &purge.unwrap_or_default()).await?;
+    if let Err(e) = s.store.sweep_now().await {
+        println!("no removed block is served, and the bytes of some are still in the store ({e:#}): the server tries again each minute");
+    }
     let waiting: u64 = s.db.conn().query_row("SELECT (SELECT count(*) FROM gc_queue) + (SELECT count(*) FROM gc_blocks)", [], |r| r.get(0))?;
     println!("removed the {what} {t}");
     if waiting > 0 {

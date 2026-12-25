@@ -290,6 +290,17 @@ pub fn spawn(s: &AppState) {
                     }
                 }
             }
+            // What was removed from packs a minute ago or longer.
+            loop {
+                match s.store.sweep(crate::packs::SETTLE, 16).await {
+                    Ok(done) if done == Default::default() => break,
+                    Ok(_) => tokio::task::yield_now().await,
+                    Err(e) => {
+                        tracing::warn!("packs: {e:#}");
+                        break;
+                    }
+                }
+            }
             let _ = tokio::time::timeout(std::time::Duration::from_secs(60), s.gc_wake.notified()).await;
         }
     });

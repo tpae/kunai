@@ -30,9 +30,10 @@ pub fn record_cache(record: &[u8]) -> String {
 /// Where the store says how it is laid out, and what this kunai writes.
 /// 1: `ipfs/`, `ipns/` and `removed/<pin>/<n>`. 2: a pin that was removed as a
 /// whole has `removed/<pin>/all`, and a tombstone says whether the instance
-/// removed it (see `layout`).
+/// removed it (see `layout`). 3: there can be packs of small blocks under
+/// `packs/` (see `packs`), which only an index that knows of them finds.
 pub const LAYOUT_AT: &str = "meta/layout";
-pub const LAYOUT: u32 = 2;
+pub const LAYOUT: u32 = 3;
 
 /// A removal, as the store remembers it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -57,7 +58,8 @@ impl Tombstone {
 
 #[derive(Clone)]
 pub struct Store {
-    objects: Arc<dyn ObjectStore>,
+    pub(crate) objects: Arc<dyn ObjectStore>,
+    pub(crate) packs: crate::packs::Packs,
     pub counters: Arc<Counters>,
     /// The store keeps response headers with an object. (Local disk has
     /// nowhere to put them; there the server is the only way in.)
@@ -150,6 +152,7 @@ impl Store {
         };
         Ok(Store {
             objects: s,
+            packs: crate::packs::Packs::new(cfg.packs()),
             counters: Default::default(),
             headers: cfg.blockstore == "s3",
             dir,
@@ -167,7 +170,7 @@ impl Store {
     }
 
     /// Count an operation that failed. Not finding something is no failure.
-    fn seen<T>(&self, op: &'static str, r: object_store::Result<T>) -> object_store::Result<T> {
+    pub(crate) fn seen<T>(&self, op: &'static str, r: object_store::Result<T>) -> object_store::Result<T> {
         if let Err(e) = &r
             && !matches!(e, object_store::Error::NotFound { .. })
         {
@@ -212,7 +215,7 @@ impl Store {
     }
 
     /// [`Store::present`], counted as a failure of `op` and logged.
-    async fn or_gone(&self, op: &'static str) -> Result<()> {
+    pub(crate) async fn or_gone(&self, op: &'static str) -> Result<()> {
         let r = self.present().await;
         if let Err(e) = &r {
             self.counters.errors.add(op);
@@ -296,6 +299,15 @@ impl Store {
         Ok(())
     }
 
+    /// The store as the server of this configuration sees it: with the packs
+    /// that its index knows.
+    #[doc(hidden)]
+    pub fn open_for_tests(cfg: &Config) -> Result<Self> {
+        let s = Self::open(cfg)?;
+        s.use_index(&crate::db::Db::open(&format!("{}/kunai.db", cfg.data))?)?;
+        Ok(s)
+    }
+
     #[doc(hidden)]
     pub async fn put_raw_for_tests(&self, name: &str, bytes: impl Into<Bytes>) -> Result<()> {
         self.objects.put(&Path::from(name), PutPayload::from_bytes(bytes.into())).await?;
@@ -316,14 +328,14 @@ impl Store {
 
     /// A store on local disk makes the directories it needs, and would so
     /// begin a new store where the old one is not mounted.
-    async fn for_writing(&self) -> Result<()> {
+    pub(crate) async fn for_writing(&self) -> Result<()> {
         if self.dir.is_some() { self.or_gone("write").await } else { Ok(()) }
     }
 
     /// Files were deleted from a folder of a store on local disk: make that
     /// last. Else a power cut brings them back when the index has forgotten
     /// that they were to go. (object_store does this for writes alone.)
-    async fn deleted_from(&self, folder: &'static str) -> Result<()> {
+    pub(crate) async fn deleted_from(&self, folder: &'static str) -> Result<()> {
         if let (Some(d), true) = (&self.dir, self.fsync) {
             let d = d.join(folder);
             tokio::task::spawn_blocking(move || sync_dir(&d)).await??;
@@ -331,8 +343,14 @@ impl Store {
         Ok(())
     }
 
-    /// Several blocks, a few at a time.
+    /// Several blocks, a few at a time; small ones together, where that is on.
     pub async fn put_blocks(&self, blocks: Vec<(kunai_core::cids::Cid, Bytes)>) -> Result<()> {
+        let (small, own) = self.split(blocks);
+        futures::try_join!(self.put_packed(small), self.put_alone(own))?;
+        Ok(())
+    }
+
+    async fn put_alone(&self, blocks: Vec<(kunai_core::cids::Cid, Bytes)>) -> Result<()> {
         futures::stream::iter(blocks)
             .map(|(c, b)| {
                 let s = self.clone();
@@ -344,7 +362,20 @@ impl Store {
     }
 
     pub async fn get_block(&self, cid: &str) -> Result<Option<Bytes>> {
+        self.get(cid, false).await
+    }
+
+    /// A block whose neighbours will be asked for next, as when a version is
+    /// read from its root down.
+    pub async fn get_block_near(&self, cid: &str) -> Result<Option<Bytes>> {
+        self.get(cid, true).await
+    }
+
+    async fn get(&self, cid: &str, near: bool) -> Result<Option<Bytes>> {
         bump(&self.counters.reads);
+        if let Some(b) = self.get_packed(cid, near).await? {
+            return Ok(Some(b));
+        }
         match self.seen("read", self.objects.get(&Self::block_path(cid)).await) {
             Ok(r) => Ok(Some(self.seen("read", r.bytes().await)?)),
             Err(object_store::Error::NotFound { .. }) => self.or_gone("read").await.map(|()| None),
@@ -363,6 +394,17 @@ impl Store {
     pub fn block_here(&self, cid: &kunai_core::cids::Cid) -> Result<Option<Bytes>> {
         bump(&self.counters.reads);
         let dir = self.dir.as_ref().context("the block store is not on this disk")?;
+        // A pack can be written again between the look and the read.
+        for _ in 0..3 {
+            use std::os::unix::fs::FileExt;
+            let Some(at) = self.packed(&cid.to_string())? else { break };
+            let mut b = vec![0; at.len as usize];
+            match std::fs::File::open(dir.join("packs").join(&at.pack)).and_then(|f| f.read_exact_at(&mut b, at.from)) {
+                Ok(()) => return Ok(Some(b.into())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
         match std::fs::read(dir.join("ipfs").join(cid.to_string())) {
             Ok(b) => Ok(Some(b.into())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => match std::fs::symlink_metadata(dir.join(LAYOUT_AT)) {
@@ -381,6 +423,9 @@ impl Store {
 
     /// A block's size, without reading it.
     pub async fn block_size(&self, cid: &str) -> Result<Option<u64>> {
+        if let Some(n) = self.packed_size(cid).await? {
+            return Ok(Some(n));
+        }
         match self.seen("read", self.objects.head(&Self::block_path(cid)).await) {
             Ok(m) => Ok(Some(m.size)),
             Err(object_store::Error::NotFound { .. }) => self.or_gone("read").await.map(|()| None),
@@ -400,6 +445,9 @@ impl Store {
     /// those that could not be, each with the reason.
     pub async fn delete_blocks(&self, cids: &[String]) -> Vec<(String, anyhow::Error)> {
         self.counters.deletes.fetch_add(cids.len() as u64, std::sync::atomic::Ordering::SeqCst);
+        if let Err(e) = self.delete_packed(cids).await {
+            return cids.iter().map(|c| (c.clone(), anyhow::anyhow!("taking it out of its pack: {e:#}"))).collect();
+        }
         let paths: Vec<_> = cids.iter().map(|c| Ok(Self::block_path(c))).collect();
         // Results come in the order of the paths.
         let r: Vec<_> = self.objects.delete_stream(futures::stream::iter(paths).boxed()).collect().await;
@@ -496,7 +544,8 @@ impl Store {
     /// Every block in the store with its size and when it was written (Unix
     /// seconds), a few thousand at a time. In no order.
     pub fn list_blocks(&self) -> impl futures::Stream<Item = Result<Vec<(String, u64, i64)>>> + '_ {
-        self.objects.list(Some(&Path::from("ipfs"))).chunks(4096).map(|part| {
+        let packed = futures::stream::once(self.list_packed());
+        let alone = self.objects.list(Some(&Path::from("ipfs"))).chunks(4096).map(|part| {
             part.into_iter()
                 .map(|m| {
                     let m = m?;
@@ -504,7 +553,8 @@ impl Store {
                 })
                 .filter(|r: &Result<(String, _, _)>| !matches!(r, Ok((c, ..)) if c == PROBE))
                 .collect()
-        })
+        });
+        packed.chain(alone)
     }
 
     pub async fn healthy(&self) -> bool {

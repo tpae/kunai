@@ -93,6 +93,7 @@ pub async fn run(cfg: Config, o: Options) -> Result<Found> {
         // Work that is only waiting is no disagreement.
         while crate::gc::run(&s, 5000).await? {}
     }
+    packs(&s, &mut f, o, alone).await?;
     list(&s).await?;
     missing(&s, &mut f, o).await?;
     if o.read {
@@ -111,6 +112,27 @@ pub async fn run(cfg: Config, o: Options) -> Result<Found> {
 
 fn col(c: &Connection, sql: &str) -> Result<Vec<String>> {
     Ok(c.prepare(sql)?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Packs the index does not know, and packs it names that are not there.
+async fn packs(s: &AppState, f: &mut Found, o: Options, alone: bool) -> Result<()> {
+    if o.repair {
+        s.store.sweep_now().await?;
+    }
+    let found = s.store.adopt(o.repair, alone).await?;
+    let left = if o.repair { s.store.adopt(false, alone).await? } else { Default::default() };
+    for p in &found.unknown {
+        let ok = o.repair && !left.unknown.contains(p);
+        f.add("packs the index does not know", ok, format!("packs/{p}{}", if o.repair && !ok { ": it is damaged" } else { "" }));
+    }
+    for p in &found.gone {
+        // Its blocks are reported below, unless they have objects of their own.
+        f.add("packs that are gone or damaged", o.repair, format!("packs/{p}"));
+    }
+    if !alone && !(found.unknown.is_empty() && found.gone.is_empty()) {
+        f.notes.push("note: a running server writes and deletes packs: look again before you believe one is lost".into());
+    }
+    Ok(())
 }
 
 /// What the store has, as a temporary table: on the disk, not in memory.

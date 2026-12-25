@@ -3324,6 +3324,32 @@ lines up again after one or two pieces: in ten insertions of 1 KiB near the star
 - **Re-keying keeps the cuts**, since a re-key reads and seals piece by piece without holding a file. The next change of such a file cuts it anew under the new key and uploads it whole, once.
 
 
+## Session 12, milestone C: packs
+
+### D315: small blocks share an object, and the index says where
+
+Considered: larger blocks (tree nodes that hold small files) and packs. The first changes what a block is: a changed file would change its neighbours' block, which breaks "a file that did not change keeps its
+blocks", and every reader would need it. Packs are invisible outside the store: hashes, records, answers and backups are what they were.
+
+- **A block's row is what makes it be there.** That keeps the promise of an unpin with one commit: the address answers 410 at once, while the bytes wait in an object without an address. Before, the object itself had to go
+  first, since the store's address served it.
+- **64 KiB and 4 MiB.** 98% of the Go tree's 16,818 files make a block of at most 64 KiB, and a larger one gains little from sharing a request. A pack is what a rewrite reads and writes, and what one stream group brings.
+- **Named before written.** Otherwise a kill after the PUT leaves an object nobody knows until somebody lists the bucket.
+- **Rewritten after a minute, promised within an hour.** The minute gathers a wave of removals. The hour is for a store that was away; it is watched by a metric and an alert. A takedown sweeps before the command ends.
+- **CARv1 as the format**, with nothing at the end or beside it: a pack can be read without the index, by any tool that reads CAR files.
+- **Backups stay one object per block.** A backup outlives the store it came from, and `aws s3 sync` or `cp` of one must stay useful. It makes a backup into a bucket as slow as it was.
+
+### D316: the store's own address, and who cuts out a packed block
+
+With `KUNAI_BLOCK_URL` the store is read without the server. A packed block is not there, so the CDN has to ask the server for it, and the answer is cached like any block. An operator who has not changed the CDN must not find
+small blocks missing after an upgrade, so `auto` does not pack there, and `check-block-url` tests a packed block. kunai's own clients ask the server for a small block that the address lacks, whatever the CDN does; a
+large one they still never take from the server.
+
+### D317: a damaged pack is not repaired by guessing
+
+`fsck --repair` takes in packs that the index does not know, and forgets rows of packs that are gone: their blocks are then reported missing, which only a backup or the author's next upload cures. A pack that cannot be read
+is left where it is and named each time.
+
 ### D318: the browser's module needs clang
 
 zstd is C, and what it writes has to be the same bytes in the browser and in the CLI, so the browser runs the same C, compiled to WebAssembly with clang 18. Rust decoders exist; no other encoder

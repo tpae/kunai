@@ -26,6 +26,8 @@ pub async fn migrate(db: &Db, store: &Store, from: u32) -> Result<()> {
     while v < LAYOUT {
         match v {
             1 => tombstones(db, store).await?,
+            // Nothing in it changes: packs are only allowed from now on.
+            2 => {}
             _ => bail!("no migration from store layout {v}"),
         }
         crate::grants::step("migrate.store.written");

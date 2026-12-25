@@ -15,6 +15,9 @@ groups:
       - { alert: KunaiPurgesWait, expr: 'kunai_queue_oldest_seconds{queue="purge"} > 900' }
       - { alert: KunaiKuboBehind, expr: 'kunai_queue_oldest_seconds{queue="kubo"} > 3600' }
       - { alert: KunaiRecordsStale, expr: kunai_ipns_oldest_seconds > 129600 }
+      # Removed blocks are served by nobody, and their bytes should be out of
+      # the store within an hour.
+      - { alert: KunaiPacksWait, expr: kunai_packs_oldest_seconds > 3600, for: 5m }
       - { alert: KunaiPanic, expr: 'increase(kunai_panics_total[1h]) > 0' }
       - { alert: KunaiReports, expr: 'kunai_queue_depth{queue="reports"} > 0' }
 

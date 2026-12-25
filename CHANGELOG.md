@@ -55,6 +55,12 @@ The first release that is meant to be installed. Protocol 2, and records of sche
   and `/metrics` for Prometheus, are at `KUNAI_OPERATOR_BIND`.
 - `KUNAI_LOG_FORMAT=json`. No format logs an address, a token, or a path.
 - `kunai-server check` looks at the whole configuration; `serve` refuses a wrong one.
+- **Losing the disk loses seconds, not a day**, with Litestream beside the server (the compose profile `replica`): `docs/self-hosting.md`. The nightly backup stays as it is.
+- A block store that hangs is given up on after `KUNAI_STORE_TIMEOUT_SECS` (10), and requests fail at once with 503 until it is back.
+- `docs/durability.md` says what a power cut can lose. Four missing flushes were added.
+- **A canary** (`KUNAI_CANARY_SECS`, off): the server publishes, reads, re-keys and unpins a pin of its own and says in its metrics whether that worked. Each hour a sample of the index is compared with the store.
+- `deploy/alerts.yml` has alert rules for Prometheus.
+- `KUNAI_WORK_BITS` (off) asks for a little computing before a pin without an account is taken, against a flood from many addresses. The CLI and the app do it by themselves; older ones cannot.
 - Limits for pins without an account, reports of share links, and the
   commands `remove`, `removals`, `report`, `block`, `unblock`, `blocked` and `owned`.
 - `scripts/backup.sh` and `scripts/restore.sh`, and `kunai-server fsck`.

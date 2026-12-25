@@ -148,7 +148,16 @@ impl Store {
             }
             other => bail!("unknown block store {other}"),
         };
-        Ok(Store { objects: s, counters: Default::default(), headers: cfg.blockstore == "s3", dir, fsync: cfg.store_fsync, known: Default::default(), seen_at: Default::default(), steady })
+        Ok(Store {
+            objects: s,
+            counters: Default::default(),
+            headers: cfg.blockstore == "s3",
+            dir,
+            fsync: cfg.store_fsync,
+            known: Default::default(),
+            seen_at: Default::default(),
+            steady,
+        })
     }
 
     /// Whether the store answered when it was last asked. One on local disk
@@ -461,6 +470,20 @@ impl Store {
         self.for_writing().await?;
         let bytes: &'static [u8] = if t.by_instance { b"instance" } else { b"" };
         self.seen("write", self.objects.put(&Path::from(t.path()), PutPayload::from_static(bytes)).await)?;
+        Ok(())
+    }
+
+    /// Forget that a pin was removed: only for one that nobody ever knew of.
+    pub async fn delete_tombstone(&self, pin: &str) -> Result<()> {
+        let at = Path::from(Tombstone { pin: pin.into(), n: None, by_instance: false }.path());
+        match self.seen("delete", self.objects.delete(&at).await) {
+            Ok(()) | Err(object_store::Error::NotFound { .. }) => {}
+            Err(e) => return Err(e.into()),
+        }
+        // Its folder in a local store.
+        if let Some(d) = &self.dir {
+            let _ = std::fs::remove_dir(d.join("removed").join(pin));
+        }
         Ok(())
     }
 

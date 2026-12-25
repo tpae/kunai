@@ -391,6 +391,10 @@ protect the server:
 | `KUNAI_STREAM_IDLE_SECS` | 30 | A stream on which nothing moves for this long is ended |
 | `KUNAI_STREAM_TIMEOUT_SECS` | 1800 | Time for one uploaded stream |
 | `KUNAI_MAX_BATCH_VERSIONS` | 1000 | Versions one batch publish may hold |
+| `KUNAI_STORE_TIMEOUT_SECS` | 10 | Time for one read or write in a bucket, retries included. See [durability.md](durability.md) |
+| `KUNAI_CANARY_SECS` | 0 (off) | Seconds between two runs of [the canary](#the-canary) |
+| `KUNAI_SAMPLE_BLOCKS`, `KUNAI_SAMPLE_SECS` | 1000, 3600 | How much of [the index is compared with the store](#the-index-against-the-store), and how often. 0 blocks: nothing |
+| `KUNAI_WORK_BITS` | 0 (off) | [Proof of work](#a-flood-from-many-addresses) for pins without an account |
 | `KUNAI_OPERATOR_BIND` | none | An address for the operator alone, such as `127.0.0.1:8090`: health in detail, and metrics. It has no password |
 | `KUNAI_LOG_FORMAT` | `text` | `json` writes one JSON object a line |
 | `KUNAI_CONTACT_EMAIL` | none | Who to write to about the instance, shown on its About page |
@@ -524,7 +528,7 @@ is then `{"timestamp":…,"level":"INFO","target":"kunai_server::headers","field
 | `kunai_connections`, `kunai_connections_refused_total` | Open now; closed at once because there were too many |
 | `kunai_queue_depth{queue}` | `kubo`, `purge`, `release` (versions whose blocks are to be let go), `delete` (blocks to delete), `reports` |
 | `kunai_queue_oldest_seconds{queue}` | Age of the oldest entry for Kubo and the CDN |
-| `kunai_store_operations_total{op}`, `kunai_store_errors_total{op}` | The block store |
+| `kunai_store_operations_total{op}`, `kunai_store_errors_total{op}`, `kunai_store_answers` | The block store. The last is 0 while it does not answer and nothing is asked of it |
 | `kunai_limit_hits_total{limit}` | Requests refused with 413, 429 or 507, by reason |
 | `kunai_removals{by}` | The log of removals: `owner`, `operator`, `lifetime` |
 | `kunai_unclaimed_pins`, `kunai_unclaimed_bytes` | What belongs to no account |
@@ -535,23 +539,74 @@ is then `{"timestamp":…,"level":"INFO","target":"kunai_server::headers","field
 No label names a pin, a link, a person or an address. Counters start at 0 when the server does. With
 millions of entries in Kubo's queue a scrape counts them for a second or so; scrape once a minute.
 
-Alerts to begin with:
+### Alerts
+
+[`deploy/alerts.yml`](../deploy/alerts.yml) has the rules: the instance is down or refuses pins, its
+store does not answer, queues that stand still, a panic, and everything below. Give it to Prometheus
+as a rule file, with the operator's address as the job `kunai` and, if you use the replica, its metrics as `litestream`:
 
 ```yaml
-groups:
-  - name: kunai
-    rules:
-      - { alert: KunaiDown, expr: 'kunai_up == 0 or up{job="kunai"} == 0', for: 2m }
-      - { alert: KunaiRefusesPins, expr: kunai_accepting_pins == 0, for: 5m }
-      - { alert: KunaiDiskFilling, expr: kunai_disk_used_ratio > 0.8, for: 30m }
-      - { alert: KunaiErrors, expr: 'sum(rate(kunai_requests_total{status=~"5.."}[5m])) > 0.1', for: 5m }
-      - { alert: KunaiStoreErrors, expr: 'increase(kunai_store_errors_total[10m]) > 5' }
-      - { alert: KunaiPurgesWait, expr: 'kunai_queue_oldest_seconds{queue="purge"} > 900' }
-      - { alert: KunaiKuboBehind, expr: 'kunai_queue_oldest_seconds{queue="kubo"} > 3600' }
-      - { alert: KunaiRecordsStale, expr: kunai_ipns_oldest_seconds > 129600 }
-      - { alert: KunaiPanic, expr: 'increase(kunai_panics_total[1h]) > 0' }
-      - { alert: KunaiReports, expr: 'kunai_queue_depth{queue="reports"} > 0' }
+rule_files: [alerts.yml]
+scrape_configs:
+  - { job_name: kunai, scrape_interval: 60s, static_configs: [{ targets: ["127.0.0.1:8090"] }] }
+  - { job_name: litestream, scrape_interval: 60s, static_configs: [{ targets: ["127.0.0.1:8091"] }] }
 ```
+
+`deploy/alerts.test.yml` says of each what makes it fire and what does not. `scripts/s11-alerts.sh` runs that, and
+loads the rules into a real Prometheus with a server behind it.
+
+### The canary
+
+With `KUNAI_CANARY_SECS=300` the server does to itself, every five minutes, what people do with it: it publishes a
+small pin, makes a share link, reads the pin through it and from the block address (`KUNAI_BLOCK_URL`, if there is one),
+re-keys it, unpins it, and checks after each step that it had the effect it should, also that the old link and the
+block are gone. The key is made for the run and is only in memory. It counts against no limit, is not sent to Kubo, and leaves nothing: no
+row, no block, no entry among the removals. What it says:
+
+| Metric | What |
+| --- | --- |
+| `kunai_canary_ok_timestamp_seconds` | When all steps last worked |
+| `kunai_canary_step_ok{step}`, `kunai_canary_step_seconds{step}` | The last run: `publish`, `share`, `link`, `block`, `rekey`, `unpin` |
+| `kunai_canary_runs_total{result}` | `ok`, `failed` |
+
+`/healthz` at the operator's address has the same, with the reason in words, and is `degraded` after a run that failed.
+
+**What it does not see:** its requests start behind the server's sockets. A wrong DNS entry, certificate or
+proxy is for a monitor outside to find; let one ask for the public `/healthz`.
+
+### The index against the store
+
+Each hour the server compares 1,000 blocks of the index with the store (there, and of the right size; one in 20 is read and
+hashed) and 100 pins' signed records, and goes on from there the next hour. What disagrees is
+looked at again each time and counted until it is right. An index of a million blocks is seen once in six weeks: raise
+`KUNAI_SAMPLE_BLOCKS` if that is too slow. `fsck` looks at everything, and is what repairs.
+
+| Metric | What |
+| --- | --- |
+| `kunai_sample_disagreements` | Blocks and records the index has and the store has not, or otherwise. Anything but 0 needs `fsck` |
+| `kunai_sample_looked_at_total`, `kunai_sample_timestamp_seconds` | How many, and when last |
+
+### A flood from many addresses
+
+Limits per address do nothing against ten thousand addresses. Before you ask everybody for an account,
+`KUNAI_WORK_BITS=18` asks each device for a little computing: SHA-256 with that many leading zero bits, once an hour for each pin that has
+no account, and for the first pin of a new account. Nobody else is asked anything; it all happens between the
+client and your server. The app and the CLI do it by themselves and say so if it takes long; a CLI from before this answers with an error. Pins with an
+account, readers, share links and unpins are not asked. `kunai_work_total{result}` counts writes that came with it (`done`) and
+without (`asked`).
+
+Each bit doubles it. Measured in Chromium with its processor slowed down as its developer tools do for a phone, which is an emulation and no phone; averages, and
+one pin in twenty takes three times as long:
+
+| Bits | This computer | A mid-range phone (4x slower) | A slow phone (6x slower) |
+| ---: | ---: | ---: | ---: |
+| 16 | 0.04 s | 0.2 s | 0.3 s |
+| 18 | 0.2 s | 0.6 s | 1.2 s |
+| 20 | 0.6 s | 2.6 s | 4.8 s |
+| 22 | 2.4 s | 10 s | 19 s |
+
+It makes a flood dearer and does not stop one: a rented machine with a graphics card is thousands of times faster than a phone. What
+it stops is a script that costs nothing to run.
 
 ## Backups
 

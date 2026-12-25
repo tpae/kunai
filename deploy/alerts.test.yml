@@ -1,0 +1,236 @@
+# promtool test rules deploy/alerts.test.yml: each alert with what makes it
+# fire, and with what must not. scripts/s11-alerts.sh runs this.
+rule_files: [alerts.yml]
+evaluation_interval: 1m
+tests:
+  - name: KunaiDown fires
+    interval: 1m
+    input_series:
+      - { series: 'kunai_up', values: '0x10' }
+    alert_rule_test:
+      - { eval_time: 3m, alertname: KunaiDown, exp_alerts: [{ exp_labels: {} }] }
+  - name: KunaiDown is quiet
+    interval: 1m
+    input_series:
+      - { series: 'kunai_up', values: '1x10' }
+    alert_rule_test:
+      - { eval_time: 3m, alertname: KunaiDown, exp_alerts: [] }
+  - name: KunaiDown fires
+    interval: 1m
+    input_series:
+      - { series: 'up{job="kunai"}', values: '0x10' }
+    alert_rule_test:
+      - { eval_time: 3m, alertname: KunaiDown, exp_alerts: [{ exp_labels: {job: kunai} }] }
+  - name: KunaiDown is quiet
+    interval: 1m
+    input_series:
+      - { series: 'up{job="kunai"}', values: '1x10' }
+    alert_rule_test:
+      - { eval_time: 3m, alertname: KunaiDown, exp_alerts: [] }
+  - name: KunaiRefusesPins fires
+    interval: 1m
+    input_series:
+      - { series: 'kunai_accepting_pins', values: '0x10' }
+    alert_rule_test:
+      - { eval_time: 6m, alertname: KunaiRefusesPins, exp_alerts: [{ exp_labels: {} }] }
+  - name: KunaiRefusesPins is quiet
+    interval: 1m
+    input_series:
+      - { series: 'kunai_accepting_pins', values: '1x10' }
+    alert_rule_test:
+      - { eval_time: 6m, alertname: KunaiRefusesPins, exp_alerts: [] }
+  - name: KunaiDiskFilling fires
+    interval: 1m
+    input_series:
+      - { series: 'kunai_disk_used_ratio', values: '0.85x40' }
+    alert_rule_test:
+      - { eval_time: 31m, alertname: KunaiDiskFilling, exp_alerts: [{ exp_labels: {} }] }
+  - name: KunaiDiskFilling is quiet
+    interval: 1m
+    input_series:
+      - { series: 'kunai_disk_used_ratio', values: '0.7x40' }
+    alert_rule_test:
+      - { eval_time: 31m, alertname: KunaiDiskFilling, exp_alerts: [] }
+  - name: KunaiErrors fires
+    interval: 1m
+    input_series:
+      - { series: 'kunai_requests_total{method="GET",route="/",status="500"}', values: '0+30x20' }
+    alert_rule_test:
+      - { eval_time: 15m, alertname: KunaiErrors, exp_alerts: [{ exp_labels: {} }] }
+  - name: KunaiErrors is quiet
+    interval: 1m
+    input_series:
+      - { series: 'kunai_requests_total{method="GET",route="/",status="500"}', values: '0+1x20' }
+    alert_rule_test:
+      - { eval_time: 15m, alertname: KunaiErrors, exp_alerts: [] }
+  - name: KunaiStoreErrors fires
+    interval: 1m
+    input_series:
+      - { series: 'kunai_store_errors_total{op="read"}', values: '0+2x15' }
+    alert_rule_test:
+      - { eval_time: 12m, alertname: KunaiStoreErrors, exp_alerts: [{ exp_labels: {op: read} }] }
+  - name: KunaiStoreErrors is quiet
+    interval: 1m
+    input_series:
+      - { series: 'kunai_store_errors_total{op="read"}', values: '0x15' }
+    alert_rule_test:
+      - { eval_time: 12m, alertname: KunaiStoreErrors, exp_alerts: [] }
+  - name: KunaiStoreAway fires
+    interval: 1m
+    input_series:
+      - { series: 'kunai_store_answers', values: '0x10' }
+    alert_rule_test:
+      - { eval_time: 2m, alertname: KunaiStoreAway, exp_alerts: [{ exp_labels: {} }] }
+  - name: KunaiStoreAway is quiet
+    interval: 1m
+    input_series:
+      - { series: 'kunai_store_answers', values: '1x10' }
+    alert_rule_test:
+      - { eval_time: 2m, alertname: KunaiStoreAway, exp_alerts: [] }
+  - name: KunaiPurgesWait fires
+    interval: 1m
+    input_series:
+      - { series: 'kunai_queue_oldest_seconds{queue="purge"}', values: '901x5' }
+    alert_rule_test:
+      - { eval_time: 1m, alertname: KunaiPurgesWait, exp_alerts: [{ exp_labels: {queue: purge} }] }
+  - name: KunaiPurgesWait is quiet
+    interval: 1m
+    input_series:
+      - { series: 'kunai_queue_oldest_seconds{queue="purge"}', values: '100x5' }
+    alert_rule_test:
+      - { eval_time: 1m, alertname: KunaiPurgesWait, exp_alerts: [] }
+  - name: KunaiKuboBehind fires
+    interval: 1m
+    input_series:
+      - { series: 'kunai_queue_oldest_seconds{queue="kubo"}', values: '3700x5' }
+    alert_rule_test:
+      - { eval_time: 1m, alertname: KunaiKuboBehind, exp_alerts: [{ exp_labels: {queue: kubo} }] }
+  - name: KunaiKuboBehind is quiet
+    interval: 1m
+    input_series:
+      - { series: 'kunai_queue_oldest_seconds{queue="kubo"}', values: '100x5' }
+    alert_rule_test:
+      - { eval_time: 1m, alertname: KunaiKuboBehind, exp_alerts: [] }
+  - name: KunaiRecordsStale fires
+    interval: 1m
+    input_series:
+      - { series: 'kunai_ipns_oldest_seconds', values: '130000x5' }
+    alert_rule_test:
+      - { eval_time: 1m, alertname: KunaiRecordsStale, exp_alerts: [{ exp_labels: {} }] }
+  - name: KunaiRecordsStale is quiet
+    interval: 1m
+    input_series:
+      - { series: 'kunai_ipns_oldest_seconds', values: '80000x5' }
+    alert_rule_test:
+      - { eval_time: 1m, alertname: KunaiRecordsStale, exp_alerts: [] }
+  - name: KunaiPanic fires
+    interval: 1m
+    input_series:
+      - { series: 'kunai_panics_total', values: '0 0 1x10' }
+    alert_rule_test:
+      - { eval_time: 5m, alertname: KunaiPanic, exp_alerts: [{ exp_labels: {} }] }
+  - name: KunaiPanic is quiet
+    interval: 1m
+    input_series:
+      - { series: 'kunai_panics_total', values: '1x12' }
+    alert_rule_test:
+      - { eval_time: 5m, alertname: KunaiPanic, exp_alerts: [] }
+  - name: KunaiReports fires
+    interval: 1m
+    input_series:
+      - { series: 'kunai_queue_depth{queue="reports"}', values: '1x5' }
+    alert_rule_test:
+      - { eval_time: 1m, alertname: KunaiReports, exp_alerts: [{ exp_labels: {queue: reports} }] }
+  - name: KunaiReports is quiet
+    interval: 1m
+    input_series:
+      - { series: 'kunai_queue_depth{queue="reports"}', values: '0x5' }
+    alert_rule_test:
+      - { eval_time: 1m, alertname: KunaiReports, exp_alerts: [] }
+  - name: KunaiCanaryFails fires
+    interval: 1m
+    input_series:
+      - { series: 'kunai_canary_step_ok{step="block"}', values: '0x10' }
+    alert_rule_test:
+      - { eval_time: 7m, alertname: KunaiCanaryFails, exp_alerts: [{ exp_labels: {step: block} }] }
+  - name: KunaiCanaryFails is quiet
+    interval: 1m
+    input_series:
+      - { series: 'kunai_canary_step_ok{step="block"}', values: '1x3 0x4 1x10' }
+    alert_rule_test:
+      - { eval_time: 7m, alertname: KunaiCanaryFails, exp_alerts: [] }
+  - name: KunaiCanarySilent fires
+    interval: 1m
+    input_series:
+      - { series: 'kunai_canary_ok_timestamp_seconds', values: '60x100' }
+    alert_rule_test:
+      - { eval_time: 80m, alertname: KunaiCanarySilent, exp_alerts: [{ exp_labels: {} }] }
+  - name: KunaiCanarySilent is quiet
+    interval: 1m
+    input_series:
+      - { series: 'kunai_canary_ok_timestamp_seconds', values: '60+60x100' }
+    alert_rule_test:
+      - { eval_time: 80m, alertname: KunaiCanarySilent, exp_alerts: [] }
+  - name: KunaiIndexAndStoreDisagree fires
+    interval: 1m
+    input_series:
+      - { series: 'kunai_sample_disagreements', values: '2x10' }
+    alert_rule_test:
+      - { eval_time: 6m, alertname: KunaiIndexAndStoreDisagree, exp_alerts: [{ exp_labels: {} }] }
+  - name: KunaiIndexAndStoreDisagree is quiet
+    interval: 1m
+    input_series:
+      - { series: 'kunai_sample_disagreements', values: '0x10' }
+    alert_rule_test:
+      - { eval_time: 6m, alertname: KunaiIndexAndStoreDisagree, exp_alerts: [] }
+  - name: KunaiSampleSilent fires
+    interval: 1m
+    input_series:
+      - { series: 'kunai_sample_timestamp_seconds', values: '60x300' }
+    alert_rule_test:
+      - { eval_time: 245m, alertname: KunaiSampleSilent, exp_alerts: [{ exp_labels: {} }] }
+  - name: KunaiSampleSilent is quiet
+    interval: 1m
+    input_series:
+      - { series: 'kunai_sample_timestamp_seconds', values: '60+60x300' }
+    alert_rule_test:
+      - { eval_time: 245m, alertname: KunaiSampleSilent, exp_alerts: [] }
+  - name: KunaiReplicaDown fires
+    interval: 1m
+    input_series:
+      - { series: 'up{job="litestream"}', values: '0x10' }
+    alert_rule_test:
+      - { eval_time: 6m, alertname: KunaiReplicaDown, exp_alerts: [{ exp_labels: {job: litestream} }] }
+  - name: KunaiReplicaDown is quiet
+    interval: 1m
+    input_series:
+      - { series: 'up{job="litestream"}', values: '1x10' }
+    alert_rule_test:
+      - { eval_time: 6m, alertname: KunaiReplicaDown, exp_alerts: [] }
+  - name: KunaiReplicaBehind fires
+    interval: 1m
+    input_series:
+      - { series: 'litestream_txid{db="/data/kunai.db"}', values: '0+1x40' }
+      - { series: 'litestream_replica_operation_total{operation="PUT",replica_type="s3"}', values: '0+1x10 10x30' }
+    alert_rule_test:
+      - { eval_time: 36m, alertname: KunaiReplicaBehind, exp_alerts: [{ exp_labels: {} }] }
+  - name: KunaiReplicaBehind, and never sent anything
+    interval: 1m
+    input_series:
+      - { series: 'litestream_txid{db="/data/kunai.db"}', values: '0+1x40' }
+    alert_rule_test:
+      - { eval_time: 36m, alertname: KunaiReplicaBehind, exp_alerts: [{ exp_labels: {} }] }
+  - name: KunaiReplicaBehind is quiet
+    interval: 1m
+    input_series:
+      - { series: 'litestream_txid{db="/data/kunai.db"}', values: '0+1x40' }
+      - { series: 'litestream_replica_operation_total{operation="PUT",replica_type="s3"}', values: '0+1x40' }
+    alert_rule_test:
+      - { eval_time: 36m, alertname: KunaiReplicaBehind, exp_alerts: [] }
+  - name: KunaiReplicaBehind is quiet when nothing changes
+    interval: 1m
+    input_series:
+      - { series: 'litestream_txid{db="/data/kunai.db"}', values: '5x40' }
+      - { series: 'litestream_replica_operation_total{operation="PUT",replica_type="s3"}', values: '5x40' }
+    alert_rule_test:
+      - { eval_time: 36m, alertname: KunaiReplicaBehind, exp_alerts: [] }

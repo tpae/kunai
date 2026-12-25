@@ -464,6 +464,19 @@ s11() {
   t -p kunai-server --test passkeys
   t -p kunai-cli --test keys
   scripts/browser-test.sh "tests/browser/s11-ways.cjs dark" "tests/browser/s11-ways.cjs light"
+  step "S11 C: a store that stalls; the order of every flush; the disk lost under load, with the replica and the blocks in MinIO; the same in Compose"
+  t -p kunai-server --test stall --test durable
+  scripts/minio.sh start
+  (export KUNAI_LITESTREAM_BIN; KUNAI_LITESTREAM_BIN=$(scripts/litestream.sh); s3store -p kunai-server --test replica)
+  scripts/minio.sh stop
+  docker image inspect kunai:local >/dev/null 2>&1 || scripts/docker-build.sh
+  scripts/s11-replica-compose.sh
+  step "S11 D: the canary; the index against the store; the alerts in a real Prometheus; proof of work"
+  t -p kunai-server --test canary --test work
+  t -p kunai-cli --test work
+  scripts/s11-alerts.sh
+  scripts/browser-test.sh "tests/browser/s11-work.cjs dark" "tests/browser/s11-work.cjs light"
+  scripts/docs-test.sh
 }
 
 case "${1:-all}" in

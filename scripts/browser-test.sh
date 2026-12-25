@@ -37,6 +37,8 @@ one() {
   # A policy of its own, and the server's directory for the operator's commands.
   case $file in */s9-*) export KUNAI_TEST_DATA=$dir/data ;; esac
   # One owner pushes, makes links and re-keys one pin within seconds here.
+  # Proof of work before a pin without an account.
+  case $file in */s11-work*) export KUNAI_WORK_BITS=20 ;; esac
   case $file in */s10-*) export KUNAI_RATE_PIN_BURST=1000 ;; esac
   # Everybody in a test comes from one address, which no real instance sees.
   KUNAI_RATE_IP_BURST=1000 KUNAI_DATA=$dir/data KUNAI_BIND=127.0.0.1:$port KUNAI_PUBLIC_URL=http://localhost:$port RUST_LOG=warn \

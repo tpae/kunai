@@ -32,6 +32,7 @@ pub mod tree;
 pub mod util;
 pub mod verify;
 pub mod wire;
+pub mod work;
 
 pub use error::{Error, Result};
 

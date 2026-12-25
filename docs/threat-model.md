@@ -110,7 +110,9 @@ has a block they hold.
 stranger ends in an answer and not a crash (fuzzing and a compiler rule against
 panics, see [fuzzing.md](fuzzing.md)), and that one address cannot take all the
 memory, connections or streams. It does **not** promise anything against many
-addresses at once: there is no protection from a distributed flood but the CDN's.
+addresses at once: there is no protection from a distributed flood of requests but the CDN's.
+Against a flood of *pins* an operator can ask for proof of work (`KUNAI_WORK_BITS`), which costs a script
+something and a rented machine little.
 
 ## A reader with a link
 
@@ -178,11 +180,13 @@ ignores purges goes on serving ciphertext.
 
 Someone runs code as kunai-server, or has its disk.
 
+**With the credentials of the replica's bucket** ([Litestream](self-hosting.md#losing-the-disk-loses-seconds)): the index of the last day, so the same as below but for the blocks, which are in another bucket.
+
 **With the disk alone:** the links in open reports, with their tokens, and so what those links
 open, until each report is closed; ciphertext and records; grants, which open nothing without a
 token; sealed keychains, and which of them are for one account key; the index: pin IDs, sizes, times, which pins an account
 claimed, when a link was last used. No seed, token, name or content. Client addresses
-are not stored. Rate limits keep them in memory.
+are not stored. Rate limits keep them in memory. The canary's key is new for each run and only in memory; it opens the canary's own pin.
 
 **Running code as the server, in addition:** the token of every link while a browser
 opens it, and so what it covers; new code for the app, and so seeds; withholding,

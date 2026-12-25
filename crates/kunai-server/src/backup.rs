@@ -496,7 +496,9 @@ pub async fn restore(cfg: Config, from: Source<'_>, how: &Restore) -> Result<()>
         println!("{taken} pin(s) published or updated since the backup were in the store and are in the index again");
     }
     if from.is_none() {
-        println!("restored the index from its replica, and {ipns} IPNS records. Share links that were made in the last seconds are gone, and any that were turned off then work again: tell your users to look");
+        println!(
+            "restored the index from its replica, and {ipns} IPNS records. Share links that were made in the last seconds are gone, and any that were turned off then work again: tell your users to look"
+        );
         return Ok(());
     }
     println!("restored the index, {blocks} blocks and {ipns} IPNS records; run resync-kubo to pin them in Kubo again");

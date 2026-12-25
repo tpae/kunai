@@ -75,6 +75,13 @@ pub async fn healthz(State(s): State<AppState>) -> Response {
     if purge["failed_before"].as_u64().unwrap_or(0) > 0 {
         degraded.push("purge");
     }
+    let (canary, sample) = (crate::canary::status(&s), crate::sample::status(&s));
+    if canary["ok"] == false {
+        degraded.push("canary");
+    }
+    if sample["disagreements"].as_u64().unwrap_or(0) > 0 {
+        degraded.push("sample");
+    }
     let status = if !ok {
         "down"
     } else if degraded.is_empty() {
@@ -85,7 +92,7 @@ pub async fn healthz(State(s): State<AppState>) -> Response {
     let queue = crate::kubo_queue::status(&s).unwrap_or_default();
     let body = json!({
         "ok": ok, "status": status, "degraded": degraded, "index": word(index), "kubo": kubo, "kubo_queue": queue,
-        "purge_queue": purge, "blockstore": word(store), "ipns": ipns, "disk": disk,
+        "purge_queue": purge, "blockstore": word(store), "ipns": ipns, "disk": disk, "canary": canary, "sample": sample,
     });
     (if ok { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE }, Json(body)).into_response()
 }

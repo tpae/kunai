@@ -96,6 +96,11 @@ export async function editorPage() {
     text.focus();
   });
   // Nothing leaves the page by the form itself, however early Enter comes.
+  document.addEventListener('kunai-work', ({ detail: on }) => {
+    if (on) say('work', 'A moment of work first', 'This instance asks your device for a little computing before it takes a pin without an account.');
+    else quiet('work');
+  });
+
   $('#publish-form').addEventListener('submit', (ev) => ev.preventDefault());
   if (!target) text.focus();
 

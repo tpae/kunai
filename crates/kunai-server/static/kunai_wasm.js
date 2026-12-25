@@ -2367,6 +2367,33 @@ export function verify_version(pin_id, cid_s, bytes) {
     }
     return takeFromExternrefTable0(ret[0]);
 }
+
+/**
+ * Try `count` numbers from `from` on for an instance that asks for proof of
+ * work; the answer, if one is right.
+ * @param {string} challenge
+ * @param {number} bits
+ * @param {number} from
+ * @param {number} count
+ * @returns {string | undefined}
+ */
+export function work_attempt(challenge, bits, from, count) {
+    const val2 = +bits;
+    const val3 = +from;
+    const val4 = +count;
+    const ptr0 = passStringToWasm0(challenge, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.work_attempt(ptr0, len0, val2, val3, val4);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    let v5;
+    if (ret[0] !== 0) {
+        v5 = getStringFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v5;
+}
 function __wbg_get_imports() {
     const import0 = {
         __proto__: null,

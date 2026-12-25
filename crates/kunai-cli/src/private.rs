@@ -32,7 +32,10 @@ pub fn dir(path: &Path) -> Result<()> {
 /// Put `text` into the place of whatever is at `path`, in one step: a reader
 /// and a power cut find the old text or the new one.
 pub fn write(path: &Path, text: &str) -> Result<()> {
-    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    static NTH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    // Two threads of a program may write the same file at once.
+    let nth = NTH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("tmp{}-{nth}", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
     let mut f = options().create_new(true).open(&tmp)?;
     f.write_all(text.as_bytes())?;
@@ -87,5 +90,23 @@ pub fn close(config: &Path) {
         if all_ours {
             shut(config, 0o700);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn threads_that_write_one_file_do_not_disturb_each_other() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("state.json");
+        std::thread::scope(|s| {
+            for n in 0..8 {
+                let p = &p;
+                s.spawn(move || (0..50).for_each(|_| super::write(p, &format!("{n}").repeat(5000)).unwrap()));
+            }
+        });
+        let got = std::fs::read_to_string(&p).unwrap();
+        assert!(got.len() == 5000 && got.bytes().all(|b| b == got.as_bytes()[0]));
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1);
     }
 }

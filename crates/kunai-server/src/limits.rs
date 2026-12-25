@@ -9,11 +9,13 @@ pub struct Bucket {
     burst: f64,
     per_sec: f64,
     map: Mutex<HashMap<String, (f64, Instant)>>,
+    /// Keys that are never charged.
+    free: std::sync::Arc<crate::canary::Free>,
 }
 
 impl Bucket {
     pub fn new(burst: f64, per_min: f64) -> Self {
-        Bucket { burst, per_sec: per_min / 60.0, map: Mutex::new(HashMap::new()) }
+        Bucket { burst, per_sec: per_min / 60.0, map: Mutex::new(HashMap::new()), free: Default::default() }
     }
 
     /// `n` a day, all of which may come at once.
@@ -33,6 +35,9 @@ impl Bucket {
 
     /// Whether `key` has `n` tokens, or as many as the bucket holds.
     pub fn peek_n(&self, key: &str, n: f64) -> Result<(), Duration> {
+        if self.free.has(key) {
+            return Ok(());
+        }
         let n = n.min(self.burst);
         let m = self.map.lock().unwrap_or_else(|e| e.into_inner());
         let Some((t, at)) = m.get(key) else { return Ok(()) };
@@ -43,6 +48,9 @@ impl Bucket {
     /// Take `n` tokens for `key`, or none if fewer are left: then the
     /// error is the time until the bucket holds enough.
     pub fn take_n(&self, key: &str, n: f64) -> Result<(), Duration> {
+        if self.free.has(key) {
+            return Ok(());
+        }
         let now = Instant::now();
         let mut m = self.map.lock().unwrap_or_else(|e| e.into_inner());
         if m.len() > 100_000 {
@@ -122,6 +130,27 @@ pub struct Limits {
     pub new_accounts: Option<Bucket>,
     /// Reports of share links, per client address.
     pub reports: Bucket,
+}
+
+impl Limits {
+    /// Never charge these keys.
+    pub fn spare(&mut self, free: &std::sync::Arc<crate::canary::Free>) {
+        let all = [
+            &mut self.ip_upload,
+            &mut self.ip,
+            &mut self.new_keychains,
+            &mut self.pin,
+            &mut self.link,
+            &mut self.link_miss,
+            &mut self.ip_bytes,
+            &mut self.pin_bytes,
+            &mut self.reports,
+        ];
+        let some = [&mut self.unclaimed_pins, &mut self.unclaimed_bytes, &mut self.new_accounts].into_iter().flatten();
+        for b in all.into_iter().chain(some) {
+            b.free = free.clone();
+        }
+    }
 }
 
 /// How full the filesystem holding `path` is for this process, in percent.

@@ -27,6 +27,7 @@ pub mod admin;
 pub mod api;
 pub mod assets;
 pub mod backup;
+pub mod canary;
 pub mod car;
 pub mod check;
 pub mod config;
@@ -56,11 +57,13 @@ pub mod purge;
 pub mod removal;
 pub mod repo;
 pub mod reports;
+pub mod sample;
 pub mod serve;
 pub mod state;
 pub mod stats;
 pub mod steady;
 pub mod store;
+pub mod work;
 
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -156,6 +159,8 @@ pub async fn serve_until(listener: tokio::net::TcpListener, state: AppState, mut
     use tower::ServiceExt;
 
     let cfg = state.cfg.clone();
+    canary::spawn(&state);
+    sample::spawn(&state);
     gc::spawn(&state);
     grants::spawn(&state);
     kubo_queue::spawn(&state);

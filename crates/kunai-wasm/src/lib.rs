@@ -674,6 +674,13 @@ pub struct Ask {
     epoch: Option<u64>,
 }
 
+/// Try `count` numbers from `from` on for an instance that asks for proof of
+/// work; the answer, if one is right.
+#[wasm_bindgen]
+pub fn work_attempt(challenge: &str, bits: u32, from: f64, count: u32) -> R<Option<String>> {
+    kunai_core::work::attempt(challenge, bits, from as u64, count.into()).map_err(err)
+}
+
 #[wasm_bindgen]
 impl Ask {
     /// `expires` in Unix seconds, `window` in seconds after first use; with

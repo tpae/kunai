@@ -338,7 +338,7 @@ export async function chooser(list, ui) {
       let problem;
       try {
         const { command, body } = await j.seal.ask('stream', s.id, location.origin, kunai.now());
-        r = await fetch('/api/v1/stage/car', { method: 'POST', body, signal: j.stop.signal, headers: { 'Content-Type': 'application/vnd.ipld.car', 'Kunai-Command': command, 'Kunai-Upload': declared(j) } });
+        r = await kunai.send('/api/v1/stage/car', { method: 'POST', body, signal: j.stop.signal, headers: { 'Content-Type': 'application/vnd.ipld.car', 'Kunai-Command': command, 'Kunai-Upload': declared(j) } });
         if (r.ok) { await r.arrayBuffer(); return; } // read out, so the browser lets go of what was sent
         problem = new Error((await r.json().catch(() => ({}))).message || `the server answered ${r.status}`);
       } catch (e) {

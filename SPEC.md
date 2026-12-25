@@ -763,6 +763,14 @@ Posting the same records twice is a no-op. A stale `replaces` or `prev` returns 
 
 Every `429` answer carries `Retry-After`: the seconds until the bucket that refused the request holds enough for it (at least 1). The CLI and the git helper wait that long and send the request again, for up to `KUNAI_WAIT` seconds per request (default 900; `KUNAI_PUSH_WAIT` for the writes of a git push), and fail at once when the wait would be longer.
 
+**Proof of work**
+
+An instance may ask for it (`KUNAI_WORK_BITS`, off by default) before it takes a publish or staged blocks for a pin without an account, or the first pin of a new account. It answers `428` with `{"error": "work_required", "work": {"challenge", "bits"}}`. The client finds a number `n` for which `SHA-256(SHA-256(challenge) || n as 8 bytes, little-endian)` begins with `bits` zero bits, and sends the request again with `Kunai-Work: <challenge>.<n>`, `n` in decimal. The challenge names the pin and a time an hour ahead; the answer holds for that pin until then. To a client it is opaque up to the first dot, which ends the pin's ID. Clients refuse more than 26 bits. No record has anything of it.
+
+**A store that is away**
+
+A request that needs the block store while that does not answer gets `503` with `{"error": "store_unavailable"}` and `Retry-After`, within `KUNAI_STORE_TIMEOUT_SECS`.
+
 **Signed commands**
 
 Unpin, unshare, listing grants, staging, `have` and usage carry a small signed `Command {schema, op, origin, pin, target, ts, sig}`. The server accepts it only if the pin key signed it, the origin is its own, and the timestamp is within five minutes. The server rejects any head record whose `seq` is not higher than the current one.

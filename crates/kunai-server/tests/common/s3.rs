@@ -79,7 +79,8 @@ async fn answer(State(f): State<Fake>, req: Request) -> Response {
     let query = req.uri().query().unwrap_or_default().to_string();
     let method = req.method().as_str().to_string();
     let body = axum::body::to_bytes(req.into_body(), 1 << 26).await.unwrap();
-    let head = |b: &Bytes| [("etag", format!("\"{}\"", b.len())), ("last-modified", "Fri, 25 Dec 2026 00:00:00 GMT".into()), ("content-length", b.len().to_string())];
+    let head =
+        |b: &Bytes| [("etag", format!("\"{}\"", b.len())), ("last-modified", "Fri, 25 Dec 2026 00:00:00 GMT".into()), ("content-length", b.len().to_string())];
     let get = |p: &str| f.objects.lock().unwrap().get(p).cloned();
     match (method.as_str(), path.as_str()) {
         ("GET", "") => {
@@ -88,7 +89,12 @@ async fn answer(State(f): State<Fake>, req: Request) -> Response {
             let items: String = all
                 .iter()
                 .filter(|(k, _)| k.starts_with(&prefix))
-                .map(|(k, b)| format!("<Contents><Key>{k}</Key><LastModified>2026-12-25T00:00:00.000Z</LastModified><ETag>\"1\"</ETag><Size>{}</Size></Contents>", b.len()))
+                .map(|(k, b)| {
+                    format!(
+                        "<Contents><Key>{k}</Key><LastModified>2026-12-25T00:00:00.000Z</LastModified><ETag>\"1\"</ETag><Size>{}</Size></Contents>",
+                        b.len()
+                    )
+                })
                 .collect();
             let xml = format!("<?xml version=\"1.0\"?><ListBucketResult><IsTruncated>false</IsTruncated>{items}</ListBucketResult>");
             if mode == BREAKS_OFF { half(&xml.into()) } else { xml.into_response() }

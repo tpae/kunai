@@ -55,7 +55,7 @@ const TICK: Duration = Duration::from_secs(1);
 /// A pin has a new head in the index, and names that point at versions between
 /// `first` and `last` which none pointed at before.
 pub fn put(s: &AppState, tx: &Connection, pin: &str, head: &str, first: i64, last: i64) -> rusqlite::Result<()> {
-    if s.kubo.is_none() {
+    if s.kubo.is_none() || s.canary.is(pin) {
         return Ok(());
     }
     tx.prepare_cached("INSERT INTO kubo_queue (pin, op, cid, first, last, created) VALUES (?1, 'put', ?2, ?3, ?4, ?5)")?.execute(params![
@@ -78,7 +78,9 @@ pub fn sync(tx: &Connection, pin: &str) -> rusqlite::Result<()> {
 }
 
 fn add(s: &AppState, tx: &Connection, pin: &str, op: &str, cid: &str) -> rusqlite::Result<()> {
-    if s.kubo.is_some() {
+    // A canary's pin is nothing for the network: its record would be there
+    // for two days after it is gone.
+    if s.kubo.is_some() && !s.canary.is(pin) {
         tx.prepare_cached("INSERT INTO kubo_queue (pin, op, cid, created) VALUES (?1, ?2, ?3, ?4)")?.execute(params![pin, op, cid, now()])?;
     }
     Ok(())

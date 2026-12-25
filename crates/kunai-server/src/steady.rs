@@ -32,10 +32,8 @@ const LOOK_AT: &str = "meta/answers";
 /// operation that may take `limit` in all: a second one still fits when the
 /// first got no answer.
 pub fn client(b: object_store::aws::AmazonS3Builder, limit: Duration, allow_http: bool) -> object_store::aws::AmazonS3Builder {
-    let o = object_store::ClientOptions::new()
-        .with_allow_http(allow_http)
-        .with_connect_timeout((limit / 4).min(Duration::from_secs(5)))
-        .with_timeout(limit / 2);
+    let o =
+        object_store::ClientOptions::new().with_allow_http(allow_http).with_connect_timeout((limit / 4).min(Duration::from_secs(5))).with_timeout(limit / 2);
     let r = object_store::RetryConfig { max_retries: 2, retry_timeout: limit, ..Default::default() };
     b.with_client_options(o).with_retry(r)
 }
@@ -114,9 +112,10 @@ impl Steady {
         }
         let r = match tokio::time::timeout_at(until, f).await {
             Ok(r) => r,
-            Err(_) => {
-                Err(Error::Generic { store: "blocks", source: Box::new(Unavailable(format!("the store does not answer within {} s", self.limit.as_secs_f32()))) })
-            }
+            Err(_) => Err(Error::Generic {
+                store: "blocks",
+                source: Box::new(Unavailable(format!("the store does not answer within {} s", self.limit.as_secs_f32()))),
+            }),
         };
         self.judge(g, r)
     }

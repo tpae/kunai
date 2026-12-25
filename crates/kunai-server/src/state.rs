@@ -29,6 +29,9 @@ enum Outcome {
 }
 
 pub struct Inner {
+    pub canary: crate::canary::Canary,
+    pub sample: crate::sample::Sample,
+    pub work: crate::work::Work,
     pub cfg: Config,
     pub db: Db,
     pub store: Store,
@@ -134,7 +137,8 @@ impl AppState {
         }
         let plans = crate::plans::Plans::load(cfg.plans.as_deref())?;
         let official = crate::official::Officials::load(cfg.official.as_deref())?;
-        let limits = Limits {
+        let canary = crate::canary::Canary::default();
+        let mut limits = Limits {
             pin_upload: Default::default(),
             ip_upload: Bucket::new(cfg.rate_ip_upload_burst, cfg.rate_ip_upload_per_hour / 60.0),
             ip: Bucket::new(cfg.rate_ip_burst, cfg.rate_ip_per_min),
@@ -149,6 +153,7 @@ impl AppState {
             new_accounts: plans.unclaimed.accounts_per_address_per_day.map(Bucket::daily),
             reports: Bucket::new(cfg.rate_reports_per_hour, cfg.rate_reports_per_hour / 60.0),
         };
+        limits.spare(&canary.free);
         let proxies = crate::guard::Proxies::new(&cfg)?;
         let body_room = std::sync::Arc::new(tokio::sync::Semaphore::new(cfg.body_buffer_mib.max(1) as usize * (1 << 20) / crate::guard::STEP));
         let (streams, link_streams) = (crate::car::Streams::new(cfg.max_streams), crate::car::Streams::new(cfg.max_streams));
@@ -181,6 +186,9 @@ impl AppState {
             body_room,
             body_counts: Default::default(),
             writing: Default::default(),
+            canary,
+            sample: Default::default(),
+            work: Default::default(),
         }));
         crate::kubo_queue::trim_all(&s)?;
         Ok(s)

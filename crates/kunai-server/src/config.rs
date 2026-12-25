@@ -47,6 +47,25 @@ pub struct Config {
     /// store are refused at once until it answers again.
     #[arg(long, env = "KUNAI_STORE_TIMEOUT_SECS", default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..=600))]
     pub store_timeout_secs: u64,
+    /// Seconds between two runs of the canary, which publishes a small pin,
+    /// reads it through a share link and from the block address, re-keys and
+    /// unpins it, and says in the metrics and the operator's /healthz whether each
+    /// step worked. 0: off.
+    #[arg(long, env = "KUNAI_CANARY_SECS", default_value_t = 0)]
+    pub canary_secs: u64,
+    /// How many blocks of the index are compared with the store each time, a
+    /// tenth as many signed records, and one block in 20 read whole. The next
+    /// time goes on where this one ended. 0: none.
+    #[arg(long, env = "KUNAI_SAMPLE_BLOCKS", default_value_t = 1000)]
+    pub sample_blocks: usize,
+    /// Seconds between two of these.
+    #[arg(long, env = "KUNAI_SAMPLE_SECS", default_value_t = 3600)]
+    pub sample_secs: u64,
+    /// Ask for proof of work before a pin without an account is taken: SHA-256
+    /// with this many leading zero bits, once an hour for each pin. Each bit
+    /// doubles it. 18 is about a second on a phone, 20 three to five. 0: off.
+    #[arg(long, env = "KUNAI_WORK_BITS", default_value_t = 0, value_parser = clap::value_parser!(u32).range(0..=26))]
+    pub work_bits: u32,
     /// The public address blocks are read from, as an IPFS gateway would
     /// serve them: `<address>/ipfs/<cid>`. A public address of the block
     /// store, with a CDN in front. Unset: this server (KUNAI_PUBLIC_URL).
@@ -275,6 +294,10 @@ impl Config {
             s3_bucket: None,
             s3_endpoint: None,
             store_timeout_secs: 10,
+            canary_secs: 0,
+            sample_blocks: 0,
+            sample_secs: 3600,
+            work_bits: 0,
             block_url: None,
             link_max_bytes: 1 << 30,
             purge_hook: None,

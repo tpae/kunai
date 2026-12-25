@@ -60,13 +60,23 @@ fn parse(text: &str) -> Vec<Did> {
         // beginning, a flush from its end.
         let whole = if let Some(begun) = l.strip_suffix("<unfinished ...>") {
             open.insert(tid, begun.to_string());
-            if begun.starts_with("fsync") || begun.starts_with("fdatasync") || begun.starts_with("rename") || begun.starts_with("unlink") || begun.starts_with("link") {
+            if begun.starts_with("fsync")
+                || begun.starts_with("fdatasync")
+                || begun.starts_with("rename")
+                || begun.starts_with("unlink")
+                || begun.starts_with("link")
+            {
                 continue;
             }
             begun.to_string()
         } else if l.starts_with("<...") {
             let begun = open.remove(tid).unwrap_or_default();
-            if !(begun.starts_with("fsync") || begun.starts_with("fdatasync") || begun.starts_with("rename") || begun.starts_with("unlink") || begun.starts_with("link")) {
+            if !(begun.starts_with("fsync")
+                || begun.starts_with("fdatasync")
+                || begun.starts_with("rename")
+                || begun.starts_with("unlink")
+                || begun.starts_with("link"))
+            {
                 continue;
             }
             format!("{begun}{}", l.split_once("resumed>").map_or("", |x| x.1))
@@ -120,8 +130,12 @@ fn what_a_client_is_told_is_on_the_disk() {
         let mut pin = None;
         let v = traced(&s, || pin = Some(s.publish(&seed, &format!("text {round}\n")).0));
         let v = until_answered(&v);
-        let renames: Vec<(usize, &String, &String)> =
-            v.iter().enumerate().filter_map(|(i, d)| if let Did::Renamed(a, b) = d { Some((i, a, b)) } else { None }).filter(|r| r.2.contains("/store/")).collect();
+        let renames: Vec<(usize, &String, &String)> = v
+            .iter()
+            .enumerate()
+            .filter_map(|(i, d)| if let Did::Renamed(a, b) = d { Some((i, a, b)) } else { None })
+            .filter(|r| r.2.contains("/store/"))
+            .collect();
         assert!(renames.iter().any(|r| r.2.contains("/ipfs/")) && renames.iter().any(|r| r.2.contains("/ipns/")), "{v:#?}");
         let index = v.iter().position(|d| matches!(d, Did::Wrote(f) if f.ends_with("kunai.db-wal"))).unwrap();
         for (i, staged, at) in renames {

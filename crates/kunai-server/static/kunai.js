@@ -114,11 +114,51 @@ export async function getJSON(path) {
   return (await ok(await fetch(path, { cache: 'no-store' }))).json();
 }
 
+/// The last answer to an instance that asks for proof of work before it
+/// takes a pin without an account.
+let worked = null;
+let working = null;
+
+/// Work in short pieces, so that the page goes on. `document` hears
+/// `kunai-work` with whether it is under way.
+async function work({ challenge, bits }) {
+  await ready;
+  const { port1, port2 } = new MessageChannel(); // unlike a timer, not held back in a tab behind another
+  const tell = (on) => document.dispatchEvent(new CustomEvent('kunai-work', { detail: on }));
+  tell(true);
+  try {
+    for (let from = 0, count = 5000; ;) {
+      const t = performance.now();
+      const a = K.work_attempt(challenge, bits, from, count);
+      if (a) { worked = a; return; }
+      from += count;
+      count = Math.max(1000, Math.min(200000, Math.round(count * 25 / Math.max(1, performance.now() - t))));
+      await new Promise((next) => { port1.onmessage = next; port2.postMessage(0); });
+    }
+  } finally { port1.close(); tell(false); }
+}
+
+/// A write that adds to a pin: `fetch`, with the work done that the instance asks for.
+export async function send(path, init) {
+  for (let tries = 0; ; tries++) {
+    const had = worked;
+    const r = await fetch(path, had ? { ...init, headers: { ...init.headers, 'Kunai-Work': had } } : init);
+    if (r.status !== 428 || tries >= 3) return r;
+    const asked = (await r.json()).work;
+    // Several streams of one folder are asked at once; one works for all.
+    const pin = asked.challenge.split('.')[0];
+    while (working) await working;
+    if (worked !== had && worked && worked.split('.')[0] === pin) continue;
+    working = work(asked).finally(() => { working = null; });
+    await working;
+  }
+}
+
 export async function postCBOR(path, body) {
   // A write refused for coming too soon did nothing: when the wait the
   // server names is short, sit it out rather than hand it to a person.
   for (let tries = 0; ; tries++) {
-    const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/cbor' }, body });
+    const r = await send(path, { method: 'POST', headers: { 'Content-Type': 'application/cbor' }, body });
     const wait = r.status === 429 ? Number(r.headers.get('Retry-After')) : 0;
     if (!(wait > 0 && wait <= 10) || tries >= 3) return (await ok(r)).json();
     await new Promise((done) => setTimeout(done, wait * 1000));
@@ -512,7 +552,7 @@ export async function stage(from) {
     for (let failures = 0; ;) {
       let r = null;
       try {
-        r = await fetch('/api/v1/stage/car', { method: 'POST', body, headers: { 'Content-Type': 'application/vnd.ipld.car', 'Kunai-Command': from.command(id, location.origin, now()) } });
+        r = await send('/api/v1/stage/car', { method: 'POST', body, headers: { 'Content-Type': 'application/vnd.ipld.car', 'Kunai-Command': from.command(id, location.origin, now()) } });
       } catch (e) { if (failures >= 3) throw e; }
       if (r && r.ok) { await r.arrayBuffer(); break; }
       if (r && r.status === 429 && Number(r.headers.get('Retry-After')) <= 60) {

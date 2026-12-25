@@ -323,7 +323,9 @@ fn numbers_the_index_cannot_hold_are_refused() {
 #[test]
 fn a_name_that_is_far_too_long_costs_nothing() {
     let s = Server::start(&[]);
-    let long = "z".repeat(60_000);
+    // One that is longer still is refused by its length (D298).
+    assert_eq!(get(&s.url(&format!("/ipfs/z{}", "z".repeat(60_000)))).status(), 431);
+    let long = "z".repeat(15_000);
     let t = Instant::now();
     for path in [format!("/api/v1/pins/k{long}"), format!("/ipfs/z{long}"), format!("/ipns/k{long}"), format!("/api/v1/car/z{long}")] {
         for _ in 0..5 {

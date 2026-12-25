@@ -83,7 +83,9 @@ fn a_store_that_stalls_makes_requests_fail_soon_and_not_pile_up() {
             assert!(t.elapsed() < Duration::from_secs(8), "{name}: still not well");
             std::thread::sleep(Duration::from_millis(200));
         }
-        common::within("publishing again", 8, || kunai_cli::publish_new(&s.inst(), &seed, b"after it\n", kunai_core::lang::meta_for("text", None), &[]).is_ok());
+        common::within("publishing again", 8, || {
+            kunai_cli::publish_new(&s.inst(), &seed, b"after it\n", kunai_core::lang::meta_for("text", None), &[]).is_ok()
+        });
     }
     assert!(s.log().contains("does not answer"), "the operator is told: {}", s.log());
 }

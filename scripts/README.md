@@ -33,6 +33,9 @@
 | `release-sign.sh key\|app\|archives\|release\|verify` | **The owner's own machine**, with the release key | `docs/releases.md` |
 | `install.sh` | Anybody's machine, with `ssh-keygen` | Installs the newest release of the CLI and the git helper, if the release key signed it. `install-test.sh` tests it and the way from source |
 | `release-build.sh <dir> <target>...`, `release-notes.sh <tag>` | Linux with zig, or a Mac | What `.github/workflows/release.yml` runs for a tag |
+| `litestream.sh` | Anywhere with Docker | Copies the pinned Litestream out of its image and prints where; `replica.rs` needs it in `KUNAI_LITESTREAM_BIN` |
+| `s11-replica-compose.sh` | Anywhere with Docker, after `docker-build.sh` | The Compose stack with the replica: the data volume is destroyed under it, restored from the bucket, and goes on |
+| `s11-alerts.sh` | Anywhere with Docker | Tests `deploy/alerts.yml` with promtool, loads it into a real Prometheus with a server and Litestream behind it, and makes three alerts fire |
 | `docs-test.sh` | Anywhere | The documents name files, settings, commands, metrics and tests that exist |
 | `scan-corpus.sh [max%]` | Anywhere (after a build fills the cargo registry) | Secret-scanner false positives: scans every crate source in the cargo registry; fails if more than 0.5% of files are flagged |
 

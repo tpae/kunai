@@ -128,7 +128,9 @@ fn a_disk_lost_under_load_costs_seconds() {
                     if stop.load(Ordering::Relaxed) {
                         break;
                     }
-                    let Ok(p) = kunai_cli::publish_new(&inst, seed, format!("{k}/{n}\n").as_bytes(), kunai_core::lang::meta_for("text", None), &[]) else { break };
+                    let Ok(p) = kunai_cli::publish_new(&inst, seed, format!("{k}/{n}\n").as_bytes(), kunai_core::lang::meta_for("text", None), &[]) else {
+                        break;
+                    };
                     let pin = PinId::parse(&p.pin).unwrap();
                     let Ok(l) = share::create(&inst, seed, &pin, &Ask::default()) else { break };
                     told.lock().unwrap().push(Told { at: Instant::now(), pin, link: l.link, seed: k });
@@ -175,7 +177,11 @@ fn a_disk_lost_under_load_costs_seconds() {
     let missing: Vec<&Told> = told.iter().filter(|p| web.get(&p.link).send().unwrap().status() != 200).collect();
     assert!(missing.iter().all(|p| get(&p.link).status() == 404));
     let secs = missing.iter().map(|p| lost_at.saturating_duration_since(p.at)).max().unwrap_or_default().as_secs_f64();
-    println!("{} pins and as many links in 12 s; {} links lost, the oldest {secs:.2} s before the disk; running again {back:.1?} later\n{out}", told.len(), missing.len());
+    println!(
+        "{} pins and as many links in 12 s; {} links lost, the oldest {secs:.2} s before the disk; running again {back:.1?} later\n{out}",
+        told.len(),
+        missing.len()
+    );
     assert!(secs < 5.0, "{secs} s of links were lost");
     assert!(missing.len() < told.len());
     // Their owners make them again.
@@ -190,6 +196,10 @@ fn a_disk_lost_under_load_costs_seconds() {
         let again = s.dir.path().join("again.db");
         let _ = std::fs::remove_file(&again);
         r.restored(again.to_str().unwrap()).status.success()
-            && rusqlite::Connection::open(&again).unwrap().query_row("SELECT count(*) FROM pins WHERE id = ?1", [late.to_string()], |r| r.get::<_, i64>(0)).unwrap() == 1
+            && rusqlite::Connection::open(&again)
+                .unwrap()
+                .query_row("SELECT count(*) FROM pins WHERE id = ?1", [late.to_string()], |r| r.get::<_, i64>(0))
+                .unwrap()
+                == 1
     });
 }

@@ -3248,3 +3248,29 @@ The number is passkeys that the instance lists, plus a key file and a phrase *th
 
 docs/durability.md has the table. Four flushes were missing (folders after a delete; restore; evidence copies; the CLI's replaced files). The test reads the order out of `strace`: killing the process, as `tests/data.rs` does, cannot show a missing flush, because the kernel still has the pages. A
 simulated power cut (a scratch ext4 image that is shut down without its journal) was not run: this session's sandbox does not permit mounting one.
+
+## Session 11, milestone D: knowing it works
+
+### D305: the canary
+
+- **A new key each run, in memory only.** A stored one would be a seed on the server, which nothing else here has, and would tie the runs together. The price is that a crash in the middle leaves a pin nobody can unpin; its ID is kept in the index until the run is over, and the next run removes it by that.
+- **In process.** The requests go through the whole router, so through every check, limit and lock, but not through the listener, TLS or a proxy. Asking the public address from inside would test the host's hairpin routing as often as kunai. The block address is asked for over the network when it is one of its own, because that is the part an operator gets wrong.
+- **No limit counts it:** its address is made up at each start in a range that no network carries, and that address and the pin of the run are let through by every bucket. Nobody can be taken for it, since the address of a request comes from its socket or a trusted proxy.
+- It is not sent to Kubo: its record would stay in the DHT for two days. Its removal is not logged, because that log cannot be shortened and would grow by a hundred thousand lines a year.
+
+### D306: the hourly sample
+
+A cursor through the index and not a random draw: after n hours it has seen everything once, and what it found is looked at again until it is right, so the gauge goes down by itself after a repair. A block that is being removed is looked at twice, half a second apart. When the store does not answer, the run
+ends and counts nothing: that is another alert. The size is asked for with one HEAD per block; one in 20 is read, which costs about as much as one reader.
+
+### D307: proof of work
+
+- SHA-256 because every client has it; a memory-hard function would be fairer to phones and would cost the server as much to check as the client to make, or a table of its own. It is a brake for an operator in trouble, not a wall, and the documentation says so.
+- **Bound to the pin, for an hour.** One answer covers a folder's many streams. Bound to the address it would do for any number of pins; for a single request, an upload of 60 streams would take 60.
+- **A new account needs it too.** Otherwise one free account per address is the way around.
+- The challenge carries a mark only this process can make, so nothing is stored; a restart makes old ones void and the client is asked again. Clients refuse more than 26 bits, or an instance could burn their battery.
+- It is a request header and an error, no record and no change of what a client without it sends: with the setting off, nothing differs. Pins without an account from older clients are refused while it is on, with a message that says why.
+
+### D308: Litestream does not count its errors
+
+With the bucket gone, `litestream_sync_error_count` stayed 0 and no error series appeared. `KunaiReplicaBehind` therefore compares what the index did (`litestream_txid`) with what was sent (`PUT` operations). An alert on the error counters would never have fired.

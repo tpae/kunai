@@ -278,6 +278,7 @@ pub async fn stage(State(s): State<AppState>, headers: HeaderMap, addr: Option<E
         cids::check(cid, block)?;
     }
     let pin_s = pin.to_string();
+    crate::work::check(&s, &headers, &pin_s)?;
     limit_pin(&s, &pin)?;
     check_writable(&s, &pin_s)?;
     let blocks: Vec<(Cid, Bytes)> = b.cids.into_iter().zip(b.blocks).map(|(c, b)| (c, Bytes::from(b.into_vec()))).collect();
@@ -535,8 +536,9 @@ async fn receive_car(s: &AppState, headers: &HeaderMap, addr: Option<Extension<C
         .and_then(|v| v.to_str().ok())
         .ok_or_else(|| ApiError::bad(format!("a staged stream carries its signed command in the {COMMAND_HEADER} header")))?;
     let (pin, cmd) = signed_command(s, &kunai_core::util::from_b64url(cmd)?, "stage")?;
-    limit_pin(s, &pin)?;
     let pin_s = pin.to_string();
+    crate::work::check(s, headers, &pin_s)?;
+    limit_pin(s, &pin)?;
     check_writable(s, &pin_s)?;
     declared(s, &ip, &pin_s, headers)?;
     let _slot = s.streams.open(&ip)?;
@@ -1124,7 +1126,10 @@ pub async fn claim(State(s): State<AppState>, headers: HeaderMap, addr: Option<E
         }
         policy::blocked(&s, &pin_s, Some(&acct))?;
         if current.as_deref() != Some(acct.as_str()) {
-            policy::take_account(&s, &ip, &acct)?;
+            if policy::take_account(&s, &ip, &acct)? {
+                // An account costs nothing to make: without this it would be the way around.
+                crate::work::ask(&s, &headers, &pin_s)?;
+            }
             let (name, plan) = plan_of_account(&s, Some(&acct))?;
             check_move(
                 &s,

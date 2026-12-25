@@ -5,8 +5,8 @@ pushed with all of its history. Branch `claude/whole-repository-cbmole`, from th
 (merged after session 9). Choices are D266 to D286 in [DECISIONS.md](DECISIONS.md); the design is
 [History as a graph](SPEC.md#history-as-a-graph) in SPEC.md, which was written before the code.
 
-All six milestones are built. **Of the measured targets one is missed: a clone of flask's whole history takes 6.9 times as long as git's, not 5.** The first publish of a small pin is 15% slower at the
-median on noisy samples, over the 10% allowed; every other operation of the owner but one page (12%, 0.4 ms) is within it.
+All six milestones are built. **Two targets are not met.** A clone of flask's whole history takes 6.9 times as long as git's, not 5. And of 18 operations by the owner two are not within 10% of
+what they were: the first publish of a small pin (15% slower at the median, on noisy samples) and one page (12%, 0.4 ms).
 
 ## How to check it
 

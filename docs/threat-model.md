@@ -9,7 +9,7 @@ is.
 
 | | Where it is | Who can open it |
 | --- | --- | --- |
-| **The seed** | The browser's IndexedDB, or a key file (mode 0600), or `KUNAI_SEED`; sealed under a passkey on the instance if the user added one | Whoever holds it owns every pin made with it, for ever. There is no rotation |
+| **The seed** | The browser's IndexedDB, sealed under a key that the browser holds and does not hand out, or a key file (mode 0600), or `KUNAI_SEED`; sealed under a passkey on the instance if the user added one | Whoever holds it owns every pin made with it, for ever. There is no rotation |
 | **A path's key** | Derived from the seed; wrapped in a grant for each share link | Whoever has a link's token and can ask the instance for the grant |
 | **A link's token** | In the link. Nowhere else but in the visitor's history, and in `.git/config` of a clone by link | Whoever sees the link |
 | **Contents, names, titles, commits** | Sealed blocks, readable by anyone, on the instance, its CDN and any IPFS node that fetched them | Holders of a key for that path |
@@ -32,7 +32,7 @@ is.
 This is the largest trust in kunai, and no cryptography in it removes it.
 
 The web app is JavaScript and WebAssembly that the instance sends on each visit.
-That code reads the seed from IndexedDB, seals, signs and opens. An instance that
+That code opens the seed from the browser's storage, seals, signs and opens. An instance that
 sends other code gets the seed, and with it every pin of that person, past and
 future. So does whoever can change an answer on the way: a CDN that terminates TLS,
 or whoever holds the domain or its certificate.
@@ -45,8 +45,21 @@ What limits this today:
   instance itself.
 - Markdown, HTML, SVG and images from a pin are never active content.
 - The WebAssembly in the repository is byte-reproducible (`scripts/build-web.sh`), so
-  anyone can check that an instance serves what the source says. Nothing checks it
-  for the visitor.
+  anyone can check that it is what the source says.
+- A release lists the SHA-256 of every file the app serves in a manifest, and the
+  owner signs the manifest ([releases.md](releases.md)). `kunai check-app <instance>` fetches
+  the manifest, every file and the pages, and says whether they are exactly a signed
+  release, and which. The app shows its build under "More". **It shows what the server gave the
+  machine that asked, when it asked.** A server that sends one person other code, or
+  other code for an hour, is seen only by whoever asks from there and then. The build
+  that the app shows is said by the app: other code can show any build it likes.
+- Every script and WebAssembly file is loaded with its hash, and the policy header asks
+  browsers to refuse a script without one (`Integrity-Policy`, where a browser knows it). This
+  stops a file that was changed *on its own*: a broken cache, a CDN that serves an old or
+  altered file, a mix of two builds. It does nothing against whoever can change the page,
+  because the hashes are in the page.
+- Trusted Types: text becomes HTML or a worker's address in four places of the app's own code
+  and nowhere else, where a browser knows them.
 
 What does not exist: signed pages, a browser extension that pins the code,
 notification when the code changes. **Whoever cannot accept trusting the instance
@@ -57,6 +70,23 @@ seed used once in the browser has been trusted to the instance.
 The passkey does not change this. It keeps the seed from being *lost*, and from a
 thief of the instance's database; the page that asks for the passkey is the
 instance's page.
+
+### The seed in the browser's storage
+
+The seed lies in IndexedDB, sealed with AES-GCM under a key made by WebCrypto that is
+marked not extractable. One made by an older build is sealed at the next visit.
+
+**What this stops:** a copy of the storage that has the sealed seed and not the browser's key:
+a script or an extension that dumps values to JSON or text, a tool that reads the database for strings,
+a support bundle. No JavaScript can read the key's bytes, so what leaves the browser as data is of no use elsewhere.
+
+**What it does not stop:**
+
+- *Script running in the page.* It asks the browser to open the seed, as the app does, and has it. A changed app, too.
+- *A copy of the whole browser profile.* The browser keeps the key on the same disk, and guards it as well or
+  as badly as the rest of the profile. Opened in the same kind of browser, the copy has both.
+- *Whoever sits at the unlocked browser.*
+- *An instance at plain `http://` that is not localhost.* Browsers have no WebCrypto there, and the seed is stored as it is.
 
 ## A stranger
 

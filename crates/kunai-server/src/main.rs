@@ -110,6 +110,9 @@ enum Cmd {
     /// Write the welcome, CLI and About guides, filled in for this instance,
     /// into a directory (scripts/official-pins.sh publishes them).
     Guides { dir: String },
+    /// Print the manifest of the web app: the version, and the SHA-256 of every
+    /// file it is made of. The owner of the release key signs it (docs/releases.md).
+    AppManifest,
     /// Test a public block address (KUNAI_BLOCK_URL, or the one given) from
     /// outside: what IPFS nodes and kunai's clients need from it, and that
     /// nothing but blocks and signed records can be read there.
@@ -193,6 +196,10 @@ async fn main() -> anyhow::Result<()> {
         Cmd::Plan { cmd: PlanCmd::List } => admin::plan_list(cli.cfg).await,
         Cmd::Plan { cmd: PlanCmd::Usage { id } } => admin::plan_usage(cli.cfg, &id).await,
         Cmd::Guides { dir } => kunai_server::official::write_guides(&cli.cfg, &dir),
+        Cmd::AppManifest => {
+            print!("{}", kunai_server::assets::manifest());
+            Ok(())
+        }
         Cmd::CheckBlockUrl { url } => admin::check_block_url_command(&cli.cfg, url).await,
         Cmd::Check => kunai_server::check::command(cli.cfg).await,
         Cmd::Healthcheck => admin::healthcheck(cli.cfg).await,

@@ -29,7 +29,9 @@ pub mod open;
 pub mod pace;
 pub mod par;
 pub mod pieces;
+pub mod private;
 pub mod rekey;
+pub mod release;
 pub mod remote_helper;
 pub mod repo;
 pub mod share;
@@ -101,20 +103,19 @@ pub fn load_seed(create: bool) -> Result<Seed> {
     }
 }
 
+/// Write a file that is not there yet, for its owner alone, and on the disk
+/// when this returns: a key must not be lost to a power cut a moment later.
 pub fn write_secret(path: &std::path::Path, text: &str) -> Result<()> {
     if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    let mut o = std::fs::OpenOptions::new();
-    o.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.mode(0o600);
+        private::dir(d)?;
     }
     use std::io::Write;
-    let mut f = o.open(path).with_context(|| format!("creating {}", path.display()))?;
+    let mut f = private::options().create_new(true).open(path).with_context(|| format!("creating {}", path.display()))?;
     writeln!(f, "{text}")?;
+    f.sync_all()?;
+    if let Some(d) = path.parent() {
+        private::sync_dir(d);
+    }
     Ok(())
 }
 
@@ -143,9 +144,8 @@ pub(crate) fn local_state() -> LocalState {
 }
 
 pub(crate) fn save_local_state(s: &LocalState) -> Result<()> {
-    let p = config_dir().join("state.json");
-    std::fs::create_dir_all(config_dir())?;
-    std::fs::write(p, serde_json::to_string(s)?)?;
+    private::dir(&config_dir())?;
+    private::write(&config_dir().join("state.json"), &serde_json::to_string(s)?)?;
     Ok(())
 }
 
@@ -220,13 +220,10 @@ impl SeenSeqs {
 
     fn save(&self, m: &std::collections::BTreeMap<String, u64>) {
         if let Some(d) = self.path.parent() {
-            let _ = std::fs::create_dir_all(d);
+            let _ = private::dir(d);
         }
         // Best effort: failing to remember is not a reason to refuse a read.
-        let tmp = self.path.with_extension(format!("tmp{}", std::process::id()));
-        if std::fs::write(&tmp, serde_json::to_string(m).unwrap_or_default()).is_ok() {
-            let _ = std::fs::rename(&tmp, &self.path);
-        }
+        let _ = private::write(&self.path, &serde_json::to_string(m).unwrap_or_default());
     }
 }
 

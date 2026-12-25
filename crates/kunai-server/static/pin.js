@@ -3,7 +3,7 @@
 // is blank, and this opens the pin with its owner's key, on the device. The
 // token of a link and the key are never put in a request.
 import * as kunai from './kunai.js';
-import { $, $$, el, icon, copy, flash, size, count, day, short, span, phone, save, fileIcon, secretsIn, KIND_ICON, wireView, wireLines } from './ui.js';
+import { $, $$, el, icon, copy, flash, size, count, day, short, span, phone, save, fileIcon, secretsIn, KIND_ICON, wireView, wireLines, trusted } from './ui.js';
 import * as book from './book.js';
 import { showStar, star } from './panel.js';
 import { openSheet, openRail } from './shell.js';
@@ -347,7 +347,7 @@ async function page({ owner, index, names, view, d, href, open, old, instead }) 
     if (!f.text) return;
     const div = el('div', { class: 'box', id: 'readme' }, el('p', { class: 'boxname' }, icon('doc', 16), readme.name));
     const body = el('div', {});
-    body.innerHTML = (await kunai.renderer()).render(new TextDecoder().decode(f.bytes), f.lang); // sanitized by kunai-render
+    body.innerHTML = trusted.createHTML((await kunai.renderer()).render(new TextDecoder().decode(f.bytes), f.lang)); // sanitized by kunai-render
     div.append(...body.childNodes);
     $('#files').after(div);
   }
@@ -408,7 +408,7 @@ async function page({ owner, index, names, view, d, href, open, old, instead }) 
     if (owner) {
       const [kind, html] = (await kunai.renderer()).view(name, f.lang, text);
       const div = el('div', { id: 'rendered', 'data-source': 'browser', 'data-lang': f.lang });
-      div.innerHTML = html; // sanitized by kunai-render, as on the server
+      div.innerHTML = trusted.createHTML(html); // sanitized by kunai-render, as on the server
       at.replaceChildren(div);
       if (whole) setKind(kind);
       const n = $$('.ln', div).length;
@@ -480,7 +480,7 @@ async function page({ owner, index, names, view, d, href, open, old, instead }) 
     let text = source;
     if (!text) {
       text = el('div', { id: 'rendered' });
-      text.innerHTML = (await kunai.renderer()).view(f.name, f.lang, new TextDecoder().decode(f.bytes))[1]; // sanitized by kunai-render
+      text.innerHTML = trusted.createHTML((await kunai.renderer()).view(f.name, f.lang, new TextDecoder().decode(f.bytes))[1]); // sanitized by kunai-render
     }
     const seg = el('div', { class: 'seg view-as', role: 'group', 'aria-label': 'View' },
       el('button', { type: 'button', 'data-show': 'image', 'aria-pressed': 'true' }, 'Image'), el('button', { type: 'button', 'data-show': 'text', 'aria-pressed': 'false' }, 'Source'));

@@ -3137,3 +3137,62 @@ free text that the publisher seals; no format changes. Versions made before keep
 The gate could not finish on the disk of the machine it was run on. Builds carry debug information that no test reads, and each gate left its temporary files to the next. The dev profile now keeps line tables only: backtraces still have
 file and line, and a debugger shows no variables (`CARGO_PROFILE_DEV_DEBUG=2` brings them back). `verify.sh` gives every gate one directory for its temporary files, empties it after the gate, and removes builds that
 only one gate uses. It refuses to start with too little disk and prints the most it took, so the number in scripts/README.md can be checked by every run.
+
+### D292: a manifest that a release signs
+
+The server sends the code that handles the seed, so whoever holds the server can take seeds. That cannot be prevented while the app is a web page. It can be made visible: `/static/manifest.txt` lists the version
+and the SHA-256 of every file under `/static/`, the owner of the release key signs that text, and `kunai check-app` holds an instance to it. The build ID that the app shows is the hash of the manifest,
+so one short number names all of it. The signature is embedded in the program: an operator cannot forget to deploy it, and one who builds from changed source has a manifest whose signature does not fit.
+
+`check-app` looks at the pages too, since a page can load something the manifest does not name. It knows the exact script and style tags a release writes and the exact policy, and calls everything else wrong.
+It ends with 1 for an unsigned build. What a page says in words is not checked: an operator's plans, guides and official pins are their own.
+
+### D293: hashes on every load, and what enforces them
+
+Script and style tags have `integrity`. Modules that modules import get theirs from an import map with an `integrity` table, which is the one inline block a page has; its own hash is in the policy, so no other can run.
+WebAssembly is fetched with `integrity` read from that map, compiled once and handed over as a module. The folder worker, which is given the seed, was the gap: no browser checks what `new Worker(url)` loads.
+The page now fetches its two scripts with `integrity`, and starts the worker from a `blob:` of exactly those bytes; the policy allows workers from `blob:` alone.
+
+The instructions ask that the policy require the hashes. `require-sri-for` was removed from every browser. What ships in its place is the header `Integrity-Policy: blocked-destinations=(script)`, and that is sent. Browsers
+without it still check every hash that is there.
+
+A page that was open while the instance was upgraded may ask for a file of the older build and get the newer one, which its hash now refuses. It says so and asks for a reload.
+Before, it ran a mix of two builds.
+
+### D294: signatures by ssh-keygen
+
+Releases are signed with `ssh-keygen -Y sign`, Ed25519, under the purpose `kunai-release`. Whoever uses git has `ssh-keygen` on every system the installer supports, the owner keeps one file with a passphrase, and
+no service takes part. Looked at and not taken: Sigstore, whose identity would be GitHub's own, the party a signature is to be independent of; minisign, which nearly nobody has installed; GPG, for its weight.
+The CLI checks the same format itself, about sixty lines over the Ed25519 check that records use, tested with signatures that `ssh-keygen` made.
+
+CI cannot sign, so it leaves a draft. The signed list of sums begins with the version, or an old release could stand in for the one that was asked for. The source holds a placeholder, with which the installer installs nothing: an installer that
+skips the check until there is a key would go on skipping it. No setting replaces the key; the test puts its own into a copy of the script.
+
+### D295: Trusted Types
+
+The app runs under `require-trusted-types-for 'script'` with one policy, `kunai`, in `ui.js`. It passes HTML from kunai-render only, at four places, and script addresses that begin with `blob:` only, for the folder worker.
+Nothing changed in behaviour. Browsers without Trusted Types get the plain strings.
+
+### D296: the seed in a browser is wrapped
+
+IndexedDB held the seed as 32 bytes. It now holds it sealed with AES-GCM under a `CryptoKey` that WebCrypto made and will not export. A seed that is there in the old form is wrapped the next time it is read.
+This stops who gets a copy of the storage without the browser's own key store: a synced profile, a backup, malware that greps files. **It does not stop** a script in the page, which can ask for the key to be used, or
+somebody at the unlocked device. How well the browser guards the key on disk is the browser's matter: Chrome and Firefox keep it in the same profile directory, in another form, so a copy of the whole profile, opened in the same browser, still has both.
+
+WebCrypto exists only on https and on localhost. On an instance at a plain `http://` address in a home network the seed stays raw, as before.
+
+This is storage, not one of kunai's constructions: no record, key derivation or keychain changes, and nothing leaves the browser in this form.
+
+### D297: the CLI's directory is the owner's alone
+
+`~/.config/kunai` is made with mode 0700 and every file in it with 0600, from the first byte: opened with that mode, not changed after. Both programs put right what is there when they start, and follow no symbolic link.
+Where `KUNAI_CONFIG_DIR` names another directory, which may hold other people's files or be somebody's home, only kunai's files are closed, and the directory itself only if it holds nothing else.
+What cannot be changed is said and stops nothing.
+
+### D298: headers
+
+- HSTS for one year, without `includeSubDomains` or `preload`: those bind other hosts of the owner, which is the owner's to decide. Sent only when `KUNAI_PUBLIC_URL` is https.
+- `Permissions-Policy` denies what the app does not use, and leaves out features that Chromium says it does not know, each of which is a warning in every visitor's console.
+- `Cross-Origin-Resource-Policy` is `same-origin`, `cross-origin` at the block address (which is for anybody), and unset for `/s/`, whose files a person may embed.
+- robots.txt disallows the addresses of pins, links, blocks, the API and reports. A link that a crawler finds elsewhere stays out of an index only as far as the crawler obeys; `noindex` was there before.
+- A request's headers may take 16 KiB, else 431. hyper alone would close the connection above its buffer without an answer, so its buffer is larger and the limit is ours.

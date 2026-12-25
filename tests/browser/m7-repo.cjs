@@ -2,7 +2,7 @@
 // code, pictures and files with no preview, the check of the path from the
 // signed root, a server that lies about a listing, and an own folder opened
 // only in the browser. Usage: node m7-repo.cjs <base-url>
-const { base, person, go, ready, verdict, publish, landed, folder, run, assert, fs, path } = require('./lib.cjs');
+const { base, person, go, ready, verdict, publish, landed, folder, run, clipboard, assert, fs, path } = require('./lib.cjs');
 
 run('m7-repo', async (browser, ok) => {
   const big = Buffer.alloc(2 * 1024 * 1024 + 99);
@@ -34,7 +34,7 @@ run('m7-repo', async (browser, ok) => {
   assert.match(await page.textContent('#readme'), /Hello from a repository/);
   ok('a folder at a share link: the server lists it, the browser checks the list against the signed root and commit');
   await page.click('.clone [data-do="copy-clone"], #copy-clone');
-  const line = await page.evaluate(() => navigator.clipboard.readText());
+  const line = await clipboard(page);
   assert.strictEqual(line, `git clone ${link.replace(/^http/, 'kunai')}`);
   ok('the git clone line is copied whole');
 

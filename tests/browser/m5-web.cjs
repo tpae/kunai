@@ -2,7 +2,7 @@
 // and retries, verification that catches a lying server, new versions with
 // their diff, a reader with a link and one without, your pins, unpinning.
 // Usage: node m5-web.cjs <base-url>
-const { base, person, go, ready, pin: publish, copyShare, newLink, verdict, details, kunai, text, run, assert } = require('./lib.cjs');
+const { base, person, go, ready, pin: publish, copyShare, newLink, verdict, details, kunai, text, run, clipboard, assert } = require('./lib.cjs');
 
 const busy = (r) => r.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"busy","message":"server busy"}' });
 const type = (page) => page.textContent('#type-label');
@@ -49,7 +49,7 @@ run('m5-web', async (browser, ok) => {
   ok('a failed upload is not shown as pinned');
   await page.waitForSelector('.landing');
   const pin1 = await page.getAttribute('.landing', 'data-pin');
-  assert.strictEqual(await page.evaluate(() => navigator.clipboard.readText()), 'mine', 'pinning copies nothing');
+  assert.strictEqual(await clipboard(page), 'mine', 'pinning copies nothing');
   const link = await copyShare(page);
   assert.strictEqual(await text(link), md1);
   ok('after two failed uploads it is pinned, and nothing was copied before "Copy share link"');

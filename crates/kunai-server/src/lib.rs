@@ -25,6 +25,7 @@
 
 pub mod admin;
 pub mod api;
+pub mod assets;
 pub mod backup;
 pub mod car;
 pub mod check;
@@ -212,7 +213,7 @@ pub async fn serve_until(listener: tokio::net::TcpListener, state: AppState, mut
         let (mut told, open) = (told.clone(), Open::new(&state));
         tokio::spawn(async move {
             let mut b = Builder::new();
-            b.timer(TokioTimer::new()).header_read_timeout(header_timeout);
+            b.timer(TokioTimer::new()).header_read_timeout(header_timeout).max_buf_size(guard::READ_BUFFER);
             let mut conn = std::pin::pin!(b.serve_connection(TokioIo::new(guard::Stall::new(sock, idle)), TowerToHyperService::new(svc)));
             tokio::select! {
                 _ = conn.as_mut() => {}

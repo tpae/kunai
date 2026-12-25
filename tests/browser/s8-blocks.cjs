@@ -1,7 +1,7 @@
 // Blocks read from an address that is not the server's: where they come
 // from, how many at a time, what a block that was changed does, and files
 // too large for a browser. Usage: node s8-blocks.cjs <base-url>
-const { base, person, go, verdict, publish, landed, pin, folder, accessible, cliFor, run, assert, kunai } = require('./lib.cjs');
+const { base, person, go, verdict, publish, landed, pin, folder, accessible, cliFor, run, clipboard, assert, kunai } = require('./lib.cjs');
 
 const AT = base.replace('localhost', '127.0.0.1');
 const isBlock = (u) => u.startsWith(`${AT}/ipfs/`);
@@ -65,7 +65,7 @@ run('s8-blocks', async (browser, ok) => {
   const line = await page.textContent('#get-line');
   assert.strictEqual(line, `kunai get '${base}${own}/files/it%27s%20huge.bin' -o 'it'\\''s huge.bin'`.replace('%27', line.includes('%27') ? '%27' : "'\\''"));
   await page.click('#copy-get');
-  assert.strictEqual(await page.evaluate(() => navigator.clipboard.readText()), line);
+  assert.strictEqual(await clipboard(page), line);
   assert(seen.length < 30 && !(await page.locator('#download, #download-big').count()));
   await accessible(page, 'a file too large for the page');
   ok("a file too large for the browser: its name, its size and the command, and none of its pieces are fetched");

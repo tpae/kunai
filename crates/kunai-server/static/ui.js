@@ -235,3 +235,16 @@ export function wireLines(root, changed) {
     },
   };
 }
+
+/// The one way for text to become HTML or a script's address, which the
+/// policy of the pages asks for where the browser knows Trusted Types. HTML
+/// is only ever what kunai-render wrote, which sanitizes it; a script's address
+/// is only ever a `blob:` that folder.js made of files it checked.
+const rules = {
+  createHTML: (html) => html,
+  createScriptURL: (url) => {
+    if (!url.startsWith('blob:')) throw new TypeError('not a script of this app');
+    return url;
+  },
+};
+export const trusted = window.trustedTypes ? trustedTypes.createPolicy('kunai', rules) : rules;

@@ -289,6 +289,19 @@ async function accessible(page, name) {
   assert.deepStrictEqual(found, [], name);
 }
 
+/// What is on the clipboard. The app may only write there, so this asks from
+/// a page of the same address without the app's policy.
+async function clipboard(page) {
+  const blank = await page.context().newPage();
+  const at = `${base}/clipboard-of-the-test`;
+  await blank.route(at, (r) => r.fulfill({ contentType: 'text/html', body: '' }));
+  await blank.goto(at);
+  const got = await blank.evaluate(() => navigator.clipboard.readText());
+  await blank.close();
+  await page.bringToFront();
+  return got;
+}
+
 /// Run a test file's body with a browser, count its checks, and fail loudly.
 function run(name, body) {
   let checks = 0;
@@ -311,4 +324,4 @@ function run(name, body) {
   });
 }
 
-module.exports = { base, sealed, person, passkeys, ready, go, pin, landed, copyShare, newLink, newVersion, publish, learn, tokens, verdict, details, cli, kunai, text, seen, cliFor, cliIn, folder, accessible, run, assert, fs, os, path, execFileSync };
+module.exports = { base, sealed, person, passkeys, ready, go, pin, landed, copyShare, newLink, newVersion, publish, learn, tokens, verdict, details, cli, kunai, text, seen, cliFor, cliIn, folder, accessible, clipboard, run, assert, fs, os, path, execFileSync };

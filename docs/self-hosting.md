@@ -350,6 +350,7 @@ Run these with `docker compose -f deploy/compose.yaml exec kunai kunai-server <c
 | `deny <pin or CID> --reason "..."` | Stops serving it, refuses re-publishing, queues its removal from Kubo, and purges the CDN. Denying a pin deletes its share links, denying a version deletes the links to that version. You can only judge what someone shows you through a link: `/s/<token>` answers with the pin and version in the `kunai-pin` and `kunai-version` headers. Its blocks are deleted from the block store before the command ends, but for those another pin still uses |
 | `allow <pin or CID>` | Takes a pin or CID off the denylist. The deny deleted the blocks, so restore them from a backup and run `resync-kubo` afterwards |
 | `check` | Looks at the whole configuration, the data, the block store and Kubo, and names what is wrong. Ends with 1 if anything is |
+| `app-manifest` | Prints the version and the SHA-256 of every file the web app is made of, as `/static/manifest.txt` serves it. `kunai check-app <your address>` compares what is served with a signed release ([releases.md](releases.md)) |
 | `check-block-url [<url>]` | Tests the public block address from outside (see [The CDN rule](#the-cdn-rule)) |
 | `denylist` | Lists denied targets and reasons |
 | `remove <pin or version CID> --reason "..."` | Removes it for good, as its owner could. Whoever opens its address or a link to it reads that the instance removed it; so does its owner |

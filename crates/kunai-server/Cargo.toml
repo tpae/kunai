@@ -25,6 +25,7 @@ clap.workspace = true
 maud = "0.28"
 kunai-render.workspace = true
 sha2.workspace = true
+base64.workspace = true
 hyper = { version = "1", features = ["server", "http1"] }
 http-body-util = "0.1"
 hyper-util = { version = "0.1", features = ["tokio", "service"] }

@@ -9,16 +9,34 @@ use axum::response::Response;
 use std::sync::Arc;
 use std::time::Instant;
 
-pub const CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; \
-img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+/// `{MAP}` is the hash of the one inline block of a page, the import map.
+/// Workers come from `blob:` alone: folder.js makes them of files whose hashes
+/// it checked, which no browser does for a worker's address (D293).
+const CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval' '{MAP}'; style-src 'self'; \
+img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; worker-src blob:; base-uri 'none'; form-action 'self'; \
+frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types kunai";
+
+/// What the app uses is for its own pages, and the rest is for nobody.
+const PERMISSIONS: &str = "accelerometer=(), autoplay=(), camera=(), clipboard-read=(), \
+clipboard-write=(self), display-capture=(), encrypted-media=(), fullscreen=(), gamepad=(), geolocation=(), gyroscope=(), hid=(), \
+idle-detection=(), local-fonts=(), magnetometer=(), microphone=(), midi=(), payment=(), picture-in-picture=(), \
+publickey-credentials-create=(self), publickey-credentials-get=(self), screen-wake-lock=(), serial=(), storage-access=(), usb=(), \
+xr-spatial-tracking=()";
+
+/// The policy of a page of an instance that serves its own blocks.
+pub fn csp() -> String {
+    CSP.replace("{MAP}", crate::assets::import_map_hash())
+}
 
 /// What every answer says about where blocks are.
 pub struct Addresses {
     /// `Kunai-Blocks`: where clients read blocks from.
     blocks: HeaderValue,
-    /// The pages' policy: [`CSP`], and leave to connect to the block address
+    /// The pages' policy: [`csp`], and leave to connect to the block address
     /// where that is not this server.
     csp: HeaderValue,
+    /// People reach this instance over https: browsers are to use nothing else.
+    https: bool,
     /// The log is read by a program: a request is fields and not a sentence.
     fields: bool,
 }
@@ -26,12 +44,17 @@ pub struct Addresses {
 impl Addresses {
     pub fn new(s: &crate::AppState) -> Self {
         let base = s.block_base();
-        let csp = match &s.cfg.block_url {
-            Some(_) if base != s.cfg.public_url.trim_end_matches('/') => CSP.replace("connect-src 'self'", &format!("connect-src 'self' {base}")),
-            _ => CSP.into(),
-        };
+        let mut csp = csp();
+        if s.cfg.block_url.is_some() && base != s.cfg.public_url.trim_end_matches('/') {
+            csp = csp.replace("connect-src 'self'", &format!("connect-src 'self' {base}"));
+        }
         let value = |v: &str| HeaderValue::from_str(v).unwrap_or_else(|_| HeaderValue::from_static(""));
-        Addresses { blocks: value(base), csp: value(&csp), fields: s.cfg.log_format == crate::config::LogFormat::Json }
+        Addresses {
+            blocks: value(base),
+            csp: value(&csp),
+            https: s.cfg.public_url.starts_with("https://"),
+            fields: s.cfg.log_format == crate::config::LogFormat::Json,
+        }
     }
 }
 
@@ -62,6 +85,7 @@ pub async fn security(State(at): State<Arc<Addresses>>, req: Request, next: Next
     let api = path.starts_with("/api/");
     // Share links are for the people they were given to, not for search.
     let link = ["/s/", "/api/v1/grants"].iter().any(|p| req.uri().path().starts_with(p));
+    let shared = path.starts_with("/s/");
     let started = Instant::now();
     let mut res = next.run(req).await;
     let h = res.headers_mut();
@@ -80,6 +104,19 @@ pub async fn security(State(at): State<Arc<Addresses>>, req: Request, next: Next
     }
     set(h, header::X_FRAME_OPTIONS, "DENY");
     set(h, HeaderName::from_static("cross-origin-opener-policy"), "same-origin");
+    set(h, HeaderName::from_static("integrity-policy"), "blocked-destinations=(script)");
+    set(h, HeaderName::from_static("permissions-policy"), PERMISSIONS);
+    if at.https {
+        // Not for the domain's other hosts, which are not kunai's to speak for.
+        set(h, header::STRICT_TRANSPORT_SECURITY, "max-age=31536000");
+    }
+    // Who may load this into a page of their own. A picture behind a share
+    // link may be shown elsewhere, as it always could: that is not decided here.
+    if gateway {
+        set(h, HeaderName::from_static("cross-origin-resource-policy"), "cross-origin");
+    } else if !shared {
+        set(h, HeaderName::from_static("cross-origin-resource-policy"), "same-origin");
+    }
     if link {
         set(h, HeaderName::from_static("x-robots-tag"), "noindex");
         set(h, header::CACHE_CONTROL, "no-store");

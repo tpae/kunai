@@ -45,7 +45,11 @@ run('s5-shell', async (browser, ok) => {
   const page1 = await fetch(note, { headers: { accept: 'text/html' } });
   const csp = page1.headers.get('content-security-policy');
   assert(!/unsafe-inline|https?:|\*/.test(csp), csp);
-  const html = await page1.text();
+  // The import map is in the page, and the policy names its hash.
+  const whole = await page1.text();
+  const map = whole.match(/<script type="importmap">([^<]*)<\/script>/);
+  assert(csp.includes(`'sha256-${require('crypto').createHash('sha256').update(map[1]).digest('base64')}'`), 'the import map is not the one the policy allows');
+  const html = whole.replace(map[0], '');
   assert(!/<script(?![^>]*\ssrc=)|\sstyle=|\son\w+=|<style/i.test(html), 'inline script or style');
   ok(`the policy allows no other host and no inline script or style: ${csp}`);
 

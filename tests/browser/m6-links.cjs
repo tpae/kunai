@@ -2,7 +2,7 @@
 // owner's list; a link for one folder; ends and revoking; the secret
 // warning; and proof that neither a key nor a token leaves the author's
 // browser. Usage: node m6-links.cjs <base-url>
-const { base, person, go, pin: publish, landed, newLink, copyShare, newVersion, verdict, details, folder, cliFor, kunai, text, tokens, run, assert, fs } = require('./lib.cjs');
+const { base, person, go, pin: publish, landed, newLink, copyShare, newVersion, verdict, details, folder, cliFor, kunai, text, tokens, run, clipboard, assert, fs } = require('./lib.cjs');
 
 const AWS = 'AKIA' + 'Q'.repeat(16);
 
@@ -21,7 +21,7 @@ run('m6-links', async (browser, ok) => {
   assert.deepStrictEqual(JSON.parse(cli('--json', 'links', `${base}${own}`)).links, []);
   await page.evaluate(() => navigator.clipboard.writeText('before'));
   const link = await copyShare(page);
-  assert.strictEqual(await page.evaluate(() => navigator.clipboard.readText()), link);
+  assert.strictEqual(await clipboard(page), link);
   let [row] = JSON.parse(cli('--json', 'links', `${base}${own}`)).links;
   const week = row.ends - Date.now() / 1000;
   assert(week > 7 * 86400 - 120 && week <= 7 * 86400, `ends in ${week} s`);
@@ -56,7 +56,7 @@ run('m6-links', async (browser, ok) => {
   const words = async (n = 0) => (await page.locator('#links li').nth(n).innerText()).replace(/\s+/g, ' ');
   assert.match(await words(), /^Link [\w-]+ Revoke The whole pin Ends in \d days? Last used /);
   const forever = await newLink(page, { ends: 'Never', label: 'For the team' });
-  assert.strictEqual(await page.evaluate(() => navigator.clipboard.readText()), forever);
+  assert.strictEqual(await clipboard(page), forever);
   await page.waitForFunction(() => document.querySelectorAll('#links li').length === 2);
   assert.match(await words(), /^For the team Revoke The whole pin No end Not used yet/);
   assert.match(await page.textContent('#link-count'), /2 of 25/);

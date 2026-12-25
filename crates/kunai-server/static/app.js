@@ -2,21 +2,26 @@
 // the shell on all of them, then what the page itself needs.
 import * as kunai from './kunai.js';
 import { shell } from './shell.js';
+import { $, el, icon } from './ui.js';
 
 kunai.setRollbackHandler((question) => confirm(question));
 
 const pages = {
-  editor: () => import('./compose.js').then((m) => m.editorPage()),
-  pin: () => import('./pin.js').then((m) => m.pinPage()),
-  own: () => import('./pin.js').then((m) => m.ownPage()),
-  me: () => import('./account.js').then((m) => m.mePage()),
-  signin: () => import('./account.js').then((m) => m.signinPage()),
-  notice: () => (document.querySelector('#removed') ? import('./pin.js').then((m) => m.offTheList()) : import('./account.js').then((m) => m.deadPage())),
-  pins: () => import('./account.js').then((m) => m.pinsPage()),
+  editor: () => kunai.part('compose.js').then((m) => m.editorPage()),
+  pin: () => kunai.part('pin.js').then((m) => m.pinPage()),
+  own: () => kunai.part('pin.js').then((m) => m.ownPage()),
+  me: () => kunai.part('account.js').then((m) => m.mePage()),
+  signin: () => kunai.part('account.js').then((m) => m.signinPage()),
+  notice: () => (document.querySelector('#removed') ? kunai.part('pin.js').then((m) => m.offTheList()) : kunai.part('account.js').then((m) => m.deadPage())),
+  pins: () => kunai.part('account.js').then((m) => m.pinsPage()),
 };
 
 const page = pages[document.body.dataset.page];
 Promise.allSettled([shell(), page ? page() : null]).then((all) => {
   for (const r of all) if (r.status === 'rejected') console.error(r.reason);
+  // A page that lacks a part, or the key, cannot do its work, and says so.
+  const broken = all.find((r) => r.reason?.tell)?.reason;
+  if (broken) $('#main').prepend(el('div', { class: 'alert broken', role: 'alert' }, icon('alert', 20), el('span', { class: 'said' }, `${broken.message}.`),
+    broken.locked ? el('button', { type: 'button', class: 'ghost strong', id: 'forget-key', onclick: async () => { await kunai.signOut(); location.href = '/signin'; } }, 'Sign out') : null));
   document.documentElement.dataset.ready = 'true';
 });

@@ -1,7 +1,7 @@
 // A new pin, a new version of one, and the moment after. Keys, sealing and
 // signing happen in this browser; the server gets sealed blocks.
 import * as kunai from './kunai.js';
-import { $, $$, el, icon, copy, size, human, count, day, limits, planName, wireView, secretsIn, KIND_ICON } from './ui.js';
+import { $, $$, el, icon, copy, size, human, count, day, limits, planName, wireView, secretsIn, KIND_ICON, trusted } from './ui.js';
 import { addPasskey, saveKeyFile } from './account.js';
 
 const EXT = {
@@ -300,7 +300,7 @@ export async function editorPage() {
     if (!on) { text.focus(); return; }
     const box = $('#preview');
     const r = await kunai.renderer();
-    box.innerHTML = r.view(name.value.trim(), lang(), text.value)[1]; // sanitized by kunai-render
+    box.innerHTML = trusted.createHTML(r.view(name.value.trim(), lang(), text.value)[1]); // sanitized by kunai-render
     wireView(box);
   }
   $('#write').addEventListener('click', () => preview(false));
@@ -361,7 +361,7 @@ export async function editorPage() {
   }
 
   async function choose(list, stopped = () => false) {
-    const { chooser } = await import('./folder.js');
+    const { chooser } = await kunai.part('folder.js');
     quiet();
     const made = await chooser(list, {
       say,

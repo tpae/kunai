@@ -28,6 +28,10 @@ The first release that is meant to be installed. Protocol 2, and records of sche
 - Long histories clone and fetch several times faster over a slow connection.
 - The app's page loads the WebAssembly module when something needs it.
 - `kunai links | head` and the like end quietly.
+- `kunai check-app <instance>` says whether an instance serves exactly a signed release of the app, and which one. The app shows its build under "More".
+- Releases are signed. The installer checks the signature and installs nothing without it.
+- The key in your browser is sealed under a key that the browser does not hand out.
+- The CLI's configuration directory and its files are readable by you alone; existing ones are put right.
 - The app has one sidebar, a search box over the page (Ctrl K), and one Details
   button for versions, share links and Unpin.
 - Files and folders can be dropped on the page as soon as it shows; reading
@@ -37,6 +41,8 @@ The first release that is meant to be installed. Protocol 2, and records of sche
 
 - **Upgrade the server before the clients.** Once a pin has a head of schema 3, older clients cannot push to it.
 - Plans have `names_per_pin` and `versions_per_pin`.
+- New headers: HSTS when the public address is https, `Permissions-Policy`, `Cross-Origin-Resource-Policy`, `Integrity-Policy`, Trusted Types. A `robots.txt`. Request headers over 16 KiB answer 431.
+- A "disk full" refusal counts what the server can really use; a block store that is not there answers 503, not 404.
 - IPFS is told of the versions that branches and tags point at, and no longer of every version.
 - **Before you upgrade:** back up, then read `docs/runbook-upgrade.md`. The index and the
   block store are brought to their new versions when the server starts.

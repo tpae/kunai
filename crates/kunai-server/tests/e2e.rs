@@ -543,7 +543,7 @@ fn pin_pages() {
     let c = http();
     let seed = Seed::generate();
     let page = |url: &str| c.get(url).header("Accept", "text/html").send().unwrap();
-    let csp = kunai_server::headers::CSP;
+    let csp = kunai_server::headers::csp();
     assert!(!csp.contains("'unsafe-inline'") && !csp.contains("'unsafe-eval'"), "{csp}");
 
     // A Markdown pin with hostile HTML in it, through a share link.
@@ -567,6 +567,10 @@ fn pin_pages() {
         assert!(!html.contains(bad), "{bad} reached the page");
     }
     assert!(html.contains("Demo &lt;b&gt;title&lt;/b&gt;"), "title escaped");
+    // The import map is the one block that is in the page, and exactly once.
+    let map = format!(r#"<script type="importmap">{}</script>"#, kunai_server::assets::import_map());
+    assert_eq!(html.matches(&map).count(), 1);
+    let html = html.replace(&map, "");
     assert!(!html.contains("<script>") && html.matches("<script").count() == html.matches(r#"src="/static/"#).count(), "only kunai's own scripts, by address");
     // The way back to the latest version: there on an old one, else hidden.
     let newer = |hidden: &str| format!(r#"id="newer" href="{path}"{hidden}>"#);
@@ -628,7 +632,7 @@ fn pin_pages() {
 
     // Assets: one build directory, immutable; other builds and the
     // unversioned path are served uncached; unknown files 404.
-    let build = kunai_server::pages::build_id();
+    let build = kunai_server::assets::build_id();
     assert!(new.contains(&format!("/static/{build}/app.js")));
     let r = c.get(format!("{}/static/{build}/app.js", srv.base)).send().unwrap();
     assert_eq!(

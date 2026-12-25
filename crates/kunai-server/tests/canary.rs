@@ -61,19 +61,27 @@ fn the_canary_runs_each_step_and_leaves_nothing() {
     assert_eq!(metric(&s, "kunai_canary_runs_total{result=\"failed\"}"), Some(0.0));
     // Nobody outside is told.
     assert!(!get(&s.url("/healthz")).text().unwrap().contains("canary"));
-    // Cut off in the middle, and the next one takes away what it left.
+    s.kill();
+    // A run may have been under way: the next one takes away what it left.
+    s.run(&[("KUNAI_CANARY_SECS", "3")]);
+    within("the last run", 20, || metric(&s, "kunai_canary_runs_total{result=\"ok\"}").unwrap_or(0.0) >= 1.0);
+    assert_eq!(traces(&s), before);
+    s.cli(&["fsck"]);
+}
+
+#[test]
+#[cfg_attr(not(debug_assertions), ignore = "needs a debug build: a release server has no kill points (cargo test without --release runs it)")]
+fn the_next_canary_takes_away_what_a_kill_left() {
+    let mut s = Server::start(&[]);
+    let before = traces(&s);
     s.kill();
     s.run(&[("KUNAI_CANARY_SECS", "3600"), ("KUNAI_TEST_KILL_AT", "publish.committed")]);
     within("the end of a server that is killed", 20, || s.child.as_mut().unwrap().try_wait().unwrap().is_some());
     assert_ne!(traces(&s), before, "it was not cut off in the middle");
-    s.run(&[("KUNAI_CANARY_SECS", "1")]);
-    within("a run after that", 20, || metric(&s, "kunai_canary_runs_total{result=\"ok\"}").unwrap_or(0.0) >= 1.0);
-    s.kill();
-    // A run may have been under way; one more server sweeps and stops.
     s.run(&[("KUNAI_CANARY_SECS", "3")]);
-    within("the last run", 20, || metric(&s, "kunai_canary_runs_total{result=\"ok\"}").unwrap_or(0.0) >= 1.0);
+    within("a run after that", 20, || metric(&s, "kunai_canary_runs_total{result=\"ok\"}").unwrap_or(0.0) >= 1.0);
     assert_eq!(traces(&s), before);
-    assert!(s.cli(&["fsck"]).contains("no disagreement") || s.output(&["fsck"]).status.success());
+    s.cli(&["fsck"]);
 }
 
 #[test]

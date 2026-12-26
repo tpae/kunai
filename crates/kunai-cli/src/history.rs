@@ -16,8 +16,10 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Versions listed at once, and read ahead of a walk, at most.
-const WINDOW: usize = 256;
+/// Versions in one list of the instance, those read ahead of a walk at once,
+/// and how far it is read ahead, at most.
+const LIST: usize = 256;
+const WINDOW: usize = 1024;
 const AHEAD: u64 = 2048;
 
 /// Versions come out newest first, each once, each after every version met
@@ -57,6 +59,12 @@ impl<'a> Walk<'a> {
             low: u64::MAX,
             window: 8,
         }
+    }
+
+    /// Read far ahead from the start: all of the history is wanted.
+    pub fn far_ahead(&mut self) {
+        self.steps = AHEAD;
+        self.window = WINDOW;
     }
 
     /// Whether the source has the body of a version: its root tree, or its
@@ -177,7 +185,15 @@ impl<'a> Walk<'a> {
         self.news.clear();
         let before = self.low.min(n);
         let window = std::mem::replace(&mut self.window, 0);
-        let Some(list) = self.blocks.versions(&self.pin, before, window) else { return };
+        // Lists after the first are asked for beside it: numbers have no gaps,
+        // or few. Where they have, two lists overlap.
+        let starts: Vec<u64> = (0..window.div_ceil(LIST) as u64).map(|i| before.saturating_sub(i * LIST as u64)).filter(|b| *b > 1).collect();
+        let mut lists = crate::par::map(&starts, |b| self.blocks.versions(&self.pin, *b, window.min(LIST)));
+        if lists.first().is_none_or(Option::is_none) {
+            return;
+        }
+        let mut once = HashSet::new();
+        let list: Vec<[Cid; 2]> = lists.iter_mut().filter_map(Option::take).flatten().filter(|v| once.insert(v[0])).collect();
         for (_, rec) in self.take(&list).iter().filter(|(_, r)| r.n < before) {
             self.low = self.low.min(rec.n);
         }
@@ -187,7 +203,7 @@ impl<'a> Walk<'a> {
         self.bring(&far);
         // A list that leads nowhere is not asked for again.
         if self.low < before && self.low > 1 {
-            self.window = (window * 2).min(WINDOW);
+            self.window = if window < LIST { window * 2 } else { WINDOW };
         }
     }
 }

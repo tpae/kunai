@@ -29,7 +29,7 @@ const PARALLEL: usize = 4;
 const TOGETHER: usize = 64;
 const MAX_CIDS: usize = 4096;
 /// Versions whose records are asked for in one stream.
-const RECORDS: usize = 64;
+const RECORDS: usize = 128;
 
 /// How blocks are moved: `KUNAI_TRANSFER` is `stream` (streams or an
 /// error), `per-block` (one request per block, batches for uploads), or

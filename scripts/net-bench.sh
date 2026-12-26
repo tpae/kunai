@@ -17,7 +17,12 @@ DIR=${KUNAI_BENCH_DIR:-$HOME/kunai-bench}
 mkdir -p "$DIR/work"
 cargo build --release --locked -q -p kunai-tools
 case " $* " in *" --bin "*) ;; *) cargo build --release --locked -q -p kunai-server -p kunai-cli --bins --example many-pins ;; esac
-[ -d "$DIR/flask.git" ] || { git clone -q --mirror https://github.com/pallets/flask "$DIR/flask.git"; git --git-dir "$DIR/flask.git" for-each-ref --format='delete %(refname)' refs/pull | git --git-dir "$DIR/flask.git" update-ref --stdin; git --git-dir "$DIR/flask.git" repack -adq; }
+[ -d "$DIR/flask.git" ] || git clone -q --mirror https://github.com/pallets/flask "$DIR/flask.git"
+# Branches and tags, as they are pushed to kunai, and nothing else: git would clone more than kunai was given.
+if git --git-dir "$DIR/flask.git" for-each-ref --format='%(refname)' | grep -qv '^refs/heads/\|^refs/tags/'; then
+  git --git-dir "$DIR/flask.git" for-each-ref --format='delete %(refname)' | grep -v ' refs/heads/\| refs/tags/' | git --git-dir "$DIR/flask.git" update-ref --stdin
+  git --git-dir "$DIR/flask.git" repack -adq; git --git-dir "$DIR/flask.git" prune
+fi
 GO=215c4c3e561774392ce743a01070ba26e19f3103
 if [ ! -e "$DIR/snap/medium/.complete-$GO" ]; then
   rm -rf "$DIR/src/medium" "$DIR/snap/medium"; mkdir -p "$DIR/snap/medium/files"

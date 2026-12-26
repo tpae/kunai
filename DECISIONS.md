@@ -3439,3 +3439,19 @@ On a saturated server half of the unpins took over 1.7 s. Two causes:
 ### D331: the load test can sign its publishes before the clock starts
 
 `kunai-load` signs and checks as much for a publish as the server does. On one machine the two share the processors, and above a thousand publishes a second the test measured itself. With `--prepared` it signs first and only sends while the clock runs. Both the baseline and the final numbers of session 12 are measured so; the baseline's own client library made the requests for the baseline.
+
+### D332: git gets the files of a large fetch in parts
+
+`git index-pack` reads every object of a pack again and hashes it, on one core for a pack without deltas. For flask's history that was 1.8 s after everything had arrived. Now the files go in as packs of 24 MB or more while the rest still comes; each part is more than half as large as all before it, so that a large clone is a few packs. A fetch below 24 MB is one pack, as before.
+
+- **Commits, folders and tags are one pack, and it goes in last.** Whoever finds one of them in a repository may take what it leads to for complete, and so does kunai's next fetch. A fetch that breaks off can leave files that nothing names, which git's own housekeeping removes in time (`a_large_fetch_that_breaks_off_leaves_nothing_half_done`).
+- **The files are written while the history is still walked,** the newest versions first when the repository is empty. The streams of a clone are therefore cut the other way round: a version is sent without what the versions *after* it hold.
+- A clone reads the list of versions and their records 1,024 at a time from the start; a fetch into a repository that has something starts small, since it may meet a known commit soon.
+
+### D333: a push seals the files of 64 commits at once
+
+A commit is built on the one before it, so the import of a history used one core. What it seals is known before, from git's trees: the files that changed, up to 64 commits and 64 MB ahead, are read together and sealed and scanned for secrets on all cores. This is a guess that the builder checks: it uses such a file only for the path, the git ID, the mode and the key it was sealed for, and seals the rest itself. The blocks are the same either way (`a_history_is_sealed_as_its_files_are`).
+
+### D334: what may be kept between blocks
+
+A new zstd compressor is made for every block, because a used one could give other bytes (D310). To *de*compress, one context per thread is used again: the bytes that come out do not depend on it, and making one, with the dictionary, took longer than most blocks do. The same goes for zlib in git's packs, whose bytes nobody compares.

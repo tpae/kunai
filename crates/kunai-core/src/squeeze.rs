@@ -11,8 +11,9 @@
 //! under wasm32.
 
 use crate::{Error, MAX_BLOCK, Result};
+use std::cell::RefCell;
 use std::sync::OnceLock;
-use zstd_safe::{CCtx, CDict, CParameter, DCtx};
+use zstd_safe::{CCtx, CDict, CParameter, DCtx, DDict};
 
 /// Speed against size (D310).
 const LEVEL: i32 = 9;
@@ -49,9 +50,13 @@ pub fn unsqueeze(b: &[u8]) -> Result<Vec<u8>> {
     if zstd_safe::find_frame_compressed_size(frame) != Ok(frame.len()) {
         return Err(bad("not one frame"));
     }
+    // Reading comes out the same whatever was read before, so a thread keeps
+    // its context: making one costs more than a small block.
+    static DICT: OnceLock<DDict<'static>> = OnceLock::new();
+    thread_local!(static CONTEXT: RefCell<DCtx<'static>> = RefCell::new(DCtx::create()));
+    let dict = DICT.get_or_init(|| DDict::create(WORDS));
     let mut out = vec![0; size];
-    let mut d = DCtx::create();
-    match d.decompress_using_dict(&mut out[..], frame, WORDS) {
+    match CONTEXT.with_borrow_mut(|d| d.decompress_using_ddict(&mut out[..], frame, dict)) {
         Ok(n) if n == size => Ok(out),
         _ => Err(bad("it does not open")),
     }

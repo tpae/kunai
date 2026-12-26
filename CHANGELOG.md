@@ -26,7 +26,7 @@ The first release that is meant to be installed. Protocol 2, and records of sche
   removed after a time the instance sets. The app and the CLI say so when
   you publish.
 - A pin that the instance removed says so at its address, to its owner too.
-- Long histories clone and fetch several times faster over a slow connection.
+- Long histories clone and fetch several times faster over a slow connection, and a first push of one seals its files on all cores.
 - The app's page loads the WebAssembly module when something needs it.
 - `kunai links | head` and the like end quietly.
 - Content is compressed before it is encrypted: histories of source code take about a third of the space. `kunai publish --no-compress` and

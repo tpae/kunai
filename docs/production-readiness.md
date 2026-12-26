@@ -119,13 +119,14 @@ here. *Deferred*: known and left. `scripts/docs-test.sh` checks that each test n
 - **Rotation and delegation.** The design is in [design-rotation.md](design-rotation.md). A pin's ID is a key made from the seed,
   so a new seed is a new ID: rotation needs a signed statement that one ID follows another, in a new record. It is the first
   format change worth making, and the reviewer's question 8.
-- **Packing small blocks.** The index carries 50 million blocks without trouble, so it is not needed for that. It would help S3's price
-  per request, and it makes removal and `fsck` harder.
-- **Compression.** Nothing new. It must come before sealing, and sizes would then say more about the text than they do.
+- **Packing small blocks, and compression.** Both were built in session 12 (`KUNAI_PACKS`, layout 4). What compression tells by its size is in the
+  [threat model](threat-model.md#compression); packs need [rule 5](self-hosting.md#the-cdn-rule) at the CDN before they are turned on beside one.
+- **Storing differences between versions.** Not started. A difference needs the version it starts from, so a removed version would live on in the
+  next, a link to one version would have to open another, and an unchanged file could no longer be told by its hash.
 - **Uploads straight to the store.** Uploading was limited by the server's memory and is bounded; it was not what gave out. It would
   move the check of each hash to the store, which also has to refuse a block over its size.
-- **A second server.** The writer, not the machine, is the limit, so it would not help. Limits, locks and counts live in memory
-  ([scaling.md](scaling.md)).
+- **A second server.** The writer was the limit, and it is less of one now: a publish mostly waits for four flushes of the disk. A second server
+  would wait for the same ones. Limits, locks and counts live in memory ([scaling.md](scaling.md)).
 - **Publishing a key openly.** Then the operator could be told what is in a pin, and would have to act on it. Lifetimes, reports and
   the CDN's cache were all built on the server not knowing.
 - **Public profiles.** `owned` works because an account is private to the operator. A public one ties a person's pins together for everybody.

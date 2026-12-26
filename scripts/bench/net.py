@@ -265,6 +265,7 @@ def go(store, ms):
 
 def flask(store, ms):
     bare = os.path.join(A.dir, "flask.git")
+    shutil.rmtree(os.path.join(bare, "kunai"), ignore_errors=True)  # what the helper remembered of the run before
     s = Server(store, ms)
     env, _ = cli(s)
     kunai = os.path.join(A.bin, "kunai")

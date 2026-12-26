@@ -11,7 +11,7 @@ use kunai_core::fetch::Which;
 use kunai_core::keys::Seed;
 use kunai_core::pinid::PinId;
 use kunai_server::{AppState, Config};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -890,6 +890,55 @@ fn a_new_pin_starts_with_a_whole_history() {
     assert_eq!(std::fs::read(e.join("two.txt")).unwrap(), b"two\n");
 }
 
+/// The files of many commits are sealed at once, before the commits are
+/// built. What comes out is what the same files give when they are published
+/// as they are, block for block: also after a rename, a change of mode, a
+/// change that was taken back, and with equal files at two paths.
+#[test]
+fn a_history_is_sealed_as_its_files_are() {
+    use std::os::unix::fs::PermissionsExt;
+    let srv = start(false, |_| {});
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let me = Who::owner(&seed);
+
+    let file = |data: Vec<u8>, exec| FileNode::File { data, exec };
+    let text = b"one line of text\n".repeat(40);
+    let files = BTreeMap::from([
+        ("hello.txt".to_string(), file(b"hello\n".to_vec(), false)),
+        ("a/one.txt".into(), file(text.clone(), false)),
+        ("c/one.txt".into(), file(text.clone(), true)),
+        ("large.bin".into(), file(noise(2 << 20), false)),
+    ]);
+    let other = start(false, |_| {});
+    let inst2 = Instance::new(&other.base);
+    let pin = publish(&inst2, &seed, &files);
+    let same = kunai_core::fetch::at(&inst2, &pin, Which::Latest, kunai_cli::now()).unwrap();
+
+    let index = kunai_cli::index_of(&seed, &pin).unwrap();
+    let (_t, d, again) = unpublished(&srv, &seed, index);
+    assert_eq!(again, pin);
+    let commit = |what: &str| {
+        git(&d, &me, &["add", "-A"]);
+        git(&d, &me, &["commit", "-q", "-m", what]);
+    };
+    write(&d, "a/one.txt", &text);
+    write(&d, "b/one.txt", &text);
+    commit("equal files");
+    write(&d, "a/one.txt", b"changed\n");
+    write(&d, "large.bin", &noise(2 << 20));
+    commit("a change and a large file");
+    write(&d, "a/one.txt", &text);
+    git(&d, &me, &["mv", "b", "c"]);
+    commit("taken back, and a folder renamed");
+    std::fs::set_permissions(d.join("c/one.txt"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    commit("a mode");
+    git(&d, &me, &["push", "-q", "origin", "main"]);
+    let at = kunai_core::fetch::at(&inst, &pin, Which::Latest, kunai_cli::now()).unwrap();
+    assert_eq!(at.version.n, 5);
+    assert_eq!(at.version.body_cid(), same.version.body_cid());
+}
+
 /// A repository with one commit, and `origin` set to a pin that does not
 /// exist yet.
 fn unpublished(srv: &Srv, seed: &Seed, index: u64) -> (tempfile::TempDir, PathBuf, PinId) {
@@ -1561,6 +1610,49 @@ fn a_corrupted_block_fails_the_clone_and_writes_nothing() {
     let packs: Vec<_> = std::fs::read_dir(d.join(".git/objects/pack")).unwrap().collect();
     assert!(packs.is_empty(), "{packs:?}");
     assert!(!git_in(&d, &Who::reader(), &["rev-parse", "--verify", "origin/main"]).ok);
+}
+
+/// Of a large fetch git gets the files in parts, while the rest still comes.
+/// One that breaks off then leaves files and nothing that names them, so that
+/// the next does not take a commit or a folder for complete.
+#[test]
+fn a_large_fetch_that_breaks_off_leaves_nothing_half_done() {
+    let srv = start(false, |_| {});
+    let inst = Instance::new(&srv.base);
+    let seed = Seed::generate();
+    let mut files = sample(1, 2, "large");
+    for (i, d) in noise(40 << 20).chunks(1_000_000).enumerate() {
+        files.insert(format!("m/{i}"), FileNode::File { data: d.to_vec(), exec: false });
+    }
+    let pin = publish(&inst, &seed, &files);
+    let me = Who::owner(&seed);
+    let packs =
+        |d: &Path| std::fs::read_dir(d.join(".git/objects/pack")).unwrap().filter(|e| e.as_ref().unwrap().path().extension() == Some("pack".as_ref())).count();
+    let kinds =
+        |d: &Path| git(d, &me, &["cat-file", "--batch-all-objects", "--batch-check=%(objecttype)"]).lines().map(str::to_string).collect::<BTreeSet<_>>();
+    let (_a, a) = clone(&srv, &pin, &me);
+    assert_eq!(packs(&a), 3, "two of files, and one that names them");
+    git(&a, &me, &["fsck", "--full", "--strict"]);
+
+    // The one large file is the last to be written.
+    let at = kunai_core::fetch::at(&inst, &pin, Which::Latest, kunai_cli::now()).unwrap();
+    let access = Reader::owner(&seed, &pin, Which::Latest).unwrap().access;
+    let big = access.find(&mut |c| kunai_core::fetch::Source::block(&inst, c), &at.version, "assets/big.bin").unwrap().unwrap();
+    tokio::runtime::Runtime::new().unwrap().block_on(srv._state.store.damage_for_tests(&big.child.cid.to_string())).unwrap();
+    let t = tempfile::tempdir().unwrap();
+    git(t.path(), &me, &["init", "-q", "r"]);
+    let d = t.path().join("r");
+    git(&d, &me, &["remote", "add", "origin", &url(&srv, &pin)]);
+    let o = git_in(&d, &me, &["fetch", "origin"]);
+    assert!(!o.ok && o.stderr.contains("does not match"), "{}", o.stderr);
+    assert_eq!(kinds(&d), BTreeSet::from(["blob".to_string()]));
+    assert!(std::fs::read_dir(d.join(".git/objects")).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with("tmp")));
+
+    change(&inst, &seed, &pin, "assets/big.bin", b"small now\n");
+    git(&d, &me, &["fetch", "-q", "--depth", "1", "origin"]);
+    git(&d, &me, &["fsck", "--full", "--strict"]);
+    git(&d, &me, &["checkout", "-q", "main"]);
+    assert_eq!(std::fs::read(d.join("m/7")).unwrap(), std::fs::read(a.join("m/7")).unwrap());
 }
 
 /// A push honours a re-key: a folder that was locked, deleted and made again

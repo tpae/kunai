@@ -29,11 +29,11 @@ use kunai_core::git::{self, Oid, hex, parse_oid};
 use kunai_core::keys::Seed;
 use kunai_core::names::{BRANCHES, Names, Ref, TAGS, check_ref, tag_target};
 use kunai_core::records::{Finding, Meta};
-use kunai_core::tree::{self, Change, Child, Fetch, PathKeys};
+use kunai_core::tree::{self, Block, Change, Child, Fetch, PathKeys};
 use kunai_core::verify::PinState;
 use kunai_core::wire::{BatchBody, BatchVersion, MAX_HAVE};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Write as _;
 use std::process::{Command, Stdio};
 use std::rc::Rc;
@@ -298,6 +298,8 @@ struct Pusher<'a> {
     roots: HashMap<Oid, Child>,
     /// Directories of the piece before, which the next one starts from.
     dirs: Arc<HashMap<Cid, Vec<u8>>>,
+    /// Files of the next commits, sealed ahead.
+    ready: Ready,
     /// What this push published that nothing it published follows from.
     frontier: Vec<Cid>,
     /// Versions that got a child in this push.
@@ -365,6 +367,7 @@ impl<'a> Pusher<'a> {
             remembered: Remembered::open(&s.pin),
             roots: HashMap::new(),
             dirs: Default::default(),
+            ready: Ready::new(),
             frontier: vec![],
             parents: HashSet::new(),
             published: 0,
@@ -440,16 +443,29 @@ impl<'a> Pusher<'a> {
             self.s.note(&format!("{} commits to publish, some at a time; a push that is cut goes on where it stopped", new.len()));
         }
         let mut stats = TreeStats::default();
-        let mut at = 0;
+        let (mut at, mut seen) = (0, 0);
         loop {
             let (mut piece, mut store) = (vec![], Store::default());
             while at < new.len() && piece.len() < PIECE_COMMITS && store.bytes < PIECE_BYTES {
+                if !single && at == seen {
+                    seen = (at + AHEAD).min(new.len());
+                    self.seal_ahead(&new[at..seen])?;
+                }
                 let b = if single { self.build_text(&new[at])? } else { self.build_commit(&new[at], &mut store, &mut stats)? };
                 piece.push(b);
                 at += 1;
             }
             // Read again for the next piece: this is not kept for a history.
             stats = TreeStats::default();
+            // Catch what the builder refuses (a version record over the
+            // record cap) before anything of this piece is sent.
+            let (seed, index, now) = (&self.seed, self.index, crate::now());
+            for refused in crate::par::map(&piece, |b| match &b.data {
+                Data::Tree(c) => build::prepare_commit(seed, index, 1, &[], c, now).err().map(|e| anyhow!("commit {}: {e:#}", short(&b.id))),
+                Data::Text(..) => None,
+            }) {
+                refused.map_or(Ok(()), Err)?;
+            }
             let last = at == new.len();
             if last {
                 for (id, what) in &extra {
@@ -676,6 +692,7 @@ impl<'a> Pusher<'a> {
             least: Least::default(),
             spool: &mut store.spool,
             secrets,
+            ready: &self.ready,
         };
         diff(&mut self.db, base_tree, want, "", &mut found)?;
         let least = found.least;
@@ -694,6 +711,79 @@ impl<'a> Pusher<'a> {
         Ok((root, least))
     }
 
+    /// Read what these commits change, and seal the files on all threads: a
+    /// history has a few files in each commit, and one commit is built on the
+    /// other. A guess, from git's trees alone: [`diff`] uses a file only for
+    /// the path, bytes, mode and key it was sealed for, and makes the rest.
+    fn seal_ahead(&mut self, commits: &[Oid]) -> Result<()> {
+        self.ready.clear();
+        let mut kept = self.db.read_many(commits)?;
+        let mut pairs = vec![];
+        let read: Vec<(Oid, Option<Oid>)> =
+            commits.iter().filter_map(|c| git::parse_commit(&kept.get(c)?.1).ok()).map(|c| (c.tree, c.parents.first().copied())).collect();
+        let before: Vec<Oid> = read.iter().filter_map(|(_, p)| *p).filter(|p| !kept.contains_key(p)).collect::<BTreeSet<_>>().into_iter().collect();
+        kept.extend(self.db.read_many(&before)?);
+        for (tree, parent) in read {
+            let old = parent.and_then(|p| git::parse_commit(&kept.get(&p)?.1).ok()).map(|c| c.tree);
+            pairs.push((old, tree, String::new()));
+        }
+        let (mut done, mut files) = (HashSet::new(), vec![]);
+        while !pairs.is_empty() {
+            let ask: BTreeSet<Oid> = pairs.iter().flat_map(|(a, b, _)| a.iter().chain([b])).filter(|o| !kept.contains_key(*o)).copied().collect();
+            kept.extend(self.db.read_many(&ask.into_iter().collect::<Vec<_>>())?);
+            let mut below = vec![];
+            for (old, new, prefix) in pairs {
+                if old == Some(new) || !done.insert((old, new, prefix.clone())) {
+                    continue;
+                }
+                let entries = |o: Oid| kept.get(&o).filter(|t| t.0 == "tree").and_then(|t| parse_tree(&t.1).ok()).unwrap_or_default();
+                let was: HashMap<Vec<u8>, (String, Oid)> = old.map(entries).unwrap_or_default().into_iter().map(|e| (e.name, (e.mode, e.oid))).collect();
+                for e in entries(new) {
+                    let before = was.get(&e.name);
+                    let Ok(name) = String::from_utf8(e.name) else { continue };
+                    if before.is_some_and(|(m, o)| *m == e.mode && *o == e.oid) {
+                        continue;
+                    }
+                    match git::plain_mode(&e.mode) {
+                        "40000" => {
+                            let old = before.filter(|(m, _)| git::plain_mode(m) == "40000").map(|(_, o)| *o);
+                            below.push((old, e.oid, format!("{prefix}{name}/")));
+                        }
+                        "100644" | "100755" => files.push((format!("{prefix}{name}"), e.oid, e.mode)),
+                        _ => {}
+                    }
+                }
+            }
+            pairs = below;
+        }
+        self.db.keep(kept);
+        // Each once, as many as may be in memory. The others are made in turn.
+        let mut once = HashSet::new();
+        files.retain(|f| once.insert(f.clone()));
+        let sizes = self.db.look_up(&files.iter().map(|f| f.1).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>())?;
+        let mut bytes = 0;
+        files.retain(|f| {
+            let n = sizes.get(&f.1).copied().unwrap_or(u64::MAX);
+            let fits = n <= pieces::SMALL && bytes + n <= AHEAD_BYTES;
+            bytes += if fits { n } else { 0 };
+            fits
+        });
+        let blobs = self.db.read_many(&files.iter().map(|f| f.1).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>())?;
+        let (root, floors) = (self.root_key(), self.floors());
+        let sealed = crate::par::map(&files, |(path, id, mode)| {
+            let data = &blobs.get(id).filter(|b| b.0 == "blob")?.1;
+            let (mut key, mut at) = (root.clone(), String::new());
+            for part in path.split('/') {
+                at = tree::join(&at, part);
+                key = key.child(part, floors.at(&at));
+            }
+            let (child, blocks) = tree::build_file(path.rsplit('/').next()?, data, mode == "100755", &key).ok()?;
+            Some(Sealed { child, blocks, found: build::findings(path, &crate::dir::scan_file(data)) })
+        });
+        self.ready = files.into_iter().zip(sealed).filter_map(|(f, s)| Some((f, s?))).collect();
+        Ok(())
+    }
+
     fn build_commit(&mut self, id: &Oid, store: &mut Store, stats: &mut TreeStats) -> Result<Built> {
         let c = self.read_commit(id)?;
         let r = (|| {
@@ -702,10 +792,6 @@ impl<'a> Pusher<'a> {
             let (root, least) = self.build_tree(base, c.tree, store, &mut secrets)?;
             self.roots.insert(*id, root.clone());
             let commit = build::Commit { root, title: title_of(&c.fields.message), fields: c.fields.clone(), findings: secrets.report(id) };
-            // Catch what the builder refuses (a version record over the
-            // record cap) before anything of this piece is sent.
-            let none: Vec<Parent> = vec![];
-            build::prepare_commit(&self.seed, self.index, 1, &none, &commit, crate::now())?;
             Ok(Built { id: *id, parents: c.parents.clone(), data: Data::Tree(commit), summary: stats.of(&mut self.db, &c.tree)?, least })
         })();
         r.map_err(|e: anyhow::Error| anyhow!("commit {}: {e:#}", short(id)))
@@ -1038,6 +1124,20 @@ fn rev_list(db: &mut GitDb, wants: &[Oid], have: &[Oid]) -> Result<Vec<Oid>> {
     Ok(String::from_utf8_lossy(&out.stdout).lines().filter_map(parse_oid).collect())
 }
 
+/// Commits whose files are sealed at once, and how many bytes of files.
+const AHEAD: usize = 64;
+const AHEAD_BYTES: u64 = 64 << 20;
+
+/// A file that was sealed before its commit was built.
+struct Sealed {
+    child: Child,
+    blocks: Vec<Block>,
+    found: Vec<Finding>,
+}
+
+/// By path, git ID and mode.
+type Ready = HashMap<(String, Oid, String), Sealed>;
+
 /// Blocks built and not published yet.
 #[derive(Default)]
 struct Store {
@@ -1107,8 +1207,8 @@ pub fn parse_tree(body: &[u8]) -> Result<Vec<TreeEntry>> {
 #[derive(Default)]
 struct Secrets {
     /// Files read and not scanned yet: they are scanned side by side, some
-    /// megabytes at a time.
-    waiting: Vec<(String, Vec<u8>)>,
+    /// megabytes at a time. Or what was found, for one that was scanned.
+    waiting: Vec<(String, std::result::Result<Vec<u8>, Vec<Finding>>)>,
     bytes: usize,
     found: Vec<Finding>,
 }
@@ -1118,9 +1218,16 @@ impl Secrets {
 
     fn file(&mut self, path: &str, data: Vec<u8>) {
         self.bytes += data.len();
-        self.waiting.push((path.to_string(), data));
+        self.waiting.push((path.to_string(), Ok(data)));
         if self.bytes >= Self::AT_ONCE {
             self.scan();
+        }
+    }
+
+    /// A file that was scanned ahead.
+    fn scanned(&mut self, found: &[Finding]) {
+        if !found.is_empty() {
+            self.waiting.push((String::new(), Err(found.to_vec())));
         }
     }
 
@@ -1134,7 +1241,10 @@ impl Secrets {
     fn scan(&mut self) {
         let files = std::mem::take(&mut self.waiting);
         self.bytes = 0;
-        for f in crate::par::map(&files, |(path, data)| build::findings(path, &crate::dir::scan_file(data))) {
+        for f in crate::par::map(&files, |(path, data)| match data {
+            Ok(data) => build::findings(path, &crate::dir::scan_file(data)),
+            Err(found) => found.clone(),
+        }) {
             self.found.extend(f);
         }
     }
@@ -1171,6 +1281,7 @@ struct Found<'a, 'b> {
     least: Least,
     spool: &'a mut Spool,
     secrets: &'a mut Secrets,
+    ready: &'a Ready,
 }
 
 /// The changes that turn git tree `old` into `new`, with the blocks of
@@ -1216,10 +1327,22 @@ fn diff(db: &mut GitDb, old: Option<Oid>, new: Oid, prefix: &str, out: &mut Foun
                 }
             }
             "100644" | "100755" | "120000" => {
-                let blob = db.read_blob(&e.oid, &path, out.spool)?.ok_or_else(|| anyhow!("blob {} of {path} is missing", short(&e.oid)))?;
                 let key = out.keys.key(out.src, &path).map_err(|err| anyhow!("{path}: {err}"))?;
                 // Not a mode change of text that is published already.
                 let known = before.is_some_and(|(m, o)| m.starts_with("100") && *o == e.oid);
+                let made = (path.clone(), e.oid, e.mode.clone());
+                if let Some(s) = out.ready.get(&made).filter(|s| s.child.key == key && s.child.key.squeezes() == key.squeezes()) {
+                    out.least.add(&s.blocks, &Pieces::new());
+                    out.blocks.extend(s.blocks.iter().cloned());
+                    if !known {
+                        out.secrets.scanned(&s.found);
+                    }
+                    let mut c = s.child.clone();
+                    c.entry.set_mode(&e.mode);
+                    out.changes.push(Change::Put(path, c));
+                    continue;
+                }
+                let blob = db.read_blob(&e.oid, &path, out.spool)?.ok_or_else(|| anyhow!("blob {} of {path} is missing", short(&e.oid)))?;
                 let mut c = match blob {
                     Blob::Here(data) => {
                         let (c, b) =

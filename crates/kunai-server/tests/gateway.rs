@@ -163,8 +163,6 @@ fn a_block_by_its_hash() {
     }
 }
 
-/// An unpin and a takedown delete the blocks from the store, which is what
-/// a public block address serves, and only then is the CDN told.
 /// Many blocks in one request: the same bytes as one by one, and nothing that
 /// one by one would not give.
 #[test]
@@ -220,6 +218,8 @@ fn several_blocks_in_one_request() {
     }
 }
 
+/// An unpin and a takedown delete the blocks from the store, which is what
+/// a public block address serves, and only then is the CDN told.
 #[test]
 fn removed_blocks_leave_the_store_before_the_purge() {
     let hook = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -266,18 +266,19 @@ fn removed_blocks_leave_the_store_before_the_purge() {
     let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
     let there = |cid: &str| rt().block_on(Store::open_for_tests(&srv.cfg).unwrap().get_block(cid)).unwrap().is_some();
-    let purged = |cid: &str| {
+    // Whether the store still had it, each time the hook was told of it.
+    let told = |cid: &str| {
         let want = [format!("{blocks}/ipfs/{cid}"), format!("{blocks}/ipfs/{cid}?format=raw")];
         for _ in 0..100 {
             let s = seen.lock().unwrap().clone();
             if want.iter().all(|w| s.iter().any(|(u, _)| u == w)) {
-                assert!(s.iter().filter(|(u, _)| want.contains(u)).all(|(_, there)| !there), "purged while the store still served {cid}");
-                return;
+                return s.into_iter().filter(|(u, _)| want.contains(u)).map(|(_, there)| there).collect::<Vec<_>>();
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         panic!("{cid} was not purged: {:?}", seen.lock().unwrap());
     };
+    let purged = |cid: &str| assert!(told(cid).iter().all(|there| !there), "purged while the store still served {cid}");
 
     let p = kunai_cli::publish_new(&inst, &seed, b"one\n", meta_for("text", None), &[]).unwrap();
     let pin = PinId::parse(&p.pin).unwrap();
@@ -287,7 +288,9 @@ fn removed_blocks_leave_the_store_before_the_purge() {
     assert!(!there(&p.content) && there(&p.version) && there(&p2.content));
     purged(&p.content);
     // The version's signed record stays while its pin does, so what was
-    // said of it above does not count.
+    // said of it above does not count: once it was said, which is in another
+    // request than the content's.
+    told(&p.version);
     seen.lock().unwrap().clear();
     kunai_cli::unpin(&inst, &seed, &pin, None).unwrap();
     for c in [&p.version, &p2.version, &p2.content] {

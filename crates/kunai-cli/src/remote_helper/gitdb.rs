@@ -62,6 +62,8 @@ pub struct GitDb {
     known: HashMap<Oid, bool>,
     /// Trees that are not in the repository.
     lent: HashMap<Oid, Vec<u8>>,
+    /// Objects read ahead, with their type (see [`GitDb::keep`]).
+    kept: HashMap<Oid, (String, Vec<u8>)>,
 }
 
 impl GitDb {
@@ -75,7 +77,7 @@ impl GitDb {
             .context("running git cat-file")?;
         let input = BufWriter::new(child.stdin.take().unwrap());
         let output = BufReader::new(child.stdout.take().unwrap());
-        Ok(GitDb { child, input, output, known: HashMap::new(), lent: HashMap::new() })
+        Ok(GitDb { child, input, output, known: HashMap::new(), lent: HashMap::new(), kept: HashMap::new() })
     }
 
     /// The type and bytes of an object, or `None` if the repository lacks it.
@@ -83,9 +85,36 @@ impl GitDb {
         if let Some(b) = self.lent.get(oid) {
             return Ok(Some(("tree".into(), b.clone())));
         }
+        if let Some(k) = self.kept.get(oid) {
+            return Ok(Some(k.clone()));
+        }
         let Some((kind, size)) = self.ask(oid)? else { return Ok(None) };
         let body = self.body(size)?;
         Ok(Some((kind, body)))
+    }
+
+    /// Read many objects without waiting for git once for each. Requests are
+    /// written a few hundred at a time: they fit a pipe, so git can wait for
+    /// us to read while we never wait for it to. What is missing is left out.
+    pub fn read_many(&mut self, oids: &[Oid]) -> Result<HashMap<Oid, (String, Vec<u8>)>> {
+        let mut out = HashMap::with_capacity(oids.len());
+        for chunk in oids.chunks(500) {
+            for o in chunk {
+                writeln!(self.input, "contents {}", hex(o))?;
+            }
+            self.input.flush()?;
+            for o in chunk {
+                if let Some((kind, size)) = self.answer(o)? {
+                    out.insert(*o, (kind, self.body(size)?));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Have these commits and trees at hand until the next call.
+    pub fn keep(&mut self, objects: HashMap<Oid, (String, Vec<u8>)>) {
+        self.kept = objects;
     }
 
     /// Let [`GitDb::read`] find a tree the repository does not have.
@@ -156,6 +185,10 @@ impl GitDb {
     fn ask(&mut self, oid: &Oid) -> Result<Option<(String, u64)>> {
         writeln!(self.input, "contents {}", hex(oid))?;
         self.input.flush()?;
+        self.answer(oid)
+    }
+
+    fn answer(&mut self, oid: &Oid) -> Result<Option<(String, u64)>> {
         let mut line = String::new();
         self.output.read_line(&mut line)?;
         let parts: Vec<&str> = line.trim_end().split(' ').collect();

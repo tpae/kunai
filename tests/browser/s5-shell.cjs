@@ -235,7 +235,9 @@ run('s5-shell', async (browser, ok) => {
   await p.keyboard.press('Enter');
   await p.waitForSelector('#share-link');
   assert.strictEqual((await focus()).id, 'copy-landed');
-  await tabTo((f) => f.id === 'keep-passkey');
+  await tabTo((f) => f.id === 'keep-open');
+  await p.keyboard.press('Enter');
+  assert.strictEqual((await focus()).id, 'keep-passkey');
   await p.keyboard.press('Enter');
   await p.waitForFunction(() => /This pin is yours/.test(document.querySelector('#keep-it').textContent));
   await p.focus('#landed h1');

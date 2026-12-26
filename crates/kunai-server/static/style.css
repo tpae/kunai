@@ -533,7 +533,7 @@ a.ver:hover{background:var(--g1c)}
 .landing{display:flex;flex-direction:column;align-items:center;gap:22px;width:100%}
 .landing .mark{animation:land .34s cubic-bezier(.2,.9,.3,1.25)}
 @keyframes land{from{transform:translate(30px,-48px) rotate(10deg);opacity:0}}
-.landing h1{font-size:40px;font-weight:500;letter-spacing:-.03em;line-height:1.02}
+.landing h1{text-wrap:balance;font-size:40px;font-weight:500;letter-spacing:-.03em;line-height:1.02}
 .landing .landed-name{display:none;font-family:var(--mono);font-size:14px;color:var(--g8f)}
 .landed-link{width:100%;max-width:500px;display:flex;align-items:center;gap:10px;border:1px solid var(--g3a);background:var(--g00);padding:5px 5px 5px 16px;text-align:left}
 .landed-link>svg{display:none}
@@ -541,13 +541,13 @@ a.ver:hover{background:var(--g1c)}
 .landed-link button{height:40px;flex-shrink:0;padding:0 14px 0 10px;background:var(--gff);color:var(--g00);font-size:14px;font-weight:600;display:flex;align-items:center;gap:6px}
 .share-it{width:100%;max-width:500px;display:flex;flex-direction:column;align-items:center;gap:14px}
 .share-it .alert{width:100%;border:1px solid var(--g2e);text-align:left}
-.landing .then{display:flex;gap:8px}
-.landing .then a{min-height:44px;padding:0 16px;background:var(--g1c);color:var(--gf2);font-size:14px;font-weight:500;display:flex;align-items:center;gap:8px;text-decoration:none}
-.landing .then .again{display:none}
-.keepit{margin-top:14px;width:100%;max-width:500px;border:1px solid var(--g26);background:var(--g00);padding:16px 18px;display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;text-align:left}
-.keepit>span{flex:1 1 240px;min-width:0;display:flex;flex-direction:column;gap:3px}
-.keepit strong{font-size:14px;font-weight:600}
-.keepit span span{font-size:13px;line-height:1.5;color:var(--ga8)}
+.landing .then{min-height:44px;padding:0 16px;background:var(--g1c);color:var(--gf2);font-size:14px;font-weight:500;display:flex;align-items:center;gap:8px;text-decoration:none}
+.keepit{margin-top:14px;width:100%;max-width:500px;display:flex;flex-direction:column;align-items:center;gap:6px;font-size:13px;line-height:1.5;color:var(--ga8)}
+.keeplink{display:flex;align-items:center;gap:8px;color:var(--gd0)}
+.keeplink .linkish{min-height:32px;font-size:13px}
+#keep-ways{margin-top:10px;width:100%;border:1px solid var(--g26);padding:16px 18px;display:flex;flex-direction:column;gap:14px;text-align:left}
+.three{display:flex;flex-wrap:wrap;gap:8px}
+#keep-ways .phrasebox{padding:0}
 
 /* Account and pins */
 .accountpage{width:100%}
@@ -673,7 +673,8 @@ ul.rows{display:block;min-width:0;font-family:inherit;border-bottom:1px solid va
   body[data-page="editor"] .pane:has(#landed:not([hidden])) .bar{border:0}
   .pane{min-height:0}
   .scroll.center{padding:32px 20px}
-  .notice h1,.landing h1{font-size:26px}
+  .notice h1{font-size:26px}
+  .landing h1{font-size:28px}
 
   .pinbar{height:auto;flex-wrap:wrap;gap:8px 10px;padding:16px 20px 14px;border-bottom:0}
   .pinbar h1{flex:1;font-size:18px;font-weight:500;min-width:60%}
@@ -814,15 +815,13 @@ ul.rows{display:block;min-width:0;font-family:inherit;border-bottom:1px solid va
   .menu{position:fixed;right:auto;left:12px;top:auto;bottom:72px}
   #note,#diff{flex-shrink:0;max-height:50vh;overflow:auto}
   .landing{gap:28px}
-  .landing h1{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
   .landing .landed-name{display:block}
   .landed-link{max-width:460px;border-color:var(--gff)}
   .landed-link>svg{display:block}
   .landed-link button{width:44px;height:44px;padding:0;justify-content:center}
   .landed-link button span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-  .landing .then .again{display:flex}
-  .landing .then a{width:48px;height:48px;padding:0;justify-content:center}
-  .landing .then a span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .landing .then{min-height:48px;border:1px solid var(--g2e);background:transparent}
+  .three>button{flex:1 1 100%;justify-content:center;min-height:48px}
 }
 @media (max-width:360px){.namerow .type{display:none}#types button{width:44px}}
 @media (prefers-reduced-motion:reduce){.landing .mark,.spin{animation:none}.upload .track div{transition:none}}

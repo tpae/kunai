@@ -12,13 +12,22 @@ run('s9-abuse', async (browser, ok) => {
   const { page } = A;
 
   const one = await publish(page, 'a.txt', 'the first');
-  assert.match(await page.textContent('#until'), /Here until .*in no account.*unless somebody opens it through a link/s);
+  assert.match(await page.textContent('#keep-words'), /^Kept until \d{4}-\d\d-\d\d, and only this browser can edit it\.$/);
+  await page.click('#keep-open');
+  assert.match(await page.textContent('#keep-ways'), /into your account.*unless somebody opens it through a link/s);
   await accessible(page, 'the notice');
-  await page.click('#claim-pin');
-  await page.waitForFunction(() => /It stays/.test(document.querySelector('#until').textContent));
+  await Promise.all([page.waitForEvent('download'), page.click('#keep-file')]);
+  await page.waitForFunction(() => /It stays/.test(document.querySelector('#keep-words').textContent));
   assert.ok(op('owned', one.pin).includes(one.pin));
   assert.match(op('owned', one.pin), /account/);
-  ok('after publishing, the page says until when a pin without an account stays, and one button keeps it');
+  ok('after publishing, the page says until when a pin without an account stays, and keeping the key keeps it');
+
+  const next = await publish(page, 'a2.txt', 'the next');
+  assert.match(await page.textContent('#keep-it'), /^Kept until [\d-]+\.Add it to my account$/);
+  await page.click('#claim-pin');
+  await page.waitForFunction(() => /It stays/.test(document.querySelector('#keep-words').textContent));
+  assert.match(op('owned', next.pin), /account/);
+  ok('with the key kept elsewhere only the day and one link are left');
 
   const two = await publish(page, 'b.txt', 'the second');
   await go(B.page, two.link);

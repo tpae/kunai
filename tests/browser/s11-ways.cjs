@@ -31,6 +31,7 @@ run(`s11-ways ${theme}`, async (browser, ok) => {
   // --- At the first pin
   const { own } = await publish(page, 'first.md', '# First\n', { share: false });
   const before = await seed(page);
+  await page.click('#keep-open');
   await page.waitForSelector('#keep-passkey');
   await page.click('#keep-phrase');
   await page.waitForSelector('#phrase-words');

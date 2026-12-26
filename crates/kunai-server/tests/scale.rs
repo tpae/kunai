@@ -478,8 +478,8 @@ fn free_plan_refuses_the_scale_repository() {
     assert!(e.contains("free plan's bytes_per_version limit") && e.contains("allows 100 MiB"), "{e}");
     // Past the client: staging more than bytes_per_version is refused.
     let draft = repo::build_files(&files, &seed.root_key(0, 0)).unwrap();
-    let need: Vec<Cid> = draft.blocks.keys().copied().collect();
-    let e = repo::stage_all(&inst, &seed, 0, &need, &draft.blocks, &inst.usage(&seed, Some(0)).unwrap(), &no_progress).unwrap_err();
+    let need: Vec<Cid> = draft.blocks.keys().chain(draft.pieces.keys()).copied().collect();
+    let e = repo::stage_all(&inst, &seed, 0, &need, &draft.stock(), &inst.usage(&seed, Some(0)).unwrap(), &no_progress).unwrap_err();
     let e = format!("{e:#}");
     assert!(e.contains("the free plan allows 100 MiB per version"), "{e}");
 }

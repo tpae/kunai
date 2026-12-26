@@ -23,6 +23,10 @@ default for every pin and account.
 | `names_per_pin`: branches, tags and other refs of a pin | 1,000 | 5,000 |
 | `versions_per_pin`: versions a pin stores, also those no branch leads to until they are pruned | 10,000 | 200,000 |
 
+Sizes are those of the blocks that are stored, so after compression: text
+counts for less than its files are long. The server never learns how long
+they are.
+
 Every block counts once per pin however many versions use it, so a
 repository with many versions of a few changed files costs little more
 than one version.

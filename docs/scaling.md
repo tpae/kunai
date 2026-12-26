@@ -70,7 +70,7 @@ Beyond `KUNAI_MAX_STREAMS` clients are told to wait.
 | 10 million | 4.8 GiB | 192 ms | 123 / 401 | 731 / 4,957 | 12,703 | 191 | the same |
 | 50 million | 24.1 GiB | 81 ms | 139 / 332 | 537 / 5,071 | 15,358 | 168 | the same |
 
-This table was measured with a write-ahead log of up to 16 MiB; with today's 4 MiB, writes are up to an eighth slower (D257).
+This table was measured with a write-ahead log of up to 16 MiB; with the 4 MiB of D257, writes were up to an eighth slower. It is 6 MiB since D340.
 Reads do not feel the size. Writes halve from 1 to 50 million, because the pages they touch are no longer in memory. What does grow with
 the size is what reads all of it: `fsck` took 77 s for 1 million blocks (about an hour for 50, if it stays linear), and `backup` copies the file.
 The block store did not hold those blocks: 50 million files in one directory were not tried, and an S3 store has no such limit.

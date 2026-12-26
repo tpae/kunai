@@ -20,7 +20,19 @@ scripts/verify.sh all      # or s12, this session's gate alone
 scripts/net-bench.sh mine  # the measurements below, about 40 minutes
 ```
 
-**Result:** (being run)
+**Result:** `scripts/verify.sh all` passed as one run on Linux, at commit `bbc223fb`: exit 0, all 28 gates, 121 minutes, 18 GB of disk at the most. 449 tests ran in debug and 440 in release, where 14 are ignored by name: 9 need kill points, which a release build has not, 2 are tools, and 3 belong to the scale scripts, which `verify.sh` does not run.
+After it only documents changed, and one test of those scripts.
+
+**The scale scripts** ran on their own afterwards. `scripts/git-scale-test.sh` passes (10,000 files: clone 4.7 s, push of one commit 0.20 s). `scripts/scale-test.sh` failed at first, and does so on the default branch too: `free_plan_refuses_the_scale_repository` uploaded the small files alone, which fit the free plan, since large ones are made as they are sent. It now uploads both, and the script passes.
+
+It was not the first try. What stopped the earlier ones:
+
+- `big.localhost` did not resolve on this machine. The gate stopped and named the line for `/etc/hosts` that helps.
+- Two new tests of packs need kill points and were not ignored in release builds.
+- A new test of the git helper started two servers at once, which wait for each other when Kubo is there. It hung for half an hour.
+- `big-load.sh` found the server's disk growing too much: a real fault (D340, below).
+- `m6-e2e.sh` stumbled over a link ID with a "-" in front.
+- `a_pack_that_was_never_finished_goes` looked for a row an instant before it was deleted. It now waits for both; 18 runs on a busy machine passed after that.
 
 **CI does not run.** GitHub starts no job, as since session 9 (billing). Everything here was checked by `scripts/verify.sh` on Linux and by nothing else.
 
@@ -38,7 +50,7 @@ Medians, blocks on the local disk unless it says MinIO. 0, 20 and 80 ms are roun
 | Target | Baseline | Now | |
 | --- | ---: | ---: | --- |
 | flask's history at no more than 6 times git's size | 16.43 | **5.98** | met, by 0.3% |
-| Publish and clone no slower in any profile: small pins, Go, flask | | up to 97% faster, none slower | met |
+| Publish and clone no slower in any profile: small pins, Go, flask | | up to 97% faster; the largest loss is 4% (0.02 s) in an update of ten files, within noise | met |
 | ...and a 1 GiB file of random bytes | 4.86 s, 5.94 s, 8.12 s at 0, 20, 80 ms | 5.70 s, 6.44 s, 8.99 s | **missed: 8 to 17% slower** (MinIO: 7 to 12%) |
 | 1 KiB inserted near the start of 1 GiB uploads under 2% | 100% | 0.09% (1.0 MB) | met |
 | First publish of Go into MinIO within 2 times the local store, loopback | 1.62 times | 3.78 s against 4.28 s: 0.88 times | met |
@@ -58,6 +70,8 @@ Two changes came after the table. The index's log starts over earlier and whoeve
 95 MiB at most while 1 GiB is published to the local disk, where the table's build took 327 and the baseline 103.
 
 `x64` and `x256` are clients at once; "p99" is the time that 99 of 100 stay under. "Sent and received" is what passed between client and server. No request failed.
+
+**What got worse beside the targets:** with everything at once into MinIO (`x256 mixed`), the slowest 1% of publishes take 45% longer at 20 ms and 114% longer at 80 ms (660 ms, now 1,412), and at 0 ms the slowest links 30% longer. The number of requests a second did not fall in these. The cause was not looked for.
 
 ### Blocks on the local disk
 
@@ -248,6 +262,7 @@ the CDN rule was run in Caddy, not at a CDN. Chromium was the only browser.
   and tells apart a large block missing at the address, which the server never gives, from a small one, which it does.
 - **`check-app`** accepts `modulepreload` lines, for scripts of the signed release with their hashes alone; the integrity test covers them.
 - **`scripts/m6-e2e.sh`** failed for one link in 64, whose ID begins with "-": `basename` took it for an option.
+- **`free_plan_refuses_the_scale_repository`** uploads the large files too (see the scale scripts above).
 - **`scripts/stranger.sh`** adds 40 small files, and runs once with packs.
 
 ## What did not work as these instructions assumed

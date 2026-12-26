@@ -128,7 +128,7 @@ fn side(s: &AppState, page: &str) -> Markup {
                 }
             }
             div.foot {
-                a.signin href="/signin" title="Sign in with a passkey" data-when="keyless" { (icon("key", 18)) span.word { "Sign in with a passkey" } }
+                a.signin href="/signin" title="Sign in" data-when="keyless" { (icon("key", 18)) span.word { "Sign in" } }
                 button.account #account type="button" popovertarget="side-menu" title="More" {
                     span.more data-when="out" { (icon("dots", 18)) span.word { "More" } }
                     span.holder data-when="in" hidden {
@@ -209,10 +209,10 @@ pub async fn editor(State(s): State<AppState>) -> Response {
                                 button role="menuitem" type="button" #pick-files { (icon("doc", 18)) "Files" }
                                 button role="menuitem" type="button" #pick-folder { (icon("folder", 18)) "A folder" }
                             }
-                            span.type #type-label { "Markdown" }
+                            span.type #type-label hidden {}
                         }
                         label.vh for="text" { "What you want to share" }
-                        textarea.mono #text spellcheck="false" placeholder="Paste text or code here, or drop a file or folder" {}
+                        textarea.mono #text spellcheck="false" placeholder="Write or paste anything. Or drop files here." {}
                         div #preview hidden {}
                         div #folder hidden {}
                         div #diff hidden {}
@@ -229,8 +229,7 @@ pub async fn editor(State(s): State<AppState>) -> Response {
                     }
                     (note_noscript("Making a pin needs JavaScript: your browser makes the key, encrypts and signs, so that kunai never holds any of it. Opening a share link works without it."))
                     p.terminal #terminal-tip {
-                        (icon("folder", 18)) span { "Pinning a whole repo or folder? Do it from your terminal:" }
-                        code { "kunai publish ." } a href="/cli" { "Set up in a minute" }
+                        "Sharing a whole folder? Use Add files, or drop it here. " a href="/cli" { "Pin from a terminal instead" }
                     }
                     p.facts {
                         span { (icon("lock", 15)) (PROMISE) } span { (icon("hist", 15)) "Every version kept until you unpin it" } span { (icon("branch", 15)) "Open source" }
@@ -481,10 +480,6 @@ pub fn error_page(s: &AppState, status: StatusCode) -> Response {
     r
 }
 
-fn off_notice() -> Markup {
-    notice("link", 30, "This link was turned off", html! { "It has expired or its owner turned it off. Ask them to send you a new one." }, make_your_own())
-}
-
 /// Versions listed per page on the pin page.
 pub const HISTORY_PAGE: u64 = 50;
 
@@ -538,11 +533,11 @@ pub fn own_page(s: &AppState) -> Response {
                 div.scroll #scroll {
                     (f.byline())
                     section #content {
+                        div.refbar #refbar hidden {}
                         div.clone #clone hidden {
                             div { (icon("term", 18)) span.mono #clone-line { "git clone " span #clone-url data-base=(crate::official::clone_base(&s.cfg.public_url)) {} } button.js #copy-clone type="button" aria-label="Copy the clone command" { span { "Copy" } (icon("link", 18)) } }
                             p { span { "This address opens with your key. Anyone else clones with a share link." } a href="/cli" { "How it works" } }
                         }
-                        div.refbar #refbar hidden {}
                         div.box #files hidden { nav #crumbs aria-label="Path" {} div #at-path {} }
                     }
                 }
@@ -630,7 +625,7 @@ impl Frame<'_> {
                     span #pin-size { @if let Some(n) = self.size { (size(n)) } }
                 }
                 a.back #newer href={ (self.link) (self.at) } hidden[self.owner || self.fixed || self.n == self.latest] { "Back to latest" }
-                button.mby.js type="button" data-do="verify" { span.disc { (icon("key", 11)) } span.mono #mby-key { (short_key(self.pin)) } (icon("shield", 14)) span.vh.verify-words { "Not checked yet" } }
+                button.mby.js type="button" data-do="verify" { span.disc { (icon("key", 11)) } span #mby-key { @if self.official.is_some() { (short_key(self.pin)) } @else { "Shared with you" } } (icon("shield", 14)) span.vh.verify-words { "Not checked yet" } }
                 div.acts {
                     @if self.owner {
                         button.copylink.js #share-link type="button" data-do="share" aria-haspopup="dialog" aria-expanded="false" aria-controls="share" { (icon("link", 16)) span { "Share" } }
@@ -671,8 +666,8 @@ impl Frame<'_> {
                 div.line {
                     span.disc { @if self.official.is_some() { (icon("mk", 24)) } @else { (icon("key", 19)) } }
                     span.who {
-                        span #author { @match self.official { Some(o) => (o.author), None => (short_key(self.pin)) } }
-                        span.sub #author-sub { @if self.official.is_some() { (badge()) " · " } @if !self.owner { "v" (self.n) " · " (day(self.created)) } }
+                        span #author { @match self.official { Some(o) => (o.author), None => "Shared with you" } }
+                        span.sub #author-sub { @if self.official.is_some() { (badge()) " · " } @else if !self.owner { "by " (short_key(self.pin)) " · " } @if !self.owner { "v" (self.n) " · " (day(self.created)) } }
                     }
                     button.verify.js #verify-toggle type="button" data-do="verify" aria-expanded="false" aria-controls="verified" { (icon("shield", 17)) span.verify-words #verified-status role="status" { "Signed" } }
                 }
@@ -806,6 +801,7 @@ pub fn link_page(s: &AppState, c: LinkPage) -> Response {
                 }
             } @else {
                 @if file.is_none() && c.covers.is_none() {
+                    div.refbar.js #refbar { button.ghost.strong #clone-toggle type="button" aria-expanded="false" aria-controls="clone" { (icon("term", 16)) "Clone" } }
                     div.clone #clone {
                         div { (icon("term", 18)) span.mono #clone-line { "git clone " span #clone-url { (crate::official::clone_base(&s.cfg.public_url)) (c.link) } } button.js #copy-clone type="button" aria-label="Copy the clone command" { span { "Copy" } (icon("link", 18)) } }
                         p { span { "First time? Install the Kunai CLI once:" } code { (s.cfg.install_command) } a href="/cli" { "How it works" } }
@@ -858,10 +854,24 @@ pub fn link_page(s: &AppState, c: LinkPage) -> Response {
     r
 }
 
-/// The page of every share link that does not work, whatever the reason.
+/// The page of every whole share link that does not work, whatever the reason.
 pub fn dead_link(s: &AppState) -> Response {
-    let main = html! { main.pane #main tabindex="-1" { div.scroll.center #turned-off data-status="404" { (off_notice()) } } };
-    let mut r = page(shell(s, "This link was turned off · kunai", "notice", main));
+    no_link(s, "turned-off", "This link was turned off", "It has expired or its owner turned it off. Ask them to send you a new one.")
+}
+
+/// The page of an address that stops before the link does.
+pub fn cut_link(s: &AppState) -> Response {
+    no_link(
+        s,
+        "not-complete",
+        "This link is not complete",
+        "Part of the address is missing, so the pin cannot be opened. Ask the sender to copy the whole link again.",
+    )
+}
+
+fn no_link(s: &AppState, id: &str, title: &str, words: &str) -> Response {
+    let main = html! { main.pane #main tabindex="-1" { div.scroll.center id=(id) data-status="404" { (notice("link", 30, title, html! { (words) }, make_your_own())) } } };
+    let mut r = page(shell(s, &format!("{title} · kunai"), "notice", main));
     *r.status_mut() = StatusCode::NOT_FOUND;
     r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     r

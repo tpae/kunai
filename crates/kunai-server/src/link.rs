@@ -241,6 +241,14 @@ fn parse(rest: &str) -> Option<Req<'_>> {
     Some(Req { token, n, mode, path: path.to_string() })
 }
 
+/// Whether the end of a link is missing: what stands where its token should
+/// is the beginning of one. Told from the address alone, so it says nothing
+/// about any link there is or was.
+fn no_end(rest: &str) -> bool {
+    let token = rest.split('/').next().unwrap_or_default();
+    token.len() < 43 && token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 pub async fn serve(
     State(s): State<AppState>,
     rest: Result<Path<String>, PathRejection>,
@@ -252,12 +260,15 @@ pub async fn serve(
     let html = crate::serve::wants_html(&headers);
     let rest = rest.map(|p| p.0).unwrap_or_default();
     let req = parse(&rest);
+    let short = no_end(&rest);
     // `/raw`, `/ls` and `/bundle` are for programs, whatever they accept.
     let page = html && req.as_ref().is_none_or(|r| r.mode == Mode::Negotiated);
     let mut r = match answer(&s, &ip, req, page, q.as_deref(), &headers).await {
         Ok(r) => r,
         Err(e) if page && e.status != StatusCode::TOO_MANY_REQUESTS => {
-            if e.code == "link" {
+            if e.code == "link" && short {
+                pages::cut_link(&s)
+            } else if e.code == "link" {
                 pages::dead_link(&s)
             } else if matches!(e.code, "removed_by_instance" | "denied") {
                 pages::removed(&s, "pin")

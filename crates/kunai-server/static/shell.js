@@ -164,7 +164,10 @@ export async function showWho() {
     if (face) d.append(el('img', { alt: '', src: face.url }));
   }
   const seed = await kunai.getSeed();
-  if (seed) $('.account .key').textContent = p?.name || short(kunai.K.account_id(seed));
+  if (seed) {
+    $('.account .key').textContent = p?.name || short(kunai.K.account_id(seed));
+    $('.account .key').classList.toggle('named', !!p?.name);
+  }
 }
 
 /// Say it while the list of pins is being put together again.

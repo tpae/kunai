@@ -105,6 +105,7 @@ a.big{padding:0 24px}
 .account .more,.account .holder{flex:1;min-width:0;display:flex;align-items:center;gap:12px}
 .account .more{padding-left:4px;gap:10px}
 .account .disc{width:32px;height:32px}
+.account .named{font-family:"Space Grotesk",system-ui,sans-serif;font-size:13px;font-weight:500}
 .account .who{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px;font-family:var(--mono)}
 .account .key{font-size:12px;color:var(--gff)}
 .account .usage{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--g8f)}
@@ -260,6 +261,10 @@ pre.plain{padding:36px 32px 120px;font-family:var(--mono);font-size:14px;line-he
 
 /* A folder */
 #content[data-kind="folder"]{padding:24px 32px 100px;display:flex;flex-direction:column;gap:24px}
+html.js #clone:not(.open){display:none}
+#clone-toggle{margin-left:auto}
+#compare-link+#clone-toggle{margin-left:-4px}
+#clone-toggle[aria-expanded="true"]{background:var(--g1c)}
 .clone{border:1px solid var(--g2a);background:var(--g00);overflow:hidden}
 .clone>div{display:flex;align-items:center;gap:12px;padding:6px 6px 6px 18px}
 .clone>div>svg{color:var(--g8f)}
@@ -267,7 +272,7 @@ pre.plain{padding:36px 32px 120px;font-family:var(--mono);font-size:14px;line-he
 #copy-clone,#copy-get{height:40px;flex-shrink:0;padding:0 16px;background:var(--gff);color:var(--g00);font-size:14px;font-weight:600}
 #copy-clone svg{display:none}
 .clone>p{border-top:1px solid var(--g1f);padding:10px 18px;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;font-size:13px;color:var(--ga8)}
-.clone code,.terminal code{font-family:var(--mono);font-size:12px;color:var(--gf2);background:var(--g1c);padding:4px 9px;overflow-wrap:anywhere}
+.clone code{font-family:var(--mono);font-size:12px;color:var(--gf2);background:var(--g1c);padding:4px 9px;overflow-wrap:anywhere}
 .clone a{min-height:32px;display:flex;align-items:center;color:var(--gf2)}
 .box{border:1px solid var(--g22);overflow:hidden;background:var(--g00)}
 #crumbs{display:flex;align-items:center;flex-wrap:wrap;gap:2px;padding:0 4px 0 8px;min-height:48px;border-bottom:1px solid var(--g1f);font-family:var(--mono);font-size:13px}
@@ -484,10 +489,8 @@ a.ver:hover{background:var(--g1c)}
 .diffs .del{color:var(--g8f)}
 .diffs .del code{text-decoration:line-through}
 .diffs .skip-lines{color:var(--g8f);padding-left:52px}
-.terminal{margin-top:14px;border:1px solid var(--g22);background:var(--g00);padding:12px 18px;display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;font-size:14px;color:var(--gd6)}
-.terminal svg{color:var(--g8f)}
-.terminal code{font-size:13px}
-.terminal a{min-height:32px;margin-left:auto;display:flex;align-items:center;color:var(--gf2)}
+.terminal{margin-top:14px;padding:0 4px;font-size:13px;line-height:1.6;color:var(--ga8)}
+.terminal a{color:var(--gf2)}
 .facts{margin-top:14px;padding:0 4px;display:flex;flex-wrap:wrap;gap:6px 22px;font-size:13px;color:var(--g8f)}
 .facts span{display:flex;align-items:center;gap:6px}
 .composer .noscript{padding:18px 4px 0}
@@ -726,6 +729,9 @@ ul.rows{display:block;min-width:0;font-family:inherit;border-bottom:1px solid va
   .clone>div{gap:10px;padding:8px 8px 8px 20px;border-bottom:1px solid var(--g1f)}
   .refbar{padding:10px 16px;border-bottom:1px solid var(--g1f)}
   .refcount{display:none}
+  .refbar{flex-wrap:nowrap}
+  .refbar .ghost{padding:0 12px}
+  #ref-button{min-width:0}
   #ref-menu{left:12px;right:12px;top:58px;width:auto}
   .compare-head select{flex:1 1 40%}
   .clone>div>svg,.clone>p{display:none}

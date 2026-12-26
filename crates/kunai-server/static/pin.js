@@ -247,6 +247,12 @@ async function page({ owner, index, names, view, d, href, open, old, instead, ti
     if (ev.target.closest('[data-do="verify"]')) showVerified(panel.hidden);
   });
 
+  // The clone line is there when it is asked for.
+  $('#refbar')?.addEventListener('click', (ev) => {
+    const b = ev.target.closest('#clone-toggle');
+    if (b) b.setAttribute('aria-expanded', String($('#clone').classList.toggle('open')));
+  });
+
   const step = (words, id) => {
     const li = el('li', { id }, words);
     list.append(li);
@@ -309,6 +315,7 @@ async function page({ owner, index, names, view, d, href, open, old, instead, ti
       if (!path) {
         $('#clone-url').textContent = `${$('#clone-url').dataset.base}/${pin}`;
         $('#clone').hidden = false;
+        $('#refbar').append(el('button', { type: 'button', class: 'ghost strong', id: 'clone-toggle', 'aria-expanded': 'false', 'aria-controls': 'clone' }, icon('term', 16), 'Clone'));
       }
       crumbs(path, !at.entries);
       $('#files').hidden = false;

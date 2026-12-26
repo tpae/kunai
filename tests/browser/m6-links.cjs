@@ -35,8 +35,8 @@ run('m6-links', async (browser, ok) => {
   await go(B.page, link);
   assert.strictEqual((await verdict(B.page)).state, 'verified');
   assert.match(await B.page.textContent('#rendered'), /alpha/);
-  assert.match(await B.page.textContent('#author'), /^k51q…\w{4}$/);
-  assert(!/k51/.test(await B.page.textContent('#author-sub')), 'the key is there twice');
+  assert.match(await B.page.textContent('#author'), /^Shared with you$/);
+  assert.match(await B.page.textContent('#author-sub'), /^by k51q…\w{4} · v\d+ · \d{4}-\d\d-\d\d$/);
   await B.page.click('#details-toggle');
   assert.strictEqual(await B.page.locator('#new-version-link, #unpin, #new-link, #links, .revoke').count(), 0);
   assert.match(await B.page.textContent('#link-note'), /latest version/);
@@ -88,6 +88,8 @@ run('m6-links', async (browser, ok) => {
   assert(await B.page.isVisible('#turned-off'));
   assert.match(await B.page.textContent('main'), /This link was turned off/);
   const dead = await B.page.textContent('main');
+  await go(B.page, `${base}/s/${'A'.repeat(20)}`);
+  assert.match(await B.page.textContent('main'), /This link is not complete.*Part of the address is missing/);
   await go(B.page, `${base}/s/${'A'.repeat(43)}`);
   assert.strictEqual(await B.page.textContent('main'), dead);
   await go(B.page, link);

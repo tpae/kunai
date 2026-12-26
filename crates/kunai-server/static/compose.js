@@ -1,7 +1,7 @@
 // A new pin, a new version of one, and the moment after. Keys, sealing and
 // signing happen in this browser; the server gets sealed blocks.
 import * as kunai from './kunai.js';
-import { $, $$, el, icon, copy, count, day, bytesOf, TEXT_MAX, alertBox, secretWords, tooLongWords, tally, drawDiff, wireView, secretsIn, KIND_ICON, trusted } from './ui.js';
+import { $, $$, el, icon, copy, phone, count, day, bytesOf, TEXT_MAX, alertBox, secretWords, tooLongWords, tally, drawDiff, wireView, secretsIn, KIND_ICON, trusted } from './ui.js';
 import { addPasskey, saveKeyFile } from './account.js';
 
 const EXT = {
@@ -214,6 +214,7 @@ export async function editorPage() {
     if ($('#remove-folder')) $('#remove-folder').hidden = on;
     if (on) { blocked = publish.disabled; publish.disabled = true; } else publish.disabled = blocked;
   }
+  if (phone()) text.placeholder = 'Write or paste anything.'; // nothing to drop
   await kunai.ready;
   const K = kunai.K;
 
@@ -232,7 +233,9 @@ export async function editorPage() {
       name.value = `untitled.${EXT[g === 'text' ? 'markdown' : g] || 'txt'}`;
     }
     const l = lang();
+    // What most people write needs no name for its kind.
     $('#type-label').textContent = typeName(l);
+    $('#type-label').hidden = l === 'markdown' || l === 'text';
     $('#name-icon').replaceChildren(icon(KIND_ICON[K.kind_of(name.value.trim(), l)], 18));
   }
 
@@ -375,6 +378,7 @@ export async function editorPage() {
     name.value = folder.name;
     $('#name-icon').replaceChildren(icon('folder', 18));
     $('#type-label').textContent = folder.type;
+    $('#type-label').hidden = false;
     $('label[for="fname"]').textContent = 'Name';
     for (const x of [text, $('#preview'), $('#write-preview'), add, $('#terminal-tip')]) x.hidden = true;
     if (!$('#remove-folder')) add.after(el('button', { type: 'button', class: 'ib', id: 'remove-folder', 'aria-label': 'Remove this folder', title: 'Remove this folder', onclick: leaveFolder }, icon('x', 18)));

@@ -282,6 +282,14 @@ fn a_link_opens_a_text() {
     for bad in ["/s/abc", "/s/", "/s", &format!("/s/{}x", token(&l).text()), &format!("/S/{}", token(&l).text())] {
         assert_eq!(get(&format!("{}{bad}", s.base)).status(), 404, "{bad}");
     }
+    // A browser is told when the end of the address is missing, and only then.
+    let whole = token(&l).text();
+    for (path, short) in
+        [(&whole[..42], true), ("abc", true), (&whole[..], false), (&format!("{whole}x"), false), ("a%20b", false), (&format!("{}/files/a", &whole[..9]), true)]
+    {
+        let html = page(&format!("{}/s/{path}", s.base)).text().unwrap();
+        assert_eq!(html.contains("This link is not complete"), short, "{path}");
+    }
 }
 
 #[test]

@@ -268,8 +268,8 @@ fn a_pack_that_was_never_finished_goes() {
     let index = || rusqlite::Connection::open(s.data().join("kunai.db")).unwrap();
     assert!(index().execute("UPDATE packs SET created = created - 3601 WHERE finished = 0", []).unwrap() > 0);
     s.run(&[]);
-    within("it is gone", 10, || objects(&s, "packs").len() == before);
-    assert_eq!(s.count("SELECT count(*) FROM packs WHERE finished = 0"), 0);
+    // The object goes first, and then what names it.
+    within("it is gone", 10, || objects(&s, "packs").len() == before && s.count("SELECT count(*) FROM packs WHERE finished = 0") == 0);
     reads(&s, &seed, &pin, &f);
     sound(&s);
 }

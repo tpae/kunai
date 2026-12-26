@@ -625,7 +625,7 @@ impl Frame<'_> {
                     span #pin-size { @if let Some(n) = self.size { (size(n)) } }
                 }
                 a.back #newer href={ (self.link) (self.at) } hidden[self.owner || self.fixed || self.n == self.latest] { "Back to latest" }
-                button.mby.js type="button" data-do="verify" { span.disc { (icon("key", 11)) } span #mby-key { @if self.official.is_some() { (short_key(self.pin)) } @else { "Shared with you" } } (icon("shield", 14)) span.vh.verify-words { "Not checked yet" } }
+                button.mby.js type="button" data-do="verify" { span.disc { (icon("key", 11)) } span #mby-key { @if self.official.is_some() { (short_key(self.pin)) } @else { "Shared with you" span.from { ", by " (short_key(self.pin)) } } } (icon("shield", 14)) span.vh.verify-words { "Not checked yet" } }
                 div.acts {
                     @if self.owner {
                         button.copylink.js #share-link type="button" data-do="share" aria-haspopup="dialog" aria-expanded="false" aria-controls="share" { (icon("link", 16)) span { "Share" } }

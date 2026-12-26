@@ -17,11 +17,11 @@ const says = (page, sel, re) => page.waitForFunction(([s, r]) => new RegExp(r).t
 
 run(`s11-ways ${theme}`, async (browser, ok) => {
   const look = async (page, name) => {
-    for (const [size, w] of [['', 1280], ['Phone', 390]]) {
+    for (const [size, w] of [['App', 1280], ['M', 390]]) {
       await page.setViewportSize({ width: w, height: 860 });
       await page.waitForTimeout(250);
       await accessible(page, `${name} in ${theme} at ${w}`);
-      if (process.env.KUNAI_SCREENS) await page.screenshot({ path: path.join(process.env.KUNAI_SCREENS, `${name}${size}${theme === 'light' ? 'Light' : ''}.png`) });
+      if (process.env.KUNAI_SCREENS) await page.screenshot({ path: path.join(process.env.KUNAI_SCREENS, `${size}${name}${theme === 'light' ? 'Light' : ''}.png`) });
     }
     await page.setViewportSize({ width: 1280, height: 860 });
   };
@@ -38,12 +38,12 @@ run(`s11-ways ${theme}`, async (browser, ok) => {
   const phrase = await read(page);
   assert.match(phrase, WORDS);
   assert.match(await page.textContent('#phrase-box'), /These 24 words are your key itself/);
-  await look(page, 'PhraseShown');
+  await look(page, 'LandedPhrase');
   await page.click('#phrase-written');
   assert.strictEqual(await page.locator('#phrase-words').count(), 0, 'the words are gone while they are asked for');
   await answer(page, () => 'zebra');
   assert.match(await page.textContent('#phrase-wrong'), /^Word \d+ is not right/);
-  await look(page, 'PhraseAsked');
+  await look(page, 'LandedPhraseCheck');
   await answer(page, (n) => ` ${phrase.split(' ')[n].toUpperCase()} `);
   await says(page, '#keep-it', /on paper/);
   await page.waitForSelector('#phrase-box', { state: 'hidden' });
@@ -137,7 +137,11 @@ run(`s11-ways ${theme}`, async (browser, ok) => {
   await look(w.page, 'WaysNone');
   await w.page.click('#phrase-row');
   await w.page.waitForSelector('#phrase-words');
-  await look(w.page, 'PhraseInCard');
+  await look(w.page, 'Phrase');
+  await w.page.click('#phrase-written');
+  await w.page.waitForSelector('#phrase-check');
+  await look(w.page, 'PhraseCheck');
+  await w.page.click('#phrase-again');
   await w.page.click('#phrase-later');
   assert.strictEqual(await w.page.textContent('#phrase-state'), 'Not set up');
   assert.match(await w.page.textContent('#ways-title'), /^No way back/, '"Not now" counts for nothing');

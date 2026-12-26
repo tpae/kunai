@@ -189,7 +189,7 @@ run('s10-refs', async (browser, ok) => {
     await go(stranger.page, l);
     v = await verdict(stranger.page);
     assert.equal(v.state, 'verified', v.problem);
-    assert.equal(await stranger.page.locator('#refbar').count(), 0);
+    assert.equal(await stranger.page.locator('#ref-button, #ref-menu, #compare-link').count(), 0);
   }
   ok('links that follow the branch, a tag, the default branch or nothing, read by curl and by a stranger');
 

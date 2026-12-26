@@ -39,7 +39,7 @@ one() {
   # One owner pushes, makes links and re-keys one pin within seconds here.
   # Proof of work before a pin without an account.
   case $file in */s11-work*) export KUNAI_WORK_BITS=20 ;; esac
-  case $file in */s10-* | */s13-*) export KUNAI_RATE_PIN_BURST=1000 ;; esac
+  case $file in */s10-* | */s13-* | */s5-screens*) export KUNAI_RATE_PIN_BURST=1000 ;; esac
   # Everybody in a test comes from one address, which no real instance sees.
   KUNAI_RATE_IP_BURST=1000 KUNAI_DATA=$dir/data KUNAI_BIND=127.0.0.1:$port KUNAI_PUBLIC_URL=http://localhost:$port RUST_LOG=warn \
     target/debug/kunai-server serve > "$dir/server" 2>&1 & server=$!

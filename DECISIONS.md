@@ -3490,3 +3490,68 @@ The last measurement showed the server at 300 MiB after an upload of 1 GiB, and 
 ### D340: the index's log starts over whoever writes
 
 Since D329 a thread copies the log into the database, and the writer does it only as a last resort. The thread was woken by batches alone. Staged uploads and new links write beside them, so after the first publish the log could reach 32 MiB. `big-load.sh` found it: the server's disk grew by 1.6% of a file of 1 GiB that lies in MinIO, where 1% is allowed. Every commit now counts towards the next copy, and the log starts over at 6 MiB where it did at 16: 0.52%. The load test on the local disk, two runs of each in turns, differs by less than 8% in every number, up and down.
+
+### D341: square, flat and without shadows, and what stays round
+
+Change 0 of the redesign, done in the variables and base rules of `style.css`.
+
+- **Every surface is the page's own colour.** The canvas still draws some menus, the Share button, alerts, the cells of the recovery phrase and the question before a passkey is removed on near-black. The written instructions say that every surface is pure, so those are flat with a 1px line. A chosen or pressed control keeps its grey, and so does code inside a text.
+- **Round are** the avatar, status dots, the upload spinner and the round plate behind the icon of a notice, which is a circle and not a rounded box.
+- **Only the first heading of a text** gets 64px (40 on a phone). A README under a file list keeps its size: it is not the page's title.
+- Of the notices only "Pinned" grows to 40px (28 on a phone). The others keep 28.
+- The line around what has the focus stays.
+
+### D342: one file of a folder pin is edited in the browser, as one commit
+
+What it does and how is in SPEC.md, "Editing a file in the browser". The choices:
+
+- **The commit is made where the seed is.** The browser builds it with the same `kunai-core` code as the CLI, on the tip of the branch in view, with that tip as its only parent and one path changed, then seals and signs. The server sees a version like any other.
+- **The branch moved meanwhile: refused.** The page says that there is a newer version, keeps the draft, and offers to copy it or open the latest. If only *another* branch moved, the version number is taken but nothing of the draft is out of date: it is built again on the new list of branches, up to three times.
+- **Leaving with changes asks once,** whether by a link, the address or the switcher; the browser asks itself when the tab is closed.
+- **The author is the profile's name if one is set, else the short key,** with `<pin id>@kunai` as the address. That name is then in the history, and whoever can clone the pin can read it. Profiles are otherwise not shown to readers.
+- **An edit right after a re-key is one version:** the new keys and the edit go out together, as with a push.
+- **A folder without git history** gets an ordinary version by "kunai", and no branch is shown. It is told by its commits: all made by kunai, on one branch, without tags.
+- **No Edit** for files over 1 MiB, files that are not UTF-8, symlinks and pictures, SVG included: a picture is shown as one. A file with both kinds of line ending has Edit dimmed with the reason, since a text field would make them one kind. A file with CRLF throughout keeps it.
+- **The notices for secrets and size** are those of a text pin, from the same code. The size notice has a way out of its own, since "Pin it as a file" makes no sense for a file in a folder.
+
+### D343: Share opens a panel under its button
+
+- On a wide screen it opens with the form for a new link, as the button did before; the links are above it. On a phone the sheet opens with the list, and the form is a step of its own.
+- It is one element: a panel under the button, or a sheet. Escape and a press outside close it. A link that was just made is still there when it is opened again, since it cannot be shown twice.
+- Details keeps a count that opens it. On a phone the count is a row of the versions sheet.
+- The words "Nobody else can open this pin" gave way to the line of the canvas about what a link does. The other words are the same.
+
+### D344: "Just pinned" has one decision
+
+- "Add a passkey to keep it" opens the three ways in place: passkey, recovery phrase, key file. Keeping the key by any of them also puts the pin into the account, since that is what makes it outlast its day.
+- **Somebody signed in whose new pin is not in the account yet** sees "Kept until <date>." and one link that adds it. No line at all would let the pin vanish unannounced. With a passkey and the pin in the account there is no line.
+- A new version keeps its own headline.
+
+### D345: the account page in three groups
+
+- **The count of ways back** has the passkeys, the phrase once it was written down, and the key file once it was saved from this browser. The last two are what the browser was told; so the page adds that only the person knows whether they still have them.
+- **Removing a passkey asks in its row.** The last one gets one stronger question that names what is left, with the focus on "Keep it", where there were two questions in a row.
+- The sentence that whoever used a passkey may still have the key stays: removing it does not change the key.
+- The numbers of the plan are behind "What the plan holds", so that the group is as short as drawn and nothing is lost.
+- The page has the column of every other page, 796px, and not the 680 of the canvas.
+
+### D346: Clone is a button
+
+- A reader of a folder has no switcher, since a link follows one thing. The button is in that row all the same, on its own. Without scripts there is no button and the lines are there, as they were.
+- On a phone Compare stays beside it, which the canvas leaves out.
+
+### D347: "Shared with you"
+
+- An official pin keeps its author and badge: the operator vouches for those, and it was not shared with anybody in particular.
+- On a phone it is a line of its own under the date: "Shared with you, by k51q…r51t". Beside the date it fitted or not depending on the letters of the key.
+
+### D348: a link without its end has a notice of its own
+
+"This link is not complete" is shown when what stands in the token's place is shorter than a token and made of its letters. That is told from the address alone, so it says nothing about any link. Every address with a whole token gets the one answer it got before, and programs get the same text in every case. An address that is too long, or holds other characters, is not known to be cut short and gets the old answer. For a browser the status is 404 in all cases.
+
+### D349: the artboards and the pictures
+
+- `docs/design` holds the pages "App, dark" and "App, light" of the canvas as of 2026-12-26. `AppHome` is on "Earlier screens" now and was taken out.
+- Every artboard has a picture of the built screen under its name in `docs/screens`. `s11-ways.cjs` saves those of the recovery phrase and the ways back, `s5-screens.cjs` the others and checks that none is missing.
+- On a phone the switcher stays a menu under its button, where the canvas draws a sheet, and the line after an edit says "kept in Versions", since there is no Details on a phone.
+- `AppLocked` used to be somebody else's private pin. That screen is `AppPrivate` now; the canvas does not draw it.

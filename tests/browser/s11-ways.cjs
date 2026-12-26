@@ -2,7 +2,7 @@
 // pin and checked; signing in with it; a second passkey, the list of them,
 // and taking one away. In a theme, at desktop and at phone width.
 // Usage: node s11-ways.cjs <base-url> [dark|light]
-const { base, person, go, pin: publish, kunai, cliFor, accessible, run, assert, path } = require('./lib.cjs');
+const { base, person, go, ready, pin: publish, kunai, cliFor, accessible, run, assert, path } = require('./lib.cjs');
 
 const theme = process.argv[3] || 'dark';
 const WORDS = /^([a-z]{3,8} ){23}[a-z]{3,8}$/;
@@ -31,8 +31,10 @@ run(`s11-ways ${theme}`, async (browser, ok) => {
   // --- At the first pin
   const { own } = await publish(page, 'first.md', '# First\n', { share: false });
   const before = await seed(page);
-  await page.waitForSelector('#keep-passkey');
-  await page.click('#keep-phrase');
+  await page.click('#keep-it');
+  await page.waitForURL(`${base}/me`);
+  await ready(page);
+  await page.click('#phrase-row');
   await page.waitForSelector('#phrase-words');
   const phrase = await read(page);
   assert.match(phrase, WORDS);
@@ -44,9 +46,8 @@ run(`s11-ways ${theme}`, async (browser, ok) => {
   assert.match(await page.textContent('#phrase-wrong'), /^Word \d+ is not right/);
   await look(page, 'PhraseAsked');
   await answer(page, (n) => ` ${phrase.split(' ')[n].toUpperCase()} `);
-  await says(page, '#keep-it', /on paper/);
-  await page.waitForSelector('#phrase-box', { state: 'hidden' });
-  assert.strictEqual(await page.locator('#keep-phrase:visible').count(), 0);
+  await says(page, '#key-status', /recovery phrase is right.*first\.md is in your account now, and stays/);
+  assert.strictEqual(await page.locator('#phrase-box').count(), 0);
   ok('at the first pin the key is offered as 24 words, shown once, and three of them are asked for');
 
   // It is nowhere else: not in storage, not sent.
@@ -54,8 +55,8 @@ run(`s11-ways ${theme}`, async (browser, ok) => {
   const some = phrase.split(' ').slice(0, 3).join(' ');
   assert(!kept.includes(some) && !u.requests.some((b) => b.includes(some)));
   await go(page, '/me');
-  assert.match(await page.textContent('#ways-title'), /^1 way back/);
-  assert.match(await page.textContent('#ways'), /Your recovery phrase\. .*Add another\. Whether/);
+  assert.match(await page.textContent('#line-text'), /^1 way back/);
+  assert.match(await page.textContent('#phrase-setting'), /Recovery phrase/);
   assert.strictEqual(await page.getAttribute('#ways', 'data-few'), 'true');
   await look(page, 'WaysOne');
   ok('the account says that there is one way back, and warns');
@@ -82,7 +83,7 @@ run(`s11-ways ${theme}`, async (browser, ok) => {
   // --- Passkeys: one on each device
   await page.click('#passkey-create');
   await page.waitForSelector('#ways-list li');
-  assert.match(await page.textContent('#ways-title'), /^2 ways back/);
+  assert.match(await page.textContent('#line-text'), /^2 ways back/);
   assert.strictEqual(await page.getAttribute('#ways', 'data-few'), 'false');
   assert.match(await page.textContent('#ways-list'), /used in this browser/);
   await page.click('#passkey-create');
@@ -92,7 +93,7 @@ run(`s11-ways ${theme}`, async (browser, ok) => {
   await v.page.waitForFunction(() => document.querySelectorAll('#ways-list li').length === 2);
   await go(page, '/me');
   assert.strictEqual(await page.locator('#ways-list li').count(), 2);
-  assert.match(await page.textContent('#ways-title'), /^3 ways back/);
+  assert.match(await page.textContent('#line-text'), /^3 ways back/);
   await look(page, 'WaysThree');
   ok('a second passkey on another device; both devices list both, and one device makes only one');
 
@@ -123,20 +124,20 @@ run(`s11-ways ${theme}`, async (browser, ok) => {
   assert.strictEqual(await page.locator('#ways-list li').count(), 1, 'nothing happened yet');
   await look(page, 'WaysLast');
   await page.click('#remove-last');
-  await says(page, '#ways-title', /^1 way back/);
+  await says(page, '#line-text', /^1 way back/);
   ok('removing the last passkey asks twice, and says what is left');
 
   // --- A browser that holds the only copy
   const w = await person(browser, { theme });
   await publish(w.page, 'x.md', 'x\n', { share: false });
   await go(w.page, '/me');
-  assert.match(await w.page.textContent('#ways-title'), /^No way back/);
-  assert.match(await w.page.textContent('#ways-words'), /only copy of your key/);
+  assert.match(await w.page.textContent('#line-text'), /^No way back/);
+  assert.match(await w.page.textContent('#ways-none'), /only copy of your key/);
   await look(w.page, 'WaysNone');
   await w.page.click('#phrase-row');
   await w.page.waitForSelector('#phrase-words');
   await w.page.click('#phrase-later');
-  assert.match(await w.page.textContent('#ways-title'), /^No way back/, '"Not now" counts for nothing');
+  assert.match(await w.page.textContent('#line-text'), /^No way back/, '"Not now" counts for nothing');
   ok('with no way back the account says so plainly, until there is one');
   u.clean(); v.clean(); w.clean();
 });

@@ -44,7 +44,7 @@ async function memory(dir) {
     for (let i = 0; i < SECONDS * 10; i++) { peak = Math.max(peak, rss()); await nap(100); }
     const two = await chromium.connectOverCDP(at);
     const done = two.contexts()[0].pages().find((x) => x.url().startsWith(base));
-    await done.waitForSelector('.landing', { timeout: 30000 });
+    await done.waitForSelector('#line[data-state="pinned"]', { timeout: 30000 });
     await two.close();
     return peak - idle;
   } finally {

@@ -2,7 +2,7 @@
 // also in the folder worker, text that becomes HTML or a script's address in
 // one place only, and a seed that is not in the browser's storage as bytes.
 // Usage: node s11-app.cjs <base-url>
-const { base, person, go, ready, pin: publish, kunai, run, assert, fs, os, path } = require('./lib.cjs');
+const { base, person, go, ready, pin: publish, kunai, rename, run, assert, fs, os, path } = require('./lib.cjs');
 
 /// Everything in the app's storage, as text in which bytes can be found.
 const stored = (page) => page.evaluate(async () => {
@@ -91,7 +91,7 @@ run('s11-app', async (browser, ok) => {
     return Object.entries(tries).filter(([, f]) => { try { f(); return false; } catch (_) { return true; } }).map(([n]) => n);
   });
   assert.deepStrictEqual(threw, ['html', 'worker', 'script', 'policy']);
-  await page.fill('#fname', 'p.md');
+  await rename(page, 'p.md');
   await page.fill('#text', '# Hi\n\n<img src=x onerror=alert(1)> *there*');
   await page.click('#show-preview');
   await page.waitForSelector('#preview em');
@@ -159,9 +159,9 @@ run('s11-app', async (browser, ok) => {
 
   // The build, where people find it.
   await go(page, '/');
-  await page.click('#account');
-  const build = await page.textContent('#side-menu .build .mono');
+  await go(page, '/me');
+  const build = /Build ([0-9a-f]{16})/.exec(await page.textContent('main'))[1];
   const text2 = await (await page.request.get(`${base}/static/manifest.txt`)).body();
   assert.strictEqual(build, require('crypto').createHash('sha256').update(text2).digest('hex').slice(0, 16));
-  ok('the menu shows the build, which is the hash of the manifest');
+  ok('the page You shows the build, which is the hash of the manifest');
 });

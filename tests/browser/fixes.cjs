@@ -1,7 +1,7 @@
 // Review fixes in a real browser: rollback detection (should 3), long
 // histories (should 4) and a removed latest version (should 6).
 // Usage: node fixes.cjs <base-url>   (see scripts/browser-test.sh)
-const { base, person, go, verdict, cli, publish, run, assert } = require('./lib.cjs');
+const { base, person, go, verb, verdict, cli, publish, run, assert } = require('./lib.cjs');
 
 const make = (text) => publish('-', text);
 const update = (pin, text) => JSON.parse(cli(['update', pin, '-'], text));
@@ -35,10 +35,11 @@ run('fixes', async (browser, ok) => {
   await go(page, `${h1.link}/v/2`);
   v = await verdict(page);
   assert.strictEqual(v.state, 'verified', v.problem);
-  // Head, latest version record, this version record, its content.
-  assert(blocks.length <= 4, `fetched ${blocks.length} blocks before walking the history`);
+  // Head, latest version record, this version record, its content; then, for
+  // what is new since and what it changed, the newest text and the one before.
+  assert(blocks.length <= 8, `fetched ${blocks.length} blocks before walking the history`);
   ok(`an old version verifies first, without walking the history (${blocks.length} blocks)`);
-  await page.click('#verify-toggle');
+  await verb(page, 't');
   await page.click('#verified details summary');
   await page.click('#verify-history');
   await page.waitForFunction(() => /15 version records, each signed and linked/.test(document.querySelector('#verified-steps').textContent));

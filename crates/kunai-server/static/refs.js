@@ -62,8 +62,10 @@ export function pick(names, ref) {
 }
 
 /// Where `B` goes: what the branch in view has that the default one has not,
-/// or, on that one, what the version before it had not.
-export const compareWith = ({ names, view, before }) => compareHash(view.full !== names.default && names.default ? { ref: names.default } : before ? { n: before } : { ref: view.full }, { ref: view.full });
+/// or, on that one, what the version before it had not. With neither,
+/// another name to begin with.
+export const compareWith = ({ names, view, before }) => compareHash(view.full !== names.default && names.default ? { ref: names.default } : before ? { n: before }
+  : { ref: [...names.branches, ...names.tags].find((r) => r.full !== view.full)?.full || view.full }, { ref: view.full });
 
 /// The panel "Branches": every branch and tag, found by the line's field.
 export function branchPanel({ pin, names, view, path }) {
@@ -98,12 +100,12 @@ function subject(access, x) {
 const PAGE = 25;
 
 /// The versions that the branch in view leads to, over every parent, the
-/// newest first, a page at a time. `rowOf(n)` says what the server has of one.
-export async function showHistory({ pin, access, tip, view, names, path, n, rowOf, drawn = () => {} }) {
+/// newest first, a page at a time. `rowOf(n)` says what the server has of one,
+/// `hash()` where in the folder one is.
+export async function showHistory({ pin, access, tip, view, names, hash, n, rowOf, drawn = () => {} }) {
   const line = kunai.history(pin, tip);
   const ol = $('#history ol');
   const older = $('#older-page');
-  const hash = hashOf(view.full, names.default, path);
   const button = el('button', { type: 'button', id: 'older-versions', class: 'under' }, 'Older versions');
   const more = async () => {
     const some = await line.more(PAGE);
@@ -117,7 +119,7 @@ export async function showHistory({ pin, access, tip, view, names, path, n, rowO
       const inner = [el('span', { class: 'n' }, `v${x.v.n}`), el('span', { class: 'subject' }, subject(access, x)), merge ? el('span', { class: 'chip merge', title: `A merge of ${x.v.parents.length} versions` }, 'merge') : null,
         words ? el('span', { class: 'gone' }, words) : el('time', { datetime: new Date(x.v.created * 1000).toISOString() }, day(x.v.created))];
       rows.push(el('li', { 'data-n': x.v.n, 'data-cid': x.cid, 'data-content': x.v.content, 'data-created': x.v.created, 'data-parents': x.v.parents.length },
-        gone ? el('span', { class: 'ver gone' }, ...inner) : el('a', { class: 'ver', href: `/p/${pin}${top ? '' : `/v/${x.v.n}`}${hash}`, 'aria-current': x.v.n === n ? 'true' : null }, ...inner)));
+        gone ? el('span', { class: 'ver gone' }, ...inner) : el('a', { class: 'ver', href: `/p/${pin}${top ? '' : `/v/${x.v.n}`}${hash()}`, 'aria-current': x.v.n === n ? 'true' : null }, ...inner)));
     }
     ol.append(...rows);
     older.hidden = line.done;

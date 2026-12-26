@@ -26,7 +26,8 @@ try { left = sessionStorage.getItem('kunai-note'); sessionStorage.removeItem('ku
 export const waiting = () => !!left;
 
 /// `c` is what the page has open: see read.js.
-export async function sharePanel(c) {
+/// `atOnce`: the button was pressed already, on the page.
+export async function sharePanel(c, atOnce = false) {
   const { index, names, view, d, version, old, path } = c;
   const inView = path.split('/').pop();
   let ends = WEEK;
@@ -211,7 +212,9 @@ export async function sharePanel(c) {
   }
 
   if (left) { say(left); left = null; }
+  if (atOnce) await make();
   await refresh();
+  if (opened() === 'share') $('#panel').dataset.loaded = 'true';
 }
 
 /// One question at a time, under the row it is about.

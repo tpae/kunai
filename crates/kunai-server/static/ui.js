@@ -76,7 +76,6 @@ export const day = (ts) => new Date(ts * 1000).toISOString().slice(0, 10);
 export const short = (k) => (k.length <= 9 ? k : `${k.slice(0, 4)}…${k.slice(-4)}`);
 export const count = (n, one, many = `${one}s`) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
 
-export const KIND_ICON = { text: 'doc', code: 'code', html: 'win', data: 'tbl', folder: 'folder' };
 
 export function fileIcon(name) {
   const e = name.includes('.') ? name.split('.').pop().toLowerCase() : '';
@@ -87,7 +86,6 @@ export function fileIcon(name) {
   return 'code';
 }
 
-export const mac = /Mac|iPhone|iPad/.test(navigator.platform || '');
 export const phone = () => matchMedia('(max-width:760px)').matches;
 
 /// Hand the person bytes to keep as a file.

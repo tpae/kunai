@@ -62,12 +62,13 @@ run('s8-blocks', async (browser, ok) => {
   await go(page, `${own}#/${encodeURIComponent("it's huge.bin")}`);
   await page.waitForSelector('#too-large');
   assert.equal((await verdict(page)).state, 'verified');
-  assert.match(await page.textContent('#too-large'), /it's huge\.bin.*106 MB/);
+  assert.strictEqual(await page.textContent('#pin-title'), "it's huge.bin");
+  assert.match(await page.textContent('#too-large'), /^106 MB/);
   const line = await page.textContent('#get-line');
   assert.strictEqual(line, `kunai get '${base}${own}/files/it%27s%20huge.bin' -o 'it'\\''s huge.bin'`.replace('%27', line.includes('%27') ? '%27' : "'\\''"));
   await page.click('#copy-get');
   assert.strictEqual(await clipboard(page), line);
-  assert(seen.length < 30 && !(await page.locator('#download, #download-big').count()));
+  assert(seen.length < 30 && !(await page.locator('#download').count()));
   await accessible(page, 'a file too large for the page');
   ok("a file too large for the browser: its name, its size and the command, and none of its pieces are fetched");
 
@@ -77,7 +78,7 @@ run('s8-blocks', async (browser, ok) => {
   assert.equal((await verdict(r.page)).state, 'verified');
   await r.page.waitForSelector('#too-large');
   assert.strictEqual(await r.page.textContent('#get-line'), `kunai get '${link}/files/mid.bin' -o 'mid.bin'`);
-  assert.strictEqual(await r.page.locator('#download, #download-big, #raw-link').count(), 0);
+  assert.strictEqual(await r.page.locator('#download, #raw-link').count(), 0);
   await accessible(r.page, 'a large file at a link');
   await go(r.page, `${link}/files/README.md`);
   assert.equal((await verdict(r.page)).state, 'verified');

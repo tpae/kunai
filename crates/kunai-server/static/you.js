@@ -41,6 +41,8 @@ export async function signinPage() {
   const line = (label, run, href) => rest({ name: 'signin', icon: 'key', text: location.host, acts: [
     { id: 'phrase-go', label: 'Recovery phrase', run: () => phraseFrom($('#phrase-box'), (words, b) => busy(b, async () => done((await kunai.importSeed(words)).pins))) },
     label ? { id: 'passkey-go', label, main: true, run, href } : null] });
+  // A list that is missing is found again from the key, which takes a while.
+  document.addEventListener('book-changed', () => { if (book.state.phase === 'rebuilding') say(`Your list of pins is missing here. Looking for your pins${book.state.found ? `: ${book.state.found} found` : ''}…`); });
   const busy = async (button, work) => {
     if (button) button.disabled = true;
     try { await work(); } catch (e) { say(passkeyError(e), true); }
@@ -295,13 +297,18 @@ export async function mePage() {
     }
   }
 
-  /// A pin that the instance keeps for a while only: once there is a way back
-  /// into the account, the pin goes into it.
-  async function keepPin() {
-    let k = null;
-    try { k = JSON.parse(sessionStorage.getItem('kunai-keep')); sessionStorage.removeItem('kunai-keep'); } catch (_) { /* nothing was left */ }
-    if (!k?.until) return null;
-    try { await kunai.claim(k.index); return ` ${k.name} is in your account now, and stays.`; } catch (e) { return ` ${k.name} is still kept only until ${day(k.until)}: ${e.message}.`; }
+  /// Pins that the instance keeps for a while only: once there is a way back
+  /// into the account, they go into it.
+  async function keepPins() {
+    let all = [];
+    try { all = JSON.parse(sessionStorage.getItem('kunai-keep') || '[]'); sessionStorage.removeItem('kunai-keep'); } catch (_) { /* nothing was left */ }
+    const kept = [];
+    let words = '';
+    for (const k of all) {
+      try { await kunai.claim(k.index); kept.push(k.name); } catch (e) { words += ` ${k.name} is still kept only until ${day(k.until)}: ${e.message}.`; }
+    }
+    if (kept.length) words = ` ${kept.length === 1 ? `${kept[0]} is` : `${count(kept.length, 'pin')} are`} in your account now, and ${kept.length === 1 ? 'stays' : 'stay'}.${words}`;
+    return words;
   }
 
   $('#copy-key').addEventListener('click', async (ev) => {
@@ -316,7 +323,7 @@ export async function mePage() {
     let bad = null;
     try { await kunai.passkeyCreate(); } catch (e) { bad = passkeyError(e); }
     b.disabled = false;
-    say(bad || `Your key is kept with your passkey now.${await keepPin() || ''}`, bad);
+    say(bad || `Your key is kept with your passkey now.${await keepPins()}`, bad);
     await show();
   });
   $('#phrase-row').addEventListener('click', () => {
@@ -327,14 +334,14 @@ export async function mePage() {
     li.append(box);
     phraseIn(box, async (kept) => {
       box.remove();
-      if (kept) say(`Your recovery phrase is right. With it you can sign in on any device. Keep the paper where you keep other things that must not be lost.${await keepPin() || ''}`);
+      if (kept) say(`Your recovery phrase is right. With it you can sign in on any device. Keep the paper where you keep other things that must not be lost.${await keepPins()}`);
       await show();
       $('#phrase-row').focus();
     });
   });
   $('#seed-export').addEventListener('click', async () => {
     await saveKeyFile();
-    say('Key file saved. Keep it secret: whoever has it controls every pin you made.');
+    say(`Key file saved. Keep it secret: whoever has it controls every pin you made.${await keepPins()}`);
     await show();
   });
   const theme = () => { $('#theme-is').textContent = `${isLight() ? 'Light' : 'Dark'}${document.documentElement.dataset.theme === 'auto' ? ', as this device is set' : ''}`; };

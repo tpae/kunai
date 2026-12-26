@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 /// `{MAP}` is the hash of the one inline block of a page, the import map.
-/// Workers come from `blob:` alone: folder.js makes them of files whose hashes
+/// Workers come from `blob:` alone: pick.js makes them of files whose hashes
 /// it checked, which no browser does for a worker's address (D293).
 const CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval' '{MAP}'; style-src 'self'; \
 img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; worker-src blob:; base-uri 'none'; form-action 'self'; \

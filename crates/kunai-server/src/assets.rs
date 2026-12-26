@@ -24,16 +24,9 @@ static FILES: &[(&str, &[u8], &str)] = &files![
     "theme.js", "theme.js", JS;
     "app.js", "app.js", JS;
     "ui.js", "ui.js", JS;
-    "shell.js", "shell.js", JS;
-    "compose.js", "compose.js", JS;
-    "folder.js", "folder.js", JS;
     "seal.js", "seal.js", JS;
-    "pin.js", "pin.js", JS;
-    "account.js", "account.js", JS;
     "phrase.js", "phrase.js", JS;
     "book.js", "book.js", JS;
-    "panel.js", "panel.js", JS;
-    "repo.js", "repo.js", JS;
     "kunai.js", "kunai.js", JS;
     "kunai_wasm.js", "kunai_wasm.js", JS;
     "kunai_render_wasm.js", "kunai_render_wasm.js", JS;
@@ -41,7 +34,6 @@ static FILES: &[(&str, &[u8], &str)] = &files![
     "kunai_wasm_bg.wasm", "kunai_wasm_bg.wasm", WASM;
     "kunai_render_wasm_bg.wasm", "kunai_render_wasm_bg.wasm", WASM;
     "kunai_pick_wasm_bg.wasm", "kunai_pick_wasm_bg.wasm", WASM;
-    "next.js", "next.js", JS;
     "line.js", "line.js", JS;
     "read.js", "read.js", JS;
     "late.js", "late.js", JS;
@@ -52,7 +44,6 @@ static FILES: &[(&str, &[u8], &str)] = &files![
     "pick.js", "pick.js", JS;
     "you.js", "you.js", JS;
     "rows.js", "rows.js", JS;
-    "next.css", "next.css", "text/css; charset=utf-8";
     "style.css", "style.css", "text/css; charset=utf-8";
     "space-grotesk-latin-wght-normal.woff2", "fonts/space-grotesk-latin-wght-normal.woff2", FONT;
     "space-grotesk-latin-ext-wght-normal.woff2", "fonts/space-grotesk-latin-ext-wght-normal.woff2", FONT;
@@ -140,9 +131,9 @@ pub fn import_map() -> &'static str {
 /// The module that app.js loads for a kind of page.
 fn part(page: &str) -> Option<&'static str> {
     match page {
-        "editor" => Some("compose.js"),
-        "pin" | "own" => Some("pin.js"),
-        "me" | "signin" | "pins" => Some("account.js"),
+        "editor" => Some("write.js"),
+        "pin" | "own" => Some("read.js"),
+        "me" | "signin" | "pins" => Some("you.js"),
         _ => None,
     }
 }
@@ -152,21 +143,8 @@ fn part(page: &str) -> Option<&'static str> {
 /// at once and does not learn of each from the one before.
 pub fn modules(page: &str) -> &'static [&'static str] {
     static ALL: LazyLock<BTreeMap<Option<&'static str>, Vec<&'static str>>> =
-        LazyLock::new(|| [None, Some("compose.js"), Some("pin.js"), Some("account.js")].map(|p| (p, imported("app.js", p))).into());
+        LazyLock::new(|| [None, Some("write.js"), Some("read.js"), Some("you.js")].map(|p| (p, imported("app.js", p))).into());
     ALL.get(&part(page)).map_or(&[], |m| m)
-}
-
-/// [`modules`], of the layout "Next".
-pub fn next_modules(page: &str) -> &'static [&'static str] {
-    let part = match page {
-        "editor" => Some("write.js"),
-        "pin" | "own" => Some("read.js"),
-        "me" | "signin" | "pins" => Some("you.js"),
-        _ => None,
-    };
-    static ALL: LazyLock<BTreeMap<Option<&'static str>, Vec<&'static str>>> =
-        LazyLock::new(|| [None, Some("write.js"), Some("read.js"), Some("you.js")].map(|p| (p, imported("next.js", p))).into());
-    ALL.get(&part).map_or(&[], |m| m)
 }
 
 fn imported(entry: &'static str, part: Option<&'static str>) -> Vec<&'static str> {
@@ -265,11 +243,11 @@ mod tests {
             let loads = line.split_once("kunai.part('").unwrap().1.split_once('\'').unwrap().0;
             assert_eq!(part(page), Some(loads), "{page}");
             let all = modules(page);
-            for m in ["app.js", loads, "kunai.js", "kunai_wasm.js", "shell.js", "panel.js", "book.js", "ui.js"] {
+            for m in ["app.js", loads, "kunai.js", "kunai_wasm.js", "line.js", "book.js", "ui.js"] {
                 assert!(all.contains(&m), "{page} lacks {m}: {all:?}");
             }
         }
-        assert!(modules("pin").contains(&"repo.js") && !modules("pin").contains(&"compose.js"));
-        assert!(!modules("notice").contains(&"pin.js"));
+        assert!(modules("pin").contains(&"refs.js") && !modules("pin").contains(&"write.js"));
+        assert!(!modules("notice").contains(&"read.js"));
     }
 }

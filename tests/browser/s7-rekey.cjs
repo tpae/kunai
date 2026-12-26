@@ -1,7 +1,7 @@
 // "Lock out past readers" in a real browser: a key a reader kept opens
 // nothing from the next version on, and the page says what it does not undo.
 // Usage: node s7-rekey.cjs <base-url>
-const { base, person, go, pin: publish, landed, newLink, verdict, details, folder, cliFor, kunai, text, accessible, run, assert } = require('./lib.cjs');
+const { base, person, go, pin: publish, landed, newLink, verdict, shares, folder, cliFor, kunai, text, accessible, run, assert } = require('./lib.cjs');
 
 run('s7-rekey', async (browser, ok) => {
   const A = await person(browser);
@@ -37,7 +37,7 @@ run('s7-rekey', async (browser, ok) => {
   }, n);
   assert.strictEqual(await opens(1), true);
 
-  // --- Beside Revoke, for each link
+  // --- Beside "End it", for each link
   await page.waitForFunction(() => document.querySelectorAll('#links li').length === 3);
   const row = page.locator(words, { has: page.locator('.label', { hasText: /^Team$/ }) });
   assert.strictEqual((await row.locator('.lockout').textContent()).trim(), 'Lock out past readers');
@@ -49,10 +49,10 @@ run('s7-rekey', async (browser, ok) => {
   assert.match(said, /2 links to it end/);
   assert.match(said, /Versions? .*already published stays? readable/);
   await accessible(page, 'the question');
-  await page.click('#ask >> text=Cancel');
+  await page.click('#ask >> text=Keep it');
   assert.strictEqual(await opens(1), true);
   assert.strictEqual(await text(`${team}/raw/a.md`), '# A\n\nteam words\n');
-  ok('"Lock out past readers" is beside Revoke; it says what it does, what it uploads, which links end and what stays readable; Cancel does nothing');
+  ok('"Lock out past readers" is beside "End it"; it says what it does, what it uploads, which links end and what stays readable; "Keep it" does nothing');
 
   const before = A.requests.length;
   await row.locator('.lockout').click();
@@ -61,7 +61,7 @@ run('s7-rekey', async (browser, ok) => {
   assert.match(await page.textContent('#links-note'), /^v2 seals team under new keys/);
   assert.match(await page.textContent('#links-note'), /Everything.*still opens it/);
   await page.waitForFunction(() => document.querySelectorAll('#links li').length === 1);
-  assert.strictEqual(await page.textContent('#version-chip'), 'v2');
+  assert.strictEqual(await page.getAttribute('#pin', 'data-n'), '2');
   assert.strictEqual((await verdict(page)).state, 'verified');
   assert.strictEqual(await opens(1), true, 'what was published before stays readable');
   assert.notStrictEqual(await opens(2), true, 'the kept key opens the version after');
@@ -85,7 +85,7 @@ run('s7-rekey', async (browser, ok) => {
 
   // --- The whole pin, and a pin of one file
   await go(page, f.own);
-  await details(page);
+  await shares(page);
   await page.waitForSelector(words);
   await page.locator(words, { hasText: 'Everything' }).locator('.lockout').click();
   await page.click('#really-lock');
@@ -101,7 +101,7 @@ run('s7-rekey', async (browser, ok) => {
   assert.strictEqual(cli('get', `${whole}/files/other/keep.txt`), 'kept\n');
   const single = await publish(page, 'one.md', 'one\n');
   await go(page, single.own);
-  await details(page);
+  await shares(page);
   await page.waitForSelector(words);
   await page.click(`${words} .lockout`);
   await page.click('#really-lock');

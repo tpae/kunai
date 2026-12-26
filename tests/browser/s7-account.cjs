@@ -1,7 +1,7 @@
 // The account pin in the browser: the profile, the list of pins on two
 // devices, a list that is behind, missing or broken, and what the server
 // gets to see of any of it. Usage: node s7-account.cjs <base-url>
-const { base, person, go, pin: publish, details, cliFor, accessible, run, assert } = require('./lib.cjs');
+const { base, person, go, pin: publish, verb, cliFor, accessible, run, assert } = require('./lib.cjs');
 
 const NAME = 'Zanzibar Quill';
 const BIO = 'Keeps notes on tides.';
@@ -15,7 +15,7 @@ const png = (page, colour) => page.evaluate(async (c) => {
   return [...new Uint8Array(await b.arrayBuffer())];
 }, colour).then((a) => Buffer.from(a));
 const book = (page) => page.evaluateHandle(() => import(document.querySelector('script[type=module]').src.replace(/app\.js$/, 'book.js')));
-const synced = async (page) => { await (await book(page)).evaluate((b) => b.sync(true)); };
+const synced = async (page) => { await page.waitForSelector('html[data-ready]'); await (await book(page)).evaluate((b) => b.sync(true)); };
 const listed = (page) => page.$$eval('#pinlist .name', (l) => l.map((x) => x.textContent));
 /// Another browser with the same key.
 async function twin(browser, u, opts) {
@@ -36,7 +36,7 @@ run('s7-account', async (browser, ok) => {
 
   // --- The profile
   await go(page, '/me');
-  assert.strictEqual(await page.isVisible('#me-name'), false);
+  assert.strictEqual(await page.textContent('#title'), 'You');
   await page.click('#edit-profile');
   await accessible(page, 'the profile form');
   await page.fill('#profile-name', NAME);
@@ -48,21 +48,20 @@ run('s7-account', async (browser, ok) => {
   await says(/at most 256 kB/);
   ok('a picture that is no PNG, JPEG, GIF or WebP, or is over 256 kB, is refused in words');
   await page.setInputFiles('#profile-picture', { name: 'me.png', mimeType: 'image/png', buffer: await png(page, '#0a0') });
-  await page.waitForSelector('#profile-form .disc img');
+  await page.waitForSelector('#profile-form .face img');
   await page.click('#save-profile');
-  await page.waitForSelector('#me-name:not([hidden])');
-  assert.strictEqual(await page.textContent('#me-name'), NAME);
-  assert.strictEqual(await page.textContent('#me-bio'), BIO);
+  await page.waitForSelector('#lead:not([hidden])');
+  assert.strictEqual(await page.textContent('#title'), NAME);
+  assert.strictEqual(await page.textContent('#lead'), BIO);
   assert.strictEqual(await page.$eval('#me-picture img', (i) => i.naturalWidth), 40);
   await accessible(page, 'the account page with a profile');
   await synced(page);
   const t = await twin(browser, u, { expected });
   await go(t.page, '/me');
-  await t.page.waitForSelector('#me-name:not([hidden])');
-  assert.strictEqual(await t.page.textContent('#me-name'), NAME);
+  await t.page.waitForSelector('#lead:not([hidden])');
+  assert.strictEqual(await t.page.textContent('#title'), NAME);
   await t.page.waitForFunction(() => document.querySelector('#me-picture img')?.naturalWidth === 40);
-  assert.match(await t.page.textContent('.account .key'), new RegExp(NAME));
-  ok('name, bio and picture show in the account area, and on another device with the same key');
+  ok('name, bio and picture show on the page You, and on another device with the same key');
 
   // Only the profile can be shared, and a link to it shows nothing else.
   const cli = await cliFor(page);
@@ -91,8 +90,7 @@ run('s7-account', async (browser, ok) => {
   await page.waitForFunction(() => document.querySelectorAll('#pinlist li:not(.wait)').length === 2);
   assert.deepStrictEqual((await listed(page)).sort(), ['from-a.md', 'from-b.rs']);
   await go(page, a.own);
-  await details(page);
-  await page.click('#unpin');
+  await verb(page, 'x');
   await page.click('#unpin-pin');
   await page.waitForURL(`${base}/pins`);
   await synced(page);
@@ -131,8 +129,7 @@ run('s7-account', async (browser, ok) => {
   await go(w.page, '/signin');
   const seed = await (await v.page.evaluateHandle(() => import(document.querySelector('script[type=module]').src.replace(/app\.js$/, 'kunai.js')))).evaluate((k) => k.exportSeed());
   await w.page.setInputFiles('#seed-import', { name: 'k.txt', mimeType: 'text/plain', buffer: Buffer.from(seed) });
-  await w.page.waitForSelector('.side .rebuilding:not([hidden])', { state: 'attached' });
-  assert.match(await w.page.textContent('.side .rebuilding'), /Looking for your pins/);
+  await w.page.waitForFunction(() => /Looking for your pins/.test(document.querySelector('#key-status').textContent));
   await w.page.waitForURL(`${base}/pins`);
   await w.page.waitForFunction(() => document.querySelectorAll('#pinlist li:not(.wait)').length === 2);
   assert.deepStrictEqual((await listed(w.page)).sort(), ['old-1.md', 'old-2.md']);

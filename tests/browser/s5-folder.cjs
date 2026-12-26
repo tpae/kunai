@@ -16,7 +16,7 @@ async function pick(page, dir) {
   await page.setInputFiles('#dir', dir);
   await page.waitForSelector('#folder .picks');
 }
-const count = async (page) => (await page.textContent('.folderbar .count')).trim();
+const count = async (page) => (await page.textContent('#line-text .s')).split(' · ')[0];
 async function pinIt(page) {
   await page.click('#publish');
   return landed(page, true, 60000);
@@ -28,7 +28,7 @@ run('s5-folder', async (browser, ok) => {
   const dir = folder('demo', { ...FILES, ...LEFT });
 
   await pick(page, dir);
-  assert.strictEqual(await count(page), `${Object.keys(FILES).length} files selected`);
+  assert.strictEqual(await count(page), `${Object.keys(FILES).length} items`);
   const left = await page.$$eval('#folder .picks li[data-skip]', (ls) => ls.map((l) => l.textContent));
   for (const n of ['.git', 'node_modules', 'build', 'debug.log', '.env', '.DS_Store']) assert(left.some((l) => l.includes(n)), `${n} not listed as left out: ${left}`);
   ok(`the chooser takes ${Object.keys(FILES).length} files and shows what is left out, and why`);
@@ -73,11 +73,11 @@ run('s5-folder', async (browser, ok) => {
   await pick(page, dir);
   assert.strictEqual(await page.locator('#folder li[data-skip]', { hasText: '.git' }).first().locator('.tick:visible').count(), 0);
   await page.locator('#folder li[data-skip]', { hasText: 'debug.log' }).locator('.tick').click();
-  assert.strictEqual(await count(page), `${Object.keys(FILES).length + 1} files selected`);
-  await page.click('.folderbar .tick');
-  await page.click('.folderbar .tick');
+  assert.strictEqual(await count(page), `${Object.keys(FILES).length + 1} items`);
+  await page.click('.picks .all .tick');
+  await page.click('.picks .all .tick');
   ok('a file left out can be ticked back in; .git cannot');
-  await page.click('#remove-folder');
+  await page.keyboard.press('Escape');
   assert(await page.isVisible('#text'));
 
   // --- A secret in a file is named before anything is sent
@@ -86,17 +86,17 @@ run('s5-folder', async (browser, ok) => {
   let staged = 0;
   page.on('request', (r) => { if (r.url().includes('/stage/')) staged++; });
   await page.click('#publish');
-  await page.waitForSelector('#note[data-note="secret"]');
-  const said = await page.textContent('#note');
+  await page.waitForSelector('#panel[data-panel="secret"]');
+  const said = await page.textContent('#panel');
   assert(said.includes('conf/prod.yml') && !said.includes('AKIAQ'), said);
   assert.strictEqual(staged, 0);
   ok('a secret in a file is named by file and kind before anything is sent');
 
   // --- Limits, before the upload
   await pick(page, folder('fat', { 'movie.bin': Buffer.alloc(26 * 1024 * 1024 + 1), 'a.txt': 'a\n' }));
-  await page.waitForSelector('#note[data-note="limit"]');
-  assert.match(await page.textContent('#note'), /movie\.bin/);
-  assert(await page.isDisabled('#publish'));
+  await page.waitForSelector('#panel[data-panel="limit"]');
+  assert.match(await page.textContent('#panel'), /movie\.bin/);
+  assert.strictEqual(await page.locator('#publish:enabled').count(), 0);
   await page.locator('#folder .picks li', { hasText: 'movie.bin' }).locator('.tick').click();
   assert(await page.isEnabled('#publish'));
   assert.strictEqual(staged, 0);
@@ -109,9 +109,9 @@ run('s5-folder', async (browser, ok) => {
   const near = folder('near', files);
   await pick(page, near);
   await page.click('#publish');
-  await page.waitForFunction(() => Number(document.querySelector('.track')?.getAttribute('aria-valuenow')) >= 6, null, { timeout: 60000 });
+  await page.waitForFunction(() => Number(document.querySelector('#line [role=progressbar]')?.getAttribute('aria-valuenow')) >= 6, null, { timeout: 60000 });
   await page.click('#publish'); // it says Cancel now
-  await page.waitForFunction(() => !document.querySelector('.track:not([hidden])') || document.querySelector('.track').offsetParent === null);
+  await page.waitForSelector('#line[data-state="pick"]');
   const seen = staged;
   await page.waitForTimeout(500);
   assert(staged - seen <= 1, 'uploading went on after Cancel');

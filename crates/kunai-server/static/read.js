@@ -4,7 +4,7 @@
 // token of a link and the key are never put in a request. Another version, or
 // another folder of an own pin, is opened in place.
 import * as kunai from './kunai.js';
-import { $, $$, el, icon, copy, size, count, day, short, save, fileIcon, wireView, wireLines, trusted, plusMinus } from './ui.js';
+import { $, $$, el, icon, copy, size, count, day, short, save, flash, fileIcon, wireView, wireLines, trusted, plusMinus } from './ui.js';
 import * as book from './book.js';
 import { rest, resting, update, open as openPanel, close, opened, ask, setVerbs, tell, note } from './line.js';
 import { star } from './rows.js';
@@ -220,7 +220,7 @@ async function ownAt({ pin, index, only, still }) {
     const key = `${view?.full} ${(tip || got.target).cid}`;
     if (drawnHistory !== key) {
       $('#newer-page').hidden = true;
-      await showHistory({ pin, access: got.access, tip: tip || got.target, view: view || { full: names.default }, names, path: '', n, rowOf, drawn: ticks }).then(() => { drawnHistory = key; }).catch((e) => { console.warn(e); $('#older-page').replaceChildren(`Not read: ${e.message}`); $('#older-page').hidden = false; });
+      await showHistory({ pin, access: got.access, tip: tip || got.target, view: view || { full: names.default }, names, hash: () => (c?.names ? hashOf(c.view.full, c.names.default, c.path) : ''), n, rowOf, drawn: ticks }).then(() => { drawnHistory = key; }).catch((e) => { console.warn(e); $('#older-page').replaceChildren(`Not read: ${e.message}`); $('#older-page').hidden = false; });
     }
   } else ownHistory({ pin, n, old, latest, before, info });
   still();
@@ -395,7 +395,7 @@ function crumbs() {
 }
 
 function branch() {
-  return c.view ? el('button', { type: 'button', id: 'ref-button', 'aria-label': `${kindly(c.view.full)}. Switch branch or tag`, onclick: () => branchPanel(c) }, said(c.view.full)) : null;
+  return c.view ? el('button', { type: 'button', id: 'ref-button', 'aria-label': `${kindly(c.view.full)}. Switch branch or tag`, onclick: () => branchPanel(c) }, said(c.view.full), c.view.full.startsWith('refs/tags/') ? ' (tag)' : null) : null;
 }
 
 /// The newest versions down the edge, and the one that is open.
@@ -649,6 +649,8 @@ async function download() {
   update({ sub: 'Fetching…' });
   try { save(await f.read(), f.name); update({ sub: words }); } catch (e) { update({ sub: `Not downloaded: ${e.message}` }); }
 }
+/// For a file too large for a browser: what to type in a terminal instead.
+const command = () => ($('#get-line') ? { id: 'copy-get', label: 'Copy command', run: async () => { const good = await copy($('#get-line').textContent); flash($('#copy-get'), good ? 'Copied' : 'Copy failed'); tell(good ? 'Copied' : 'Copy failed'); } } : null);
 const downloadable = () => !!(c.raw || c.file?.read);
 
 /// What the line shows of what is open.
@@ -666,7 +668,7 @@ export function restLine() {
   }
   if (path && c.kind !== 'dir') {
     const about = file ? [file.dims, file.lines && file.text && !file.dims ? count(file.lines, 'line') : null, file.size === null ? null : size(file.size)].filter(Boolean).join(' · ') : '';
-    rest({ name: 'file', icon: fileIcon(path) === 'img' ? 'img' : 'doc', text: path, sub: about, slash: true, acts: [bad, canEdit() ? { id: 'edit-file', label: 'Edit', run: edit } : null, downloadable() ? down : null] });
+    rest({ name: 'file', icon: fileIcon(path) === 'img' ? 'img' : 'doc', text: path, sub: about, slash: true, acts: [bad, command(), canEdit() ? { id: 'edit-file', label: 'Edit', run: edit } : null, downloadable() ? down : null] });
     return;
   }
   const preview = !repo && file && !file.text;
@@ -676,7 +678,7 @@ export function restLine() {
   }
   const by = owner ? 'you' : `by ${c.author || short(c.pin)}`;
   rest({ name: owner ? 'own' : 'shared', icon: 'mk', text: c.name, sub: `v${n}  ·  ${by}`, slash: true,
-    acts: owner ? [bad, repo ? { id: 'clone', label: 'Clone', run: clone } : null, preview && downloadable() ? down : null, share_] : [preview && downloadable() ? down : null, ...readerActs()] });
+    acts: owner ? [bad, repo ? { id: 'clone', label: 'Clone', run: clone } : null, command(), preview && downloadable() ? down : null, share_] : [command(), preview && downloadable() ? down : null, ...readerActs()] });
 }
 
 function readerActs() {
@@ -726,7 +728,7 @@ function pinned() {
       const b = el('button', { type: 'button', id: 'claim-pin', onclick: async () => { b.disabled = true; try { await kunai.claim(c.index); note('This pin is in your account on this instance. It stays.'); } catch (e) { note(`${e.message}.`); } } }, 'Add it to your account');
       note(`Kept until ${day(until)}, unless somebody opens it. `, b, ' to keep it.');
     } else if (!mine) {
-      try { sessionStorage.setItem('kunai-keep', JSON.stringify({ index: c.index, name: c.name, until: until || null })); } catch (_) { /* it is found from the page of the account */ }
+      if (until) try { sessionStorage.setItem('kunai-keep', JSON.stringify([...JSON.parse(sessionStorage.getItem('kunai-keep') || '[]').filter((k) => k.index !== c.index), { index: c.index, name: c.name, until }])); } catch (_) { /* it is found from the page of the account */ }
       note(until ? `Kept until ${day(until)}. ` : 'Only this browser can edit it. ', el('a', { id: 'keep-it', href: '/me' }, 'Add a passkey to keep it.'));
     }
   }).catch((e) => console.warn(e));
@@ -734,11 +736,10 @@ function pinned() {
 
 /// The one main button after a first pin: a link that ends in 7 days, made
 /// and copied at the press.
-let anyway = false;
 async function quickLink() {
   const again = (label = 'Copy share link', disabled = false) => update({ acts: [{ id: 'copy-share', label, main: true, disabled, run: quickLink }] });
   const found = c.version.findings('');
-  if (found.length && !anyway) { anyway = true; share(); return; }
+  if (found.length) { share(true); return; }
   again(undefined, true);
   try {
     const l = kunai.share(c.version, '', { expires: 7 * 86400 });
@@ -760,7 +761,7 @@ async function quickLink() {
 
 // --- Panels ---------------------------------------------------------------------------------------------------------
 
-const share = () => { if (c.version) sharePanel(c).catch(console.error); };
+const share = (atOnce) => { if (c.version) sharePanel(c, atOnce === true).catch(console.error); };
 const plainLink = () => `${location.origin}${c.d.link}`;
 const keepLink = () => savePanel({ name: c.name, link: plainLink(), done: restLine });
 const clone = () => clonePanel({ name: c.name, owner: c.owner, url: `${document.body.dataset.clone}${c.owner ? `/${c.pin}` : c.d.link}` });

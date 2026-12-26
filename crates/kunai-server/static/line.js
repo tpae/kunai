@@ -146,6 +146,7 @@ export function open(name, { label, body, state = {}, focus, closed, role = 'dia
   over = { name, state, back, id: back?.id, closed };
   const p = panel();
   p.replaceChildren(...[body].flat().filter(Boolean));
+  delete p.dataset.loaded;
   p.dataset.panel = name;
   p.setAttribute('role', role);
   p.setAttribute('aria-label', label);
@@ -339,7 +340,12 @@ export function wireLine() {
   const key0 = $('#line-key');
   if (!base) {
     if (!key0.hidden) key0.run = () => openLine();
-    if ($('#line-text').dataset.opens) $('#line-text').run = () => openLine();
+    const words = $('#line-text');
+    if (words.dataset.opens) {
+      const b = el('button', { type: 'button', id: 'line-text', hidden: words.hidden }, ...words.childNodes);
+      b.run = () => openLine();
+      words.replaceWith(b);
+    }
     stops();
   }
 }

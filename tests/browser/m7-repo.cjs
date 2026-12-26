@@ -2,7 +2,7 @@
 // code, pictures and files with no preview, the check of the path from the
 // signed root, a server that lies about a listing, and an own folder opened
 // only in the browser. Usage: node m7-repo.cjs <base-url>
-const { base, person, go, ready, verdict, publish, landed, folder, run, clipboard, assert, fs, path } = require('./lib.cjs');
+const { base, person, go, ready, verb, verdict, publish, landed, folder, run, clipboard, assert, fs, path } = require('./lib.cjs');
 
 run('m7-repo', async (browser, ok) => {
   const big = Buffer.alloc(2 * 1024 * 1024 + 99);
@@ -33,11 +33,13 @@ run('m7-repo', async (browser, ok) => {
   assert.match(await page.textContent('#verified-steps'), /gives the signed commit/);
   assert.match(await page.textContent('#readme'), /Hello from a repository/);
   ok('a folder at a share link: the server lists it, the browser checks the list against the signed root and commit');
-  await page.click('.clone [data-do="copy-clone"], #copy-clone');
+  await verb(page, 'c');
+  await page.click('#copy-clone');
   const line = await clipboard(page);
   assert.strictEqual(line, `git clone ${link.replace(/^http/, 'kunai')}`);
   ok('the git clone line is copied whole');
 
+  await page.keyboard.press('Escape');
   await page.click('#listing a >> text=src');
   await page.waitForURL(`${link}/files/src`);
   await ready(page);
@@ -117,12 +119,13 @@ run('m7-repo', async (browser, ok) => {
   assert.match(await page.textContent('#rendered'), /println!\("hi"\)/);
   assert.equal((await verdict(page)).state, 'verified');
   await go(page, `${mine.own}#/data/big.bin`);
-  const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#download-big')]);
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#download')]);
   assert.equal(dl.suggestedFilename(), 'big.bin');
   assert.ok(Buffer.compare(fs.readFileSync(await dl.path()), big) === 0, 'downloaded bytes match');
   await go(page, mine.own);
   await verdict(page);
-  assert.strictEqual(await page.textContent('#clone-url'), `kunai://${base.replace('http://', '')}/${mine.pin}`);
+  await page.click('#clone');
+  assert.strictEqual(await page.textContent('#clone-line'), `git clone kunai://${base.replace('http://', '')}/${mine.pin}`);
   assert(u.requests.length - from > 20);
   for (const w of ['main.rs', 'README', 'big.bin', 'demo']) assert(!u.requests.slice(from).some((r) => r.includes(w)), `${w} is in a request`);
   ok("the owner's folder: names, text and download only in the browser; no request holds a name");

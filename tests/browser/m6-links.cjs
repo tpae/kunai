@@ -2,7 +2,7 @@
 // owner's list; a link for one folder; ends and revoking; the secret
 // warning; and proof that neither a key nor a token leaves the author's
 // browser. Usage: node m6-links.cjs <base-url>
-const { base, person, go, pin: publish, landed, newLink, copyShare, newVersion, verdict, details, folder, cliFor, kunai, text, tokens, run, clipboard, assert, fs } = require('./lib.cjs');
+const { base, person, go, pin: publish, landed, newLink, copyShare, newVersion, verdict, verb, shares, until, folder, cliFor, kunai, text, tokens, run, clipboard, assert, fs } = require('./lib.cjs');
 
 const AWS = 'AKIA' + 'Q'.repeat(16);
 
@@ -14,7 +14,7 @@ run('m6-links', async (browser, ok) => {
 
   // --- Just pinned: one main button, and no link before it is pressed
   const { pin, own } = await publish(page, 'plan.md', '# Plan v1\n\nalpha\n', { share: false });
-  assert.strictEqual(await page.locator('.landing .big').count(), 1);
+  assert.strictEqual(await page.locator('#line-acts .main').count(), 1);
   assert.strictEqual((await page.textContent('#copy-share')).trim(), 'Copy share link');
   assert.strictEqual(grants(), 0);
   const cli = await cliFor(page);
@@ -35,12 +35,12 @@ run('m6-links', async (browser, ok) => {
   await go(B.page, link);
   assert.strictEqual((await verdict(B.page)).state, 'verified');
   assert.match(await B.page.textContent('#rendered'), /alpha/);
-  assert.match(await B.page.textContent('#author'), /^k51q…\w{4}$/);
-  assert(!/k51/.test(await B.page.textContent('#author-sub')), 'the key is there twice');
-  await B.page.click('#details-toggle');
-  assert.strictEqual(await B.page.locator('#new-version-link, #unpin, #new-link, #links, .revoke').count(), 0);
+  assert.match(await B.page.textContent('#line-text'), /plan\.md\s*v1 {2}· {2}by k51q…\w{4}$/);
+  await B.page.click('#line-key');
+  assert.strictEqual(await B.page.locator('#new-version-link, #unpin, #verb-share, #links, .revoke').count(), 0);
+  await B.page.keyboard.press('Escape');
   assert.match(await B.page.textContent('#link-note'), /latest version/);
-  ok("a reader sees the pin, checked, the key once in the author line and none of the owner's controls");
+  ok("a reader sees the pin, checked, the short key in the line and none of the owner's controls");
   await newVersion(page, pin, '# Plan v2\n\nbeta\n');
   await go(B.page, link);
   assert.match(await B.page.textContent('#rendered'), /beta/);
@@ -51,35 +51,36 @@ run('m6-links', async (browser, ok) => {
 
   // --- The panel
   await go(page, own);
-  await details(page);
+  await shares(page);
   await page.waitForSelector('#links li');
   const words = async (n = 0) => (await page.locator('#links li').nth(n).innerText()).replace(/\s+/g, ' ');
-  assert.match(await words(), /^Link [\w-]+ Revoke The whole pin Ends in \d days? Last used /);
-  const forever = await newLink(page, { ends: 'Never', label: 'For the team' });
+  assert.match(await words(), /^Link [\w-]+ ends in \d days? End it The whole pin last used .* Lock out past readers$/);
+  const forever = await newLink(page, { ends: 'you end it', label: 'For the team' });
   assert.strictEqual(await clipboard(page), forever);
   await page.waitForFunction(() => document.querySelectorAll('#links li').length === 2);
-  assert.match(await words(), /^For the team Revoke The whole pin No end Not used yet/);
+  assert.match(await words(), /^For the team no end End it The whole pin not opened yet/);
   assert.match(await page.textContent('#link-count'), /2 of 25/);
   await go(page, own);
-  await page.waitForSelector('#links li', { state: 'attached' });
+  await shares(page);
   assert(!(await page.content()).includes(forever.split('/s/')[1]), 'the page knows an old token');
   ok('the panel lists links with label, what they cover, end and last use; a link is shown only when it is made');
   const quick = await newLink(page, { ends: '1 hour', window: true, label: 'Quick' });
-  assert.match(await words(), /^Quick Revoke The whole pin Ends in (59 minutes|1 hour), or 10 minutes after it is first opened/);
+  assert.match(await words(), /^Quick ends in (59 minutes|1 hour), or 10 minutes after it is first opened End it The whole pin/);
   await go(B.page, quick);
   await go(page, own);
-  await details(page);
+  await shares(page);
   await page.waitForSelector('#links li');
-  assert.match(await words(), /^Quick Revoke The whole pin Ends in (9|10) minutes Last used just now/);
+  assert.match(await words(), /^Quick ends in (9|10) minutes End it The whole pin last used just now/);
   ok('"ends 10 minutes after it is first opened" starts at the first opening');
-  assert.deepStrictEqual(await page.evaluate(() => { document.querySelector('#new-link').click(); return [...document.querySelectorAll('#link-ends button')].map((b) => b.textContent); }), ['1 hour', '1 day', '7 days', 'Never']);
+  const times = [];
+  for (let i = 0; i < 4; i++) { times.push(await page.textContent('#link-form .sentence')); await page.click('#link-ends'); }
+  assert.deepStrictEqual(times, ['7 days from now', 'you end it', '1 hour from now', '1 day from now'].map((t) => `Whoever has this link can read the whole pin until ${t}.`));
   assert(!/one-time|once/i.test(await page.textContent('#link-form')));
-  await page.click('#link-cancel');
 
   // --- Revoking
   await page.locator('#links li', { hasText: 'For the team' }).locator('.revoke').click();
   assert.match(await page.textContent('#ask'), /may have kept what they read/);
-  await page.click('#ask >> text=Cancel');
+  await page.click('#ask >> text=Keep it');
   assert.strictEqual(await text(forever), '# Plan v2\n\nbeta\n');
   await page.locator('#links li', { hasText: 'For the team' }).locator('.revoke').click();
   await page.click('#really-revoke');
@@ -92,7 +93,7 @@ run('m6-links', async (browser, ok) => {
   assert.strictEqual(await B.page.textContent('main'), dead);
   await go(B.page, link);
   assert.strictEqual((await verdict(B.page)).state, 'verified');
-  ok('Revoke asks first; then that link shows "turned off", like one that never existed, and the others still open');
+  ok('"End it" asks first; then that link shows "turned off", like one that never existed, and the others still open');
 
   // --- One folder of a folder
   const dir = folder('notes', { 'README.md': '# Notes\n', 'shared/a.md': '# A\n\nshared words\n', 'shared/deep/b.txt': 'b\n', 'private/salary.txt': 'hush\n' });
@@ -105,7 +106,7 @@ run('m6-links', async (browser, ok) => {
   assert.strictEqual((await verdict(page)).state, 'verified');
   assert.deepStrictEqual(await page.$$eval('#listing > li', (l) => l.map((x) => x.dataset.name)), ['deep', 'a.md']);
   const part = await newLink(page, { label: 'Just this' });
-  assert.match(await words(), /^Just this Revoke shared Ends in/);
+  assert.match(await words(), /^Just this ends in 7 days End it shared /);
   await go(B.page, part);
   assert.strictEqual((await verdict(B.page)).state, 'verified');
   assert.strictEqual(await B.page.textContent('#pin-title'), 'shared');
@@ -136,28 +137,28 @@ run('m6-links', async (browser, ok) => {
   const before = publishes();
   await page.fill('#text', leaky);
   await page.click('#publish');
-  await page.waitForSelector('#note[data-note="secret"]');
-  const said = await page.textContent('#note');
+  await page.waitForSelector('#panel[data-panel="secret"]');
+  const said = await page.textContent('#dock');
   assert(said.includes('Line 3') && said.includes('AWS access key ID') && !said.includes(AWS), said);
   assert.strictEqual(publishes(), before);
   assert.strictEqual((await page.textContent('#publish')).trim(), 'Pin anyway');
-  await page.click('#publish');
+  await page.click('#publish:has-text("Pin anyway")');
   const s = await landed(page, false);
   ok('a secret is named by line and kind, never repeated; nothing is sent until "Pin anyway"');
   const made = grants();
   await page.click('#copy-share');
   await page.waitForSelector('#share-secrets');
   assert.match(await page.textContent('#share-secrets'), /Line 3 in v1: AWS access key ID/);
-  assert.strictEqual((await page.textContent('#copy-share')).trim(), 'Share anyway');
+  assert.strictEqual((await page.textContent('#make-link')).trim(), 'Share anyway');
   assert.strictEqual(grants(), made);
-  await copyShare(page);
+  await page.click('#make-link');
+  await page.waitForSelector('#made-text');
   assert.strictEqual(grants(), made + 1);
   ok('and again when a link is made: no link until "Share anyway"');
   // Taken out in version 2, it is still in version 1, which a link opens.
   await newVersion(page, s.pin, '# Deploy\n\nnothing here\n');
   await go(page, s.own);
-  await details(page);
-  await page.click('#new-link');
+  await shares(page);
   await page.click('#make-link');
   await page.waitForSelector('#link-form #share-secrets');
   assert.match(await page.textContent('#share-secrets'), /Line 3 in v1/);
@@ -170,19 +171,18 @@ run('m6-links', async (browser, ok) => {
   await page.fill('#text', leaky);
   const was = publishes();
   await page.keyboard.press('Control+Enter');
-  await page.waitForSelector('#note[data-note="secret"]');
+  await page.waitForSelector('#panel[data-panel="secret"]');
   assert.strictEqual(publishes(), was);
   await page.click('#dismiss');
   assert.strictEqual((await page.textContent('#publish')).trim(), 'Pin v2');
   await page.click('#publish');
-  await page.waitForSelector('.landing');
+  await landed(page, false);
   ok('a new version is scanned too, and asks once');
 
   // --- A server that refuses a link
   await page.route('**/api/v1/grants', (r) => r.fulfill({ status: 413, contentType: 'application/json', body: '{"error":"plan_limit","message":"this pin has 25 share links"}' }));
   await go(page, own);
-  await details(page);
-  await page.click('#new-link');
+  await shares(page);
   await page.click('#make-link');
   await page.waitForFunction(() => /No link was made: this pin has 25/.test(document.querySelector('#link-problem').textContent));
   assert.strictEqual(await page.locator('#made-text').count(), 0);

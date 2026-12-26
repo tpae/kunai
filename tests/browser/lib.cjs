@@ -133,41 +133,64 @@ async function go(page, to) {
   await ready(page);
 }
 
+/// Name what is being written: the name in the line, pressed.
+async function rename(page, name) {
+  await page.click('button#line-text');
+  await page.fill('#fname', name);
+  await page.keyboard.press('Enter');
+}
+
 /// Pin a text from the page, as a person would, and press "Copy share link"
 /// unless `share` is false: `{ pin, own, link }`.
 async function pin(page, name, text, { share = true, anyway = false } = {}) {
   await go(page, '/');
-  await page.fill('#fname', name);
   await page.fill('#text', text);
+  if (name) await rename(page, name);
   await page.click('#publish');
   if (anyway) {
-    await page.waitForSelector('#note[data-note="secret"]');
-    await page.click('#publish');
+    await page.waitForSelector('#panel[data-panel="secret"]');
+    await page.click('#publish:has-text("Pin anyway")');
   }
   return landed(page, share);
 }
 
-/// The screen after pinning: what was pinned, and its link once asked for.
+/// The page is the pin that was made, and its link once asked for.
 async function landed(page, share = true, timeout = 15000) {
-  await page.waitForSelector('.landing', { timeout });
-  const id = await page.getAttribute('.landing', 'data-pin');
+  await page.waitForURL(/\/p\/k51/, { timeout });
+  await page.waitForSelector('html[data-ready] #line[data-state="pinned"]', { timeout });
+  const id = await page.getAttribute('#pin', 'data-pin');
   return { pin: id, own: `/p/${id}`, link: share ? await copyShare(page) : null };
 }
 
 async function copyShare(page) {
   await page.click('#copy-share');
-  await page.waitForSelector('#share-link[data-status="live"]');
-  const link = await page.getAttribute('#share-link', 'href');
+  await page.waitForSelector('#copy-landed');
+  const link = await clipboard(page);
   learn(link);
   return link;
 }
 
-/// Make a link in the owner's panel, on a pin's page that is open.
+/// The open line, and one of its verbs by its key.
+async function verb(page, key) {
+  if (await page.isHidden('#panel')) await page.click('#line-key');
+  await page.waitForSelector('#panel .verbs');
+  await page.keyboard.press(key);
+}
+
+/// Press the sentence's last word until it says `ends`.
+async function until(page, ends) {
+  for (let i = 0; i < 5; i++) {
+    if ((await page.textContent('#link-ends')).startsWith(ends)) return;
+    await page.click('#link-ends');
+  }
+  throw new Error(`no such time: ${ends}`);
+}
+
+/// Make a link in the panel Share, on a pin's page that is open.
 async function newLink(page, { whole = false, ends = '7 days', window = false, label = '' } = {}, wait = true) {
-  await details(page);
-  if (!(await page.isVisible('#link-form'))) await page.click('#new-link');
-  if (whole && await page.locator('#link-what').count()) await page.click('#link-what button >> nth=0');
-  await page.click(`#link-ends button:has-text("${ends}")`);
+  await shares(page);
+  if (whole && (await page.textContent('#link-what')) !== 'the whole pin') await page.click('#link-what');
+  await until(page, ends);
   if (window) await page.check('#link-window');
   await page.fill('#link-label', label);
   await page.click('#make-link');
@@ -180,24 +203,26 @@ async function newLink(page, { whole = false, ends = '7 days', window = false, l
 
 async function newVersion(page, pin, text) {
   await go(page, `/#new-version=${pin}`);
-  await page.waitForSelector('#compose-versions:not([hidden])');
+  await page.waitForSelector('#text:enabled');
   await page.fill('#text', text);
   await page.click('#publish');
-  await page.waitForSelector('.landing');
+  await landed(page, false);
 }
 
 /// The page's verdict on the pin it shows.
 async function verdict(page) {
   // An own pin that fails before anything can be shown stays a notice.
-  await page.waitForFunction(() => document.querySelector('#private-pin[data-state="failed"]') || ['verified', 'failed'].includes(document.querySelector('#verified').dataset.state), null, { timeout: 30000 });
+  await page.waitForFunction(() => document.querySelector('#private-pin[data-state="failed"]') || ['verified', 'failed'].includes(document.querySelector('#verified')?.dataset.state), null, { timeout: 30000 });
   const notice = page.locator('#private-pin');
-  if (await notice.count()) return { state: 'failed', words: await notice.locator('h1').textContent(), problem: await notice.locator('p').first().textContent() };
-  return page.$eval('#verified', (v) => ({ state: v.dataset.state, words: document.querySelector('#verified-status').textContent, problem: document.querySelector('#verify-problem').textContent }));
+  if (await notice.count()) return { state: 'failed', words: await notice.locator('h1').textContent(), problem: await notice.locator('p.lead').textContent() };
+  return page.$eval('#verified', (v) => ({ state: v.dataset.state, words: v.dataset.state === 'failed' ? 'Check failed' : 'Signed and unchanged', problem: document.querySelector('#verify-problem').textContent }));
 }
 
-/// Open the panel with versions and link, if it is not open already.
-async function details(page) {
-  if (!(await page.isVisible('#unpin'))) await page.click('#details-toggle');
+/// Open the panel with the share links, if it is not open already.
+async function shares(page) {
+  if (await page.isHidden('#link-label')) await verb(page, 's');
+  await page.waitForSelector('#link-label');
+  await page.waitForSelector('#panel[data-loaded]');
 }
 
 /// The CLI holding the key of a browser profile.
@@ -324,4 +349,4 @@ function run(name, body) {
   });
 }
 
-module.exports = { base, sealed, person, passkeys, ready, go, pin, landed, copyShare, newLink, newVersion, publish, learn, tokens, verdict, details, cli, kunai, text, seen, cliFor, cliIn, folder, accessible, clipboard, run, assert, fs, os, path, execFileSync };
+module.exports = { base, sealed, person, passkeys, ready, go, pin, landed, copyShare, newLink, newVersion, publish, learn, tokens, verdict, shares, verb, until, rename, cli, kunai, text, seen, cliFor, cliIn, folder, accessible, clipboard, run, assert, fs, os, path, execFileSync };

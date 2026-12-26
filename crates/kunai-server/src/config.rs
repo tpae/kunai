@@ -72,9 +72,6 @@ pub struct Config {
     /// doubles it. 18 is about a second on a phone, 20 three to five. 0: off.
     #[arg(long, env = "KUNAI_WORK_BITS", default_value_t = 0, value_parser = clap::value_parser!(u32).range(0..=26))]
     pub work_bits: u32,
-    /// The layout "Next" while it is being built. Goes away with the one before.
-    #[arg(long, env = "KUNAI_NEXT", default_value_t = false, hide = true)]
-    pub next: bool,
     /// The public address blocks are read from, as an IPFS gateway would
     /// serve them: `<address>/ipfs/<cid>`. A public address of the block
     /// store, with a CDN in front. Unset: this server (KUNAI_PUBLIC_URL).
@@ -319,7 +316,6 @@ impl Config {
             sample_blocks: 0,
             sample_secs: 3600,
             work_bits: 0,
-            next: false,
             block_url: None,
             link_max_bytes: 1 << 30,
             purge_hook: None,

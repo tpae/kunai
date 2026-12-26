@@ -26,7 +26,7 @@ run(`s11-work ${theme}`, async (browser, ok) => {
     if (!seen) await free();
   }
   assert(seen, 'the work is never under way');
-  assert.match(await page.textContent('[data-note=work]'), /A moment of work first.*a little computing/);
+  assert.match(await page.textContent('#panel[data-panel=work]'), /A moment of work first.*a little computing/);
   for (const [size, w] of [['', 1280], ['Phone', 390]]) {
     await page.setViewportSize({ width: w, height: 860 });
     await page.waitForTimeout(250);
@@ -38,7 +38,7 @@ run(`s11-work ${theme}`, async (browser, ok) => {
   await landed(page);
   // The account pin's own work, which comes after, is not spoken of.
   await page.waitForTimeout(1500);
-  assert.strictEqual(await page.locator('[data-note=work]').count(), 0);
+  assert.strictEqual(await page.locator('[data-panel=work]').count(), 0);
   ok('it says that it works, at desktop and phone width, and pins when it is done');
 
   await go(page, '/');

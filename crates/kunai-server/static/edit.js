@@ -29,7 +29,8 @@ export async function editFile(c, { landed, done, go }) {
   const from = draftOf(await c.file.read());
   if (!from || root.dataset.editing) return;
   await book.isOpen();
-  const author = book.seen()?.profile?.name || short(c.pin);
+  // As git writes it: these signs end a name there.
+  const author = (book.seen()?.profile?.name || '').replace(/[<>\x00-\x1f]/g, '').trim() || short(c.pin);
   const next = (c.got.state.h.last ?? c.got.state.v.n) + 1;
   const box = $('#content');
   const read = [...box.children];

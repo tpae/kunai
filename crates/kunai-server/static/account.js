@@ -114,13 +114,6 @@ export async function signinPage() {
 
 // --- /me -----------------------------------------------------------------------------
 
-const OWNERSHIP = {
-  none: 'You have not pinned anything from this browser yet, so there is no key.',
-  device: 'Your key lives in this browser only. If its storage is cleared, nobody can edit or unpin your pins again.',
-  file: 'Your key lives in this browser, and you keep it outside too.',
-  secured: 'Your key is kept with a passkey. The same passkey opens it on your other devices.',
-};
-
 function planDetails(u) {
   const l = u.account.limits;
   const lim = (k) => (l[k] === null || l[k] === undefined ? 'no limit' : l[k].toLocaleString('en-US'));
@@ -133,39 +126,41 @@ function planDetails(u) {
   ];
   return [
     el('dl', {}, ...rows.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)])),
-    u.missing ? el('p', {}, `${count(u.missing, 'pin')} not counted yet. Open this page again to count more.`) : null,
-    u.account.read_only ? el('p', { class: 'strong' }, 'Over the limit: pins linked to this account take no new versions until you unpin something. Reading and unpinning still work.') : null,
-    el('p', {}, 'Stored counts every pin made with this key. A pin is linked to the account only when you ask (kunai claim); the limits of one pin hold either way. ', el('a', { href: '/plans' }, 'See plans')),
+    el('p', {}, 'Stored counts every pin made with this key. A pin is linked to the account only when you ask (kunai claim); the limits of one pin hold either way.'),
   ];
 }
 
-/// How many ways lead back into the account when this browser is gone, and
-/// what to do about too few. `again` shows the page anew.
+/// How many ways lead back into the account when this browser is gone, what
+/// to do about too few, and one card with all of them. `again` shows the
+/// page anew.
 async function showWays(again) {
   const w = await kunai.waysBack();
-  const kinds = [w.passkeys.length ? count(w.passkeys.length, 'passkey') : null, w.phrase ? 'your recovery phrase' : null, w.file ? 'your key file' : null].filter(Boolean);
-  const few = w.count < 2;
   $('#ways').hidden = false;
-  $('#ways').dataset.few = String(few);
-  $('#ways-title').textContent = w.count === 0 ? 'No way back into this account' : `${count(w.count, 'way')} back into this account`;
-  $('#ways-words').replaceChildren(...[
-    kinds.length ? `${kinds.join(', ').replace(/, ([^,]*)$/, ' and $1')}. `.replace(/^y/, 'Y') : null,
+  $('#ways-count').dataset.ways = String(Math.min(w.count, 2));
+  $('#ways-title').textContent = w.count === 0 ? 'No way back into this account' : `${count(w.count, 'way')} back into this account.`;
+  $('#ways-words').textContent = [
     w.count === 0 ? 'This browser holds the only copy of your key. If its storage is cleared or the device is lost, nobody can edit or unpin your pins again. Add a passkey or write down the recovery phrase.' : null,
-    w.count === 1 ? 'If you lose that and this browser, your pins cannot be edited or unpinned again. Add another.' : null,
+    w.count === 1 ? 'If you lose it and this browser, your pins cannot be edited or unpinned again. Add another.' : null,
     w.phrase || w.file ? 'Whether you still have what you wrote down or saved, only you know.' : null,
-    w.asked ? null : ' The instance did not say which passkeys there are, so there may be more.',
-  ].filter(Boolean).flatMap((x) => [x.trim(), ' ']));
-  $('#ways-list').replaceChildren(...w.passkeys.map((p) => el('li', { 'data-credential': p.credential },
-    icon('key', 18), el('span', {}, `Passkey ${p.created ? `of ${day(p.created)}` : p.credential.slice(-4)}`, p.here ? el('span', { class: 'small' }, ' used in this browser') : null),
-    p.unlisted ? el('span', { class: 'small' }, 'Sign in with it once more to be able to remove it')
-      : el('button', { type: 'button', class: 'ghost', onclick: (ev) => removing(ev.currentTarget, p, w, again) }, 'Remove'))));
+    w.asked ? null : 'The instance did not say which passkeys there are, so there may be more.',
+  ].filter(Boolean).join(' ');
+  $('#ways-list').replaceChildren(...w.passkeys.map((p) => el('li', { 'data-credential': p.credential }, el('div', { class: 'way' },
+    icon('key', 18), el('span', {}, p.created ? `Passkey added ${day(p.created)}` : `Passkey ${p.credential.slice(-4)}`,
+      p.here ? el('span', { class: 'chip old here' }, 'This browser') : null),
+    p.unlisted ? el('span', { class: 'state' }, 'Sign in with it once more to be able to remove it')
+      : el('button', { type: 'button', class: 'ghost strong remove', 'aria-label': `Remove the passkey${p.created ? ` added ${day(p.created)}` : ''}`, onclick: (ev) => removing(ev.currentTarget, p, w, again) }, 'Remove')))));
+  $('#phrase-state').textContent = w.phrase ? 'Written down' : 'Not set up';
+  $('#phrase-row').textContent = w.phrase ? 'Show' : 'Set up';
+  $('#phrase-row').setAttribute('aria-label', w.phrase ? 'Show the recovery phrase' : 'Set up the recovery phrase');
+  $('#file-state').textContent = w.file ? 'A copy you keep yourself' : 'Not saved';
 }
 
-/// Ask before a passkey is removed, and once more when it is the last one.
+/// Ask inside its row before a passkey is removed. The last one gets the
+/// stronger words.
 function removing(b, p, w, again) {
-  $('#removing')?.remove();
+  for (const x of $$('#removing')) { $('.remove', x.closest('li')).hidden = false; x.remove(); }
   const last = w.passkeys.length === 1;
-  const close = () => { box.remove(); b.focus(); };
+  const close = () => { box.remove(); b.hidden = false; b.focus(); };
   const act = async (ev) => {
     ev.currentTarget.disabled = true;
     try {
@@ -173,31 +168,24 @@ function removing(b, p, w, again) {
       say('The passkey is removed. The instance no longer has the key that was sealed under it. Delete the passkey itself in your device or password manager.');
       changed();
       await again();
+      $('#passkey-create').focus();
     } catch (e) { say(e.message, true); close(); }
   };
-  const sure = () => {
-    $('.said', box).replaceChildren(el('strong', {}, 'This is the last passkey. Remove it all the same?'),
-      el('span', {}, w.phrase || w.file ? `After this only ${w.phrase ? 'the recovery phrase you wrote down' : 'the key file you saved'} leads back into this account. Have you got it at hand?` : 'After this nothing leads back into this account but this browser.'));
-    yes.replaceWith(el('button', { type: 'button', class: 'ghost', id: 'remove-last', onclick: act }, 'Remove the last passkey'));
-    $('#keep-passkeys').focus();
-  };
-  const yes = el('button', { type: 'button', class: 'ghost', id: 'really-remove', onclick: last ? sure : act }, 'Remove');
-  const box = el('div', { class: 'alert', id: 'removing', role: 'alert' }, icon('alert', 20),
-    el('span', { class: 'said' }, el('strong', {}, `Remove the passkey${p.created ? ` of ${day(p.created)}` : ''}?`),
-      el('span', {}, 'It will not sign anyone in any more. Do this when you lost the device it was on. Whoever used it before may still have the key: this does not change your key.')),
-    yes, el('button', { type: 'button', class: 'ghost', id: 'keep-passkeys', onclick: close }, 'Keep it'));
-  b.closest('li').after(box);
-  $('button', box).focus();
+  const words = !last ? 'It will not sign anyone in any more. Do this when you lost the device it was on. It does not change your key: whoever used it before may still have that.'
+    : w.phrase || w.file ? `After this only ${w.phrase ? 'the recovery phrase you wrote down' : 'the key file you saved'} leads back into this account. Have you got it at hand?`
+      : 'After this nothing leads back into this account but this browser.';
+  const box = el('div', { class: 'asking', id: 'removing', role: 'group', 'aria-label': 'Remove this passkey?' },
+    el('p', { role: 'alert' }, el('strong', {}, last ? 'This is the last passkey. Remove it all the same?' : 'Remove this passkey?'), ' ', el('span', {}, words)),
+    el('button', { type: 'button', class: 'ghost strong', id: last ? 'remove-last' : 'really-remove', onclick: act }, 'Remove'),
+    el('button', { type: 'button', class: 'ghost strong', id: 'keep-passkeys', onclick: close }, 'Keep it'));
+  b.closest('li').append(box);
+  b.hidden = true;
+  $(last ? '#keep-passkeys' : '#really-remove').focus();
 }
 
 export async function mePage() {
   await kunai.ready;
   const plan = $('#plan');
-  const row = $('#plan-row');
-  row.addEventListener('click', () => {
-    plan.hidden = !plan.hidden;
-    row.setAttribute('aria-expanded', String(!plan.hidden));
-  });
 
   const form = $('#profile-form');
   const edit = $('#edit-profile');
@@ -213,6 +201,7 @@ export async function mePage() {
   const problem = (words) => { $('#profile-status').textContent = words || ''; };
   const open = async (on) => {
     form.hidden = !on;
+    edit.hidden = on;
     edit.setAttribute('aria-expanded', String(on));
     problem();
     if (!on) { edit.focus(); return; }
@@ -254,7 +243,7 @@ export async function mePage() {
     $('#me-name').textContent = p?.name || '';
     $('#me-bio').hidden = !p?.bio;
     $('#me-bio').textContent = p?.bio || '';
-    $('#pin-count').textContent = (book.seen()?.live || 0).toLocaleString('en-US');
+    $('#pin-count').textContent = count(book.seen()?.live || 0, 'pin');
     showWho().catch(console.error);
   }
   document.addEventListener('book-changed', showProfile);
@@ -262,36 +251,38 @@ export async function mePage() {
   async function show() {
     const o = await kunai.ownership();
     const has = o.state !== 'none';
-    $('#ownership').textContent = OWNERSHIP[o.state];
+    // With a key, the ways back in say how it is kept.
+    $('#ownership').hidden = has;
+    $('#ownership').textContent = 'You have not pinned anything from this browser yet, so there is no key.';
     $('#copy-key').hidden = !has;
-    edit.hidden = !has;
+    edit.hidden = !has || !form.hidden;
     showProfile();
-    $('#pin-count').textContent = String(o.pins);
-    $('#passkey-create').hidden = !has || !kunai.passkeySupported();
-    $('#phrase-row').hidden = !has;
+    $('#passkey-create').hidden = !kunai.passkeySupported();
     $('#signin-row').hidden = has;
-    $('#seed-export').hidden = !has;
     $('#sign-out').hidden = !has;
-    if (!has) {
-      row.hidden = true;
-      $('#ways').hidden = true;
-      return;
-    }
+    $('#plan-group').hidden = !has;
+    if (!has) { $('#ways').hidden = true; return; }
     await showWays(show);
     const key = kunai.K.account_id(await kunai.getSeed());
     $('#copy-key .mono').textContent = short(key);
     $('#copy-key').dataset.key = key;
-    row.hidden = false;
     $('#plan-name').textContent = planName();
+    const trouble = $('#plan-problem');
     try {
       const u = await kunai.usage();
+      const links = u.account.limits.grants_per_pin;
       $('#plan-name').textContent = planName(u.account.plan);
-      $('#plan-pct').textContent = u.percent === null ? human(u.bytes) : `${u.percent}%`;
-      $('.meter span', row).style.width = `${u.percent || 0}%`;
-      plan.replaceChildren(...planDetails(u).filter(Boolean));
+      $('#plan-pct').textContent = u.percent === null ? `${human(u.bytes)} used` : `${u.percent}% of ${human(u.max)} used`;
+      $('.plan .meter').hidden = u.percent === null;
+      $('.plan .meter span').style.width = `${u.percent || 0}%`;
+      $('#plan-links').textContent = links ? `up to ${links.toLocaleString('en-US')} share links a pin` : 'any number of share links a pin';
+      plan.replaceChildren(...planDetails(u));
+      trouble.textContent = [u.account.read_only ? 'Over the limit: pins linked to this account take no new versions until you unpin something. Reading and unpinning still work.' : null,
+        u.missing ? `${count(u.missing, 'pin')} not counted yet. Open this page again to count more.` : null].filter(Boolean).join(' ');
     } catch (e) {
-      plan.replaceChildren(el('p', {}, `The plan and its usage could not be read: ${e.message}`));
+      trouble.textContent = `The plan and its usage could not be read: ${e.message}`;
     }
+    trouble.hidden = !trouble.textContent;
   }
 
   $('#copy-key').addEventListener('click', async (ev) => {
@@ -307,9 +298,9 @@ export async function mePage() {
     await show();
   });
   $('#phrase-row').addEventListener('click', () => {
-    const box = $('#phrase-box');
-    if (!box.hidden) { box.replaceChildren(); box.hidden = true; return; }
-    phraseIn(box, async (kept) => {
+    $('#phrase-row').hidden = true;
+    phraseIn($('#phrase-box'), async (kept) => {
+      $('#phrase-row').hidden = false;
       if (kept) say('Your recovery phrase is right. With it you can sign in on any device. Keep the paper where you keep other things that must not be lost.');
       $('#phrase-row').focus();
       changed();

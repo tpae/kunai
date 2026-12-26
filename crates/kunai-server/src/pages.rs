@@ -334,48 +334,58 @@ pub async fn me(State(s): State<AppState>) -> Response {
         main.pane #main tabindex="-1" {
             div.scroll.accountpage {
                 h1.vh { "Account" }
-                div.me {
-                    span.disc.xl #me-picture { (icon_labelled("mk", 48, "kunai")) }
-                    div.whoami { h2 #me-name hidden {} p #me-bio hidden {} }
-                    button.keycopy.js #copy-key type="button" aria-label="Copy key" hidden { span.mono {} (icon("copy", 16)) }
-                    p #ownership { "Your key lives in this browser." }
-                }
-                section.ways #ways aria-labelledby="ways-title" hidden {
-                    h2 #ways-title {}
-                    p #ways-words {}
-                    ul #ways-list {}
-                }
-                ul.rows {
-                    li { button.js #edit-profile type="button" aria-expanded="false" aria-controls="profile-form" hidden { (icon("pen", 22)) span { "Edit profile" } }
-                        form #profile-form hidden {
-                            div.picker {
-                                span.disc.xl {}
-                                button.ghost.strong #choose-picture type="button" { (icon("img", 16)) "Choose a picture" }
-                                button.ghost #remove-picture type="button" hidden { "Remove" }
-                                input #profile-picture type="file" accept="image/png,image/jpeg,image/gif,image/webp" aria-label="Picture" hidden;
-                            }
-                            label for="profile-name" { "Name" } input #profile-name type="text" maxlength="64" autocomplete="off";
-                            label for="profile-bio" { "Bio" } textarea #profile-bio rows="3" maxlength="280" {}
-                            p.small { (icon("lock", 14)) "Kept encrypted in your account pin. Nobody else can open it unless you make a share link for it." }
-                            div.two { button.solid #save-profile type="submit" { "Save" } button.ghost.strong #cancel-profile type="button" { "Cancel" } }
-                            p.strong #profile-status role="alert" {}
-                        }
+                section aria-label="Profile" {
+                    div.me {
+                        span.disc.xl #me-picture { (icon_labelled("mk", 40, "kunai")) }
+                        div.whoami { h2 #me-name hidden {} p #me-bio hidden {} p #ownership { "Your key lives in this browser." } }
+                        button.keycopy.js #copy-key type="button" aria-label="Copy key" hidden { span.mono {} (icon("copy", 15)) }
+                        button.ghost.strong.js #edit-profile type="button" aria-expanded="false" aria-controls="profile-form" hidden { (icon("pen", 16)) "Edit profile" }
+                        a.ghost.strong #signin-row href="/signin" hidden { (icon("key", 16)) "Sign in" }
                     }
-                    li { a #to-pins href="/pins" { (icon("grid", 22)) span { "Pins" } span.val #pin-count {} (icon("chev", 18)) } }
-                    li { button.js #plan-row type="button" aria-expanded="false" aria-controls="plan" {
-                        (icon("shield", 22)) span { "Plan" } span.val #plan-name {} (icon("chev", 18))
-                        span.wide { span.meter aria-hidden="true" { span {} } span.val #plan-pct {} }
-                    } div #plan hidden {} }
-                    li { button.js #passkey-create type="button" hidden { (icon("key", 22)) span { "Add a passkey" } } }
-                    li { button.js #phrase-row type="button" hidden { (icon("pen", 22)) span { "Recovery phrase" } } div.phrasebox #phrase-box hidden {} }
-                    li { a #signin-row href="/signin" hidden { (icon("key", 22)) span { "Sign in" } (icon("chev", 18)) } }
-                    li { button.js #seed-export type="button" hidden { (icon("down", 22)) span { "Key file" } } }
-                    li { button.js #sign-out type="button" hidden { (icon("out", 22)) span { "Sign out" } } }
-                    li { a href="/cli" { (icon("term", 22)) span { "Get the CLI" } (icon("chev", 18)) } }
-                    li { a href="/about" { (icon("info", 22)) span { "About Kunai" } (icon("chev", 18)) } }
-                    li { button.js type="button" data-do="theme" { span.to-light { (icon("sun", 22)) } span.to-dark { (icon("moon", 22)) } span { "Switch theme" } } }
+                    form #profile-form hidden {
+                        div.picker {
+                            span.disc.xl {}
+                            button.ghost.strong #choose-picture type="button" { (icon("img", 16)) "Choose a picture" }
+                            button.ghost.strong #remove-picture type="button" hidden { "Remove" }
+                            input #profile-picture type="file" accept="image/png,image/jpeg,image/gif,image/webp" aria-label="Picture" hidden;
+                        }
+                        label for="profile-name" { "Name" } input #profile-name type="text" maxlength="64" autocomplete="off";
+                        label for="profile-bio" { "Bio" } textarea #profile-bio rows="3" maxlength="280" {}
+                        p.small { (icon("lock", 14)) "Kept encrypted in your account pin. Nobody else can open it unless you make a share link for it." }
+                        div.two { button.solid #save-profile type="submit" { "Save" } button.ghost.strong #cancel-profile type="button" { "Cancel" } }
+                        p.strong #profile-status role="alert" {}
+                    }
+                }
+                section.ways #ways aria-labelledby="ways-cap" hidden {
+                    h2.cap #ways-cap { "Ways back in" }
+                    div.count #ways-count { (icon("alert", 20)) p { b #ways-title {} " " span #ways-words {} } }
+                    div.group {
+                        ul #ways-list {}
+                        div.way { (icon("doc", 18)) span { "Recovery phrase" } span.state #phrase-state {} button.ghost.strong.js #phrase-row type="button" {} }
+                        div.phrasebox #phrase-box hidden {}
+                        div.way { (icon("down", 18)) span { "Key file" } span.state #file-state {} button.ghost.strong.js #seed-export type="button" aria-label="Download the key file" { "Download" } }
+                        button.way.js #passkey-create type="button" { (icon("plus", 18)) span { "Add a passkey" } }
+                    }
                 }
                 p #key-status role="status" {}
+                section #plan-group aria-labelledby="plan-cap" hidden {
+                    h2.cap #plan-cap { "Plan" }
+                    div.group.plan {
+                        div.line { b #plan-name {} span.mono #plan-pct {} a.ghost.strong href="/plans" { "See plans" } }
+                        span.meter aria-hidden="true" { span {} }
+                        p.mono { span #pin-count {} span #plan-links {} }
+                        p.strong #plan-problem hidden {}
+                        details { summary { "What the plan holds" } div #plan {} }
+                    }
+                }
+                ul.rows.phone-only {
+                    li { a #to-pins href="/pins" { (icon("grid", 20)) span { "Pins" } (icon("chev", 18)) } }
+                    li { a href="/cli" { (icon("term", 20)) span { "Get the CLI" } (icon("chev", 18)) } }
+                    li { a href="/about" { (icon("info", 20)) span { "About Kunai" } (icon("chev", 18)) } }
+                    li { button.js type="button" data-do="theme" { span.to-light { (icon("sun", 20)) } span.to-dark { (icon("moon", 20)) } span { "Switch theme" } } }
+                    li { a href=(SOURCE_URL) { (icon("branch", 20)) span { "Open source on GitHub" } (icon("chev", 18)) } }
+                }
+                button.ghost.strong.js #sign-out type="button" hidden { (icon("out", 16)) "Sign out" }
                 (note_noscript("Your key and your pins are kept in this browser, so this page needs JavaScript."))
             }
         }

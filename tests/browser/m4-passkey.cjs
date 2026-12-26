@@ -29,7 +29,8 @@ run('m4-passkey', async (browser, ok) => {
   const creds = await auth.cdp.send('WebAuthn.getCredentials', { authenticatorId: auth.authenticatorId });
   assert.strictEqual(creds.credentials.length, 1);
   await go(page, '/me');
-  assert.match(await page.textContent('#ownership'), /kept with a passkey/);
+  await page.waitForSelector('#ways-list li');
+  assert.match(await page.textContent('#ways-title'), /^1 way back into this account/);
   ok('"Add a passkey to keep it" adds a passkey; the key is stored encrypted under it');
 
   // A new device: this origin's storage gone, the passkey still there.

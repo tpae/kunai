@@ -195,7 +195,7 @@ run('s5-shell', async (browser, ok) => {
     await page.setViewportSize({ width: w, height: 900 });
     const edges = {};
     for (const [url, ...sels] of [[note, '.by', '#rendered .doc, .doc'], [csv, '.by', '#content'], [rs, '.by', '#content'], [web, '.by', '#content'], [plain, '.by'], [pub, '.by', '#content'],
-      ['/', '.composer'], ['/pins', '.pinshead', '#pinlist'], ['/me', 'ul.rows'], ['/cli', '.doc'], ['/plans', '.doc']]) {
+      ['/', '.composer'], ['/pins', '.pinshead', '#pinlist'], ['/me', '.me'], ['/cli', '.doc'], ['/plans', '.doc']]) {
       await go(page, url);
       for (const sel of sels) edges[`${url} ${sel}`] = await page.$eval(sel, (e) => { const b = e.getBoundingClientRect(); const s = getComputedStyle(e); return [b.left + parseFloat(s.paddingLeft), b.right - parseFloat(s.paddingRight)].map(Math.round).join('-'); });
     }

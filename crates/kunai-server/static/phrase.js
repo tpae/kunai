@@ -28,12 +28,11 @@ export async function phraseIn(box, done) {
   const button = (id, text, solid, onclick) => el('button', { type: 'button', id, class: solid ? 'solid wide-text' : 'ghost strong', onclick }, text);
 
   function show() {
-    const h = el('h3', { tabindex: '-1' }, 'Your recovery phrase');
+    const h = el('h3', { class: 'words-title', tabindex: '-1' }, 'Your recovery phrase');
     box.replaceChildren(h,
-      el('p', {}, 'These 24 words are your key itself, the one this browser holds, written another way. They are not a second password. Whoever has them controls every pin you made, on any instance.'),
+      el('p', {}, 'These 24 words are your key itself, written another way. Whoever has them controls every pin you made. Write them on paper and keep it somewhere safe.'),
       el('ol', { class: 'phrase', id: 'phrase-words' }, ...words.map((w) => el('li', {}, w))),
-      el('p', {}, 'Write them on paper, in this order. Do not take a picture of them or keep them where others can read. They are shown this once, and then you are asked for three of them.'),
-      el('div', { class: 'two' }, button('phrase-written', 'I have written them down', true, ask), button('phrase-later', 'Not now', false, () => end(false))));
+      el('div', { class: 'two' }, button('phrase-written', 'I wrote them down', true, ask), button('phrase-later', 'Not now', false, () => end(false))));
     h.focus();
   }
 
@@ -41,8 +40,8 @@ export async function phraseIn(box, done) {
     const places = some(ASKED, words.length);
     const wrong = el('p', { class: 'strong', role: 'alert', id: 'phrase-wrong' });
     const form = el('form', { id: 'phrase-check' },
-      el('p', {}, 'Look at your paper, and type these words.'),
-      ...places.map((n) => el('label', {}, el('span', {}, `Word ${n + 1}`), el('input', { type: 'text', 'data-word': String(n + 1), required: '', maxlength: '20', ...quietly }))),
+      el('p', {}, 'Look at your paper, and type these three words.'),
+      el('div', { class: 'asked' }, ...places.map((n) => el('label', {}, el('span', {}, `Word ${n + 1}`), el('input', { type: 'text', 'data-word': String(n + 1), required: '', maxlength: '20', ...quietly })))),
       wrong,
       el('div', { class: 'two' }, el('button', { type: 'submit', class: 'solid wide-text', id: 'phrase-try' }, 'Check'), button('phrase-again', 'Show the words again', false, show)));
     form.addEventListener('submit', async (ev) => {

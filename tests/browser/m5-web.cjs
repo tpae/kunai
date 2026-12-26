@@ -186,10 +186,12 @@ run('m5-web', async (browser, ok) => {
   assert.deepStrictEqual(rows.find((r) => r[0] === pin3), [pin3, 'plan.md']);
   ok('"Pins" lists every pin of this key, with its name');
   await go(page, '/me');
-  assert.match(await page.textContent('#ownership'), /this browser only/);
+  await page.waitForSelector('#ways:not([hidden])');
+  assert.match(await page.textContent('#ways'), /No way back into this account/);
   await page.waitForFunction(() => document.querySelector('#plan dl'));
-  await page.click('#plan-row');
-  assert.match(await page.textContent('#plan-row'), /Free.*\d+%/);
+  await page.click('#plan-group summary');
+  assert.match(await page.textContent('#plan-group .line'), /Free.*\d+% of .* used/);
+  assert.match(await page.textContent('#plan-group'), /4 pins.*up to 25 share links a pin/s);
   assert.match(await page.textContent('#plan'), /Largest file\s*25 MiB/);
   assert.match(await page.textContent('#plan'), /Pins linked to this account\s*0/);
   ok('the account page shows the plan and its use, from a request signed in the browser');

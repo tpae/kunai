@@ -331,7 +331,7 @@ impl Store {
 
     async fn write(&self, at: Path, bytes: Bytes, o: PutOptions) -> Result<()> {
         if let (Some(t), Some(d), true) = (&self.together, &self.dir, bytes.len() <= crate::together::SMALL) {
-            match t.write(d.join(at.as_ref()), bytes.clone()).await {
+            match t.write(vec![(d.join(at.as_ref()), bytes.clone())], None).await {
                 Ok(()) => return Ok(()),
                 // The first file of its folder: object_store makes that.
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -467,16 +467,25 @@ impl Store {
         if let Err(e) = self.delete_packed(cids).await {
             return cids.iter().map(|c| (c.clone(), anyhow::anyhow!("taking it out of its pack: {e:#}"))).collect();
         }
-        let paths: Vec<_> = cids.iter().map(|c| Ok(Self::block_path(c))).collect();
         // Results come in the order of the paths.
-        let r: Vec<_> = self.objects.delete_stream(futures::stream::iter(paths).boxed()).collect().await;
+        let r: Vec<anyhow::Result<()>> = if let Some(d) = &self.dir {
+            // One thread for all: each of its own would wait for the others,
+            // and for those who write, at the folder's lock.
+            let paths: Vec<_> = cids.iter().map(|c| d.join(Self::block_path(c).as_ref())).collect();
+            let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+            let each = move |p| std::fs::remove_file(p).or_else(|e| if gone(&e) { Ok(()) } else { Err(e.into()) });
+            tokio::task::spawn_blocking(move || paths.into_iter().map(each).collect()).await.unwrap_or_default()
+        } else {
+            let paths: Vec<_> = cids.iter().map(|c| Ok(Self::block_path(c))).collect();
+            let r = self.objects.delete_stream(futures::stream::iter(paths).boxed());
+            r.map(|r| r.map(drop).or_else(|e| if matches!(e, object_store::Error::NotFound { .. }) { Ok(()) } else { Err(e.into()) })).collect().await
+        };
         let mut failed: Vec<(String, anyhow::Error)> = vec![];
         let mut answered = 0;
         for (cid, r) in cids.iter().zip(r) {
             answered += 1;
-            match r {
-                Ok(_) | Err(object_store::Error::NotFound { .. }) => {}
-                Err(e) => failed.push((cid.clone(), e.into())),
+            if let Err(e) = r {
+                failed.push((cid.clone(), e));
             }
         }
         // A request that failed as a whole ends the stream early.
@@ -494,6 +503,28 @@ impl Store {
         self.for_writing().await?;
         let o = self.options(IPNS_RECORD, record_cache(record), format!("{pin}.ipns-record"));
         self.write(Self::ipns_path(pin), Bytes::copy_from_slice(record), o).await
+    }
+
+    /// What a publish stores: blocks, and then the record that leads to them.
+    /// Small files on local disk go in one round, the record last.
+    pub async fn put_published(&self, blocks: Vec<(String, Bytes)>, pin: &str, record: &[u8]) -> Result<()> {
+        if let (Some(t), Some(d), true) = (&self.together, &self.dir, blocks.iter().all(|b| b.1.len() <= crate::together::SMALL)) {
+            self.for_writing().await?;
+            let files = blocks.iter().map(|(c, b)| (d.join(Self::block_path(c).as_ref()), b.clone())).collect();
+            match t.write(files, Some((d.join(Self::ipns_path(pin).as_ref()), Bytes::copy_from_slice(record)))).await {
+                Ok(()) => {
+                    blocks.iter().for_each(|_| bump(&self.counters.writes));
+                    return Ok(());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {} // a folder's first file
+                Err(e) => {
+                    self.counters.errors.add("write");
+                    return Err(anyhow::Error::new(e).context(format!("writing what {pin} publishes")));
+                }
+            }
+        }
+        futures::stream::iter(blocks).map(Ok).try_for_each_concurrent(16, |(c, b)| async move { self.put(&c, b).await }).await?;
+        self.put_ipns(pin, record).await
     }
 
     pub async fn get_ipns(&self, pin: &str) -> Result<Option<Bytes>> {

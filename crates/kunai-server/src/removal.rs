@@ -74,27 +74,31 @@ pub async fn pin(s: &AppState, r: &PinRow, by: By, reason: &str) -> Result<Optio
     crate::grants::step("remove.tombstone");
     s.store.delete_ipns(id).await?;
     crate::grants::step("remove.ipns");
-    let mut c = s.db.conn();
-    let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    if tx.execute("UPDATE pins SET removed = ?3, updated = ?2 WHERE id = ?1 AND removed = 0", params![id, now(), by.mark()])? == 0 {
-        return Ok(None);
+    let (st, id, reason) = (s.clone(), r.id.clone(), reason.to_string());
+    let write = move |tx: &Transaction| -> Result<Option<Vec<String>>> {
+        let (s, id) = (&st, &id);
+        if tx.execute("UPDATE pins SET removed = ?3, updated = ?2 WHERE id = ?1 AND removed = 0", params![id, now(), by.mark()])? == 0 {
+            return Ok(None);
+        }
+        if !s.canary.is(id) {
+            log(tx, by, id, None, &reason)?;
+        }
+        keep_links(tx, by, "pin", id)?;
+        crate::db::enqueue(tx, id, "*", "drop")?;
+        kubo_queue::drop_pin(s, tx, id)?;
+        tx.execute("INSERT OR IGNORE INTO gc_blocks (cid) SELECT cid FROM staged WHERE pin = ?1", [id])?;
+        tx.execute("DELETE FROM staged WHERE pin = ?1", [id])?;
+        tx.execute("UPDATE versions SET removed = ?2 WHERE pin = ?1 AND removed = 0", params![id, by.mark()])?;
+        tx.execute("DELETE FROM claims WHERE pin = ?1", [id])?;
+        crate::grants::delete_of_pin(tx, id)?;
+        crate::purge::add(s, tx, &purge, crate::purge::HOLD)?;
+        Ok(Some(purge))
+    };
+    let purge = s.db.write(write).await?;
+    if purge.is_some() {
+        crate::grants::erase(&s.db);
     }
-    if !s.canary.is(id) {
-        log(&tx, by, id, None, reason)?;
-    }
-    keep_links(&tx, by, "pin", id)?;
-    crate::db::enqueue(&tx, id, "*", "drop")?;
-    kubo_queue::drop_pin(s, &tx, id)?;
-    tx.execute("INSERT OR IGNORE INTO gc_blocks (cid) SELECT cid FROM staged WHERE pin = ?1", [id])?;
-    tx.execute("DELETE FROM staged WHERE pin = ?1", [id])?;
-    tx.execute("UPDATE versions SET removed = ?2 WHERE pin = ?1 AND removed = 0", params![id, by.mark()])?;
-    tx.execute("DELETE FROM claims WHERE pin = ?1", [id])?;
-    crate::grants::delete_of_pin(&tx, id)?;
-    crate::purge::add(s, &tx, &purge, crate::purge::HOLD)?;
-    tx.commit()?;
-    drop(c);
-    crate::grants::erase(&s.db);
-    Ok(Some(purge))
+    Ok(purge)
 }
 
 /// Remove one version. Only its count on its content or root tree goes;
@@ -106,23 +110,27 @@ pub async fn version(s: &AppState, v: &VersionRow, by: By, reason: &str) -> Resu
     let mut purge = latest_urls(s, &v.pin);
     purge.extend(version_urls(s, v));
     s.store.put_tombstone(&Tombstone { pin: v.pin.clone(), n: Some(v.n), by_instance: by != By::Owner }).await?;
-    let mut c = s.db.conn();
-    let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    if tx.execute("UPDATE versions SET removed = ?2 WHERE cid = ?1 AND removed = 0", params![v.cid, by.mark()])? == 0 {
-        return Ok(None);
+    let (st, v, reason) = (s.clone(), v.clone(), reason.to_string());
+    let write = move |tx: &Transaction| -> Result<Option<Vec<String>>> {
+        let s = &st;
+        if tx.execute("UPDATE versions SET removed = ?2 WHERE cid = ?1 AND removed = 0", params![v.cid, by.mark()])? == 0 {
+            return Ok(None);
+        }
+        log(tx, by, &v.pin, Some(&v.cid), &reason)?;
+        keep_links(tx, by, "version", &v.cid)?;
+        crate::db::enqueue(tx, &v.pin, &v.content_cid, "dec")?;
+        if v.tree {
+            kubo_queue::drop_block(s, tx, &v.pin, &v.content_cid)?;
+        }
+        crate::grants::delete_of_version(tx, &v.cid)?;
+        crate::purge::add(s, tx, &purge, crate::purge::HOLD)?;
+        Ok(Some(purge))
+    };
+    let purge = s.db.write(write).await?;
+    if purge.is_some() {
+        crate::grants::erase(&s.db);
     }
-    log(&tx, by, &v.pin, Some(&v.cid), reason)?;
-    keep_links(&tx, by, "version", &v.cid)?;
-    crate::db::enqueue(&tx, &v.pin, &v.content_cid, "dec")?;
-    if v.tree {
-        kubo_queue::drop_block(s, &tx, &v.pin, &v.content_cid)?;
-    }
-    crate::grants::delete_of_version(&tx, &v.cid)?;
-    crate::purge::add(s, &tx, &purge, crate::purge::HOLD)?;
-    tx.commit()?;
-    drop(c);
-    crate::grants::erase(&s.db);
-    Ok(Some(purge))
+    Ok(purge)
 }
 
 /// Remove versions that no name and no kept tip reaches, with their records:

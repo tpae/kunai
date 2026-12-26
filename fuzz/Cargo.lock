@@ -1425,6 +1425,7 @@ dependencies = [
  "base64",
  "bytes",
  "clap",
+ "flate2",
  "futures",
  "http-body-util",
  "hyper",

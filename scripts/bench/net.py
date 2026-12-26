@@ -318,7 +318,7 @@ def load(store, ms):
     for mix, clients in (("publish=1", "1,64"), ("link=1", "64"), ("link=60,block=20,publish=8,update=5,info=2,share=3,unpin=2", "256")):
         s = Server(store, ms)
         j = os.path.join(WORK, "load.json")
-        cmd([LOAD, "--base", s.base, "--clients", clients, "--secs", "8", "--pins", "50", "--mix", mix, "--pid", str(s.p.pid), "--json", j], base_env())
+        cmd([LOAD, "--base", s.base, "--clients", clients, "--secs", "8", "--pins", "50", "--mix", mix, "--pid", str(s.p.pid), "--json", j, *(["--prepared", "34000"] if mix == "publish=1" else [])], base_env())
         for line in open(j):
             v = json.loads(line)
             if v["what"] in ("publish", "link", "unpin", "all"):

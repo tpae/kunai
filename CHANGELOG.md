@@ -67,7 +67,7 @@ The first release that is meant to be installed. Protocol 2, and records of sche
 - `deploy/alerts.yml` has alert rules for Prometheus.
 - `KUNAI_WORK_BITS` (off) asks for a little computing before a pin without an account is taken, against a flood from many addresses. The CLI and the app do it by themselves; older ones cannot.
 - **Small blocks share objects in a bucket** (`KUNAI_PACKS`, on for S3 unless the bucket itself is the block address): fewer and faster writes. What is removed is out of them within the hour. `docs/self-hosting.md`.
-- Writes that arrive together share a flush: more publishes a second, with the same promise of what is on the disk (`docs/durability.md`).
+- Writes that arrive together share a transaction and a flush: more publishes a second, and unpins that wait less on a busy server, with the same promise of what is on the disk (`docs/durability.md`).
 - Limits for pins without an account, reports of share links, and the
   commands `remove`, `removals`, `report`, `block`, `unblock`, `blocked` and `owned`.
 - `scripts/backup.sh` and `scripts/restore.sh`, and `kunai-server fsck`.

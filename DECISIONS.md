@@ -3410,3 +3410,32 @@ Pages, records and API answers are not compressed: a page can hold what a link o
 ### D327: `kunai pins --rebuild` does not search for a number it has
 
 Reading a pin's names asked which of the seed's keys the pin is, one key after the other from 0, though the caller had the number. For 10,000 pins that is 50 million keys: it had not ended after six minutes on this machine. The names are now read with the number, and a command remembers the last number it found.
+
+### D328: a group of files is flushed by several threads, and a publish goes through the store once
+
+Measured beside a quiet disk, D320 gave nothing at all: 64 clients got 890 publishes a second before and after. Its own measurement had put the files into folders that nobody else flushed. In the server the one thread flushed file after file, at about 200 µs each, and a publish waited for two such rounds: its blocks, then its IPNS record.
+
+- **The first flush of a group goes alone.** It commits the file system's journal, for all files of the group. The rest then still empty the disk's cache; seven threads do that at the same time, and the disk does it once for many. Writing the bytes is shared out the same way. Names are made and changed by one thread, since the folder has one lock. Fifteen threads, or several groups at once, made no difference.
+- **Blocks and record are one job, in order.** All its files are written and flushed; the blocks get their names, their folder is flushed; only then the record gets its name, and its folder is flushed. Every rule that `what_a_client_is_told_is_on_the_disk` checks stays as it was.
+
+### D329: writes to the index that come together are one transaction
+
+D319 let many commits share a flush, but one publish after the other held the only writer for about a millisecond, so there was hardly ever more than one commit to share it: 1,058 commits took 730 flushes. Each also wrote the same hot pages again, and SQLite copied its log into the database inside a commit while everybody waited.
+
+- **One thread takes all publishes and removals that wait**, runs each in a savepoint of one transaction, commits once, and hands the commit to a second thread, which flushes the log and then answers. Now 7,762 publishes take 460 commits.
+- **A job that fails, or panics, takes back its own writes.** If SQLite loses the whole transaction (a full disk), everyone in it gets an error (`each_job_stands_and_falls_alone`, `nobody_is_told_of_what_was_lost`).
+- **All other writers stay as they are** (`Db::conn`), and take turns with that thread.
+- **A third thread copies the log into the database**, beside the writer, and takes the writer's place only for the rest of a log of more than 16 MB, so that it starts over.
+
+What is left is waiting, not work: a publish waits for four flushes, one after the other (its files, their folder, the record's folder, the log). Fewer would need the index and the store to be written at the same time, and after a power cut the index could name blocks that are not there.
+
+### D330: an unpin does not wait for readers, nor for a thread for each file
+
+On a saturated server half of the unpins took over 1.7 s. Two causes:
+
+- Emptying the log needs a moment without readers, and waited for it up to 250 ms with the writer held. The readers are our own connections: they are now asked to stay out for that moment, after most of the log was copied beside them. One that does not come free in 100 ms is left alone, and it is as before.
+- Freed files were deleted by a thread each, which then stood in line at the folder's lock: 1.7 ms a file. One thread now deletes the list.
+
+### D331: the load test can sign its publishes before the clock starts
+
+`kunai-load` signs and checks as much for a publish as the server does. On one machine the two share the processors, and above a thousand publishes a second the test measured itself. With `--prepared` it signs first and only sends while the clock runs. Both the baseline and the final numbers of session 12 are measured so; the baseline's own client library made the requests for the baseline.

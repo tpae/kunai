@@ -100,7 +100,7 @@ async fn releases(s: &AppState, budget: usize, only: Option<&str>) -> Result<(us
             // twice is counted down once a turn.
             steps += lower(s, &pin, std::mem::take(&mut decs)).await?;
             if op == "drop" {
-                steps += drop_held(s, id, &pin)?;
+                steps += drop_held(s, id, pin.clone()).await?;
             } else {
                 decs.push((id, cid));
             }
@@ -117,28 +117,29 @@ async fn releases(s: &AppState, budget: usize, only: Option<&str>) -> Result<(us
 
 /// A pin's `drop`: up to 1000 of its rows per step; the item stays queued
 /// until none is left. Returns the steps it cost.
-fn drop_held(s: &AppState, id: i64, pin: &str) -> Result<usize> {
-    let mut c = s.db.conn();
-    let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    // Somebody else was here first.
-    if !tx.prepare_cached("SELECT 1 FROM gc_queue WHERE id = ?1")?.exists([id])? {
-        return Ok(1);
-    }
-    let rows: Vec<(String, Option<u64>)> = {
-        let mut st = tx.prepare_cached("SELECT cid, size FROM held WHERE pin = ?1 LIMIT 1000")?;
-        st.query_map([pin], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
+async fn drop_held(s: &AppState, id: i64, pin: String) -> Result<usize> {
+    let write = move |tx: &rusqlite::Transaction| -> Result<usize> {
+        let pin = pin.as_str();
+        // Somebody else was here first.
+        if !tx.prepare_cached("SELECT 1 FROM gc_queue WHERE id = ?1")?.exists([id])? {
+            return Ok(1);
+        }
+        let rows: Vec<(String, Option<u64>)> = {
+            let mut st = tx.prepare_cached("SELECT cid, size FROM held WHERE pin = ?1 LIMIT 1000")?;
+            st.query_map([pin], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
+        };
+        for (cid, size) in &rows {
+            tx.prepare_cached("DELETE FROM held WHERE pin = ?1 AND cid = ?2")?.execute(params![pin, cid])?;
+            tx.prepare_cached("INSERT OR IGNORE INTO gc_blocks (cid) VALUES (?1)")?.execute([cid])?;
+            crate::db::add_usage(tx, pin, -1, -(size.unwrap_or(0) as i64))?;
+        }
+        if rows.len() < 1000 {
+            tx.execute("DELETE FROM gc_queue WHERE id = ?1", [id])?;
+            tx.execute("DELETE FROM usage WHERE pin = ?1", [pin])?;
+        }
+        Ok(rows.len().max(1))
     };
-    for (cid, size) in &rows {
-        tx.prepare_cached("DELETE FROM held WHERE pin = ?1 AND cid = ?2")?.execute(params![pin, cid])?;
-        tx.prepare_cached("INSERT OR IGNORE INTO gc_blocks (cid) VALUES (?1)")?.execute([cid])?;
-        crate::db::add_usage(&tx, pin, -1, -(size.unwrap_or(0) as i64))?;
-    }
-    if rows.len() < 1000 {
-        tx.execute("DELETE FROM gc_queue WHERE id = ?1", [id])?;
-        tx.execute("DELETE FROM usage WHERE pin = ?1", [pin])?;
-    }
-    tx.commit()?;
-    Ok(rows.len().max(1))
+    s.db.write(write).await
 }
 
 /// `dec` items of one pin, each of another block, in one commit. Returns the
@@ -165,33 +166,34 @@ async fn lower(s: &AppState, pin: &str, items: Vec<(i64, String)>) -> Result<usi
         anyhow::Ok((id, cid, row, last, children))
     });
     let seen: Vec<_> = futures::stream::iter(seen.collect::<Vec<_>>()).buffered(16).try_collect().await?;
-    let mut c = s.db.conn();
-    let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    for (id, cid, row, last, children) in &seen {
-        // An operator's command works on the queue too, in another process:
-        // what it changed since stays queued.
-        let count: Option<i64> =
-            tx.prepare_cached("SELECT count FROM held WHERE pin = ?1 AND cid = ?2")?.query_row(params![pin, cid], |r| r.get(0)).optional()?;
-        if count != row.map(|r| r.0) || tx.prepare_cached("DELETE FROM gc_queue WHERE id = ?1")?.execute([id])? == 0 {
-            continue;
-        }
-        match row {
-            None => {}
-            Some((_, _, size)) if *last => {
-                tx.prepare_cached("DELETE FROM held WHERE pin = ?1 AND cid = ?2")?.execute(params![pin, cid])?;
-                tx.prepare_cached("INSERT OR IGNORE INTO gc_blocks (cid) VALUES (?1)")?.execute([cid])?;
-                crate::db::add_usage(&tx, pin, -1, -(size.unwrap_or(0) as i64))?;
-                for l in children {
-                    crate::db::enqueue(&tx, pin, &l.to_string(), "dec")?;
+    let pin = pin.to_string();
+    let write = move |tx: &rusqlite::Transaction| -> Result<usize> {
+        for (id, cid, row, last, children) in &seen {
+            // An operator's command works on the queue too, in another process:
+            // what it changed since stays queued.
+            let count: Option<i64> =
+                tx.prepare_cached("SELECT count FROM held WHERE pin = ?1 AND cid = ?2")?.query_row(params![pin, cid], |r| r.get(0)).optional()?;
+            if count != row.map(|r| r.0) || tx.prepare_cached("DELETE FROM gc_queue WHERE id = ?1")?.execute([id])? == 0 {
+                continue;
+            }
+            match row {
+                None => {}
+                Some((_, _, size)) if *last => {
+                    tx.prepare_cached("DELETE FROM held WHERE pin = ?1 AND cid = ?2")?.execute(params![pin, cid])?;
+                    tx.prepare_cached("INSERT OR IGNORE INTO gc_blocks (cid) VALUES (?1)")?.execute([cid])?;
+                    crate::db::add_usage(tx, &pin, -1, -(size.unwrap_or(0) as i64))?;
+                    for l in children {
+                        crate::db::enqueue(tx, &pin, &l.to_string(), "dec")?;
+                    }
+                }
+                Some(_) => {
+                    tx.prepare_cached("UPDATE held SET count = count - 1 WHERE pin = ?1 AND cid = ?2")?.execute(params![pin, cid])?;
                 }
             }
-            Some(_) => {
-                tx.prepare_cached("UPDATE held SET count = count - 1 WHERE pin = ?1 AND cid = ?2")?.execute(params![pin, cid])?;
-            }
         }
-    }
-    tx.commit()?;
-    Ok(seen.len())
+        Ok(seen.len())
+    };
+    s.db.write(write).await
 }
 
 /// Blocks deleted from the store in one request.

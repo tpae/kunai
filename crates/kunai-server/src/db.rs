@@ -21,8 +21,21 @@ struct Conns {
     read: Vec<Mutex<Connection>>,
     turn: std::sync::atomic::AtomicUsize,
     disk: Disk,
-    /// The commits up to which the log was emptied (`grants::erase`).
-    erased: Mutex<Option<u64>>,
+    /// The commits up to which the log was emptied (`grants::erase`), and the
+    /// connection that copies most of it before.
+    erased: Mutex<(Option<u64>, Option<Connection>)>,
+    /// Writes that come together (`Db::write`); started with the first.
+    batches: std::sync::OnceLock<crate::batch::Batches>,
+}
+
+/// The index, for a thread that must not keep it open.
+#[derive(Clone)]
+pub struct WeakDb(std::sync::Weak<Conns>);
+
+impl WeakDb {
+    pub fn open(&self) -> Option<Db> {
+        self.0.upgrade().map(Db)
+    }
 }
 
 /// Gets commits onto the disk, many with one flush (D319). SQLite writes a
@@ -100,22 +113,38 @@ impl std::ops::DerefMut for Writing<'_> {
     }
 }
 
-impl Drop for Writing<'_> {
-    fn drop(&mut self) {
+impl Writing<'_> {
+    /// Let go without waiting. Nobody may be told of what was written before
+    /// `Db::on_the_disk` has returned for this number.
+    pub fn release(mut self) -> u64 {
+        self.let_go()
+    }
+
+    fn let_go(&mut self) -> u64 {
         use std::sync::atomic::Ordering::SeqCst;
-        let Some(c) = self.c.take() else { return };
-        if self.disk.log.is_none() {
-            return;
-        }
+        let Some(c) = self.c.take() else { return 0 };
         // Under the lock, so that the numbers are in the order of the log. One
         // who wrote nothing may have read what another has just committed, and
         // waits for that.
         let n = if c.total_changes() == self.changes { self.disk.written.load(SeqCst) } else { self.disk.written.fetch_add(1, SeqCst) + 1 };
         drop(c);
-        if self.disk.down.lock().unwrap_or_else(|e| e.into_inner()).0 >= n {
+        n
+    }
+}
+
+impl Drop for Writing<'_> {
+    fn drop(&mut self) {
+        self.disk.until_down(self.let_go());
+    }
+}
+
+impl Disk {
+    /// Wait until commit `n` is on the disk. 0 is none.
+    fn until_down(&self, n: u64) {
+        if self.log.is_none() || self.down.lock().unwrap_or_else(|e| e.into_inner()).0 >= n {
             return;
         }
-        waiting(|| self.disk.wait(n));
+        waiting(|| self.wait(n));
     }
 }
 
@@ -738,7 +767,7 @@ impl Db {
                 Ok(Mutex::new(r))
             })
             .collect::<Result<_>>()?;
-        Ok(Db(Arc::new(Conns { write: Mutex::new(c), read, turn: Default::default(), disk, erased: Default::default() })))
+        Ok(Db(Arc::new(Conns { write: Mutex::new(c), read, turn: Default::default(), disk, erased: Default::default(), batches: Default::default() })))
     }
 
     /// The connection that writes. Dropping it waits for the disk: do not
@@ -755,6 +784,48 @@ impl Db {
         drop(self.conn());
     }
 
+    /// Run `f` in a transaction, with whatever else is to be written now
+    /// (D329). What it wrote is on the disk when this returns `Ok`, and an
+    /// error takes it back. For what many clients do at once; `conn` is there
+    /// for the rest.
+    pub async fn write<T, E>(&self, f: impl FnOnce(&rusqlite::Transaction) -> std::result::Result<T, E> + Send + 'static) -> std::result::Result<T, E>
+    where
+        T: Send + 'static,
+        E: From<anyhow::Error> + Send + 'static,
+    {
+        let b = match self.0.batches.get() {
+            Some(b) => b,
+            None => {
+                let b = crate::batch::Batches::start(WeakDb(Arc::downgrade(&self.0))).map_err(anyhow::Error::from)?;
+                self.0.batches.get_or_init(|| b)
+            }
+        };
+        b.run(f).await
+    }
+
+    /// Pages that the writing connection has put into the log since it
+    /// opened, which may have gone round.
+    pub fn pages_written(&self) -> u32 {
+        let c = self.0.write.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut n, mut most) = (0, 0);
+        unsafe { rusqlite::ffi::sqlite3_db_status(c.handle(), rusqlite::ffi::SQLITE_DBSTATUS_CACHE_WRITE, &mut n, &mut most, 0) };
+        n as u32
+    }
+
+    /// Another connection to the same index, opened the first time.
+    pub fn beside<'a>(&self, own: &'a mut Option<Connection>) -> rusqlite::Result<&'a Connection> {
+        if own.is_none() {
+            let path = self.conn().path().unwrap_or_default().to_string();
+            *own = Some(Connection::open(path)?);
+        }
+        own.as_ref().ok_or(rusqlite::Error::InvalidQuery)
+    }
+
+    /// Wait until commit `n` is on the disk.
+    pub fn on_the_disk(&self, n: u64) {
+        self.0.disk.until_down(n);
+    }
+
     /// Commits so far, and the flushes that brought them to the disk.
     pub fn commits(&self) -> (u64, u64) {
         use std::sync::atomic::Ordering::Relaxed;
@@ -769,14 +840,40 @@ impl Db {
         let mine = self.0.disk.written.load(SeqCst);
         waiting(|| {
             let mut e = self.0.erased.lock().unwrap_or_else(|e| e.into_inner());
-            if e.is_some_and(|e| e >= mine) {
+            if e.0.is_some_and(|e| e >= mine) {
                 return;
             }
+            // Most of it while others read and write.
+            let _ = self.beside(&mut e.1).and_then(|c| c.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(())));
             let c = self.conn();
             let covers = self.0.disk.written.load(SeqCst);
+            let quiet = self.quiet();
             empty(&c);
-            *e = Some(covers);
+            drop(quiet);
+            e.0 = Some(covers);
         });
+    }
+
+    /// Hold every reader of ours, so that nobody is in the log. One that does
+    /// not come free soon is left: it may wait for the writer, whom the caller
+    /// holds.
+    fn quiet(&self) -> Vec<MutexGuard<'_, Connection>> {
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(100);
+        let mut held = vec![];
+        for r in &self.0.read {
+            loop {
+                match r.try_lock() {
+                    Ok(c) => held.push(c),
+                    Err(_) if std::time::Instant::now() < until => {
+                        std::thread::sleep(std::time::Duration::from_micros(50));
+                        continue;
+                    }
+                    Err(_) => {}
+                }
+                break;
+            }
+        }
+        held
     }
 
     /// A connection for reading alone.

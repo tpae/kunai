@@ -19,8 +19,8 @@ use kunai_core::verify::{self, PinState};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Parser)]
@@ -49,6 +49,11 @@ struct Args {
     /// Add one line of JSON for each row to this file.
     #[arg(long)]
     json: Option<String>,
+    /// Sign this many publishes before the clock starts, and send only those.
+    /// Signing one takes about what the server needs for it, and on one
+    /// machine the two would share the processors. For `--mix publish=1`.
+    #[arg(long, default_value_t = 0)]
+    prepared: usize,
     /// Goes into the JSON.
     #[arg(long, default_value = "")]
     label: String,
@@ -161,6 +166,8 @@ struct Client {
     spare: Vec<Pin>,
     rng: Rng,
     size: usize,
+    /// Publishes that were signed before the clock started.
+    ready: Vec<Vec<u8>>,
 }
 
 /// What a request was: its operation, how long it took, the answer's status
@@ -178,7 +185,18 @@ impl Client {
             spare: vec![],
             rng: Rng(now().wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (n + 1).wrapping_mul(0xbf58_476d_1ce4_e5b9) | 1),
             size,
+            ready: vec![],
         }
+    }
+
+    fn prepare(&mut self, n: usize) -> Result<()> {
+        for _ in 0..n {
+            let text = self.text();
+            let d = Draft { text: &text, meta: meta_for("text", None), findings: vec![] };
+            self.ready.push(build::prepare_publish(&self.seed, self.next, None, &d, now())?.body.encode());
+            self.next += 1;
+        }
+        Ok(())
     }
 
     fn text(&mut self) -> Vec<u8> {
@@ -329,18 +347,30 @@ fn main() -> Result<()> {
         })
         .collect::<Result<_>>()?;
     let total: u32 = mix.iter().map(|m| m.1).sum();
+    ensure!(a.prepared == 0 || mix.iter().all(|m| OPS[m.0] == "publish"), "--prepared is for publishes alone");
     let shared = Arc::new(setup(&a.base, a.pins, a.size)?);
     println!("{:>7} {:>8} {:>9} {:>9} {:>8} {:>8} {:>8} {:>8}  failed", "clients", "what", "requests", "per sec", "p50 ms", "p95 ms", "p99 ms", "max ms");
     for &n in &a.clients {
         let stop = Arc::new(AtomicBool::new(false));
-        let before = a.pid.and_then(used);
-        let started = Instant::now();
+        let begin = Arc::new(Barrier::new(n + 1));
+        let each = a.prepared.div_ceil(n);
         let threads: Vec<_> = (0..n)
             .map(|i| {
                 let (shared, stop, mix, base, size) = (shared.clone(), stop.clone(), mix.clone(), a.base.clone(), a.size);
+                let begin = begin.clone();
                 std::thread::Builder::new().stack_size(1 << 20).spawn(move || -> Result<Vec<Sample>> {
                     let mut c = Client::new(&base, i as u64, size);
                     let mut out = vec![];
+                    let ready = c.prepare(each);
+                    begin.wait();
+                    ready?;
+                    if each > 0 {
+                        while !stop.load(Ordering::Relaxed) {
+                            let b = c.ready.pop().context("all prepared publishes were sent: give a larger --prepared")?;
+                            out.push(c.timed(0, "POST", "/api/v1/publish", &b, size as u64).0);
+                        }
+                        return Ok(out);
+                    }
                     while !stop.load(Ordering::Relaxed) {
                         let mut r = c.rng.below(total as usize) as u32;
                         let op = mix
@@ -364,6 +394,9 @@ fn main() -> Result<()> {
                 })
             })
             .collect::<std::io::Result<_>>()?;
+        begin.wait();
+        let before = a.pid.and_then(used);
+        let started = Instant::now();
         let mut peak = 0f64;
         while started.elapsed() < Duration::from_secs(a.secs) {
             std::thread::sleep(Duration::from_millis(100));

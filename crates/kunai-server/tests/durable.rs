@@ -168,6 +168,20 @@ fn what_a_client_is_told_is_on_the_disk() {
     is_down(until_answered(&v), "kunai.db-wal");
 }
 
+/// The record that leads to a publish's blocks gets its name when theirs are
+/// on the disk, though all go to the store as one job (D328).
+#[test]
+fn a_record_is_named_after_its_blocks_are_there_to_stay() {
+    let s = Server::start(&[]);
+    let seed = Seed::generate();
+    s.publish(&seed, "the first makes the folders\n");
+    let v = traced(&s, || drop(s.publish(&seed, "the second\n")));
+    let named = |dir: &str| v.iter().rposition(|d| matches!(d, Did::Renamed(_, to) if to.contains(dir))).unwrap();
+    let (blocks, record) = (named("/store/ipfs/"), named("/store/ipns/"));
+    let down = v.iter().enumerate().skip(blocks).find(|(_, d)| matches!(d, Did::Flushed(f) if f.ends_with("/store/ipfs"))).unwrap().0;
+    assert!(down < record, "{v:#?}");
+}
+
 /// A restore puts the new index in the place of the old in an order that a
 /// power cut cannot spoil: a log of the old index must never lie beside the
 /// new one, nor the old index without its log.

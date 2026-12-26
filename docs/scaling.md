@@ -122,14 +122,14 @@ which is a feature.
 Read connections and cached statements (D257); an unpin that waits for itself alone (D258); an index
 for it; the republisher and `/healthz` no longer read whole tables into memory; histories are read ahead (D259).
 
-In session 12: writes that arrive together share a flush (D319, D320), unpins one emptying of the log (D321), and small blocks one object
+In session 12: publishes and removals that arrive together share a transaction, and all writes share flushes (D319, D320, D328, D329), unpins one emptying of the log (D321, D330), and small blocks one object
 of a bucket (D315). What that gave is in [performance.md](performance.md#session-12-smaller-and-farther-away).
 
 ## What is not cheap
 
 | Limit | Next | What in today's code would change |
 | --- | --- | --- |
-| Commits still run one after the other, though they share flushes (D319) | One transaction for several requests | `db::Db::conn` is taken in about 90 places, each with its own transaction. They would become jobs for one writer, and one job's error must not undo the others' |
+| A publish waits for four flushes, one after the other: its files, their folder, the record's folder, the index's log (D329) | A faster disk. Then more servers, each with its own pins | With few clients the wait is the limit, not the processors. Writing index and store at the same time would save flushes, and after a power cut the index could name blocks that are not there. New links and staged uploads still have a transaction each (`db::Db::conn`) |
 | One machine holds the index | Postgres. Then several stateless servers | Every SQL statement (SQLite's `ON CONFLICT`, `WITHOUT ROWID`, partial indexes; migrations 6 to 10). What is in memory today and must be shared: rate limits (`limits.rs`), per-pin and per-block locks (`locks.rs`), the lock of `gc.rs`, the counts of streams and connections (`guard.rs`). `serving.lock` keeps two servers apart now, on purpose |
 | Local blocks | S3 or R2, which exists today | Nothing, but `fsck --read` and `backup` then pay for every request |
 | Blocks pass through the server on the way in | Uploads straight to the store with signed URLs | `repo.rs` counts and hashes blocks as they arrive. The store would have to refuse a block that is not its hash (S3 can check SHA-256), and what a plan allows would be checked when the pin is published |

@@ -12,7 +12,6 @@ use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use futures::{StreamExt, TryStreamExt};
 use kunai_core::SEAL_OVERHEAD;
 use kunai_core::cids::{self, Cid};
 use kunai_core::pinid::PinId;
@@ -543,17 +542,17 @@ async fn commit(s: &AppState, ip: &str, head: Head, versions: Vec<BatchVersion>,
     //    Until the pin's record says so, nobody can know of any of them, so
     //    their order does not matter; the record comes after all.
     let puts = vs.iter().zip(&ids).flat_map(|(v, (vcid, body))| [v.content.as_ref().map(|c| (body, &c[..])), Some((vcid, &v.bytes[..]))]);
-    let puts: Vec<_> = puts.flatten().chain([(&hs, &head.bytes[..])]).map(|(c, b)| s.store.put_block(c, b)).collect();
-    futures::stream::iter(puts).buffer_unordered(16).try_collect::<Vec<_>>().await?;
-    s.store.put_ipns(&pin_s, &head.ipns).await?;
+    let puts = puts.flatten().chain([(&hs, &head.bytes[..])]).map(|(c, b)| (c.clone(), Bytes::copy_from_slice(b))).collect();
+    s.store.put_published(puts, &pin_s, &head.ipns).await?;
 
     crate::grants::step("publish.stored");
     // 6. Index.
     let stored = started.elapsed();
     let t = now();
-    {
-        let mut c = s.db.conn();
-        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let (new, last) = (row.is_none(), ids.last().cloned());
+    let (st, at, head_cid) = (s.clone(), pin_s.clone(), hs.clone());
+    let write = move |tx: &rusqlite::Transaction| -> ApiResult<()> {
+        let (s, pin_s, hs) = (&st, at, head_cid);
         // This server's writers hold the pin's lock. An operator's command is
         // another process: it may have removed the pin since it was looked at.
         if tx.prepare_cached("SELECT 1 FROM pins WHERE id = ?1 AND removed != 0")?.exists([&pin_s])? {
@@ -569,26 +568,27 @@ async fn commit(s: &AppState, ip: &str, head: Head, versions: Vec<BatchVersion>,
         for (((v, (vcid, body)), a), parents) in vs.iter().zip(&ids).zip(&adds).zip(&plan.parents) {
             tx.prepare_cached("INSERT INTO versions (pin, n, cid, content_cid, created, tree, files, bytes) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")?
                 .execute(params![pin_s, v.record.n, vcid, body, v.record.created, is_tree, a.files, a.version_bytes])?;
-            crate::db::set_parents(&tx, &pin_s, v.record.n, parents)?;
+            crate::db::set_parents(tx, &pin_s, v.record.n, parents)?;
             if let Some(c) = &v.content {
-                crate::db::hold(&tx, &pin_s, body, Some(c.len() as u64), true, 1)?;
+                crate::db::hold(tx, &pin_s, body, Some(c.len() as u64), true, 1)?;
             }
-            crate::db::hold(&tx, &pin_s, vcid, Some(v.bytes.len() as u64), false, 1)?;
+            crate::db::hold(tx, &pin_s, vcid, Some(v.bytes.len() as u64), false, 1)?;
         }
         if let Some(w) = &walk {
-            repo::hold_tree(&tx, &pin_s, &roots, w)?;
+            repo::hold_tree(tx, &pin_s, &roots, w)?;
         }
-        crate::db::set_tips(&tx, &pin_s, &plan.old, &plan.new)?;
-        crate::db::hold(&tx, &pin_s, &hs, Some(head.bytes.len() as u64), false, 1)?;
-        tell_kubo(s, &tx, &pin_s, &hs, &plan)?;
+        crate::db::set_tips(tx, &pin_s, &plan.old, &plan.new)?;
+        crate::db::hold(tx, &pin_s, &hs, Some(head.bytes.len() as u64), false, 1)?;
+        tell_kubo(s, tx, &pin_s, &hs, &plan)?;
         if let Some(r) = &row {
-            unhold_record(s, &tx, &pin_s, &r.head_cid)?;
+            unhold_record(s, tx, &pin_s, &r.head_cid)?;
         }
-        kubo_queue::ipns(s, &tx, &pin_s)?;
-        crate::purge::add(s, &tx, &head_change_urls(s, &pin_s, row.as_ref().map(|r| r.head_cid.as_str())), Duration::ZERO)?;
+        kubo_queue::ipns(s, tx, &pin_s)?;
+        crate::purge::add(s, tx, &head_change_urls(s, &pin_s, row.as_ref().map(|r| r.head_cid.as_str())), Duration::ZERO)?;
         crate::grants::step("publish.written");
-        tx.commit()?;
-    }
+        Ok(())
+    };
+    s.db.write(write).await?;
     crate::grants::step("publish.committed");
     drop(block_locks);
     drop(_pin_lock);
@@ -597,7 +597,7 @@ async fn commit(s: &AppState, ip: &str, head: Head, versions: Vec<BatchVersion>,
     // The previous head record is no longer served (its row is gone). Its
     // bytes are deleted by the background loop, within a minute.
     s.purge_wake.notify_one();
-    published(s, &pin_s, ids.last(), &hs, if row.is_some() { StatusCode::OK } else { StatusCode::CREATED })
+    published(s, &pin_s, last.as_ref(), &hs, if new { StatusCode::CREATED } else { StatusCode::OK })
 }
 
 /// The answer to a publish: its last version, or with none the one the pin

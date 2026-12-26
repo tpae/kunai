@@ -221,6 +221,9 @@ async function ownAt({ pin, index, only, still }) {
     if (drawnHistory !== key) {
       $('#newer-page').hidden = true;
       await showHistory({ pin, access: got.access, tip: tip || got.target, view: view || { full: names.default }, names, hash: () => (c?.names ? hashOf(c.view.full, c.names.default, c.path) : ''), n, rowOf, drawn: ticks }).then(() => { drawnHistory = key; }).catch((e) => { console.warn(e); $('#older-page').replaceChildren(`Not read: ${e.message}`); $('#older-page').hidden = false; });
+    } else {
+      // The rows stay, and lead to the path that is open now.
+      for (const a of $$('#history a.ver')) a.setAttribute('href', a.getAttribute('href').replace(/#.*$/, '') + hashOf(c.view.full, names.default, path));
     }
   } else ownHistory({ pin, n, old, latest, before, info });
   still();

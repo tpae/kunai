@@ -3490,3 +3490,73 @@ The last measurement showed the server at 300 MiB after an upload of 1 GiB, and 
 ### D340: the index's log starts over whoever writes
 
 Since D329 a thread copies the log into the database, and the writer does it only as a last resort. The thread was woken by batches alone. Staged uploads and new links write beside them, so after the first publish the log could reach 32 MiB. `big-load.sh` found it: the server's disk grew by 1.6% of a file of 1 GiB that lies in MinIO, where 1% is allowed. Every commit now counts towards the next copy, and the log starts over at 6 MiB where it did at 16: 0.52%. The load test on the local disk, two runs of each in turns, differs by less than 8% in every number, up and down.
+
+The next entries are the layout "Next" (docs/design). It replaces the sidebar and the panel "Details" (D193). What earlier entries decided about behaviour stands unless said here.
+
+### D341: the line is one state at a time, and a panel has its own
+
+`line.js` holds two states: the page's, and that of the panel that is open. A panel's state is built from nothing, so that no button of the page stays in reach under a panel that means something else. The server writes the first state into the page. The line is a `toolbar` with one tab stop and arrows along it; Tab stays in the dock while a panel is open. The panel is not modal for a pointer: a press beside the open line shuts it, other panels stay, since somebody may be in the middle of them.
+
+### D342: letters are verbs until the field is typed in
+
+The spec has the keys work "only while the panel is open", and also has typing filter the pins. Both cannot hold with the cursor in the field. "/" opens the panel with the focus on the panel: a letter that is a verb does it, a digit opens that pin, "/" or any other letter goes to the field. Ctrl+K and a press on the field start in it. More verbs were needed for what the build does: `L` Copy link for a reader, `D` Download, `Y` Copy the code. `F`, `B`, `E` and `X` are as the spec has them. Alt+N still makes a new pin.
+
+### D343: seven versions at the edge
+
+More would reach the line on a small screen. An eighth mark, "⋯", opens the panel Versions, as do the verb `V` and the version over the title. There are the numbers, dates, what changed, merges, and what was removed.
+
+### D344: what came later is greyed in text pins only
+
+The marks come from `K.line_diff` between the shown version and the newest, drawn by blocks of the newest's rendering: a block is late when all of its lines are new. In code and tables a grey line in the middle reads as part of the older file, with wrong line numbers, so there the older version stands alone. The mark says the newest version's number, not the one that added the block: that needs the texts of all versions between. Folders say no "+120 −31" in the line, since no such count exists without reading every file twice.
+
+### D345: the title of a text pin is its first heading
+
+A leading `# Heading` is the title and is not drawn again below it. Without one the title is the pin's name. The name is over it either way.
+
+### D346: an HTML pin still shows its source
+
+"Not drawn" speaks of a sandboxed page with Page and Source. The build has none: SPEC.md lists it under "Not built", the policy of every page allows no frame, and serving somebody's HTML needs a second origin or a change in the server's headers, which rule 1 of the task excludes. So: the source, as before.
+
+### D347: the sentence of the panel Share is one string
+
+`SENTENCE` in `share.js` has the slots `{what}` and `{when}`, and `slots()` in `ui.js` puts the controls in their places, wherever a translation has them. A link that was made stays the button's until a term changes, so a second press copies it and makes no second link. "Whoever has this link" is not sent anywhere.
+
+### D348: opening in place
+
+A version, a folder or a branch of an own pin opens without loading the page: its content is in the browser anyway. The address changes as before, and Back works. Compare and what a reader opens in a folder are loaded.
+
+### D349: the name comes from the first line
+
+As the spec has it, for prose. The build's detection comes first: pasted code or data is `untitled.rs` or `untitled.json`, since its first line is no name. A name that was typed is kept, and decides the type. A switch to the preview and the type's name are in the small row above the line.
+
+### D350: "Kept until" leads to You, and what was pinned goes along
+
+The notice had a button that put the pin into the account there and then. Now it leads to the ways back in, and once one is made (passkey, phrase or key file) the pins of this visit that were in no account go into it, by name. Whoever has a way back already, but no account on this instance, gets the button "Add it to your account".
+
+### D351: leaving what was written
+
+The blank page asks once when a text is left with Escape or New, as the file editor does. Before, a draft was only kept by never being left.
+
+### D352: one save is one commit, by the code that re-keys
+
+`kunai-core::edit` shares its last step with the code that catches a branch up after a re-key: both put one version on a branch's tip. The browser's worker makes it from the sealed blocks: the folders on the way to the file, the file, a commit, a version. It is a real commit in every case that Edit is offered in, also for a folder that never saw git. `an_edit_is_one_commit_on_the_tip_with_one_file_changed` checks it with `check_tree_git` and git's own rule for the ID, and `s13-edit.cjs` with `git pull` and `git fsck --strict`.
+
+- **The branch moved:** refused. The draft stays, can be copied, and the newest can be opened. Merging a text for somebody is not the simplest safe thing.
+- **Leaving with changes** asks once, also with the Back key of the browser.
+- **The author** is the name in the profile, or else the short key *of the pin*. The account's key would tell whoever reads two pins that one person owns both. A name in the profile becomes readable to everyone who may read the commit, so the page says "By …" before the save. The address is `<pin id>@kunai`. Git ends a name at `<`, `>` and line ends, so those are left out.
+- **Folders with no git history** get an ordinary new version, which is a commit on `main` all the same. The line names the branch only when there is another.
+- **No Edit** for more than 1 MiB, bytes that are not UTF-8, a NUL, mixed line ends, symlinks and submodules, on a tag, and when the branch's newest version was removed. A text area turns every line end into `\n`; a file whose ends are all `\r\n` gets them back, one that mixes them could not.
+- **Under older keys:** a branch that has not moved since a re-key is raised to the current keys in the same commit, so that it stays one version for one save.
+- **Numbers** count over all branches, so the line can say "v3 → v6".
+
+### D353: a phone's line
+
+The state's grey words go first. The words left wrap to two lines rather than end in "…". The save bar has a field, three buttons and the numbers: its field is a row of its own there. The design's artboard has them in one row, where they do not fit (see REPORT.md).
+
+### D354: compare on a branch with one version
+
+`B` compares the branch in view with the default one, and that with its version before. When there is neither, it opens with another branch or tag, and the page's two fields change both.
+
+### D355: the design's folder has the canvas's page Next
+
+`docs/design` holds the 70 artboards of Next and Next, light. The older ones and the canvas's own file, which listed them, are gone; git has them. `s5-screens.cjs` still fails when an artboard has no screen, and lists by name the screens that have no artboard.

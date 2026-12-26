@@ -24,7 +24,8 @@ Protocol 2 replaces protocol 1 and does not read it: see [Schema versions](#sche
 
 **Built**
 
-- Editor as the homepage: write, paste or drop, then pin
+- An empty page as the homepage: write, paste or drop, then pin
+- Editing a file of a repository in the browser, as a real git commit
 - Every pin encrypted, with a key for each folder and file
 - Share links the owner creates, lists and revokes, for a whole pin or one path
 - Versions with history
@@ -1021,7 +1022,7 @@ Server-rendered pages, then plain ES modules on top. No framework, no bundler, n
 | Pin, for a reader | `/s/<token>` and below | The same content, versions and verification, without the owner's controls |
 | Your pins | `/pins` | The signed-in person's pins, search, filter by kind |
 | Account | `/me` | The profile and a form to edit it, the key, plan and usage, key file, sign out |
-| Sign in | `/signin` | With a passkey, by making one, or with a key file |
+| Sign in | `/signin` | With a passkey, by making one, with the recovery phrase, or with a key file |
 | Plans | `/plans` | The limits of this instance's plans |
 | Guides | `/welcome`, `/cli`, `/about` | The official pin of that name, or the guide built into the server |
 
@@ -1031,27 +1032,43 @@ Server-rendered pages, then plain ES modules on top. No framework, no bundler, n
 
 **The token** of a share link is read from the page's own address and stays in the page. No request but those to the link's own address carries it: the page's verification asks for the grant by its lookup ID.
 
-**The panel.** Beside every page, and as a page of its own at `/pins`: favorites, saved links, then every pin with the last changed first. All of it comes from the [account pin](#the-account-pin); no pin is opened to list it.
+**The layout.** Three things are on the screen: the page in one column of 760px, one line at the bottom, and the versions as ticks down the right edge. There is no sidebar and no header. Over each title a small row names what is open and leads back: the name, the version and the date, or the path, and the branch.
 
-- Favorites and saved links are read with the directory of the index, before any of its files. The panel shows the first 8 favorites and 5 links (5 and 5 on `/pins`) and a button for the others.
+**The line** is a `toolbar` and the only control that is always there. It says in words what state the page is in, and holds the buttons for it: Share on an own pin, Save on somebody else's, "Back to v3" on an older version, Upload while files are chosen. While something uploads it fills from the left. Its state is also said in a live region. Everything else opens in one panel above it, a `dialog`, one at a time; Escape shuts it and gives the focus back.
+
+- "/", a press on the line or its key opens it: a row of verbs, each with a letter, then the newest nine pins with a digit each. Letters and digits work only while it is open and the field is not being typed in. Typing filters pins and saved links and hides the verbs.
+- The verbs are New, Share, Copy link, Versions, Clone, Check signature, Compare, New version, Favorite, Download, Copy the code, Unpin, All pins and You, each where it applies.
+- Up to seven versions are at the edge; with more, the last mark opens the panel Versions. A press shows that version in place. In a text pin, what later versions added is drawn greyed where it now stands, with "+ v3" beside it, from the line diff between the two. Code, tables and folders show the older version as it was.
+
+**The list of pins** is a page of its own at `/pins`: favorites, saved links, then every pin with the last changed first. The line is its search field. All of it comes from the [account pin](#the-account-pin); no pin is opened to list it.
+
+- Favorites and saved links are read with the directory of the index, before any of its files. The page shows the first 5 of each and a button for the others.
 - The list reads the files with the newest changes first, as many as the rows in view need, and more as it is scrolled. Only rows in view, and a few around them, are elements. A place whose file was not read yet is drawn as an empty row.
 - Search and the filters by kind run in the browser. The whole list is read when the search field gets the focus, before the first letter, so that no request can depend on what is typed. Words match anywhere in a name, all of them have to.
-- A star is on each row and in the header of an own pin. In the same place a reader's page has "Save this link", which asks for a name.
+- A star is on each row, and Favorite is a verb of an own pin. A reader's page has Save in the line, which asks for a name.
 - A saved link is not looked up to list it. When it is opened and the instance says that it was turned off, the entry is marked as ended. Any other failure changes nothing.
 
 **What the browser keeps.** The seed, the newest records of the account pin and the operations not yet written to it are in IndexedDB; the sealed blocks it read last are in the browser's caches (its HTTP cache, and up to 1,024 blocks of at most 64 KiB in one of the app's own, which signing out deletes). Search filters that list in the browser; nothing about it is sent. Usage comes from `/api/v1/usage`, for the account and for pins of this key not linked to it, as a share of the plan's `live_bytes_per_account`. The account pin is not in the figure.
 
 **Pinning**
 
-1. The text is scanned for secrets while it is written. A finding names the line and the kind, and the button becomes "Pin anyway".
+1. The page is empty but for a cursor. The name comes from the first line that says something, and shows in the line, where a press changes it; the type follows the text until a name is chosen. The text is scanned for secrets while it is written. A finding names the line and the kind, and the button becomes "Pin anyway".
 2. The browser derives the pin key, encrypts, computes CIDs and signs, all in `kunai-core`.
-3. "Just pinned" has one main button, "Copy share link". It makes a link to the whole pin that ends in 7 days, and copies it. No link exists until it is pressed.
-4. While the key is in this browser only, "Keep this pin yours" offers a passkey.
+3. The page is then the pin, and the line says so and has one main button, "Copy share link". It makes a link to the whole pin that ends in 7 days, and copies it. No link exists until it is pressed.
+4. While the key is in this browser only, a sentence over the line says until when the instance keeps the pin, and leads to the ways to keep the key. Once there is one, the pins of that visit go into the account.
 5. Text over 1 MiB is not a text pin; the app offers to pin it as a file. Something over the plan is refused before upload.
 
-**Share links.** The owner's panel lists the pin's live links: label, what each covers, when it ends, when it was last used, and Revoke. Beside Revoke is "Lock out past readers", which [re-keys](#re-keying-a-path) what that link covers: it asks first, and says that the links to it end, that everything under it is uploaded again, and that versions already published stay readable to whoever kept the old key. "New link" offers the whole pin or the file or folder in view; an end after 1 hour, 1 day, 7 days or none; a label; and "ends 10 minutes after it is first opened". When the pin has scan findings the link would reach, they are named first and the button becomes "Share anyway". A link is shown and copied once, when it is made: the server cannot give it back, and the browser does not keep it.
+**Share links.** The panel Share is one sentence, "Whoever has this link can read *the whole pin* until *7 days from now*", whose two parts are its controls, and is one string for a translator. Below it are the pin's live links: label, what each covers, when it ends, when it was last used, and "End it". Beside that is "Lock out past readers", which [re-keys](#re-keying-a-path) what that link covers: it asks first, and says that the links to it end, that everything under it is uploaded again, and that versions already published stay readable to whoever kept the old key. The sentence offers the whole pin or the file or folder in view; an end after 1 hour, 1 day, 7 days or none; a label; and "ends 10 minutes after it is first opened". When the pin has scan findings the link would reach, they are named first and the button becomes "Share anyway". A link is shown and copied once, when it is made: the server cannot give it back, and the browser does not keep it.
 
-**A new version** opens with the current text and shows the difference as it is edited. Folders get new versions from the CLI or git.
+**A new version** of a text opens with the current text and shows the difference as it is edited. Folders get new versions from the CLI, from git, or by editing a file.
+
+**Editing a file.** The owner edits a text file of a folder or repository in place, on a branch, at its newest version. One save makes one version: a git commit whose parent is that branch's tip and in which one file differs, made, sealed and signed in the browser by `kunai-core::edit`. `git pull` brings it like any other.
+
+- The message is what was typed, or `Update <path>`. The author is the name in the profile, or the short form of the pin's key, with the address `<pin id>@kunai`. The page says which before the save.
+- The mode of the file, its line ends and a byte order mark stay. The text is scanned for secrets and held against the plan first, as a new version is.
+- When the branch has moved, nothing is pinned: the draft stays, and can be copied before the newest is opened. Leaving with changes asks once.
+- A branch whose tip is under older keys than the pin's is raised to the current ones in the same commit.
+- There is no Edit for files over 1 MiB, that are not UTF-8, that hold a NUL or mix line ends, for symlinks and submodules, on tags, and at older versions.
 
 **A folder from the browser**
 
@@ -1062,9 +1079,9 @@ Server-rendered pages, then plain ES modules on top. No framework, no bundler, n
 
 **Signed and unchanged**
 
-Verification runs in the browser against the raw blocks: the head and version records, then every directory on the shown path against the tree ID its parent names, the root against the version's signed commit, and a shown file against its git blob ID. The server's listing must name exactly the verified entries. For a link to one path the check follows the route (see [Verifying with one path's key](#verifying-with-one-paths-key)). The panel states the result, the signer, the fingerprint, the `kunai verify` line, and that a signature proves which key published, not who holds it.
+Verification runs in the browser against the raw blocks: the head and version records, then every directory on the shown path against the tree ID its parent names, the root against the version's signed commit, and a shown file against its git blob ID. The server's listing must name exactly the verified entries. For a link to one path the check follows the route (see [Verifying with one path's key](#verifying-with-one-paths-key)). "Signed" in the line, or the verb T, opens the panel that states the result, the signer, the fingerprint, the `kunai verify` line, and that a signature proves which key published, not who holds it.
 
-**Branches, tags and history.** A repository pin's page has a switcher with the branches and the tags, each opened from the sealed names in the browser. The history shows the versions the branch in view reaches, newest first, and marks merges. "Compare" takes two branches, tags or versions and lists the files that differ, with a line diff for text files, skipping equal subtrees; all of it is worked out in the browser from sealed blocks. "New link" offers the branch in view, a tag, or this exact version. The app makes, moves and merges nothing. A reader's page shows only what its link follows. Requests carry pin IDs and CIDs, never a name.
+**Branches, tags and history.** A repository pin's page names the branch in view over the title; a press opens the panel with the branches and the tags, each opened from the sealed names in the browser. The history shows the versions the branch in view reaches, newest first, and marks merges. "Compare" takes two branches, tags or versions and lists the files that differ, with a line diff for text files, skipping equal subtrees; all of it is worked out in the browser from sealed blocks. The panel Share offers the branch in view, a tag, or this exact version. The app moves a branch only by [editing a file](#web-client) on it; it makes and merges none. A reader's page shows only what its link follows. Requests carry pin IDs and CIDs, never a name.
 
 **Rendering.** Markdown through `pulldown-cmark`, sanitized with `ammonia`. Code is coloured by a small lexer in `kunai-render`, in weights and greys. CSV, TSV and JSON rows are a table, sorted in the browser, with the source one click away. HTML shows its source only and is never run. The same crate renders on the server for a share link and in WebAssembly for the owner.
 
@@ -1083,9 +1100,7 @@ author = "Kunai"          # the default
 
 These pins are listed for signed-out visitors and carry a badge. Only this file gives the badge, to the pin it names; nothing in a pin, a title or a request can. They are ordinary pins signed by a key the operator holds, and the server never has it. The links in this file are the one place where an operator writes tokens down, and they are meant to be read by everyone. `kunai-server guides <dir>` writes the guides from `docs/official/`, filled in for the instance, and `scripts/official-pins.sh` publishes them, makes the links and writes the file.
 
-**The frame.** On a wide screen a sidebar holds New pin, Search, Pins, favorites, saved links, the list of pins with the last changed first, and a menu with the account, theme, CLI, About and source. It narrows to its icons, and only its own button does that. Search is a box over the page, for pins and saved links. A pin's versions, links and Unpin are in one panel behind the "Details" button. Both panels stay as they were left.
-
-**Accessibility and themes.** Dark and light, following the system until switched. Every control is a button or a link with a visible focus and is reached by keyboard; text contrast is at least 4.5 to 1. New pin is Alt+N and search is Ctrl+K or ⌘K, because browsers keep ⌘N and Ctrl+N for themselves.
+**Accessibility and themes.** Dark and light, following the system until switched. Every control is a button or a link with a visible focus and is reached by keyboard: the line is one stop of the Tab key, and the arrows go along it. Text contrast is at least 4.5 to 1, and on a phone every control is at least 44px. With reduced motion nothing moves. New pin is Alt+N and search is Ctrl+K or ⌘K, because browsers keep ⌘N and Ctrl+N for themselves.
 
 **Not built:** showing an HTML pin as a page, and counting views.
 

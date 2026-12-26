@@ -26,6 +26,7 @@ function draw() {
   const s = over ? { ...EMPTY, ...over.state, esc: over.state.esc || (() => close()) } : { ...EMPTY, ...base };
   const bar = line();
   const held = document.activeElement;
+  const pressed = $('#line-acts').contains(held);
   bar.dataset.state = over ? over.name : base?.name || 'rest';
   $('.i', bar).replaceChildren(icon(s.icon, s.icon === 'mk' ? 22 : 18));
   $('#line-pre').replaceChildren(...[s.pre].flat());
@@ -43,7 +44,16 @@ function draw() {
   if (s.progress === null) fill.setAttribute('aria-hidden', 'true'); else fill.removeAttribute('aria-hidden');
   stops();
   if (held?.id && !held.isConnected && bar.contains($(`#${held.id}`))) $(`#${held.id}`).focus();
+  // A button that was pressed is grey while it works and may be another one
+  // after: the focus waits for it, unless it was taken elsewhere meanwhile.
+  const now = document.activeElement;
+  const gone = !now || now === document.body || now.disabled;
+  waits = gone && (waits || pressed);
+  if (!waits) return;
+  const to = $('#line-acts .main:not(:disabled)') || $('#line-acts > :not(:disabled)');
+  if (to) { to.focus(); stops(to); waits = false; }
 }
+let waits = false;
 
 function words(s) {
   const old = $('#line-text');

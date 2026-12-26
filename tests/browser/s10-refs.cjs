@@ -119,6 +119,14 @@ run('s10-refs', async (browser, ok) => {
   assert.match(await page.textContent('#no-name h1'), /No such branch or tag/);
   ok('a tag, a branch that is named like one, and a name that is not there');
 
+  // The history stays while one goes about in a branch; its rows go along.
+  await go(page, `/p/${pin}#@zebra%2Fdev-line/`);
+  await page.click('#content a:has-text("README.md")');
+  await page.waitForURL(/README\.md$/);
+  await ready(page);
+  const rows = await page.$$eval('#history a.ver', (l) => l.map((a) => a.getAttribute('href')));
+  assert(rows.length > 1 && rows.every((h) => h.endsWith('/README.md')), `rows of the history: ${rows}`);
+
   // An older version, from the history of the branch in view.
   await go(page, `/p/${pin}#@zebra%2Fdev-line/README.md`);
   await older();
@@ -152,6 +160,7 @@ run('s10-refs', async (browser, ok) => {
   await page.selectOption('#compare-old', 'v1');
   await page.waitForURL(/#compare\/v1\/@main$/);
   await compared('v1', '@main');
+  await page.waitForSelector('#changes [data-path="README.md"]');
   assert.deepEqual(await changes(), [['added', 'side.txt'], ['modified', 'README.md']]);
   ok('two branches, and a version and a branch, compared in the browser');
 

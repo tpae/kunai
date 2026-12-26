@@ -1,3 +1,45 @@
+# Kunai: the web UI is "Next"
+
+The app has a new layout, from the canvas pages "Next" and "Next, light" ([docs/design](docs/design)): the pin, one line at the bottom, and versions down the right edge. The old one is gone. One thing is new: the owner edits a text file of a folder or repository in the browser, and a save is a git commit.
+The server's API, the crypto, the storage format, the CLI and the git bridge are as they were. Choices are D341 to D355 in [DECISIONS.md](DECISIONS.md); a picture of every screen is in [docs/screens](docs/screens).
+
+## What was built, and where
+
+| Step | What | Where |
+| --- | --- | --- |
+| 1 Shell | Column, row over the title, the line at rest, themes | `src/pages.rs`, `static/style.css`, `static/line.js`, `static/ui.js` |
+| 2 Read | Text, code, data; versions at the edge, "Back to v3", what came later in grey | `static/read.js`, `static/late.js` |
+| 3 The open line | Verbs, the nine newest pins, search, keys | `static/app.js`, `static/line.js`, `static/book.js` |
+| 4 Panels | Share, Clone, Signature, Versions | `static/share.js`, `static/read.js` |
+| 5 Write | Empty page, name from the first line, folder chooser, the line that fills, pinned | `static/write.js` |
+| 6 Pins and You | All pins, account, ways back in, sign-in, notices | `static/rows.js`, `static/you.js` |
+| 7 Repositories | List, file, branches and compare | `static/read.js`, `static/refs.js` |
+| 8 Editing a file | The editor, and the commit | `static/edit.js`, `kunai-core/src/edit.rs`, `kunai-wasm/src/rekey.rs` |
+| 9 Not drawn | New version, Unpin, Favorite, Save, profile, notices, sign-in pages | with the pages they are on |
+| 10 Phone, and what must not regress | 44px, focus, one tab stop, reduced motion | `tests/browser/s5-shell.cjs` checks each |
+
+## What does not fit, or is not there
+
+- **HTML pins have no sandboxed page** to put behind Page and Source: the app never had one (SPEC.md, "Not built"), and a safe one needs a change in the server's headers or a second origin. They show their source (D346).
+- **No "+120 −31" for an older version of a repository**: there is no such count without reading each file twice.
+
+## Artboards that looked broken
+
+| Artboard | Fault | Built instead |
+| --- | --- | --- |
+| NextMFileEdit | The buttons run out of the line, Esc is cut off, no room for the message | The message has a row of its own |
+| NextMRepo | The versions lie over the version column | They stay in the margin; the list ends before it |
+| NextMTime | The long tick touches the text, the line's words are cut | Same; the words wrap |
+| NextMWrite | The name is cut | It wraps |
+| NextPhrase | The grid runs under the fade | The page scrolls clear of the line |
+| NextTime | "+ v3" sits outside the column | In the margin on a wide screen, beside the text on a phone |
+| NextFileChanges | Says "5 unchanged lines" | The build's own diff |
+| NextLine | The last verb's cell is cut by the border | The verbs wrap |
+
+## Editing a file
+
+Every save is a real git commit, also in a folder that never saw git. Nothing had to be left out of that. Where a commit could not keep a file as it is, there is no Edit: over 1 MiB, not UTF-8, a NUL, mixed line ends, symlinks and submodules, tags, older versions.
+
 # Kunai iteration 2, session 12: smaller on disk, faster over a network
 
 Content is compressed before it is sealed, large files are cut where their content says, small blocks share an object in an object store, writes that

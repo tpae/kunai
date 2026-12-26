@@ -33,14 +33,16 @@ The first release that is meant to be installed. Protocol 2, and records of sche
   `kunai compression <pin> off` turn it off for a pin.
 - An insertion into a large file uploads the part around it, not all that comes after it.
 - `kunai get` and git ask for many small blocks in one request, which is faster far from the server. The app's pages ask for their scripts at once and get them compressed: the start page is ready in half the time.
-- `kunai check-app <instance>` says whether an instance serves exactly a signed release of the app, and which one. The app shows its build under "More".
+- `kunai check-app <instance>` says whether an instance serves exactly a signed release of the app, and which one. The app shows its build under More on the page You.
 - Releases are signed. The installer checks the signature and installs nothing without it.
 - **A recovery phrase:** your key as 24 words to write on paper. The app offers it at the first pin, the CLI with `kunai key new` (or `kunai key phrase` for a key you have). `kunai key restore` and the app's sign-in take it.
 - Several passkeys for one key. The account page lists them, removes one, also a lost one from another device, and says how many ways lead back into the account.
 - The key in your browser is sealed under a key that the browser does not hand out.
 - The CLI's configuration directory and its files are readable by you alone; existing ones are put right.
-- The app has one sidebar, a search box over the page (Ctrl K), and one Details
-  button for versions, share links and Unpin.
+- **A new layout:** the pin, one line at the bottom, and its versions down the
+  edge. "/" opens the line: every action with its key, and your pins.
+- **Edit a file of a repository in the browser.** One save is one git commit
+  on the branch you are looking at; `git pull` brings it.
 - Files and folders can be dropped on the page as soon as it shows; reading
   them shows its progress and can be cancelled.
 

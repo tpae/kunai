@@ -305,3 +305,65 @@ fn too_many_names_are_refused_by_name() {
         assert!(names::check_ref(bad).is_err(), "{bad}");
     }
 }
+
+/// One file replaced on a branch is one commit there: its parent is the tip,
+/// the other files keep their blocks, and git computes the same ID.
+#[test]
+fn an_edit_is_one_commit_on_the_tip_with_one_file_changed() {
+    use kunai_core::edit::{self, Edit};
+    let mut p = Pin::new();
+    let a = p.commit(1, &[], "src/a.rs", "a");
+    let b = p.commit(2, &[&a], "src/b.rs", "b");
+    let c = p.commit(3, &[&b], "docs/c.md", "c");
+    let dev = p.commit(4, &[&b], "d", "d");
+    p.point(4, &[("refs/heads/main", &c), ("refs/heads/dev", &dev)]);
+    let (names, state) = (p.names(), p.state.clone().unwrap());
+    let rec = verify::verify_version(&p.id(), &c.cid, &c.bytes).unwrap();
+    let before = p.base(Some(&c));
+    let with = |path: &str, data: &[u8], message: &str| Edit { path: path.into(), data: data.into(), author: "A <b>\n".into(), message: message.into() };
+    let run = |e: &Edit| {
+        let mut new = vec![];
+        let mut src = |x: &Cid| p.block(x);
+        let mut sink = |x| {
+            new.push(x);
+            Ok(())
+        };
+        let r = edit::apply(&p.seed, 0, &names, &before, e, &mut tree::Through { src: &mut src, sink: &mut sink });
+        r.map(|r| (r, new))
+    };
+    for (path, data) in [("src/a.rs", "a"), ("src/none.rs", "x"), ("src", "x"), ("src/a.rs/x", "x")] {
+        assert!(run(&with(path, data.as_bytes(), "")).is_err(), "{path}: unchanged, missing or no file");
+    }
+
+    let e = with("src/a.rs", b"other\n", " ");
+    let (root, new) = run(&e).unwrap();
+    assert_eq!(new.len(), 3, "the file and the two folders over it");
+    let made = edit::prepare(&p.seed, 0, &state, names.clone(), "refs/heads/main", &rec, root.clone(), &e, NOW).unwrap();
+    assert!(edit::prepare(&p.seed, 0, &state, names.clone(), "refs/tags/t", &rec, root.clone(), &e, NOW).is_err(), "not on a tag");
+    p.put(new);
+    let body = kunai_core::wire::BatchBody::decode(&made.body).unwrap();
+    assert_eq!(body.versions.len(), 1, "one save, one version");
+    let v = verify::verify_version(&p.id(), &made.version, &body.versions[0].version).unwrap();
+    assert_eq!((v.n, v.prev, v.parents.clone()), (5, Some(c.cid), None));
+
+    let key = p.seed.root_key(0, 0);
+    let meta = verify::open_meta(&v, &key).unwrap();
+    verify::check_tree_git(&v, &meta, &root.entry.oid(), &[c.id]).unwrap();
+    assert!(verify::check_tree_git(&v, &meta, &root.entry.oid(), &[b.id]).is_err(), "its parent is the tip");
+    let who = format!("A b <{}@kunai> {NOW} +0000", p.id());
+    let id = git::commit_id(&root.entry.oid(), &[c.id], who.as_bytes(), who.as_bytes(), &[], b"Update src/a.rs\n");
+    assert_eq!(meta.git.id20().unwrap(), id);
+
+    let mut src = |x: &Cid| p.block(x);
+    let mut at = |r: &tree::Child, path: &str| tree::resolve(&mut src, &r.cid, &r.key, path).unwrap().child.unwrap();
+    for path in ["src/b.rs", "docs"] {
+        assert_eq!(at(&root, path).cid, at(&before, path).cid, "{path} keeps its block");
+    }
+    let file = at(&root, "src/a.rs");
+    assert_eq!(tree::read_file(&mut |x: &Cid| p.block(x), &file).unwrap(), b"other\n");
+
+    // Only the branch it is made on has moved.
+    let (after, _, _) = verify::verify_state(&p.id(), &body.ipns, &body.head, &body.versions[0].version, NOW).unwrap();
+    let after = Names::of_owner(&p.seed, 0, &after).unwrap();
+    assert_eq!((after.refs["refs/heads/main"].at, after.refs["refs/heads/dev"].at, after.last), (made.version, dev.cid, 5));
+}

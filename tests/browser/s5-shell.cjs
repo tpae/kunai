@@ -137,6 +137,7 @@ run('s5-shell', async (browser, ok) => {
     assert.deepStrictEqual(await page.$$eval('#ticks a[data-n]', (l) => l.map((a) => [a.dataset.n, a.getAttribute('aria-current')])), [['3', 'true'], ['2', null], ['1', null]]);
     await page.click('#ticks a[data-n="2"]');
     await page.waitForSelector('#newer');
+    await ready(page);
     await verdict(page);
     assert.strictEqual(await page.textContent('#newer'), 'Back to v3');
     assert.match(await page.textContent('#line-text'), /^v2 {2}· {2}\d{4}-\d\d-\d\d/);
@@ -151,6 +152,7 @@ run('s5-shell', async (browser, ok) => {
     await page.keyboard.press('Escape');
     await page.click('#newer');
     await page.waitForSelector('#newer', { state: 'detached' });
+    await ready(page);
     assert.strictEqual(await page.locator('.late').count(), 0);
   }
   assert(u.requests.length > third);
@@ -193,11 +195,11 @@ run('s5-shell', async (browser, ok) => {
   for (const w of [1440, 1000]) {
     await page.setViewportSize({ width: w, height: 900 });
     const edges = {};
-    const edge = (sel) => page.$eval(sel, (e) => { const b = e.getBoundingClientRect(); return [b.left, b.right].map(Math.round).join('-'); });
+    const edge = (sel) => page.$eval(sel, (e) => { const b = e.getBoundingClientRect(); const s = getComputedStyle(e); const [l, r] = e.id === 'text' ? [parseFloat(s.paddingLeft), parseFloat(s.paddingRight)] : [0, 0]; return [b.left + l, b.right - r].map(Math.round).join('-'); });
     for (const url of [note, csv, rs, web, pub, '/', '/pins', '/me', '/cli', '/plans', '/about', '/signin']) {
       await go(page, url);
       edges[`${url} the line`] = await edge('#line');
-      edges[`${url} the page`] = await edge('#main .crumbs:visible');
+      edges[`${url} the page`] = await edge(url === '/' ? '#text' : '#main .crumbs');
     }
     assert.strictEqual(new Set(Object.values(edges)).size, 1, `at ${w}: ${JSON.stringify(edges, null, 1)}`);
     const [l, r] = Object.values(edges)[0].split('-').map(Number);
@@ -225,7 +227,7 @@ run('s5-shell', async (browser, ok) => {
     const e = document.activeElement;
     const s = getComputedStyle(e);
     const f = e.closest('#line,label') || e;
-    return { id: e.id, tag: e.tagName, dock: !!e.closest('#dock'), words: (e.getAttribute('aria-label') || e.textContent || e.value || '').trim().slice(0, 40), visible: e === document.body || e.matches('main,#text') || (s.outlineStyle !== 'none' && parseFloat(s.outlineWidth) > 0) || s.borderBottomStyle !== 'none' || getComputedStyle(f).outlineStyle !== 'none' };
+    return { id: e.id, tag: e.tagName, dock: !!e.closest('#dock'), line: !!e.closest('#line'), words: (e.getAttribute('aria-label') || e.textContent || e.value || '').trim().slice(0, 40), visible: e === document.body || e.matches('main,#text') || (s.outlineStyle !== 'none' && parseFloat(s.outlineWidth) > 0) || s.borderBottomStyle !== 'none' || getComputedStyle(f).outlineStyle !== 'none' };
   });
   const tabTo = async (test, key = 'Tab') => {
     for (let i = 0; i < 80; i++) {
@@ -238,7 +240,7 @@ run('s5-shell', async (browser, ok) => {
   };
   /// Into the line with Tab, and along it with the arrows.
   const along = async (id) => {
-    if (!await p.evaluate(() => !!document.activeElement.closest('#line'))) await tabTo((f) => f.dock);
+    if (!await p.evaluate(() => !!document.activeElement.closest('#line'))) await tabTo((f) => f.line);
     await p.keyboard.press('Home');
     for (let i = 0; i < 8 && (await focus()).id !== id; i++) await p.keyboard.press('ArrowRight');
     const f = await focus();
@@ -346,10 +348,13 @@ run('s5-shell', async (browser, ok) => {
   const small = () => h.evaluate(() => [...document.querySelectorAll('button,a[href],input,select,summary,[role=checkbox]')].filter((e) => e.checkVisibility() && !e.disabled && !e.closest('#rendered,p,.skip,.sentence'))
     .map((e) => { const l = e.closest('label') || e; const r = l.getBoundingClientRect(); const a = getComputedStyle(l, '::after'); const more = a.position === 'absolute' && a.content !== 'none'; return [e.id || e.className || e.textContent.trim().slice(0, 20), Math.round(more ? Math.max(r.width, parseFloat(a.width)) : r.width), Math.round(more ? Math.max(r.height, parseFloat(a.height)) : r.height)]; })
     .filter(([, w, t]) => w > 1 && (w < 44 || t < 44)));
-  for (const url of [note, pub, '/', '/pins', '/signin', '/me', '/plans']) {
+  const tiny = {};
+  for (const url of [note, csv, pub, '/', '/pins', '/signin', '/me', '/plans']) {
     await go(h, url);
-    assert.deepStrictEqual(await small(), [], `too small for a finger at ${url}`);
+    const some = await small();
+    if (some.length) tiny[url] = some;
   }
+  assert.deepStrictEqual(tiny, {}, 'too small for a finger');
   await go(h, note);
   await h.click('#line-text');
   await h.waitForSelector('#panel .verbs');

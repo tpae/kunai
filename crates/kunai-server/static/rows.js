@@ -101,7 +101,7 @@ export function pinRows(words) {
     const refs = p.branches ? `${count(p.branches, 'branch', 'branches')}${p.tags ? `, ${count(p.tags, 'tag')}` : ''}   ` : '';
     return el('li', { class: 'pinrow', 'data-id': p.pin },
       el('a', { class: 'r', href: `/p/${p.pin}`, title: pinName(p), onclick: () => kunai.rememberIndex(p.pin, p.index) },
-        el('span', { class: 'name' }, pinName(p)), el('span', { class: 'sub' }, refs ? el('span', { class: 'refs date' }, refs) : null, `v${p.n || 1}`, el('span', { class: 'date' }, `   ${day(p.updated || p.created || 0)}`))), b);
+        el('span', { class: 'name' }, pinName(p)), el('span', { class: 'sub' }, refs ? el('span', { class: 'refs' }, refs) : null, `v${p.n || 1}`, el('span', { class: 'date' }, `   ${day(p.updated || p.created || 0)}`))), b);
   }
 
   // The saved link whose removal waits for a second press. The rows are drawn

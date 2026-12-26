@@ -572,9 +572,9 @@ fn pin_pages() {
     assert_eq!(html.matches(&map).count(), 1);
     let html = html.replace(&map, "");
     assert!(!html.contains("<script>") && html.matches("<script").count() == html.matches(r#"src="/static/"#).count(), "only kunai's own scripts, by address");
-    // The way back to the latest version: there on an old one, else hidden.
-    let newer = |hidden: &str| format!(r#"id="newer" href="{path}"{hidden}>"#);
-    assert!(html.contains(&newer(" hidden")), "latest has no newer-version note");
+    // The way back to the latest version: in the line of an old one only.
+    let newer = |html: &str| html.split_once(r#"id="newer""#).map(|(_, rest)| rest.split_once("</a>").unwrap().0.to_string());
+    assert_eq!(newer(&html), None, "latest has no way to a newer version");
     // Raw is still the exact bytes, as plain text.
     let raw = c.get(&latest).send().unwrap();
     assert_eq!((h(&raw, "content-type"), h(&raw, "x-content-type-options")), ("text/plain; charset=utf-8", "nosniff"));
@@ -586,11 +586,14 @@ fn pin_pages() {
     let p2 = prepare_publish(&seed, 0, Some(&state), &d2, kunai_cli::now()).unwrap();
     inst.publish(&p2).unwrap();
     let old = page(&format!("{latest}/v/1")).text().unwrap();
-    assert!(old.contains("<h1>Hello</h1>") && old.contains(&newer("")), "old version links to latest");
+    assert!(
+        old.contains("<h1>Hello</h1>") && newer(&old).is_some_and(|a| a.ends_with("Back to v2") && a.contains(&format!(r#"href="{path}""#))),
+        "old version links to latest"
+    );
     assert!(old.contains(r#"data-n="1""#));
     let new = page(&latest).text().unwrap();
-    assert!(new.contains(&newer(" hidden")) && new.contains(r#"data-n="2""#) && new.contains("Hello again"));
-    let (i2, i1) = (new.find(r#"<li data-n="2""#).unwrap(), new.find(&format!(r#"href="{path}/v/1""#)).unwrap());
+    assert!(newer(&new).is_none() && new.contains(r#"data-n="2""#) && new.contains("Hello again"));
+    let (i2, i1) = (new.find(r#"<li data-n="2""#).unwrap(), new.rfind(&format!(r#"href="{path}/v/1""#)).unwrap());
     assert!(i2 < i1, "history lists both, newest first");
     // A link that names version 1 shows it with no way to another.
     let ask = Ask { version: Some(1), ..Default::default() };

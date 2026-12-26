@@ -146,11 +146,9 @@ async function pin(page, name, text, { share = true, anyway = false } = {}) {
   await go(page, '/');
   await page.fill('#text', text);
   if (name) await rename(page, name);
-  await page.click('#publish');
-  if (anyway) {
-    await page.waitForSelector('#panel[data-panel="secret"]');
-    await page.click('#publish:has-text("Pin anyway")');
-  }
+  // The warning comes by itself, a moment after the text.
+  if (anyway) await page.waitForSelector('#panel[data-panel="secret"]');
+  await page.click(anyway ? '#publish:has-text("Pin anyway")' : '#publish');
   return landed(page, share);
 }
 

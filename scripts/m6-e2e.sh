@@ -115,7 +115,7 @@ A=$(reader get "$LINK" 2>&1 || true); B=$(reader get "$NEVER" 2>&1 || true)
 pass "unshare: status, headers and body are those of a link that never existed, on every address"
 LIST=$($BIN/kunai links "$LATE"); grep -q 'for the test' <<< "$LIST" && fail "links still lists it"
 [ "$(curl -s "$DOCS/raw/a.md")" = '# Read me' ] && [ "$(status "$SEEN")" = 200 ] && pass "other links go on working" || fail "another link"
-$BIN/kunai unshare "$REPO" "$(basename "$($BIN/kunai links "$REPO" | cut -f1)")" >/dev/null && [ "$(status "$DOCS")" = 404 ] && pass "unshare takes the ID from kunai links" || fail "unshare by ID"
+$BIN/kunai unshare "$REPO" "$(basename -- "$($BIN/kunai links "$REPO" | cut -f1)")" >/dev/null && [ "$(status "$DOCS")" = 404 ] && pass "unshare takes the ID from kunai links" || fail "unshare by ID"
 
 # --- Old key files (bare base64url, before the prefix) still work ------------------------------
 sed 's/^kunai-seed-v1://' "$KUNAI_CONFIG_DIR/seed" > "$KUNAI_CONFIG_DIR/bare" # no sed -i: BSD's differs

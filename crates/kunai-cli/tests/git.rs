@@ -897,8 +897,6 @@ fn a_new_pin_starts_with_a_whole_history() {
 #[test]
 fn a_history_is_sealed_as_its_files_are() {
     use std::os::unix::fs::PermissionsExt;
-    let srv = start(false, |_| {});
-    let inst = Instance::new(&srv.base);
     let seed = Seed::generate();
     let me = Who::owner(&seed);
 
@@ -910,10 +908,15 @@ fn a_history_is_sealed_as_its_files_are() {
         ("c/one.txt".into(), file(text.clone(), true)),
         ("large.bin".into(), file(noise(2 << 20), false)),
     ]);
-    let other = start(false, |_| {});
-    let inst2 = Instance::new(&other.base);
-    let pin = publish(&inst2, &seed, &files);
-    let same = kunai_core::fetch::at(&inst2, &pin, Which::Latest, kunai_cli::now()).unwrap();
+    // One server after the other: with Kubo they take turns.
+    let (pin, same) = {
+        let srv = start(false, |_| {});
+        let inst = Instance::new(&srv.base);
+        let pin = publish(&inst, &seed, &files);
+        (pin, kunai_core::fetch::at(&inst, &pin, Which::Latest, kunai_cli::now()).unwrap())
+    };
+    let srv = start(false, |_| {});
+    let inst = Instance::new(&srv.base);
 
     let index = kunai_cli::index_of(&seed, &pin).unwrap();
     let (_t, d, again) = unpublished(&srv, &seed, index);

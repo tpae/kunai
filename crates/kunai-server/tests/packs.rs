@@ -197,6 +197,7 @@ fn a_running_server_rewrites_a_pack_that_waited() {
 }
 
 #[test]
+#[cfg_attr(not(debug_assertions), ignore = "needs a debug build: a release server has no kill points (cargo test without --release runs it)")]
 fn a_kill_at_any_step_loses_nothing() {
     let mut s = Server::start(&[ON]);
     let seed = Seed::generate();
@@ -252,6 +253,7 @@ fn a_kill_at_any_step_loses_nothing() {
 
 /// What a kill left of a pack that no answer named goes after an hour.
 #[test]
+#[cfg_attr(not(debug_assertions), ignore = "needs a debug build: a release server has no kill points (cargo test without --release runs it)")]
 fn a_pack_that_was_never_finished_goes() {
     let mut s = Server::start(&[ON]);
     let seed = Seed::generate();

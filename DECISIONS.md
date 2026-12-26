@@ -3486,3 +3486,7 @@ A pack is read whole in a task of its own. Before, the reader that came first he
 ### D339: the server gives freed blocks back
 
 The last measurement showed the server at 300 MiB after an upload of 1 GiB, and 370 after 3 GiB, where it had been at 100: since milestone D, and more the more went through. It held nothing. It is what D287 found in the CLI: glibc raises the size from which it returns memory each time a larger piece is freed, and then keeps the blocks that threads hand to each other. The server now sets that size once, as the CLI does. Fewer writes at once made no difference. `large_uploads_leave_no_memory_behind` sends 1 GB through a server: 82 to 114 MiB with the setting, 160 to 257 without.
+
+### D340: the index's log starts over whoever writes
+
+Since D329 a thread copies the log into the database, and the writer does it only as a last resort. The thread was woken by batches alone. Staged uploads and new links write beside them, so after the first publish the log could reach 32 MiB. `big-load.sh` found it: the server's disk grew by 1.6% of a file of 1 GiB that lies in MinIO, where 1% is allowed. Every commit now counts towards the next copy, and the log starts over at 6 MiB where it did at 16: 0.52%. The load test on the local disk, two runs of each in turns, differs by less than 8% in every number, up and down.

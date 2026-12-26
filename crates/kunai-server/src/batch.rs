@@ -26,8 +26,8 @@ const TIME: Duration = Duration::from_millis(10);
 /// Pages written to the log after which they are copied into the database, as
 /// SQLite does it by itself; and pages in the log from which on it is made to
 /// start over.
-const COPY: u32 = 1000;
-const LONG: i64 = 4000;
+pub const COPY: u32 = 1000;
+const LONG: i64 = 1500;
 
 pub struct Batches(Sender<Work>);
 
@@ -40,19 +40,14 @@ impl Batches {
         let (long, full) = sync_channel(1);
         let (flushed, copied) = (db.clone(), db.clone());
         std::thread::Builder::new().name("index".into()).spawn(move || {
-            let mut seen = None;
+            if let Some(db) = db.open() {
+                // `copy` does it now; the writer, if that falls behind.
+                let _ = db.conn().pragma_update(None, "wal_autocheckpoint", 4 * LONG);
+                db.wake_when_long(long);
+            }
             while let Ok(first) = rx.recv() {
                 let Some(db) = db.open() else { return };
-                if seen.is_none() {
-                    // `copy` does it now; the writer, if that falls behind.
-                    let _ = db.conn().pragma_update(None, "wal_autocheckpoint", 2 * LONG);
-                }
                 let _ = down.send(commit(&db, first, &rx));
-                let pages = db.pages_written();
-                if pages.wrapping_sub(*seen.get_or_insert(0)) >= COPY {
-                    seen = Some(pages);
-                    let _ = long.try_send(()); // one is under way
-                }
             }
         })?;
         std::thread::Builder::new().name("index-copy".into()).spawn(move || copy(&copied, &full))?;
@@ -168,6 +163,21 @@ mod tests {
         let c = db.read();
         let mut q = c.prepare("SELECT x FROM t ORDER BY x").unwrap();
         q.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+    }
+
+    /// Staged uploads and links are written beside the batches, and their log
+    /// starts over just the same.
+    #[test]
+    fn the_log_stays_short_whoever_writes() {
+        let (d, db) = open();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(db.write(|tx| tx.execute("INSERT INTO t VALUES (1)", []).map_err(anyhow::Error::from))).unwrap();
+        db.conn().execute_batch("CREATE TABLE b (x BLOB NOT NULL)").unwrap();
+        for _ in 0..400 {
+            db.conn().execute("INSERT INTO b VALUES (randomblob(100000))", []).unwrap();
+        }
+        let log = std::fs::metadata(d.path().join("kunai.db-wal")).unwrap().len() >> 20;
+        assert!(log < 14, "a log of {log} MiB after 40 MB");
     }
 
     /// Many at once share commits; one that fails, or panics, is alone in it.

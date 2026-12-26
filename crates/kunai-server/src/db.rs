@@ -52,6 +52,10 @@ struct Disk {
     down: Mutex<(u64, bool)>,
     changed: std::sync::Condvar,
     flushes: std::sync::atomic::AtomicU64,
+    /// Who copies the log into the database, and the pages that had been
+    /// written when it was last woken.
+    copier: std::sync::OnceLock<std::sync::mpsc::SyncSender<()>>,
+    copied_at: std::sync::atomic::AtomicU32,
 }
 
 impl Disk {
@@ -127,6 +131,13 @@ impl Writing<'_> {
         // who wrote nothing may have read what another has just committed, and
         // waits for that.
         let n = if c.total_changes() == self.changes { self.disk.written.load(SeqCst) } else { self.disk.written.fetch_add(1, SeqCst) + 1 };
+        if let Some(copier) = self.disk.copier.get() {
+            let (pages, last) = (pages_written(&c), &self.disk.copied_at);
+            if pages.wrapping_sub(last.load(SeqCst)) >= crate::batch::COPY {
+                last.store(pages, SeqCst);
+                let _ = copier.try_send(()); // one is under way
+            }
+        }
         drop(c);
         n
     }
@@ -136,6 +147,15 @@ impl Drop for Writing<'_> {
     fn drop(&mut self) {
         self.disk.until_down(self.let_go());
     }
+}
+
+/// Pages that this connection has put into the log since it opened, which may
+/// have gone round.
+fn pages_written(c: &Connection) -> u32 {
+    let (mut n, mut most) = (0, 0);
+    // SAFETY: the handle is that of an open connection, which is held here.
+    unsafe { rusqlite::ffi::sqlite3_db_status(c.handle(), rusqlite::ffi::SQLITE_DBSTATUS_CACHE_WRITE, &mut n, &mut most, 0) };
+    n as u32
 }
 
 impl Disk {
@@ -754,6 +774,8 @@ impl Db {
             written: Default::default(),
             down: Default::default(),
             changed: Default::default(),
+            copier: Default::default(),
+            copied_at: Default::default(),
             flushes: Default::default(),
         };
         c.execute_batch(&format!("PRAGMA cache_size = -{CACHE_KIB};"))?;
@@ -803,13 +825,10 @@ impl Db {
         b.run(f).await
     }
 
-    /// Pages that the writing connection has put into the log since it
-    /// opened, which may have gone round.
-    pub fn pages_written(&self) -> u32 {
-        let c = self.0.write.lock().unwrap_or_else(|e| e.into_inner());
-        let (mut n, mut most) = (0, 0);
-        unsafe { rusqlite::ffi::sqlite3_db_status(c.handle(), rusqlite::ffi::SQLITE_DBSTATUS_CACHE_WRITE, &mut n, &mut most, 0) };
-        n as u32
+    /// Whom to wake each time the log has grown by [`crate::batch::COPY`]
+    /// pages, whoever wrote them.
+    pub fn wake_when_long(&self, copier: std::sync::mpsc::SyncSender<()>) {
+        let _ = self.0.disk.copier.set(copier); // the first one stays
     }
 
     /// Another connection to the same index, opened the first time.

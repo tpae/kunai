@@ -2,7 +2,7 @@
 
 Content is compressed before it is sealed, large files are cut where their content says, small blocks share an object in an object store, writes that
 arrive together share a transaction, and many blocks come in one request. Branch `claude/ecstatic-cori-4ahgda`, from the default branch, which holds session 11.
-Choices are D309 to D339 in [DECISIONS.md](DECISIONS.md); the designs are in SPEC.md under [Compression](SPEC.md#compression), [Cutting](SPEC.md#cutting) and [Packs](SPEC.md#packs).
+Choices are D309 to D340 in [DECISIONS.md](DECISIONS.md); the designs are in SPEC.md under [Compression](SPEC.md#compression), [Cutting](SPEC.md#cutting) and [Packs](SPEC.md#packs).
 **Nothing that existed is sealed, signed or derived differently.** What is stored today stays as it is and readable.
 
 flask's whole history now takes 5.98 times git's size, where it was 16.4. Into and out of an object store 80 ms away, a repository goes up to 30 times faster. **Three targets are missed:**
@@ -54,7 +54,7 @@ Medians, blocks on the local disk unless it says MinIO. 0, 20 and 80 ms are roun
 Baseline is the default branch at `89a00a19`, "after" is `db1ef0b3`. The round trip lies between client and server, and in MinIO's case also between server and store. Medians: two rounds in which the two builds took turns, one to three runs in each, but for the baseline in MinIO,
 which was measured in one round (its cell at 80 ms alone takes 50 minutes). Client, server and store shared 4 cores. Differences under about 10% are within what the same build does from one run to the next. Every sample is in [docs/bench/session-12](docs/bench/session-12).
 
-One change came after the table: the server gives freed memory back (D339). Measured at 0 ms, in turns with the build of the table, it was between 7% faster and 9% slower in the times of Go, flask and the large file, about as far apart as two runs of `git clone`, which it does not touch (`with-d339`, `without-d339`). With it the server takes
+Two changes came after the table. The index's log starts over earlier and whoever writes (D340): the load test, two runs of each build in turns, differs by less than 8% in every number, up and down. And the server gives freed memory back (D339). Measured at 0 ms, in turns with the build of the table, it was between 7% faster and 9% slower in the times of Go, flask and the large file, about as far apart as two runs of `git clone`, which it does not touch (`with-d339`, `without-d339`). With it the server takes
 95 MiB at most while 1 GiB is published to the local disk, where the table's build took 327 and the baseline 103.
 
 `x64` and `x256` are clients at once; "p99" is the time that 99 of 100 stay under. "Sent and received" is what passed between client and server. No request failed.
@@ -224,6 +224,7 @@ One change came after the table: the server gives freed memory back (D339). Meas
 - **A push of a history into a far store asked one question after the other** (D338), for the check, the records and the stream back. Only the full measurement at 80 ms showed it. The import went from 899 s to 31.8 s.
 - **One reader who stopped reading could hold up all who wanted a block of the same pack,** for up to 30 s. It was made in milestone C, and a test for the point above found it.
 - **The server kept memory that it no longer used,** more the more was uploaded: 370 MiB after 3 GiB, since milestone D. The memory column of the last measurement showed it, no test did. Now one does (`large_uploads_leave_no_memory_behind`, D339).
+- **The index's log could reach 32 MiB,** since milestone D, when uploads and not publishes filled it (`the_log_stays_short_whoever_writes`, D340). `big-load.sh` found it.
 - **`kunai pins --rebuild` on 10,000 pins did not end in six minutes** (D327): it looked for a number that it had. Now it takes some seconds.
 - **A failed `fsync` ends the server** (D319). After one, Linux may say that lost pages were written.
 - **The gateway test for removed blocks was a race** in the test: 5 of 144 runs failed on a busy machine, none of 300 since.
@@ -246,6 +247,7 @@ the CDN rule was run in Caddy, not at a CDN. Chromium was the only browser.
 - **Browser tests:** `s7-panel` leaves the new `POST /api/v1/blocks` out when it counts what was posted; `s7-rekey` uses random digits and expects the message "up to 5.x MB is uploaded again"; `s8-blocks` uses random bytes, counts parallel requests by the browser's own clock,
   and tells apart a large block missing at the address, which the server never gives, from a small one, which it does.
 - **`check-app`** accepts `modulepreload` lines, for scripts of the signed release with their hashes alone; the integrity test covers them.
+- **`scripts/m6-e2e.sh`** failed for one link in 64, whose ID begins with "-": `basename` took it for an option.
 - **`scripts/stranger.sh`** adds 40 small files, and runs once with packs.
 
 ## What did not work as these instructions assumed

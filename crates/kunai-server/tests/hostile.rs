@@ -157,6 +157,37 @@ fn unfinished_bodies_share_a_bounded_memory() {
     assert!(refused.sum::<usize>() >= 15);
 }
 
+/// Not hostile, only much: what has passed through is not kept.
+#[test]
+#[cfg(target_os = "linux")]
+fn large_uploads_leave_no_memory_behind() {
+    use kunai_cli::repo::{FileNode, build_files, publish_tree_new};
+    let s = Server::start(&[("KUNAI_RATE_IP_UPLOAD_BURST", "1000000000000"), ("KUNAI_RATE_IP_UPLOAD_PER_HOUR", "1000000000000")]);
+    let noise = |n: u64| {
+        let mut x = n.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        let mut words = std::iter::repeat_with(|| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x.to_le_bytes()
+        });
+        words.by_ref().take(125_000).flatten().collect::<Vec<u8>>()
+    };
+    std::thread::scope(|t| {
+        for who in 0..4 {
+            let (s, noise) = (&s, &noise);
+            t.spawn(move || {
+                for round in 0..5 {
+                    let files = (0..50).map(|i| (format!("{i}.bin"), FileNode::File { data: noise(who * 1000 + round * 50 + i), exec: false })).collect();
+                    publish_tree_new(&s.inst(), &Seed::generate(), None, false, &|k| build_files(&files, k), &|_, _, _, _| {}).unwrap();
+                }
+            });
+        }
+    });
+    let most = rss_mib(&s);
+    assert!(most < 150, "1 GB in blocks of 1 MB took {most} MiB");
+}
+
 #[test]
 fn one_address_cannot_take_every_connection() {
     let s = Server::start(&[("KUNAI_MAX_CONNECTIONS", "16"), ("KUNAI_HEADER_TIMEOUT_SECS", "2")]);

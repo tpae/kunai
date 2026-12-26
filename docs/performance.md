@@ -32,6 +32,55 @@ default ones would have been all there was to measure; what they cost is
 Session 4 took Kubo off the request path and measured the medium
 repository again: [After Kubo left the request path](#after-kubo-left-the-request-path).
 
+## Session 12: smaller and farther away
+
+Every number in this section was measured with a network put in: 0, 20 or 80 ms of round trip between client and server and, where blocks are in MinIO, as much between server and store. A relay holds each byte back by half of that;
+it loses nothing and does not limit bandwidth, so a real network of that distance is slower. All of it ran on one machine with 4 cores. The baseline is the code before the session.
+**The whole table, every measurement in every profile, is in [REPORT.md](../REPORT.md#every-measurement);** the samples are in [bench/session-12](bench/session-12).
+
+| Target | Baseline | Now | |
+| --- | ---: | ---: | --- |
+| flask's history at no more than 6 times git's size | 16.43 | **5.98** | met, by 0.3% |
+| Publish and clone no slower in any profile: small pins, Go, flask | | up to 97% faster, none slower | met |
+| ...and a 1 GiB file of random bytes | 4.86 s, 5.94 s, 8.12 s at 0, 20, 80 ms | 5.70 s, 6.44 s, 8.99 s | **missed: 8 to 17% slower** (MinIO: 7 to 12%) |
+| 1 KiB inserted near the start of 1 GiB uploads under 2% | 100% | 0.09% (1.0 MB) | met |
+| First publish of Go into MinIO within 2 times the local store, loopback | 1.62 times | 3.78 s against 4.28 s: 0.88 times | met |
+| ...and within 3 times at 20 ms | 2.7 times | 5.63 s against 4.68 s: 1.2 times | met |
+| 64 clients: 3 times the publishes a second | 1,037 | 1,886: 1.8 times (2.2 at 20 ms) | **missed: 60% of the target** |
+| ...with link reads no slower | 6,384 | 6,544 | met |
+| The panel usable in under 1 s at 20 ms with 10,000 pins | 455 ms | 440 ms | met, and was before |
+| A clone of flask at 20 ms within 5 times git's from a local bare repository | 7.79 s: 13.8 times | 3.55 s against 0.62 s: 5.7 times | **missed by 14%** |
+| `kunai get` of Go at 20 ms within 1.5 times its loopback time | 1.32 times | 1.28 s against 1.17 s: 1.09 times | met |
+
+| At 80 ms, blocks in MinIO | Before | After |
+| --- | ---: | ---: |
+| First publish of the Go repository | 63.0 s | 10.7 s |
+| `kunai get` of it | 99.0 s | 4.1 s |
+| Import of flask's history | 1,005 s | 31.8 s |
+| Clone of it | 438 s | 21.1 s |
+
+**The app, first load.** Before a shared link's content shows: 9 requests and 120 kB before, 14 and about 120 kB after, in the same time (142 ms at 20 ms), since the additional ones run side by side. The whole page: 2.12 MB before, 0.84 MB after, in 20 requests. The start page is ready after 401 ms before and 209 after, at 20 ms;
+1,368 and 584 at 80 ms. The WebAssembly and the editor are loaded when they are needed, as before.
+
+**Where the time goes now.** A clone of flask spends it on the processor: opening and unpacking blocks, compressing them again for git, and git's own index. Distance adds 0.4 s at 20 ms. A publish of small pins waits for the disk: its files, their folder, the record's folder, the index's log. A large file costs
+1.25 s of processor time a GiB more than before, to find where to cut; that shows on the loopback device and less behind a real link. Two things are slower and small: a range of 1 MiB at loopback (25 ms, was 20), because pieces are smaller and compression is tried before the plain label, and
+the slowest 1% of requests in a saturated mix with the blocks in MinIO, which vary from run to run by more than the two builds differ.
+
+**Stored.** The Go repository, 16,818 files, takes 40.9 MB where it took 165. flask: 75.5 MB where it took 207.7; 48.0 of them are files, the rest folders and version records, which are mostly hashes and do not get much smaller.
+
+**Memory.** The CLI takes under 90 MiB for a file of 1 GiB, as before. The server takes 100 MiB while 1 GiB arrives and 110 for 3 GiB. A clone of flask takes it to 212 MiB, and to 259 with the blocks in MinIO, where it was 142 and 89:
+up to 32 MiB of packs are kept to be read from, and a stream reads 32 versions ahead.
+
+To repeat it (about 40 minutes for one build; `--bin` takes programs that are built already):
+
+```bash
+scripts/net-bench.sh my-run
+```
+
+```bash
+python3 scripts/bench/net-table.py base my-run --wide
+```
+
 ## A whole repository
 
 Session 10: a pin holds a repository with its branches, tags and all of its history. Client and server on one 4-core cloud machine, loopback, blocks on local disk.

@@ -173,6 +173,18 @@ fn used_pct(blocks: f64, free: f64, available: f64) -> Option<f64> {
     (used + available > 0.0).then(|| 100.0 * used / (used + available))
 }
 
+/// Give freed blocks back to the system at once. glibc raises the size from
+/// which it does so each time a larger piece is freed, and then keeps the blocks
+/// that threads hand to each other: the server grew with the size of an upload
+/// (D339, and D287 for the CLI). The first thing a program does.
+pub fn return_freed_blocks() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: a plain call that changes a number of the allocator.
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 << 10);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::used_pct;

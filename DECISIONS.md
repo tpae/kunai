@@ -3482,3 +3482,7 @@ The full measurement had the import of flask into MinIO at 80 ms at 899 s, again
 - **A stream of a history** read a version's record, then its pack, then the next version's. It now asks 32 versions ahead for both.
 
 A pack is read whole in a task of its own. Before, the reader that came first held the pack's lock itself, and one that is not looked after, such as a stream whose client takes nothing, held up everybody who wanted a block of that pack until it was cut off (30 s). The test of the third point found it: the stream waited for itself.
+
+### D339: the server gives freed blocks back
+
+The last measurement showed the server at 300 MiB after an upload of 1 GiB, and 370 after 3 GiB, where it had been at 100: since milestone D, and more the more went through. It held nothing. It is what D287 found in the CLI: glibc raises the size from which it returns memory each time a larger piece is freed, and then keeps the blocks that threads hand to each other. The server now sets that size once, as the CLI does. Fewer writes at once made no difference. `large_uploads_leave_no_memory_behind` sends 1 GB through a server: 82 to 114 MiB with the setting, 160 to 257 without.

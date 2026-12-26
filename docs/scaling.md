@@ -1,7 +1,7 @@
 # What one server carries, and what comes after it
 
-> The numbers below are of session 9. Session 12 changed the write path; its numbers, against the code before it on the same machine, are in
-> [performance.md](performance.md#session-12-smaller-and-farther-away): publishing and unpinning are faster, and what limits them is the disk's flushes.
+> The tables below are of session 9. Session 12 changed the write path. On one machine, 64 clients: 1,037 publishes a second before and 1,886 after, with link reads as fast (6,384 and 6,544).
+> With 256 clients and everything mixed, 99 of 100 unpins took under 2.5 s before and under 0.9 s after. All of it is in [performance.md](performance.md#session-12-smaller-and-farther-away).
 
 Measured in session 9 on one machine with 4 cores and 15 GB of memory, which ran the clients too, with
 local blocks and `fsync` on (this disk does about 5,400 a second). There was no network between client and server
@@ -12,8 +12,8 @@ disk, S3's latency or the DHT. The samples are in [bench/one-server](bench/one-s
 ## What gives out first
 
 **One database file with one writer.** Everything that changes something commits to SQLite, one after the other,
-and each commit waits for the disk. That ends at about 780 publishes a second with 2 cores busy; more clients
-add waiting and no work. A publish is one small pin. Reading is not held up by it.
+and each commit waits for the disk. In session 9 that ended at about 780 publishes a second with 2 cores busy; since session 12 publishes that
+arrive together share a commit and its flush, and it ends at about 1,900. More clients add waiting and no work. A publish is one small pin. Reading is not held up by it.
 
 Then, in this order:
 

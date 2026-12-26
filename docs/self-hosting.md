@@ -540,6 +540,7 @@ is then `{"timestamp":…,"level":"INFO","target":"kunai_server::headers","field
 | `kunai_connections`, `kunai_connections_refused_total` | Open now; closed at once because there were too many |
 | `kunai_queue_depth{queue}` | `kubo`, `purge`, `release` (versions whose blocks are to be let go), `delete` (blocks to delete), `reports` |
 | `kunai_queue_oldest_seconds{queue}` | Age of the oldest entry for Kubo and the CDN |
+| `kunai_packs`, `kunai_packs_oldest_seconds` | Objects in the store that hold many small blocks, and how long the oldest removed block has still been in one. It is out within an hour; an alert fires after that |
 | `kunai_index_commits_total`, `kunai_index_flushes_total` | Transactions on the index, and the flushes that brought them to the disk. Publishes that arrive together share a transaction (one had 17 of them, with 64 clients), and transactions share flushes |
 | `kunai_store_operations_total{op}`, `kunai_store_errors_total{op}`, `kunai_store_answers` | The block store. The last is 0 while it does not answer and nothing is asked of it |
 | `kunai_limit_hits_total{limit}` | Requests refused with 413, 429 or 507, by reason |

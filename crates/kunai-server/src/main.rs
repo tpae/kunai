@@ -174,6 +174,7 @@ fn log(format: LogFormat) {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    kunai_server::limits::return_freed_blocks();
     kunai_server::guard::quiet_panics();
     let cli = Cli::parse();
     log(cli.cfg.log_format);

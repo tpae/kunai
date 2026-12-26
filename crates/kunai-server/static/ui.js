@@ -225,6 +225,8 @@ export function wireLines(root, changed) {
     no[to].focus();
   });
   return {
+    any: () => a > 0,
+    clear() { a = 0; b = 0; for (const l of lines) l.classList.remove('sel'); if (changed) changed(); },
     label() {
       if (!a) return lines.length === 1 ? '1' : `1–${lines.length}`;
       return a === b ? `L${a}` : `L${Math.min(a, b)}–L${Math.max(a, b)}`;
@@ -248,3 +250,41 @@ const rules = {
   },
 };
 export const trusted = window.trustedTypes ? trustedTypes.createPolicy('kunai', rules) : rules;
+
+/// Tab stays inside `box`, from its last stop to its first.
+export function trap(ev, box) {
+  const all = $$('a[href],button:not(:disabled),input:not(:disabled),select,textarea,summary,[tabindex="0"]', box).filter((x) => x.tabIndex >= 0 && x.checkVisibility());
+  if (!all.length) return;
+  const at = document.activeElement;
+  const [first, last] = [all[0], all[all.length - 1]];
+  if (ev.shiftKey ? at === first || !all.includes(at) : at === last || !box.contains(at)) { ev.preventDefault(); (ev.shiftKey ? last : first).focus(); }
+}
+
+/// A sentence with places in it, `{name}`, as nodes: `parts` has what goes in
+/// each. The sentence stays one string, whatever order a language needs.
+export const slots = (sentence, parts) => sentence.split(/\{(\w+)\}/).map((x, i) => (i % 2 ? parts[x] : x)).filter((x) => x !== '');
+
+/// A line diff (`K.line_diff`) with three lines around each change, or null
+/// when nothing changed. `most` rows are drawn.
+export function diffRows(diff, most = 4000) {
+  const near = new Set();
+  diff.forEach((l, i) => { if (l.op !== ' ') for (let j = i - 3; j <= i + 3; j++) near.add(j); });
+  if (!near.size) return null;
+  const rows = [];
+  let skipped = 0;
+  const flush = () => { if (skipped) rows.push(el('div', { class: 'dl skip-lines' }, el('span', { class: 'mark' }), count(skipped, 'unchanged line'))); skipped = 0; };
+  diff.forEach((l, i) => {
+    if (!near.has(i)) { skipped++; return; }
+    flush();
+    rows.push(el('div', { class: `dl${l.op === '+' ? ' add' : l.op === '-' ? ' del' : ''}` }, el('span', { class: 'mark' }, l.op === '-' ? '−' : l.op), el('code', {}, l.text.replace(/\n$/, ''))));
+  });
+  flush();
+  return el('div', { class: 'diffs', role: 'region', tabindex: '0', 'aria-label': 'Changes' }, el('div', {}, ...rows.slice(0, most), rows.length > most ? el('div', { class: 'dl skip-lines' }, el('span', { class: 'mark' }), 'The rest is not shown.') : null));
+}
+
+/// `+2 −1`, of a line diff.
+export function plusMinus(diff) {
+  const n = (op) => diff.filter((l) => l.op === op).length;
+  const [a, g] = [n('+'), n('-')];
+  return [a ? `+${a}` : '', g ? `−${g}` : ''].filter(Boolean).join(' ');
+}

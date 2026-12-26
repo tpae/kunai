@@ -41,6 +41,18 @@ static FILES: &[(&str, &[u8], &str)] = &files![
     "kunai_wasm_bg.wasm", "kunai_wasm_bg.wasm", WASM;
     "kunai_render_wasm_bg.wasm", "kunai_render_wasm_bg.wasm", WASM;
     "kunai_pick_wasm_bg.wasm", "kunai_pick_wasm_bg.wasm", WASM;
+    "next.js", "next.js", JS;
+    "line.js", "line.js", JS;
+    "read.js", "read.js", JS;
+    "late.js", "late.js", JS;
+    "refs.js", "refs.js", JS;
+    "share.js", "share.js", JS;
+    "edit.js", "edit.js", JS;
+    "write.js", "write.js", JS;
+    "pick.js", "pick.js", JS;
+    "you.js", "you.js", JS;
+    "rows.js", "rows.js", JS;
+    "next.css", "next.css", "text/css; charset=utf-8";
     "style.css", "style.css", "text/css; charset=utf-8";
     "space-grotesk-latin-wght-normal.woff2", "fonts/space-grotesk-latin-wght-normal.woff2", FONT;
     "space-grotesk-latin-ext-wght-normal.woff2", "fonts/space-grotesk-latin-ext-wght-normal.woff2", FONT;
@@ -140,12 +152,25 @@ fn part(page: &str) -> Option<&'static str> {
 /// at once and does not learn of each from the one before.
 pub fn modules(page: &str) -> &'static [&'static str] {
     static ALL: LazyLock<BTreeMap<Option<&'static str>, Vec<&'static str>>> =
-        LazyLock::new(|| [None, Some("compose.js"), Some("pin.js"), Some("account.js")].map(|p| (p, imported(p))).into());
+        LazyLock::new(|| [None, Some("compose.js"), Some("pin.js"), Some("account.js")].map(|p| (p, imported("app.js", p))).into());
     ALL.get(&part(page)).map_or(&[], |m| m)
 }
 
-fn imported(part: Option<&'static str>) -> Vec<&'static str> {
-    let mut all = vec!["app.js"];
+/// [`modules`], of the layout "Next".
+pub fn next_modules(page: &str) -> &'static [&'static str] {
+    let part = match page {
+        "editor" => Some("write.js"),
+        "pin" | "own" => Some("read.js"),
+        "me" | "signin" | "pins" => Some("you.js"),
+        _ => None,
+    };
+    static ALL: LazyLock<BTreeMap<Option<&'static str>, Vec<&'static str>>> =
+        LazyLock::new(|| [None, Some("write.js"), Some("read.js"), Some("you.js")].map(|p| (p, imported("next.js", p))).into());
+    ALL.get(&part).map_or(&[], |m| m)
+}
+
+fn imported(entry: &'static str, part: Option<&'static str>) -> Vec<&'static str> {
+    let mut all = vec![entry];
     all.extend(part);
     let mut i = 0;
     while let Some(a) = all.get(i).and_then(|n| APP.files.get(n)) {

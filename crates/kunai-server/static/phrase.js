@@ -1,7 +1,7 @@
 // The recovery phrase: this browser's key as 24 words, shown once, and a few
 // of them asked for, so that they are on paper before anybody counts on them.
 import * as kunai from './kunai.js';
-import { $, $$, el, icon } from './ui.js';
+import { $, $$, el } from './ui.js';
 
 /// How many words are asked for.
 const ASKED = 3;
@@ -25,7 +25,7 @@ export const quietly = { autocomplete: 'off', autocapitalize: 'none', autocorrec
 export async function phraseIn(box, done) {
   const words = (await kunai.phrase()).split(' ');
   const end = (kept) => { box.replaceChildren(); box.hidden = true; done(kept); };
-  const button = (id, text, solid, onclick) => el('button', { type: 'button', id, class: solid ? 'solid wide-text' : 'ghost strong', onclick }, text);
+  const button = (id, text, solid, onclick) => el('button', { type: 'button', id, class: solid ? 'act main' : 'act', onclick }, text);
 
   function show() {
     const h = el('h3', { tabindex: '-1' }, 'Your recovery phrase');
@@ -33,7 +33,7 @@ export async function phraseIn(box, done) {
       el('p', {}, 'These 24 words are your key itself, the one this browser holds, written another way. They are not a second password. Whoever has them controls every pin you made, on any instance.'),
       el('ol', { class: 'phrase', id: 'phrase-words' }, ...words.map((w) => el('li', {}, w))),
       el('p', {}, 'Write them on paper, in this order. Do not take a picture of them or keep them where others can read. They are shown this once, and then you are asked for three of them.'),
-      el('div', { class: 'two' }, button('phrase-written', 'I have written them down', true, ask), button('phrase-later', 'Not now', false, () => end(false))));
+      el('div', { class: 'acts' }, button('phrase-written', 'I wrote them down', true, ask), button('phrase-later', 'Not now', false, () => end(false))));
     h.focus();
   }
 
@@ -42,9 +42,9 @@ export async function phraseIn(box, done) {
     const wrong = el('p', { class: 'strong', role: 'alert', id: 'phrase-wrong' });
     const form = el('form', { id: 'phrase-check' },
       el('p', {}, 'Look at your paper, and type these words.'),
-      ...places.map((n) => el('label', {}, el('span', {}, `Word ${n + 1}`), el('input', { type: 'text', 'data-word': String(n + 1), required: '', maxlength: '20', ...quietly }))),
+      ...places.map((n) => el('label', { class: 'fieldname' }, el('span', {}, `Word ${n + 1}`), el('input', { type: 'text', class: 'field', 'data-word': String(n + 1), required: '', maxlength: '20', ...quietly }))),
       wrong,
-      el('div', { class: 'two' }, el('button', { type: 'submit', class: 'solid wide-text', id: 'phrase-try' }, 'Check'), button('phrase-again', 'Show the words again', false, show)));
+      el('div', { class: 'acts' }, el('button', { type: 'submit', class: 'act main', id: 'phrase-try' }, 'Check'), button('phrase-again', 'Show the words again', false, show)));
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault();
       const bad = $$('input', form).filter((i, k) => i.value.trim().toLowerCase() !== words[places[k]]);
@@ -66,9 +66,9 @@ export async function phraseIn(box, done) {
 
 /// Ask for a phrase in `box`, and hand what was typed to `use`.
 export function phraseFrom(box, use) {
-  const text = el('textarea', { id: 'phrase-text', rows: '4', 'aria-label': 'The 24 words of your recovery phrase', placeholder: 'The 24 words, in order', ...quietly });
+  const text = el('textarea', { class: 'field', id: 'phrase-text', rows: '4', 'aria-label': 'The 24 words of your recovery phrase', placeholder: 'The 24 words, in order', ...quietly });
   const form = el('form', { id: 'phrase-form' }, text,
-    el('button', { type: 'submit', class: 'solid wide-text', id: 'phrase-use' }, icon('key', 18), 'Sign in with these words'));
+    el('button', { type: 'submit', class: 'act main', id: 'phrase-use' }, 'Sign in with these words'));
   form.addEventListener('submit', (ev) => { ev.preventDefault(); if (text.value.trim()) use(text.value, $('button', form)); });
   box.replaceChildren(form);
   box.hidden = false;

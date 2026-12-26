@@ -11,6 +11,8 @@ use kunai_core::links::encode_path;
 use kunai_core::tree::{Child, Kind};
 use maud::{DOCTYPE, Html as Markup, html};
 
+mod next;
+
 /// The icons of the app, as one hidden sprite: `<use href="#i-plus">`.
 const SPRITE: &str = include_str!("../static/icons.svg");
 
@@ -189,6 +191,9 @@ fn note_noscript(what: &str) -> Markup {
 
 /// `/`: a new pin. `/#new-version=<pin>` is the same page for a new version.
 pub async fn editor(State(s): State<AppState>) -> Response {
+    if s.cfg.next {
+        return next::editor(&s);
+    }
     let main = html! {
         main.pane #main tabindex="-1" {
             header.bar {
@@ -270,6 +275,9 @@ fn say(s: &AppState, status: StatusCode, title: &str, id: &str, body: Markup) ->
 
 /// `/report`: the form, with what was wrong with the last try.
 pub fn report(s: &AppState, status: StatusCode, wrong: Option<&str>, link: &str, reason: &str) -> Response {
+    if s.cfg.next {
+        return next::report(s, status, wrong, link, reason);
+    }
     let words =
         html! { "Tell the operator of this instance about a share link. They will see the link, what it opens and what you write here, but not who you are." };
     say(
@@ -297,18 +305,27 @@ pub fn report(s: &AppState, status: StatusCode, wrong: Option<&str>, link: &str,
 }
 
 pub fn reported(s: &AppState) -> Response {
+    if s.cfg.next {
+        return next::reported(s);
+    }
     let body = notice("check", 30, "Thank you", html! { "The operator will look at it. There is nothing more you need to do." }, html! {});
     say(s, StatusCode::ACCEPTED, "Reported", "reported", body)
 }
 
 /// What stood at this address was removed by the instance.
 pub fn removed(s: &AppState, what: &str) -> Response {
+    if s.cfg.next {
+        return next::removed(s, what);
+    }
     let words = html! { "This " (what) " was here, and the instance removed it. Its owner is told the same." };
     say(s, StatusCode::GONE, "Removed by the instance", "removed", notice("x", 30, "Removed by the instance", words, make_your_own()))
 }
 
 /// `/signin`.
 pub async fn signin(State(s): State<AppState>) -> Response {
+    if s.cfg.next {
+        return next::signin(&s);
+    }
     let main = html! {
         main.pane #main tabindex="-1" {
             div.scroll.center #signin {
@@ -330,6 +347,9 @@ pub async fn signin(State(s): State<AppState>) -> Response {
 
 /// `/me`: the key, the plan and what the browser can do with them.
 pub async fn me(State(s): State<AppState>) -> Response {
+    if s.cfg.next {
+        return next::me(&s);
+    }
     let main = html! {
         main.pane #main tabindex="-1" {
             div.scroll.accountpage {
@@ -385,6 +405,9 @@ pub async fn me(State(s): State<AppState>) -> Response {
 
 /// `/pins`: your pins as a page, the way a phone shows them.
 pub async fn pins(State(s): State<AppState>) -> Response {
+    if s.cfg.next {
+        return next::pins(&s);
+    }
     let types = [("text", "Text", "doc"), ("code", "Code", "code"), ("folder", "Folders", "folder"), ("html", "HTML", "win"), ("data", "Data", "tbl")];
     let main = html! {
         main.pane #main tabindex="-1" {
@@ -405,6 +428,9 @@ pub async fn pins(State(s): State<AppState>) -> Response {
 
 /// `/plans`: what this instance's plans hold. There are no payments.
 pub async fn plans(State(s): State<AppState>) -> Response {
+    if s.cfg.next {
+        return next::plans(&s);
+    }
     let size = |v: Option<u64>| v.map(crate::plans::human).unwrap_or_else(|| "no limit".into());
     let main = html! {
         main.pane #main tabindex="-1" {
@@ -436,6 +462,9 @@ pub async fn guide(State(s): State<AppState>, axum::extract::OriginalUri(uri): a
     let Some((name, text)) = crate::official::builtin(&s, slug) else {
         return error_page(&s, StatusCode::NOT_FOUND);
     };
+    if s.cfg.next {
+        return next::guide(&s, slug, name, &text);
+    }
     let main = html! {
         main.pane #main tabindex="-1" {
             header.bar { (icon("doc", 20)) h1 { (name) } }
@@ -448,6 +477,9 @@ pub async fn guide(State(s): State<AppState>, axum::extract::OriginalUri(uri): a
 /// The page for a pin link that shows nothing, with the status the raw
 /// answer has. `no-store`, like every error.
 pub fn error_page(s: &AppState, status: StatusCode) -> Response {
+    if s.cfg.next {
+        return next::error_page(s, status);
+    }
     let (body, title) = match status {
         s if s.is_server_error() && s != StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS => (
             notice("alert", 30, "Something went wrong here", html! { "The server could not open this pin. Try again in a moment." }, html! {}),
@@ -515,6 +547,9 @@ pub fn size(n: u64) -> String {
 /// The page at a pin's own address: fixed, and the same for every address.
 /// In the owner's browser the scripts open the pin on it.
 pub fn own_page(s: &AppState) -> Response {
+    if s.cfg.next {
+        return next::own_page(s);
+    }
     let f = Frame { owner: true, kind: "text", ..Default::default() };
     let main = html! {
         main.pane #main tabindex="-1" {
@@ -730,6 +765,9 @@ impl Frame<'_> {
 /// asks for the grant by its lookup ID and checks what is shown from the
 /// signed records up, without sending the token again.
 pub fn link_page(s: &AppState, c: LinkPage) -> Response {
+    if s.cfg.next {
+        return next::link_page(s, c);
+    }
     let v = c.version;
     let folder = c.top.entry.kind == Kind::Dir;
     let name = c.covers.or(c.title).unwrap_or(if folder { "Untitled folder" } else { "Untitled pin" });
@@ -837,6 +875,9 @@ pub fn link_page(s: &AppState, c: LinkPage) -> Response {
 
 /// The page of every share link that does not work, whatever the reason.
 pub fn dead_link(s: &AppState) -> Response {
+    if s.cfg.next {
+        return next::dead_link(s);
+    }
     let main = html! { main.pane #main tabindex="-1" { div.scroll.center #turned-off data-status="404" { (off_notice()) } } };
     let mut r = page(shell(s, "This link was turned off · kunai", "notice", main));
     *r.status_mut() = StatusCode::NOT_FOUND;

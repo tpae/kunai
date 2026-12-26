@@ -17,8 +17,9 @@ use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
-/// Block requests at once.
-pub const PARALLEL: usize = 16;
+/// Block requests at once: 18 MiB of a large file, whose pieces are 768 KiB on
+/// average, which is what 16 pieces of a whole MiB were.
+pub const PARALLEL: usize = 24;
 /// Blocks asked for in one request, where the server takes many.
 const MANY: usize = 128;
 /// What such an answer holds at most: 4 MiB, and one block whatever its size.

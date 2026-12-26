@@ -939,6 +939,26 @@ fn a_history_is_sealed_as_its_files_are() {
     assert_eq!(at.version.body_cid(), same.version.body_cid());
 }
 
+/// Each version's folders are read when a history arrives. They lie together
+/// in a few packs, so the store is asked a few times and not for each version:
+/// a store far away would take two round trips for each.
+#[test]
+fn a_history_arrives_with_few_questions_to_the_store() {
+    let srv = start(false, |c| c.packs = "on".into());
+    let seed = Seed::generate();
+    let me = Who::owner(&seed);
+    let (_t, d, _) = unpublished(&srv, &seed, 0);
+    const N: usize = 60;
+    for i in 0..N {
+        write(&d, &format!("a/b/{}.txt", i % 5), format!("change {i}\n").as_bytes());
+        git(&d, &me, &["add", "-A"]);
+        git(&d, &me, &["commit", "-q", "-m", &format!("change {i}")]);
+    }
+    git(&d, &me, &["push", "-q", "origin", "main"]);
+    let asked = srv._state.store.counters.pack_reads.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(asked > 0 && asked < N as u64 / 4, "{asked} reads of packs for {N} versions");
+}
+
 /// A repository with one commit, and `origin` set to a pin that does not
 /// exist yet.
 fn unpublished(srv: &Srv, seed: &Seed, index: u64) -> (tempfile::TempDir, PathBuf, PinId) {

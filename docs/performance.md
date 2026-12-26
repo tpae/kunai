@@ -1,6 +1,7 @@
 # Performance
 
-> **The newest numbers are in [A whole repository](#a-whole-repository) (session 10);** of the operations before
+> **The newest numbers are in [Session 12: smaller and farther away](#session-12-smaller-and-farther-away),** the first with a network
+> in between. Before that came [A whole repository](#a-whole-repository) (session 10); of the operations before
 > that, on another machine, in [One block store](#one-block-store) (session 8). Everything from
 > [Times](#times) to [Many pins](#many-pins) is older, and Kubo's second copy of every
 > block, which several sections weigh, is gone.
@@ -13,7 +14,7 @@ git on the same machine, before and after the work of iteration 2,
 session 3. Every number comes from `scripts/bench.sh` or a script named
 where it is used; the samples are in [docs/bench](bench).
 
-**Read these numbers as loopback numbers.** Client, server, Kubo (offline)
+**Read the numbers before session 12 as loopback numbers.** Client, server, Kubo (offline)
 and the git server share one 4-CPU cloud machine and its disk, with no
 network between them. They show the work each side does, not what a user far
 away sees. A real network adds its round trips, and that makes request
@@ -54,7 +55,8 @@ sides, and `git fsck` says the same of both.
 The clone took 9.5 s at first. What was changed, and what was tried and given up, is in [D284](../DECISIONS.md). Other runs of the last version gave 4.2 to 4.6 s. What is left is time for each block (hash,
 open, look up), compressing for git what kunai stores uncompressed, and git's own check of the pack (1.4 s).
 
-Why 16 times git's size: git stores the difference between two versions of a file, compressed. kunai stores each version of a file whole, and encrypted, so it does not compress.
+Why 16 times git's size: git stores the difference between two versions of a file, compressed. kunai stores each version of a file whole, and encrypted, so it did not compress. Since
+session 12 content is compressed before it is encrypted, and it is 6 times: [below](#session-12-smaller-and-farther-away).
 
 ### A large file with a history
 
@@ -733,8 +735,8 @@ unpinned version at once in every case.
 
 - **No delta compression.** git sends a compressed pack: 43 MB for the medium
   repository's 162 MB. kunai sends and stores whole files. On loopback that costs
-  CPU; on a real link it costs transfer time, for private pins the full size,
-  since ciphertext does not compress.
+  CPU; on a real link it costs transfer time. (Since session 12 each file is compressed
+  before it is sealed, so it is the compressed size. There are still no differences.)
 - **Whole-file storage, twice** (once, since session 8). The instance kept its own copy of every
   block and Kubo another, plus an index. That was about 3 times the
   working tree, and 11 times git's repository, on the medium one. Small files

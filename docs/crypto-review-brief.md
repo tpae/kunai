@@ -252,7 +252,7 @@ function of the content. Which of the two labels a block has must not show. Equa
 **What we considered.** Commitment: the block commits to `(K, label, Z)`, and `Z` opens to one `P` with one decompressor.
 Zstandard has many frames for one text, so an owner can make several blocks for one `P`; they could do so before with
 chunk lists of old shapes, and nothing relies on the reverse. The git blob ID in the entry, over `P`, is checked where it was.
-Trying two labels takes longer for a `v2` block than for a `v4` one: whoever can time a reader learns which it was. The
+A reader that knows the size of `P` tries one label for a block of `|P| + 40` bytes, `v2`. Others try both, which takes longer for a `v2` block than for a `v4` one: whoever can time a reader learns which it was. The
 server opens blocks only for share links, whose tokens it holds then, so this is about somebody timing downloads through a link they can read.
 
 **For the reviewer.**

@@ -96,9 +96,15 @@ pub struct Counters {
     pub reads: std::sync::atomic::AtomicU64,
     pub writes: std::sync::atomic::AtomicU64,
     pub deletes: std::sync::atomic::AtomicU64,
+    /// Times a pack was read, whole or in part: a round trip to the store.
+    pub pack_reads: std::sync::atomic::AtomicU64,
     /// Operations the store failed, by kind.
     pub errors: crate::stats::Named,
 }
+
+/// Records of one publish on their way to the store at once. A push of a long
+/// history has one for each version, and each is a round trip.
+const RECORDS: usize = 64;
 
 /// The kinds of `Counters::errors`.
 pub const OPERATIONS: [&str; 4] = ["read", "write", "delete", "list"];
@@ -523,7 +529,7 @@ impl Store {
                 }
             }
         }
-        futures::stream::iter(blocks).map(Ok).try_for_each_concurrent(16, |(c, b)| async move { self.put(&c, b).await }).await?;
+        futures::stream::iter(blocks).map(Ok).try_for_each_concurrent(RECORDS, |(c, b)| async move { self.put(&c, b).await }).await?;
         self.put_ipns(pin, record).await
     }
 

@@ -20,6 +20,10 @@ pub const BREAKS_OFF: u8 = 2;
 /// It answers 503 to everything.
 pub const REFUSES: u8 = 3;
 
+/// It answers, and is 50 ms away.
+#[allow(dead_code)]
+pub const FAR: u8 = 4;
+
 #[derive(Clone, Default)]
 pub struct Fake {
     objects: Arc<Mutex<BTreeMap<String, Bytes>>>,
@@ -73,6 +77,7 @@ async fn answer(State(f): State<Fake>, req: Request) -> Response {
     match mode {
         HANGS => std::future::pending::<()>().await,
         REFUSES => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        FAR => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
         _ => {}
     }
     let path = req.uri().path().trim_start_matches("/test").trim_start_matches('/').to_string();

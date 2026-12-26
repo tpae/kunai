@@ -6,7 +6,7 @@ mod common;
 mod s3;
 
 use common::{Server, get, http};
-use s3::{BREAKS_OFF, Fake, HANGS, REFUSES, WELL};
+use s3::{BREAKS_OFF, FAR, Fake, HANGS, REFUSES, WELL};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -110,4 +110,39 @@ fn a_publish_into_a_store_that_stalls_says_so_and_can_be_sent_again() {
         assert!(t.elapsed() < Duration::from_secs(8));
         std::thread::sleep(Duration::from_millis(200));
     }
+}
+
+/// Each version has a record of its own in the store, and a push of a few files a pack
+/// of its own. A stream of a history asks for the next ones ahead: one after
+/// the other they would take two round trips for each version.
+#[test]
+fn a_history_leaves_a_far_store_in_few_round_trips() {
+    use kunai_cli::repo::{FileNode, build_files, publish_tree_new, update_tree};
+    const N: usize = 40;
+    let f = Fake::start();
+    let mut s = server(&f, &[]);
+    let seed = kunai_core::keys::Seed::generate();
+    let files =
+        |i: usize| std::collections::BTreeMap::from([("a/b/c.txt".to_string(), FileNode::File { data: format!("change {i}\n").into_bytes(), exec: false })]);
+    let p = publish_tree_new(&s.inst(), &seed, None, false, &|k| build_files(&files(0), k), &|_, _, _, _| {}).unwrap();
+    let pin = kunai_core::pinid::PinId::parse(&p.published.pin).unwrap();
+    for i in 1..N {
+        update_tree(&s.inst(), &seed, &pin, None, &|k, _| build_files(&files(i), k), &|_, _, _, _| {}).unwrap();
+    }
+    // Nothing is remembered of the writes.
+    s.kill();
+    s.run(&[]);
+    let info = s.inst().pin_info(&pin).unwrap();
+    let cids: Vec<&str> = info["versions"].as_array().unwrap().iter().map(|v| v["cid"].as_str().unwrap()).collect();
+    assert_eq!(cids.len(), N);
+    let ask: Vec<Vec<&str>> = cids.iter().enumerate().map(|(i, c)| std::iter::once(*c).chain(cids.get(i + 1).copied()).collect()).collect();
+    f.is(FAR);
+    let ask = serde_json::json!({ "versions": ask, "send": "all" });
+    let (n, took) = timed(|| {
+        let r = client().post(s.url("/api/v1/car")).json(&ask).send().unwrap();
+        assert_eq!(r.status(), 200);
+        r.bytes().unwrap().len()
+    });
+    assert!(n > N * 200, "{n} bytes");
+    assert!(took < Duration::from_millis(50 * N as u64 / 2), "{took:?} for {N} versions");
 }

@@ -6,7 +6,9 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--label", required=True)
 ap.add_argument("--dir", required=True)
 ap.add_argument("--bin", default=os.path.join(ROOT, "target/release"), help="kunai, git-remote-kunai, kunai-server and many-pins to measure")
+ap.add_argument("--prepare-with", help="another build's programs, for what is not measured: a kunai before session 12 needs more than six minutes for an index of 10,000 pins")
 ap.add_argument("--parts", default="pins,go,flask,big,load,panel")
+ap.add_argument("--more", action="store_true", help="add to what was measured before, for builds that take turns")
 ap.add_argument("--profiles", default="0,20,80", help="round trips in ms")
 ap.add_argument("--stores", default="local,s3")
 ap.add_argument("--runs", type=int, default=3)
@@ -339,7 +341,7 @@ def panel(store, ms_list):
         near = far(FAR, PORT, 0)
         env, kunai = cli(s)
         cmd([os.path.join(A.bin, "many-pins"), base, "0", str(n)], env)
-        cmd([*kunai, "pins", "--rebuild"], env)
+        cmd([os.path.join(A.prepare_with or A.bin, "kunai"), *kunai[1:], "pins", "--rebuild"], env)
         with open(os.path.join(WORK, "read.md"), "w") as f:
             f.write("# A note to read\n\nWith `code` and **words**.\n" * 20)
         pin = json.loads(cmd([*kunai, "publish", os.path.join(WORK, "read.md")], env)[0])["address"]
@@ -363,10 +365,10 @@ def main():
         subprocess.run([os.path.join(ROOT, "scripts/minio.sh"), "start"], check=True)
     os.makedirs(os.path.join(WORK, "home"))
     try:
-        # A part that is measured again replaces what there was.
+        # A part that is measured again replaces what there was, but with --more.
         for store in stores:
             for ms in profiles:
-                for part in parts:
+                for part in parts if not A.more else []:
                     RESULT["cells"].setdefault(f"{store}/{ms}", {}).pop(part, None)
                 for part in parts:
                     if part != "panel":

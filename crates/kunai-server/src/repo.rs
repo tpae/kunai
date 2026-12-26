@@ -806,9 +806,10 @@ impl Walker<'_> {
         }
         want.sort();
         want.dedup();
+        // What a push brought lies together, in the order the walk needs it.
         let store = &self.s.store;
         let got: Vec<(Cid, Option<Bytes>)> = futures::stream::iter(want)
-            .map(|cid| async move { anyhow::Ok((cid, store.get_block(&cid.to_string()).await?)) })
+            .map(|cid| async move { anyhow::Ok((cid, store.get_block_near(&cid.to_string()).await?)) })
             .buffer_unordered(READS)
             .try_collect()
             .await?;
@@ -820,7 +821,7 @@ impl Walker<'_> {
         if let Some(b) = self.ahead.remove(cid) {
             return Ok(b);
         }
-        match self.s.store.get_block(&cid.to_string()).await? {
+        match self.s.store.get_block_near(&cid.to_string()).await? {
             Some(b) => Ok(b.to_vec()),
             None => Err(ApiError::new(StatusCode::BAD_REQUEST, "missing_block", format!("block {cid} is no longer stored; stage it and publish again"))),
         }

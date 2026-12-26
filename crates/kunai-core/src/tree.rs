@@ -1177,7 +1177,10 @@ pub fn read_file_param(src: &mut Fetch, c: &Child, chunk: usize, fanout: usize, 
 fn open_span(src: &mut Fetch, c: &Child, s: &Span) -> Result<Vec<u8>> {
     let bytes = src(&s.cid)?;
     check(&s.cid, &bytes)?;
-    let pt = open_leaf(c.entry.kind, &c.key, &bytes)?;
+    // The label it has follows from its size: a compressed text is shorter. So a
+    // large block is not gone through twice.
+    let plain = matches!(c.entry.kind, Kind::File | Kind::Chunked) && bytes.len() as u64 == s.len + SEAL_OVERHEAD as u64;
+    let pt = if plain { open_det(&c.key.seal_key(), &ad_file(&c.key.pin), &bytes, "file block")? } else { open_leaf(c.entry.kind, &c.key, &bytes)? };
     if pt.len() as u64 != s.len {
         return Err(Error::Record(format!("entry {:?}: a block has the wrong size", c.entry.name)));
     }

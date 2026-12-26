@@ -1,6 +1,7 @@
 """The table of docs/bench/session-12: one row for each measurement in each
 profile, one column for each label.
    python3 scripts/bench/net-table.py base final [--part go]
+   python3 scripts/bench/net-table.py base final --wide   one row for all profiles of a store
 A cell is the median of its samples; with two labels or more, the last column
 is the last label over the first."""
 import argparse, json, os, statistics
@@ -9,6 +10,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), 
 ap = argparse.ArgumentParser()
 ap.add_argument("labels", nargs="+")
 ap.add_argument("--part")
+ap.add_argument("--wide", action="store_true")
 A = ap.parse_args()
 runs = [json.load(open(os.path.join(ROOT, "docs/bench/session-12", l + ".json")))["cells"] for l in A.labels]
 UNITS = {"stored": ("bytes", "MB"), "load": ("per_sec", "/s"), "panel": ("ms", "ms")}
@@ -47,10 +49,29 @@ def show(v):
     return f"{n:,.{d}f} {u}".rstrip()
 
 
+profiles = sorted({p for r in runs for p in r}, key=lambda p: (p.split("/")[0], int(p.split("/")[1])))
+if A.wide:
+    first, last = runs[0], runs[-1]
+    for store in dict.fromkeys(p.split("/")[0] for p in profiles):
+        here = [p for p in profiles if p.startswith(store + "/")]
+        print(f"\n**{ {'local': 'Blocks on the local disk', 's3': 'Blocks in MinIO'}.get(store, store)}**\n")
+        print("| | " + " | ".join(f"{p.split('/')[1]} ms: before | after | " for p in here) + " |")
+        print("| --- |" + " ---: | ---: | ---: |" * len(here))
+        for part in ORDER:
+            whats = list(dict.fromkeys(w for r in runs for p in here for w in r.get(p, {}).get(part, {})))
+            for what in whats:
+                got = {p: (cells(first, p, part, what), cells(last, p, part, what)) for p in here}
+                for name in dict.fromkeys(n for g in got.values() for c in g for n in c):
+                    line = f"| {part}: {name} |"
+                    for p in here:
+                        a, b = (c.get(name) for c in got[p])
+                        change = f"{(b[0] / a[0] - 1) * 100:+.0f}%" if a and b and a[0] else ""
+                        line += f" {show(a)} | {show(b)} | {change} |"
+                    print(line)
+    raise SystemExit
 ratio = len(A.labels) > 1
 print("| store, round trip | what | " + " | ".join(A.labels) + (" | ratio |" if ratio else " |"))
 print("| --- | --- |" + " ---: |" * (len(A.labels) + ratio))
-profiles = sorted({p for r in runs for p in r}, key=lambda p: (p.split("/")[0], int(p.split("/")[1])))
 for part in ORDER:
     if A.part and part != A.part:
         continue

@@ -256,25 +256,21 @@ impl Store {
             if let Some(b) = self.packs.kept().get(&at.pack) {
                 return Ok(cut(&b));
             }
-            let r = if near {
-                let _one = self.packs.reading.lock(at.pack.clone()).await;
-                if let Some(b) = self.packs.kept().get(&at.pack) {
-                    return Ok(cut(&b));
+            if near {
+                // In a task of its own: who asked may stop to look, as a stream
+                // does whose client takes nothing, and would keep the pack's
+                // lock from all who wait for it.
+                let (s, name) = (self.clone(), at.pack.clone());
+                match self.seen("read", tokio::spawn(async move { s.whole(&name).await }).await?) {
+                    // Its own memory, not a hold on the whole pack.
+                    Ok(b) => return Ok(cut(&b).map(|b| Bytes::copy_from_slice(&b))),
+                    Err(object_store::Error::NotFound { .. }) => self.or_gone("read").await?,
+                    Err(e) => return Err(e.into()),
                 }
-                match self.objects.get(&path(&at.pack)).await {
-                    Ok(r) => match r.bytes().await {
-                        Ok(b) => {
-                            self.packs.kept().put(&at.pack, b.clone());
-                            // Its own memory, not a hold on the whole pack.
-                            return Ok(cut(&b).map(|b| Bytes::copy_from_slice(&b)));
-                        }
-                        Err(e) => Err(e),
-                    },
-                    Err(e) => Err(e),
-                }
-            } else {
-                self.objects.get_range(&path(&at.pack), at.from..at.from + at.len).await
-            };
+                continue;
+            }
+            self.counters.pack_reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let r = self.objects.get_range(&path(&at.pack), at.from..at.from + at.len).await;
             match self.seen("read", r) {
                 Ok(b) => return Ok(Some(b)),
                 Err(object_store::Error::NotFound { .. }) => self.or_gone("read").await?,
@@ -282,6 +278,18 @@ impl Store {
             }
         }
         Ok(None)
+    }
+
+    /// A whole pack, kept for those who ask next. Many at once read it once.
+    async fn whole(&self, name: &str) -> object_store::Result<Bytes> {
+        let _one = self.packs.reading.lock(name.to_string()).await;
+        if let Some(b) = self.packs.kept().get(name) {
+            return Ok(b);
+        }
+        self.counters.pack_reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let b = self.objects.get(&path(name)).await?.bytes().await?;
+        self.packs.kept().put(name, b.clone());
+        Ok(b)
     }
 
     /// The size of a block in a pack that is in the store as the index has it.

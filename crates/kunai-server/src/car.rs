@@ -33,6 +33,8 @@ use tokio::sync::mpsc;
 
 /// Blocks read ahead of the client, per stream: at most this many MiB.
 const READ_AHEAD: usize = 16;
+/// Version records read ahead of the version that is being sent.
+const RECORDS_AHEAD: usize = 32;
 /// The stream is sent in pieces of about this size.
 const PIECE: usize = 128 << 10;
 
@@ -409,11 +411,29 @@ fn stream(s: &AppState, parts: Vec<Part>, depth: Depth, ip: &str) -> ApiResult<R
                 }
                 return sink.flush().await;
             }
-            for p in &parts {
-                if !seen.insert(p.version) {
-                    continue;
-                }
-                let Some(record) = st.store.get_block(&p.version.to_string()).await.map_err(|e| e.to_string())? else { continue };
+            // A record is an object of its own, and a small push has a pack of
+            // its own. A store may be far away, and a history has thousands: the
+            // next ones are asked for meanwhile. The root is read again by the
+            // walk, from memory, as is all that lies in one pack with it.
+            let ahead = if here { 1 } else { RECORDS_AHEAD };
+            let mut records = std::pin::pin!(
+                futures::stream::iter(parts.into_iter().filter(|p| seen.insert(p.version)).collect::<Vec<_>>())
+                    .map(|p| {
+                        let store = st.store.clone();
+                        async move {
+                            let (record, body) = (p.version.to_string(), p.body.to_string());
+                            let (record, _) = tokio::join!(store.get_block(&record), async {
+                                if !here {
+                                    let _ = store.get_block_near(&body).await;
+                                }
+                            });
+                            (record, p)
+                        }
+                    })
+                    .buffered(ahead)
+            );
+            while let Some((record, p)) = records.next().await {
+                let Some(record) = record.map_err(|e| e.to_string())? else { continue };
                 sink.block(&p.version, &record).await?;
                 walk(&st, p.body, &p.have, &mut seen, &mut near, &mut sink).await?;
             }

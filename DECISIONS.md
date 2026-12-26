@@ -3468,3 +3468,17 @@ Publishing 1 GiB of random bytes had become 45% slower than the baseline (8.05 s
 Reading, git's ID, looking for marks, cutting, and sealing on all cores ran in turns, 16 MiB at a time, and most cores waited. Now each step has its own thread and a queue of four pieces before it, so memory stays bounded. The search for marks looks at four places at once; the cuts are the same (`four_places_at_once_see_what_one_sees`). A block is also sent without being copied behind its frame.
 
 1 GiB of random bytes now takes 5.7 s, where the baseline took 5.2. What is left is the search itself, which fixed pieces did not need.
+
+### D337: the size says which label a block of a file has
+
+Every block was opened as a compressed one first, and then as a plain one. For a block that is not compressed that is a second pass of the authenticator over up to 1 MiB, and `kunai get` of 1 GiB of random bytes took a fifth longer than the baseline. The reader of a file knows how long each piece's text is, and a compressed block is always shorter than the text plus the seal's 40 bytes. So it asks for the one label that can fit.
+
+### D338: a history and a store that is far away
+
+The full measurement had the import of flask into MinIO at 80 ms at 899 s, against 1,005 s before the session, when 5,600 versions should be some dozens of requests. Three places asked the store for one thing after the other:
+
+- **The check of what was pushed** read each folder out of its pack alone, level by level: two round trips for each version. It now reads the pack whole, as readers do, and a push's own blocks lie together.
+- **Records** of one push went out 16 at a time; now 64.
+- **A stream of a history** read a version's record, then its pack, then the next version's. It now asks 32 versions ahead for both.
+
+A pack is read whole in a task of its own. Before, the reader that came first held the pack's lock itself, and one that is not looked after, such as a stream whose client takes nothing, held up everybody who wanted a block of that pack until it was cut off (30 s). The test of the third point found it: the stream waited for itself.

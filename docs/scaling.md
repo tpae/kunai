@@ -1,5 +1,8 @@
 # What one server carries, and what comes after it
 
+> The numbers below are of session 9. Session 12 changed the write path; its numbers, against the code before it on the same machine, are in
+> [performance.md](performance.md#session-12-smaller-and-farther-away): publishing and unpinning are faster, and what limits them is the disk's flushes.
+
 Measured in session 9 on one machine with 4 cores and 15 GB of memory, which ran the clients too, with
 local blocks and `fsync` on (this disk does about 5,400 a second). There was no network between client and server
 and no public IPFS. So these numbers are a floor for the server's own work and say nothing about bandwidth, a slow

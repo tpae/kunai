@@ -58,11 +58,19 @@ struct MetaOut {
     lang: String,
     /// The first line of the commit's message; nothing where kunai wrote it.
     subject: Option<String>,
+    /// `git`, `kunai`, or `automatic` for what kunai added after a re-key.
+    made: &'static str,
 }
 
 fn meta_out(m: &Meta) -> MetaOut {
     let subject = m.git.message.as_ref().map(|t| String::from_utf8_lossy(t).lines().next().unwrap_or("").to_string());
-    MetaOut { title: m.title.clone(), lang: lang::lang_of(m).to_string(), subject }
+    use kunai_core::edit::Maker;
+    let made = match kunai_core::edit::maker(m) {
+        Maker::Git => "git",
+        Maker::Kunai => "kunai",
+        Maker::Automatic => "automatic",
+    };
+    MetaOut { title: m.title.clone(), lang: lang::lang_of(m).to_string(), subject, made }
 }
 
 // --- Seed and keys -----------------------------------------------------------

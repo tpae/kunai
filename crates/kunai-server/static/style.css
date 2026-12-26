@@ -296,6 +296,37 @@ li[data-kind="dir"] .row>svg{color:var(--gff)}
 #files .doc h1:first-child+p,#readme .doc h1:first-child+p{font-size:inherit;line-height:inherit;color:inherit}
 #files pre.plain,#readme pre.plain{max-width:none;padding:24px 28px 32px}
 .boxname{display:flex;align-items:center;gap:10px;padding:0 18px;min-height:46px;border-bottom:1px solid var(--g1f);font-family:var(--mono);font-size:12px;color:var(--g8f)}
+/* Editing one file: the same card, with a plain text field where the code was */
+#edit-file{height:36px;margin:0 2px;font-family:"Space Grotesk",system-ui,sans-serif;padding:0 12px 0 10px}
+#edit-file[aria-disabled="true"]{color:var(--g8f);border-color:var(--g22);cursor:default}
+.brk{display:none}
+.pinned-line{border-bottom:1px solid var(--g1f);padding:4px 4px 4px 18px;display:flex;align-items:center;gap:10px;font-size:14px;color:var(--gd0)}
+.pinned-line span{flex:1;min-width:0}
+.pinned-line b{font-weight:600;color:var(--gff)}
+.editside{margin-left:auto;padding:4px 4px;display:flex;align-items:center;flex-wrap:wrap;gap:8px 14px}
+.fromto{display:flex;align-items:center;gap:8px;font-size:12px}
+.editside .seg{font-family:"Space Grotesk",system-ui,sans-serif}
+.editside .seg button{height:34px;padding:0 12px;font-size:13px}
+.seg.quiet button[aria-pressed="true"]{background:var(--g2e);color:var(--gff)}
+#file-tally{font-size:12px}
+#file-tally:empty{display:none}
+#editor{display:flex;flex-direction:column}
+[data-editing] #files{overflow:clip}
+.editlines{display:flex;flex:1 0 auto;min-height:260px;padding:14px 0 22px;font-family:var(--mono);font-size:14px;line-height:26px;font-variant-ligatures:none}
+.nos{width:64px;flex-shrink:0;padding-right:20px;text-align:right;color:var(--g5e);white-space:pre;user-select:none;-webkit-user-select:none}
+#file-text{flex:1;min-width:0;display:block;margin:0;border:0;padding:0 18px 0 0;resize:none;background:transparent;color:var(--gde);font-size:inherit;line-height:inherit;white-space:pre;overflow:auto hidden;tab-size:4}
+#file-text:focus-visible{box-shadow:none}
+.editlines:focus-within{box-shadow:inset 0 0 0 1px var(--g80)}
+#file-diff{flex:1 0 auto;min-height:260px;overflow-x:auto}
+#file-form{position:sticky;bottom:0;z-index:2;border-top:1px solid var(--g1f);background:var(--g00)}
+#file-note .alert{border-top:0;border-bottom:1px solid var(--g1f)}
+.editrow{display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px;padding:10px 12px 10px 18px}
+#file-message{flex:1 1 220px;min-width:0;height:40px;border:1px solid var(--g2e);padding:0 12px;background:transparent;color:var(--gf2);font-size:14px}
+#file-message:focus-visible{outline:2px solid var(--g80);outline-offset:1px}
+.onbranch{max-width:220px;padding:0 8px;display:flex;align-items:center;gap:7px;font-size:13px;color:var(--ga8)}
+.onbranch svg{color:var(--g8f)}
+.onbranch .name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#file-pin{height:40px;padding:0 16px 0 12px;font-size:14px}
 .none{padding:28px 20px;color:var(--ga8);font-size:14px;line-height:1.5}
 .none code{font-family:var(--mono);color:var(--gf2)}
 .picture{min-height:420px;padding:40px 24px;display:flex;align-items:center;justify-content:center;background:var(--g00)}
@@ -324,6 +355,7 @@ li[data-kind="dir"] .row>svg{color:var(--gff)}
 .reflists a{min-height:44px;padding:0 10px;color:var(--gf2);font-family:var(--mono);font-size:13px;text-decoration:none;display:flex;align-items:center;gap:10px}
 .reflists a:hover,.reflists a[aria-current]{background:var(--g1e)}
 .reflists .name{flex:1;min-width:0;overflow-wrap:anywhere}
+.ver .diff{border:0;background:none}
 .ver .subject{font-size:13px;color:var(--gc8);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
 .ver .subject:empty{display:none}
 .compare-head{display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding:12px 18px;border-bottom:1px solid var(--g1f);font-size:14px;color:var(--ga8)}
@@ -434,6 +466,7 @@ a.ver:hover{background:var(--g1c)}
 .diffs .mark{width:32px;flex-shrink:0;text-align:center}
 .diffs code{white-space:pre;font:inherit}
 .diffs .add{background:var(--g1e);color:var(--gff)}
+.diffs .add .no{color:var(--g8f)}
 .diffs .del{color:var(--g8f)}
 .diffs .del code{text-decoration:line-through}
 .diffs .skip-lines{color:var(--g8f);padding-left:52px}
@@ -684,6 +717,23 @@ ul.rows{display:block;min-width:0;font-family:inherit;border-bottom:1px solid va
   .boxname{padding:0 20px;min-height:44px;background:var(--g00)}
   #files .doc,#readme .doc{padding:22px 20px 28px}
   #files .doc h1,#readme .doc h1{font-size:28px}
+  /* Edit has a row under the path; while editing its bar is where the tabs were. */
+  .brk{display:block;flex-basis:100%}
+  .brk~.filemeta{margin:0 auto 0 0;padding-left:10px}
+  #edit-file{height:44px}
+  .editside{flex-basis:100%;justify-content:space-between;padding:4px 0 8px 10px}
+  .editside .seg button{height:38px}
+  .editlines{padding:12px 0 20px;font-size:16px;line-height:25px}
+  .nos{width:44px;padding-right:12px;font-size:13px}
+  [data-editing] .mnav{display:none}
+  [data-editing] #scroll,[data-editing] #files,[data-editing] #editor{display:flex;flex-direction:column}
+  [data-editing] #content[data-kind="folder"]{flex:1 0 auto;padding-bottom:0}
+  [data-editing] #files,[data-editing] #editor{flex:1 0 auto}
+  .editrow{padding:12px 12px max(12px,env(safe-area-inset-bottom)) 20px;gap:10px}
+  #file-message{flex-basis:100%;height:44px;font-size:16px}
+  .editrow .onbranch{flex:1 1 60px;padding:0}
+  .editrow .ghost{height:48px;margin-left:auto;padding:0 18px;font-size:14px}
+  #file-pin{position:static;height:48px;max-width:none}
   .picture{min-height:300px;padding:24px 16px}
 
   .mnav{flex-shrink:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-top:1px solid var(--g1f);padding:6px 8px max(10px,env(safe-area-inset-bottom));background:var(--g00)}

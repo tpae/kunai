@@ -1,13 +1,15 @@
-//! Re-keying a path from the browser. The page fetches blocks and hands them
+//! Re-keying a path from the browser, and editing a file. The page fetches blocks and hands them
 //! over; each piece of a file is opened, sealed again and let go of at once,
 //! so a pin is never in memory whole. Everything is sealed by kunai-core, as
 //! in the CLI.
 
 use crate::outbox::Outbox;
 use kunai_core::access::{self, Access};
+use kunai_core::build::OnBranch;
 use kunai_core::build::Prepared;
 use kunai_core::car::{self, Links};
 use kunai_core::cids::{self, Cid};
+use kunai_core::edit::Edit;
 use kunai_core::keys::{NodeKey, Seed};
 use kunai_core::names::Names;
 use kunai_core::records::VersionRecord;
@@ -28,6 +30,8 @@ pub struct Job {
     record: VersionRecord,
     /// The branch to bring up to the keys of now, instead of re-keying.
     branch: Option<(String, Names)>,
+    /// A file's new text for that branch, on top of that.
+    edit: Option<Commit>,
     path: String,
     root: Cid,
     /// Folders and the lists of large files' pieces.
@@ -43,6 +47,14 @@ pub struct Job {
     result: Option<Resealed>,
     raised: Option<Child>,
     out: Outbox,
+}
+
+/// An edit, and what the commit says of it.
+struct Commit {
+    edit: Edit,
+    author: String,
+    message: String,
+    from_git: bool,
 }
 
 /// Collects the pieces that have to be sealed again.
@@ -77,6 +89,8 @@ struct Finish<'a> {
     nodes: &'a HashMap<Cid, Vec<u8>>,
     done: &'a HashMap<Cid, Cid>,
     out: &'a mut Outbox,
+    /// The new folders, for an edit to go on from.
+    made: HashMap<Cid, Vec<u8>>,
 }
 
 impl Resealing for Finish<'_> {
@@ -84,6 +98,9 @@ impl Resealing for Finish<'_> {
         held(self.nodes, c)
     }
     fn put(&mut self, b: Block) -> Result<()> {
+        if !is_piece(&b.0) {
+            self.made.insert(b.0, b.1.clone());
+        }
         self.out.push(b);
         Ok(())
     }
@@ -102,6 +119,7 @@ impl Job {
         Ok(Job {
             record: state.record.clone(),
             branch: None,
+            edit: None,
             raised: None,
             out: Outbox::new(&seed, index),
             seed,
@@ -132,6 +150,18 @@ impl Job {
         job.asked = [job.root].into();
         job.record = record;
         job.branch = Some((name.into(), names));
+        Ok(job)
+    }
+
+    /// One file's new text on the branch `name`, which is at `record`, in one
+    /// version: also when that has to bring the branch up to the keys of now.
+    #[allow(clippy::too_many_arguments)]
+    fn edit(seed: Seed, index: u64, state: PinState, name: &str, cid: &Cid, record: VersionRecord, commit: Commit) -> Result<Job> {
+        if !name.starts_with(kunai_core::names::BRANCHES) {
+            return Err(Error::Invalid("a tag stays as it is".into()));
+        }
+        let mut job = Job::catch_up(seed, index, state, name, cid, record)?;
+        job.edit = Some(commit);
         Ok(job)
     }
 
@@ -188,7 +218,13 @@ impl Job {
                 }
                 // A branch need not have what was re-keyed on another.
                 (Err(Error::Invalid(_)), _) if self.branch.is_some() => {}
-                (r, _) => todo.push(r?.ok_or_else(|| Error::Invalid("no such path".into()))?.child.cid),
+                (r, _) => {
+                    let c = r?.ok_or_else(|| Error::Invalid("no such path".into()))?.child;
+                    // On the branch it can be under that key already.
+                    if !self.branch.as_ref().is_some_and(|(_, n)| n.rekeyed.iter().any(|r| r.path == path && r.epoch <= c.key.epoch)) {
+                        todo.push(c.cid);
+                    }
+                }
             }
         }
         // Everything below it: which blocks are folders is in the clear.
@@ -230,6 +266,17 @@ impl Job {
             return Ok(());
         }
         r?;
+        // The folders on the way to an edited file: those of the old tree
+        // say where the others are.
+        if let (Some(e), Some((_, names))) = (&self.edit, &self.branch) {
+            let missing = std::cell::Cell::new(None);
+            let done = e.edit.apply(&mut |c: &Cid| held(&self.nodes, c).inspect_err(|_| missing.set(Some(*c))), &top, rekey::floors_of(names));
+            if let Some(c) = missing.get() {
+                self.ask(c);
+                return Ok(());
+            }
+            done?;
+        }
         self.queue = plan.order;
         self.asked.extend(self.queue.iter());
         self.pieces = Some(plan.pieces);
@@ -274,19 +321,44 @@ impl Job {
         if self.record.tree.is_some() {
             let top = self.top()?;
             let mut out = std::mem::replace(&mut self.out, Outbox::new(&self.seed, self.index));
-            let r = self.run(&top, &mut Finish { nodes: &self.nodes, done: &self.done, out: &mut out });
+            let mut io = Finish { nodes: &self.nodes, done: &self.done, out: &mut out, made: Default::default() };
+            let r = self.run(&top, &mut io);
+            let made = io.made;
             self.out = out;
             (self.result, self.raised) = r?;
+            if let (Some(e), Some((_, names)), Some(root)) = (&self.edit, &self.branch, &self.raised) {
+                let (root, blocks) =
+                    e.edit.apply(&mut |c: &Cid| made.get(c).cloned().map_or_else(|| held(&self.nodes, c), Ok), root, rekey::floors_of(names))?;
+                blocks.into_iter().for_each(|b| self.out.push(b));
+                self.raised = Some(root);
+            }
         }
         Ok(())
     }
 
     /// The branch's next version; nothing when its tree is under those keys
     /// already.
-    pub fn next(&self, now: u64) -> Result<Option<rekey::CaughtUp>> {
+    pub fn next(&self, now: u64) -> Result<Option<OnBranch>> {
         let (Some((name, names)), Some(root)) = (&self.branch, &self.raised) else { return Err(Error::Invalid("not sealed yet".into())) };
         if root.cid == self.root {
             return Ok(None);
+        }
+        if let Some(e) = &self.edit {
+            let fields = e.edit.fields(&self.state.pin.to_string(), &e.author, &e.message, e.from_git, now);
+            let found = e.edit.findings();
+            return kunai_core::build::prepare_on_branch(
+                &self.seed,
+                self.index,
+                &self.state,
+                names.clone(),
+                name,
+                &self.record,
+                root.clone(),
+                fields,
+                found,
+                now,
+            )
+            .map(Some);
         }
         rekey::catch_up(&self.seed, self.index, &self.state, names.clone(), name, &self.record, root.clone(), now).map(Some)
     }
@@ -339,6 +411,35 @@ impl Rekey {
         let at = crate::cid(at)?;
         let rec = verify::verify_version(&p, &at, record).map_err(crate::err)?;
         Ok(Rekey(Job::catch_up(sd, index as u64, state, name, &at, rec).map_err(crate::err)?))
+    }
+
+    /// To put `text` in the file at `path` of the branch `name`, which is at
+    /// the version `at`, whose record is `record`. `author` and `message` go
+    /// into the commit; an empty message says which file changed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn edit(
+        seed: &[u8],
+        index: u32,
+        ipns: &[u8],
+        head: &[u8],
+        version: &[u8],
+        name: &str,
+        at: &str,
+        record: &[u8],
+        path: &str,
+        text: &str,
+        author: &str,
+        message: &str,
+        from_git: bool,
+        now: f64,
+    ) -> crate::R<Rekey> {
+        let sd = crate::seed(seed)?;
+        let p = sd.pin_key(index as u64).pin_id();
+        let state = verify::verify_state(&p, ipns, head, version, now as u64).map_err(crate::err)?.0;
+        let at = crate::cid(at)?;
+        let rec = verify::verify_version(&p, &at, record).map_err(crate::err)?;
+        let commit = Commit { edit: Edit::new(path, text).map_err(crate::err)?, author: author.into(), message: message.into(), from_git };
+        Ok(Rekey(Job::edit(sd, index as u64, state, name, &at, rec, commit).map_err(crate::err)?))
     }
 
     /// `{body, seq, version, n}` for `POST /api/v1/publish/batch`, or nothing
@@ -479,6 +580,121 @@ mod tests {
         let mut j = Job::new(seed, 0, state, "nope").unwrap();
         j.put(root.cid, blocks[&root.cid].clone()).unwrap();
         assert!(j.want(8).is_err());
+    }
+
+    /// An edit in the page is one commit with one changed file, on a branch
+    /// that is up to the keys of now and on one that is not.
+    #[test]
+    fn an_edit_is_a_commit() {
+        let seed = Seed::generate();
+        let key = seed.root_key(0, 0);
+        let mut blocks: HashMap<Cid, Vec<u8>> = HashMap::new();
+        let mut kids = vec![];
+        let files = |edited: &str| -> Vec<(String, Vec<u8>)> {
+            let mut f: Vec<(String, Vec<u8>)> = ["a/b/c.txt", "a/d.txt", "e/f.txt", "top.md"]
+                .iter()
+                .map(|p| (p.to_string(), if *p == edited { b"new\n".to_vec() } else { p.as_bytes().to_vec() }))
+                .collect();
+            f.push(("e/big.bin".into(), vec![0; 2_500_000]));
+            f
+        };
+        // What git would make of the same files.
+        let git_tree = |edited: &str| {
+            let k = seed.root_key(0, 0);
+            let kids = files(edited)
+                .iter()
+                .map(|(p, d)| (p.clone(), tree::build_file(p.rsplit('/').next().unwrap(), d, p == "a/b/c.txt", &tree::path_key(&k, p).unwrap()).unwrap().0))
+                .collect();
+            tree::build_root(kids, &k, &mut |_| {}).unwrap().entry.oid()
+        };
+        for (p, d) in files("") {
+            let (c, b) = tree::build_file(p.rsplit('/').next().unwrap(), &d, p == "a/b/c.txt", &tree::path_key(&key, &p).unwrap()).unwrap();
+            blocks.extend(b);
+            kids.push((p, c));
+        }
+        let mut sink = vec![];
+        let root = tree::build_root(kids, &key, &mut |b| sink.push(b)).unwrap();
+        blocks.extend(sink);
+        let p = build::prepare_publish_tree(&seed, 0, None, &root, Some("t".into()), &[], 5).unwrap();
+        let first = verify::verify_state(&p.pin, &p.body.ipns, &p.body.head, &p.body.version, 5).unwrap().0;
+        // Another branch at the same version; then `a`, or all, is re-keyed on main.
+        let mut names = Names::of_owner(&seed, 0, &first).unwrap();
+        names.refs.insert("refs/heads/old".into(), names.head().unwrap().clone());
+        let (_, head, ipns, _) = build::prepare_head(&seed, 0, Some(&first), &names, first.version, 6).unwrap();
+        let state = verify::verify_state(&p.pin, &ipns, &head, &p.body.version, 6).unwrap().0;
+        let mut states = vec![state.clone()];
+        for path in ["a", ""] {
+            let r = rekey::reseal(&seed, 0, &state, &root, path, &mut |c| Ok(blocks[c].clone()), &mut |_| Ok(())).unwrap();
+            let re = rekey::prepare(&seed, 0, &state, &r, 7).unwrap();
+            states.push(verify::verify_state(&p.pin, &re.body.ipns, &re.body.head, &re.body.version, 7).unwrap().0);
+        }
+        let commit =
+            |path: &str, text: &str, from_git| Commit { edit: Edit::new(path, text).unwrap(), author: "Ada <L>\n".into(), message: String::new(), from_git };
+        for (i, now) in states.iter().enumerate() {
+            for path in ["a/b/c.txt", "top.md", "e/f.txt"] {
+                let mut job =
+                    Job::edit(seed.clone(), 0, now.clone(), "refs/heads/old", &first.version, first.record.clone(), commit(path, "new\n", true)).unwrap();
+                let mut fetched = 0;
+                loop {
+                    let w = job.want(4).unwrap();
+                    if w.is_empty() {
+                        break;
+                    }
+                    for c in w {
+                        job.put(c, blocks[&c].clone()).unwrap();
+                        fetched += 1;
+                    }
+                }
+                if i == 0 {
+                    assert!(fetched <= 3, "only the folders on the way: {fetched} for {path}");
+                }
+                job.finish().unwrap();
+                let mut all = blocks.clone();
+                while let Some((id, _)) = job.out.pack(1 << 20) {
+                    let mut d = car::Decoder::new(1 << 21);
+                    d.feed(&job.out.body(id).unwrap());
+                    while let Some((c, b)) = d.next_block().unwrap() {
+                        all.insert(c, b);
+                    }
+                    job.out.arrived(id);
+                }
+                let next = job.next(9).unwrap().unwrap();
+                let body: kunai_core::wire::BatchBody = kunai_core::records::from_cbor_strict(&next.body).unwrap();
+                assert_eq!(body.versions.len(), 1);
+                let v = verify::verify_version(&p.pin, &next.version, &body.versions[0].version).unwrap();
+                assert_eq!((v.prev, v.parents.clone()), (Some(first.version), None));
+                let meta = verify::open_meta(&v, &seed.root_key(0, v.enc.epoch)).unwrap();
+                assert_eq!(meta.title.as_deref(), Some("t"));
+                assert_eq!(meta.git.message.as_deref(), Some(format!("Update {path}\n").as_bytes()));
+                assert_eq!(meta.git.author, Some(format!("Ada L <{}@kunai> 9 +0000", p.pin).into_bytes()));
+                let tree = git_tree(path);
+                verify::check_tree_git(&v, &meta, &tree, &[verify::open_meta(&first.record, &key).unwrap().git.id20().unwrap()]).unwrap();
+                // The owner reads every file back, from old blocks and new ones.
+                let owner = Access::Owner { seed: seed.clone(), index: 0 };
+                for (f, d) in files(path) {
+                    let got = owner.find(&mut |c| Ok(all[c].clone()), &v, &f).unwrap().unwrap();
+                    assert_eq!(tree::read_file(&mut |c| Ok(all[c].clone()), &got.child).unwrap(), d, "{f}");
+                    assert_eq!(got.child.entry.exec, f == "a/b/c.txt");
+                }
+                // The other branch did not move.
+                let head = verify::verify_head(&p.pin, &cids::cbor_cid(&body.head), &body.head).unwrap();
+                assert_eq!(head.head, now.version);
+            }
+        }
+        let new = |at: &Cid, name: &str| Job::edit(seed.clone(), 0, state.clone(), name, at, first.record.clone(), commit("top.md", "x", true));
+        assert!(new(&p.content_cid, "refs/heads/old").is_err(), "it has moved");
+        assert!(new(&first.version, "refs/tags/v1").is_err(), "a tag");
+        for (path, text) in [("top.md", "top.md"), ("e/big.bin", "x"), ("a", "x"), ("no.txt", "x")] {
+            let mut job = Job::edit(seed.clone(), 0, state.clone(), "refs/heads/old", &first.version, first.record.clone(), commit(path, text, false)).unwrap();
+            let e = loop {
+                match job.want(4) {
+                    Ok(w) if w.is_empty() => panic!("{path} was edited"),
+                    Ok(w) => w.into_iter().for_each(|c| job.put(c, blocks[&c].clone()).unwrap()),
+                    Err(e) => break e.to_string(),
+                }
+            };
+            assert!(!e.contains("fetched"), "{e}");
+        }
     }
 
     /// A branch that did not move when a path, or the whole pin, was re-keyed.

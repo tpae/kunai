@@ -643,6 +643,43 @@ export async function caughtUp(index, full) {
   throw new Error('The pin kept changing. Try again.');
 }
 
+/// Put `text` in one file of an own folder pin: one commit on the branch
+/// `full`, which has to be at the version `base` still. Otherwise nothing is
+/// published, and the error says `moved` and the `n` it is at. What the edit
+/// needs that is sealed under an older key is sealed again in the same version.
+export async function editFile({ index, full, base, path, text, author, message, git }) {
+  const seed = await getSeed();
+  const pin = K.pin_id(seed, index);
+  let sent = null;
+  for (let tries = 0; ; tries++) {
+    const s = await fetchState(pin);
+    const names = K.names_of(seed, index, s.ipns, s.head, s.version, now());
+    const at = names.branches.find((r) => r.full === full)?.at;
+    // The answer to what was sent before was lost, and it did arrive.
+    if (sent && at === sent.version) return remember(sent);
+    if (at !== base) throw Object.assign(new Error('There is a newer version'), { moved: true, n: at ? (await recordAt(pin, at)).v.n : null });
+    const job = K.Rekey.edit(seed, index, s.ipns, s.head, s.version, full, at, await getBlock(at), path, text, author, message, git, now());
+    try {
+      await sealAgain(job);
+      await stage(job);
+      sent = job.next(now());
+      await postCBOR('/api/v1/publish/batch', sent.body);
+      return await remember(sent);
+    } catch (e) {
+      // 409: something else in the pin changed, perhaps this branch too.
+      if (tries >= 3 || (e.status && e.status < 500 && e.status !== 409 && e.status !== 429)) throw e;
+      if (e.status !== 409) await new Promise((r) => setTimeout(r, 1000 * 2 ** tries));
+    } finally {
+      job.free();
+    }
+  }
+  async function remember(p) {
+    recordSeq(pin, p.seq);
+    await kvSet('usage', null);
+    return p;
+  }
+}
+
 /// Fetch what a re-key job asks for and hand it over, sending what it sealed.
 async function sealAgain(job, progress) {
   for (let want = job.want(PARALLEL); want.length; want = job.want(PARALLEL)) {

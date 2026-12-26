@@ -860,6 +860,74 @@ export class Rekey {
             wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
         }
     }
+    /**
+     * To put `text` in the file at `path` of the branch `name`, which is at
+     * the version `at`, whose record is `record`. `author` and `message` go
+     * into the commit; an empty message says which file changed.
+     * @param {Uint8Array | number[]} seed
+     * @param {number} index
+     * @param {Uint8Array | number[]} ipns
+     * @param {Uint8Array | number[]} head
+     * @param {Uint8Array | number[]} version
+     * @param {string} name
+     * @param {string} at
+     * @param {Uint8Array | number[]} record
+     * @param {string} path
+     * @param {string} text
+     * @param {string} author
+     * @param {string} message
+     * @param {boolean} from_git
+     * @param {number} now
+     * @returns {Rekey}
+     */
+    static edit(seed, index, ipns, head, version, name, at, record, path, text, author, message, from_git, now) {
+        const val12 = +index;
+        const val13 = +from_git;
+        const val14 = +now;
+        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7, ptr8, len8, ptr9, len9, ptr10, len10;
+        try {
+            ptr0 = passArray8ToWasm0(seed, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArray8ToWasm0(ipns, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
+            len2 = WASM_VECTOR_LEN;
+            ptr3 = passArray8ToWasm0(version, wasm.__wbindgen_malloc);
+            len3 = WASM_VECTOR_LEN;
+            ptr4 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len4 = WASM_VECTOR_LEN;
+            ptr5 = passStringToWasm0(at, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len5 = WASM_VECTOR_LEN;
+            ptr6 = passArray8ToWasm0(record, wasm.__wbindgen_malloc);
+            len6 = WASM_VECTOR_LEN;
+            ptr7 = passStringToWasm0(path, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len7 = WASM_VECTOR_LEN;
+            ptr8 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len8 = WASM_VECTOR_LEN;
+            ptr9 = passStringToWasm0(author, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len9 = WASM_VECTOR_LEN;
+            ptr10 = passStringToWasm0(message, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len10 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr10) { wasm.__wbindgen_free(ptr10, len10 * 1, 1); }
+            if (ptr9) { wasm.__wbindgen_free(ptr9, len9 * 1, 1); }
+            if (ptr8) { wasm.__wbindgen_free(ptr8, len8 * 1, 1); }
+            if (ptr7) { wasm.__wbindgen_free(ptr7, len7 * 1, 1); }
+            if (ptr6) { wasm.__wbindgen_free(ptr6, len6 * 1, 1); }
+            if (ptr5) { wasm.__wbindgen_free(ptr5, len5 * 1, 1); }
+            if (ptr4) { wasm.__wbindgen_free(ptr4, len4 * 1, 1); }
+            if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.rekey_edit(ptr0, len0, val12, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7, ptr8, len8, ptr9, len9, ptr10, len10, val13, val14);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return Rekey.__wrap(ret[0]);
+    }
     finish() {
         const ret = wasm.rekey_finish(this.__wbg_ptr);
         if (ret[1]) {

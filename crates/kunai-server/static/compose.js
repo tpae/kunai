@@ -1,7 +1,7 @@
 // A new pin, a new version of one, and the moment after. Keys, sealing and
 // signing happen in this browser; the server gets sealed blocks.
 import * as kunai from './kunai.js';
-import { $, $$, el, icon, copy, size, human, count, day, limits, planName, wireView, secretsIn, KIND_ICON, trusted } from './ui.js';
+import { $, $$, el, icon, copy, count, day, bytesOf, TEXT_MAX, alertBox, secretWords, tooLongWords, tally, drawDiff, wireView, secretsIn, KIND_ICON, trusted } from './ui.js';
 import { addPasskey, saveKeyFile } from './account.js';
 
 const EXT = {
@@ -13,10 +13,6 @@ const TYPE = {
   html: 'HTML', css: 'CSS', sql: 'SQL', cpp: 'C++',
 };
 const typeName = (lang) => TYPE[lang] || lang[0].toUpperCase() + lang.slice(1);
-
-/// A single text holds one block.
-const TEXT_MAX = 1024 * 1024 - 64;
-const bytesOf = (text) => new TextEncoder().encode(text).length;
 
 /// Files and folders the browser is asked about at once.
 const READS = 64;
@@ -112,8 +108,7 @@ export async function editorPage() {
   function say(id, title, words, buttons = [], status) {
     note.hidden = false;
     note.dataset.note = id;
-    note.replaceChildren(el('div', { class: 'alert', role: 'alert' }, icon('alert', 20),
-      el('span', { class: 'said' }, el('strong', {}, title), ...[words].flat().map((w) => (typeof w === 'string' ? el('span', {}, w) : w))), ...buttons));
+    note.replaceChildren(alertBox(title, words, buttons));
     if (status) note.dataset.status = status; else delete note.dataset.status;
   }
   const quiet = (id) => {
@@ -243,13 +238,8 @@ export async function editorPage() {
 
   /// `n` bytes of text are more than a text pin holds.
   function tooLong(n, content) {
-    const file = limits().file_size;
-    if (file && n > file) {
-      say('limit', `This is over the ${planName().toLowerCase()} limit`, `This pin is ${size(n)} and the ${planName().toLowerCase()} plan holds ${human(file)} in one file. Remove something, or get more room.`, [plans()]);
-    } else {
-      say('limit', 'This is too long for one text', `It is ${size(n)}, and a text holds ${human(1 << 20)}. Pin it as a file instead, or remove something.`,
-        base ? [] : [button('Pin it as a file', () => asFile(content), 'as-file')]);
-    }
+    const long = tooLongWords(n);
+    say('limit', long.title, long.words, long.plan ? [plans()] : base ? [] : [button('Pin it as a file', () => asFile(content), 'as-file')]);
   }
 
   function check() {
@@ -266,9 +256,7 @@ export async function editorPage() {
     quiet('limit');
     hits = K.scan_secrets(text.value);
     if (hits.length && dismissed !== text.value) {
-      const first = hits[0];
-      say('secret', hits.length === 1 ? `Line ${first.line} looks like a secret key` : `${hits.length} lines look like secret keys`,
-        [`${hits.length === 1 ? `It looks like: ${first.kind}.` : `${hits.slice(0, 5).map((h) => `Line ${h.line}: ${h.kind}`).join('. ')}.`} Take it out before you pin: every version is kept until you unpin it, and whoever reads it may keep a copy.`],
+      say('secret', ...secretWords(hits),
         [button('Dismiss', () => { dismissed = text.value; quiet('secret'); label(pinLabel()); text.focus(); }, 'dismiss')]);
     } else quiet('secret');
     label(pinLabel());
@@ -413,39 +401,18 @@ export async function editorPage() {
 
   function showDraftDiff() {
     diff = text.value === base.text ? [] : K.line_diff(base.text, text.value);
-    const added = diff.filter((l) => l.op === '+').length;
-    const gone = diff.filter((l) => l.op === '-').length;
+    const words = tally(diff);
     const b = $('#draft-diff');
-    b.textContent = added || gone ? `+${added} −${gone}` : 'No changes yet';
-    b.setAttribute('aria-label', added || gone ? `${added} added, ${gone} removed. Show the changes` : 'No changes yet');
-    if (!$('#diff').hidden) drawDiff();
+    b.textContent = words || 'No changes yet';
+    b.setAttribute('aria-label', words ? `${words.slice(1).replace(' −', ' added, ')} removed. Show the changes` : 'No changes yet');
+    if (!$('#diff').hidden) drawDiff($('#diff'), diff);
   }
 
-  /// The changes with three lines around each, like every diff.
-  function drawDiff() {
-    const near = new Set();
-    diff.forEach((l, i) => { if (l.op !== ' ') for (let j = i - 3; j <= i + 3; j++) near.add(j); });
-    const rows = [];
-    let a = 0;
-    let b = 0;
-    let skipped = 0;
-    const flush = () => { if (skipped) rows.push(el('div', { class: 'skip-lines' }, `${skipped} unchanged ${skipped === 1 ? 'line' : 'lines'}`)); skipped = 0; };
-    diff.forEach((l, i) => {
-      if (l.op !== '+') a++;
-      if (l.op !== '-') b++;
-      if (!near.has(i)) { skipped++; return; }
-      flush();
-      rows.push(el('div', { class: l.op === '+' ? 'add' : l.op === '-' ? 'del' : null }, el('span', { class: 'no' }, String(l.op === '-' ? a : b)),
-        el('span', { class: 'mark' }, l.op === '-' ? '−' : l.op), el('code', {}, l.text)));
-    });
-    flush();
-    $('#diff').replaceChildren(rows.length ? el('div', { class: 'diffs' }, ...rows.slice(0, 4000)) : el('p', { class: 'none' }, 'No changes yet.'));
-  }
   $('#draft-diff').addEventListener('click', (ev) => {
     const d = $('#diff');
     d.hidden = !d.hidden;
     ev.currentTarget.setAttribute('aria-expanded', String(!d.hidden));
-    if (!d.hidden) drawDiff();
+    if (!d.hidden) drawDiff(d, diff);
   });
 
   // --- Pinning ------------------------------------------------------------------------------------

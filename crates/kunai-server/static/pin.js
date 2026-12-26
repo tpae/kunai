@@ -3,7 +3,7 @@
 // is blank, and this opens the pin with its owner's key, on the device. The
 // token of a link and the key are never put in a request.
 import * as kunai from './kunai.js';
-import { $, $$, el, icon, copy, flash, size, count, day, short, span, phone, save, fileIcon, secretsIn, KIND_ICON, wireView, wireLines, trusted } from './ui.js';
+import { $, $$, el, icon, copy, flash, size, count, day, short, span, phone, save, fileIcon, secretsIn, TEXT_MAX, KIND_ICON, wireView, wireLines, trusted } from './ui.js';
 import * as book from './book.js';
 import { showStar, star } from './panel.js';
 import { openSheet, openRail } from './shell.js';
@@ -126,7 +126,7 @@ export async function ownPage() {
     showHistory({ pin, access: got.access, tip: line, view: shown, names, path, n, rowOf }).catch((e) => { console.warn(e); $('#version-count').textContent = 'not read'; });
   }
   const more = compare ? () => comparePage({ pin, access: got.access, names, sides: compare, tip: got.target, rowOf }) : null;
-  await page({ owner: true, index, names, view, d: box.dataset, href: (p) => `${base}${hash(p)}` || base, open: async () => got, old, instead: names ? more : null });
+  await page({ owner: true, index, names, view, d: box.dataset, href: (p) => `${base}${hash(p)}` || base, open: async () => got, old, instead: names ? more : null, tip });
 }
 
 /// The page of a pin that the instance removed, in its owner's browser.
@@ -212,7 +212,7 @@ function blanks({ pin, n, cid, v, name, old, info, latest, before, hash }) {
   for (const x of ['#view', '#details', '.mnav']) $(x).hidden = false;
 }
 
-async function page({ owner, index, names, view, d, href, open, old, instead }) {
+async function page({ owner, index, names, view, d, href, open, old, instead, tip }) {
   const K = kunai.K;
   const { pin } = d;
   const repo = d.repo === 'true';
@@ -406,6 +406,7 @@ async function page({ owner, index, names, view, d, href, open, old, instead }) 
     }
     const text = new TextDecoder().decode(f.bytes);
     if (owner) {
+      if (!whole) offerEdit(f);
       const [kind, html] = (await kunai.renderer()).view(name, f.lang, text);
       const div = el('div', { id: 'rendered', 'data-source': 'browser', 'data-lang': f.lang });
       div.innerHTML = trusted.createHTML(html); // sanitized by kunai-render, as on the server
@@ -459,6 +460,45 @@ async function page({ owner, index, names, view, d, href, open, old, instead }) 
   function downloads(f, name, whole) {
     const button = (id, i) => el('button', { type: 'button', class: 'ib', id, 'aria-label': whole ? 'Download' : 'Download this file', title: whole ? 'Download' : 'Download this file', onclick: () => save(f.bytes, name) }, icon(i, 18));
     if (whole) $('#raw-link').replaceWith(button('raw-link', 'down')); else $('#file-meta').after(button('download', 'dwn'));
+  }
+
+  /// Edit, to the left of the download: a text file on a branch, at its
+  /// latest version. Elsewhere it is there, dimmed, and says why.
+  function offerEdit(f) {
+    if (!view || f.size > TEXT_MAX) return;
+    const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(f.bytes);
+    const ends = text.replaceAll('\r\n', '');
+    const why = view.full.startsWith('refs/tags/') ? 'A tag stays as it is. Switch to a branch to edit.'
+      : old || got.target.cid !== tip.cid ? 'Open the latest version to edit.'
+        : ends.includes('\r') || (ends.includes('\n') && ends !== text) ? 'This file mixes different line ends, which a browser would change. Edit it on your computer.' : null;
+    const b = el('button', { type: 'button', class: 'ghost strong', id: 'edit-file', 'aria-disabled': why ? 'true' : null, title: why || 'Edit this file' }, icon('pen', 16), 'Edit');
+    const parts = () => [$('#file-meta'), b, $('#download'), $('#at-path')];
+    b.addEventListener('click', async () => {
+      if (why || b.disabled) return;
+      b.disabled = true;
+      try {
+        const { editFile } = await kunai.part('edit.js');
+        $('#file-pinned')?.remove();
+        await editFile({ index, names, view, d, access: got.access, target: got.target, last: got.state.h.last ?? got.state.v.n, text, back: () => { for (const x of parts()) x.hidden = false; b.focus(); } });
+        for (const x of parts()) x.hidden = true;
+      } catch (e) { console.warn(e); flash(b.lastChild, 'Not opened'); }
+      b.disabled = false;
+    });
+    $('#file-meta').before(el('span', { class: 'brk' }));
+    $('#file-meta').after(b);
+    justPinned();
+  }
+
+  /// Once, on the file that was edited here a moment ago.
+  function justPinned() {
+    let p = null;
+    try { p = JSON.parse(sessionStorage.getItem('kunai-pinned')); sessionStorage.removeItem('kunai-pinned'); } catch (_) { /* nothing was left */ }
+    if (!p || p.pin !== pin || p.path !== d.path || String(p.n) !== d.n) return;
+    const line = el('div', { class: 'pinned-line', id: 'file-pinned', role: 'status' }, icon('check', 18));
+    $('#crumbs').after(line);
+    // After the line itself, so that it is read out.
+    line.append(el('span', {}, el('b', {}, `v${p.n} is pinned`), `${p.branch ? ` on ${p.branch}` : ''}. v${p.was} is kept in ${phone() ? 'Versions' : 'Details'}.`),
+      el('button', { type: 'button', class: 'ib', 'aria-label': 'Dismiss', onclick: () => { line.remove(); $('#edit-file').focus(); } }, icon('x', 16)));
   }
 
   /// A picture from the bytes just checked. No element ever points at a URL

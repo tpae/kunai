@@ -413,8 +413,8 @@ impl Rekey {
         Ok(Rekey(Job::catch_up(sd, index as u64, state, name, &at, rec).map_err(crate::err)?))
     }
 
-    /// To put `text` in the file at `path` of the branch `name`, which is at
-    /// the version `at`, whose record is `record`. `author` and `message` go
+    /// To put `text` in the file at `path` of the branch `name`, or with no
+    /// `text` to take the file out. The branch is at the version `at`, whose record is `record`. `author` and `message` go
     /// into the commit; an empty message says which file changed.
     #[allow(clippy::too_many_arguments)]
     pub fn edit(
@@ -427,7 +427,7 @@ impl Rekey {
         at: &str,
         record: &[u8],
         path: &str,
-        text: &str,
+        text: Option<String>,
         author: &str,
         message: &str,
         from_git: bool,
@@ -438,7 +438,7 @@ impl Rekey {
         let state = verify::verify_state(&p, ipns, head, version, now as u64).map_err(crate::err)?.0;
         let at = crate::cid(at)?;
         let rec = verify::verify_version(&p, &at, record).map_err(crate::err)?;
-        let commit = Commit { edit: Edit::new(path, text).map_err(crate::err)?, author: author.into(), message: message.into(), from_git };
+        let commit = Commit { edit: Edit::new(path, text.as_deref()).map_err(crate::err)?, author: author.into(), message: message.into(), from_git };
         Ok(Rekey(Job::edit(sd, index as u64, state, name, &at, rec, commit).map_err(crate::err)?))
     }
 
@@ -628,8 +628,12 @@ mod tests {
             let re = rekey::prepare(&seed, 0, &state, &r, 7).unwrap();
             states.push(verify::verify_state(&p.pin, &re.body.ipns, &re.body.head, &re.body.version, 7).unwrap().0);
         }
-        let commit =
-            |path: &str, text: &str, from_git| Commit { edit: Edit::new(path, text).unwrap(), author: "Ada <L>\n".into(), message: String::new(), from_git };
+        let commit = |path: &str, text: &str, from_git| Commit {
+            edit: Edit::new(path, Some(text)).unwrap(),
+            author: "Ada <L>\n".into(),
+            message: String::new(),
+            from_git,
+        };
         for (i, now) in states.iter().enumerate() {
             for path in ["a/b/c.txt", "top.md", "e/f.txt"] {
                 let mut job =
@@ -695,6 +699,62 @@ mod tests {
             };
             assert!(!e.contains("fetched"), "{e}");
         }
+    }
+
+    /// A file is taken out as git would: the folder it leaves empty goes too.
+    #[test]
+    fn a_deletion_is_a_commit() {
+        let seed = Seed::generate();
+        let key = seed.root_key(0, 0);
+        let mut blocks: HashMap<Cid, Vec<u8>> = HashMap::new();
+        let mut build = |paths: &[&str]| {
+            let kids = paths
+                .iter()
+                .map(|p| {
+                    let data = if *p == "big.bin" { vec![0; 2_500_000] } else { p.as_bytes().to_vec() };
+                    let (c, b) = tree::build_file(p.rsplit('/').next().unwrap(), &data, false, &tree::path_key(&key, p).unwrap()).unwrap();
+                    blocks.extend(b);
+                    (p.to_string(), c)
+                })
+                .collect();
+            tree::build_root(kids, &key, &mut |(c, b)| _ = blocks.insert(c, b)).unwrap()
+        };
+        let all = ["a/b/c.txt", "a/d.txt", "big.bin", "top.md"];
+        let wants = [("a/b/c.txt", build(&all[1..])), ("top.md", build(&all[..3])), ("big.bin", build(&[all[0], all[1], all[3]]))];
+        let (one, none) = (build(&["x/only.txt"]), build(&[]));
+        let root = build(&all);
+        let run = |root: &tree::Child, path: &str| {
+            let p = build::prepare_publish_tree(&seed, 0, None, root, None, &[], 5).unwrap();
+            let now = verify::verify_state(&p.pin, &p.body.ipns, &p.body.head, &p.body.version, 5).unwrap().0;
+            let commit = Commit { edit: Edit::new(path, None).unwrap(), author: "Ada".into(), message: String::new(), from_git: true };
+            let mut job = Job::edit(seed.clone(), 0, now.clone(), "refs/heads/main", &now.version, now.record.clone(), commit)?;
+            loop {
+                let w = job.want(4)?;
+                if w.is_empty() {
+                    break;
+                }
+                for c in w {
+                    job.put(c, blocks[&c].clone())?;
+                }
+            }
+            job.finish()?;
+            let next = job.next(9)?.unwrap();
+            let body: kunai_core::wire::BatchBody = kunai_core::records::from_cbor_strict(&next.body).unwrap();
+            let v = verify::verify_version(&p.pin, &next.version, &body.versions[0].version)?;
+            assert_eq!((body.versions.len(), v.prev), (1, Some(now.version)));
+            let meta = verify::open_meta(&v, &key)?;
+            assert_eq!(meta.git.message.as_deref(), Some(format!("Delete {path}\n").as_bytes()));
+            Ok::<_, Error>((v, meta, verify::open_meta(&now.record, &key)?.git.id20()?))
+        };
+        for (root, path, want) in wants.iter().map(|(p, w)| (&root, *p, w)).chain([(&one, "x/only.txt", &none)]) {
+            let (v, meta, before) = run(root, path).unwrap();
+            verify::check_tree_git(&v, &meta, &want.entry.oid(), &[before]).unwrap();
+            assert_eq!(v.tree, Some(want.cid), "{path}");
+        }
+        for path in ["a", "a/b", "no.txt", "top.md/x"] {
+            assert!(run(&root, path).is_err(), "{path}");
+        }
+        assert!(Edit::new("", None).is_err());
     }
 
     /// A branch that did not move when a path, or the whole pin, was re-keyed.

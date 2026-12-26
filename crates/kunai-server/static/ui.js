@@ -73,6 +73,13 @@ export function human(n) {
 }
 
 export const day = (ts) => new Date(ts * 1000).toISOString().slice(0, 10);
+/// The first letters of the first two words of a name, where no picture is.
+export function showInitials(disc, name) {
+  $('.ini', disc)?.remove();
+  const words = (name || '').split(/\s+/).filter(Boolean).slice(0, 2);
+  if (words.length) disc.append(el('span', { class: 'ini', 'aria-hidden': 'true' }, words.map((w) => [...w][0]).join('').toUpperCase()));
+}
+
 export const short = (k) => (k.length <= 9 ? k : `${k.slice(0, 4)}…${k.slice(-4)}`);
 export const count = (n, one, many = `${one}s`) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
 
@@ -298,3 +305,17 @@ const rules = {
   },
 };
 export const trusted = window.trustedTypes ? trustedTypes.createPolicy('kunai', rules) : rules;
+
+/// Copy, and say so on a button that is only an icon.
+export async function copyBy(b, text) {
+  const good = await copy(text);
+  if (b.dataset.said) return good;
+  const svg = $('svg', b);
+  const label = b.getAttribute('aria-label');
+  const mark = icon(good ? 'check' : 'x', svg.getAttribute('width'));
+  b.dataset.said = 'true';
+  b.setAttribute('aria-label', good ? 'Copied' : 'Copy failed');
+  svg.replaceWith(mark);
+  setTimeout(() => { mark.replaceWith(svg); b.setAttribute('aria-label', label); delete b.dataset.said; }, 1400);
+  return good;
+}

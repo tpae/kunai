@@ -199,6 +199,13 @@ async function details(page) {
   if (!(await page.isVisible('#unpin'))) await page.click('#details-toggle');
 }
 
+/// Open what was checked, by its button in the details.
+async function signature(page) {
+  if (!(await page.isVisible('#verify-toggle'))) await page.click('#details-toggle');
+  await page.click('#verify-toggle');
+  await page.waitForSelector('#verified:not([hidden])');
+}
+
 /// Open the owner's Share panel, with the form for a new link or without.
 async function sharing(page, form = false) {
   if (!(await page.isVisible('#share'))) await page.click('#share-link');
@@ -330,4 +337,4 @@ function run(name, body) {
   });
 }
 
-module.exports = { base, sealed, person, passkeys, ready, go, pin, landed, copyShare, newLink, newVersion, publish, learn, tokens, verdict, details, sharing, cli, kunai, text, seen, cliFor, cliIn, folder, accessible, clipboard, run, assert, fs, os, path, execFileSync };
+module.exports = { base, sealed, person, passkeys, ready, go, pin, landed, copyShare, newLink, newVersion, publish, learn, tokens, verdict, details, signature, sharing, cli, kunai, text, seen, cliFor, cliIn, folder, accessible, clipboard, run, assert, fs, os, path, execFileSync };

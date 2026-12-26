@@ -3,10 +3,10 @@
 // is blank, and this opens the pin with its owner's key, on the device. The
 // token of a link and the key are never put in a request.
 import * as kunai from './kunai.js';
-import { $, $$, el, icon, copy, flash, size, count, day, short, span, phone, save, fileIcon, secretsIn, TEXT_MAX, KIND_ICON, wireView, wireLines, trusted } from './ui.js';
+import { $, $$, el, icon, copy, copyBy, flash, size, count, day, short, span, phone, save, fileIcon, secretsIn, TEXT_MAX, KIND_ICON, wireView, wireLines, trusted } from './ui.js';
 import * as book from './book.js';
 import { showStar, star } from './panel.js';
-import { openSheet, openShare } from './shell.js';
+import { openSheet, openShare, openRail } from './shell.js';
 import { where, hashOf, pick, refBar, showHistory, comparePage, kindly, said } from './repo.js';
 
 const SHOW_MAX = 25 * 1024 * 1024;
@@ -186,8 +186,7 @@ function blanks({ pin, n, cid, v, name, old, info, latest, before, hash }) {
   time.dateTime = utc(v.created);
   time.title = utc(v.created);
   time.textContent = day(v.created);
-  $('#mby-key').textContent = 'You';
-  $('#author').textContent = 'You';
+  for (const at of ['#mby-key', '#author']) $(at).textContent = book.seen()?.profile?.name || 'You';
   $('#author-sub').textContent = `v${n} · ${day(v.created)}`;
   $('#signer').textContent = pin;
   $('#fingerprint').textContent = v.content;
@@ -195,7 +194,8 @@ function blanks({ pin, n, cid, v, name, old, info, latest, before, hash }) {
   $('#newer').href = `/p/${pin}${hash}`;
   $('#mnav-n').textContent = `v${n}`;
   $('#version-count').textContent = String(info.latest);
-  $('#permalink span').textContent = short(cid);
+  $('#address-n').textContent = n;
+  for (const [at, whole] of [['#latest-address', pin], ['#permalink', cid]]) { $(at).textContent = short(whole); $(at).title = whole; }
   $('#history ol').replaceChildren(...info.versions.map((x) => {
     const gone = x.removed || x.denied;
     const current = x.n === n;
@@ -241,10 +241,23 @@ async function page({ owner, index, names, view, d, href, open, old, instead, ti
   const showVerified = (on) => {
     panel.hidden = !on;
     $('#verify-toggle').setAttribute('aria-expanded', String(on));
-    if (on && phone()) $('#scroll').scrollTop = 0;
+    if (on) $('#scroll').scrollTop = 0;
+  };
+  /// The panel is at the top of the page, and its button in the details,
+  /// which lie over the page on all but a wide screen.
+  const goToVerified = () => {
+    if (document.documentElement.dataset.sheet) openSheet(null);
+    else if (matchMedia('(max-width:1040px)').matches) openRail(false);
+    showVerified(true);
+    panel.focus({ preventScroll: true });
   };
   document.addEventListener('click', (ev) => {
-    if (ev.target.closest('[data-do="verify"]')) showVerified(panel.hidden);
+    if (!ev.target.closest('[data-do="verify"]')) return;
+    if (panel.hidden || document.documentElement.dataset.sheet) goToVerified(); else showVerified(false);
+  });
+  document.addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-copies]');
+    if (b) copyBy(b, $(`#${b.dataset.copies}`).title);
   });
 
   // The clone line is there when it is asked for.
@@ -312,7 +325,7 @@ async function page({ owner, index, names, view, d, href, open, old, instead, ti
       const top = await kunai.resolvePath(version, '');
       $('#pin-size').textContent = size(top.result.entry.size);
       setKind('folder');
-      if (!path) {
+      if (at.entries) {
         $('#clone-url').textContent = `${$('#clone-url').dataset.base}/${pin}`;
         $('#clone').hidden = false;
         $('#refbar').append(el('button', { type: 'button', class: 'ghost strong', id: 'clone-toggle', 'aria-expanded': 'false', 'aria-controls': 'clone' }, icon('term', 16), 'Clone'));
@@ -322,6 +335,7 @@ async function page({ owner, index, names, view, d, href, open, old, instead, ti
     }
     if (at.entries) await showDirectory(at.entries, path);
     else await showFile(at.entry, path, $('#at-path'));
+    if (owner) justPinned();
     lastChanged(at.entries, path).catch((e) => console.warn(e));
   }
 
@@ -335,7 +349,7 @@ async function page({ owner, index, names, view, d, href, open, old, instead, ti
     const segs = path.split('/').filter(Boolean);
     $('#crumbs').replaceChildren(el('a', { id: 'root-crumb', href: segs.length ? href('') : d.base, 'aria-current': segs.length ? null : 'page' }, d.name),
       ...segs.flatMap((s, i) => [icon('chev', 14), i + 1 === segs.length ? el('span', { 'aria-current': 'page' }, s) : el('a', { href: href(segs.slice(0, i + 1).join('/')) }, s)]),
-      el('span', { class: 'filemeta', id: 'file-meta', hidden: !file }));
+      ...(file ? [el('span', { class: 'brk' })] : []), el('span', { class: 'filemeta', id: 'file-meta', hidden: !file }));
   }
 
   async function showDirectory(signed, path) {
@@ -380,6 +394,7 @@ async function page({ owner, index, names, view, d, href, open, old, instead, ti
       return;
     }
     if (owner) say(size(e.size));
+    if (owner && !whole) offerDelete();
     const picture = fileIcon(name) === 'img';
     if (e.size > SHOW_MAX || (!owner && !picture && e.size > 1 << 20)) {
       step(`Entry ${e.name}: ${size(e.size)}, ${e.cid.slice(0, 16)}…; \`kunai get\` checks the whole file`);
@@ -466,37 +481,60 @@ async function page({ owner, index, names, view, d, href, open, old, instead, ti
   /// The owner's download buttons hand over bytes this browser opened.
   function downloads(f, name, whole) {
     const button = (id, i) => el('button', { type: 'button', class: 'ib', id, 'aria-label': whole ? 'Download' : 'Download this file', title: whole ? 'Download' : 'Download this file', onclick: () => save(f.bytes, name) }, icon(i, 18));
-    if (whole) $('#raw-link').replaceWith(button('raw-link', 'down')); else $('#file-meta').after(button('download', 'dwn'));
+    if (whole) $('#raw-link').replaceWith(button('raw-link', 'down')); else $('#crumbs').append(button('download', 'dwn'));
   }
 
-  /// Edit, to the left of the download: a text file on a branch, at its
-  /// latest version. Elsewhere it is there, dimmed, and says why.
-  function offerEdit(f) {
-    if (!view || f.size > TEXT_MAX) return;
-    const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(f.bytes);
-    const ends = text.replaceAll('\r\n', '');
-    const why = view.full.startsWith('refs/tags/') ? 'A tag stays as it is. Switch to a branch to edit.'
-      : old || got.target.cid !== tip.cid ? 'Open the latest version to edit.'
-        : ends.includes('\r') || (ends.includes('\n') && ends !== text) ? 'This file mixes different line ends, which a browser would change. Edit it on your computer.' : null;
-    const b = el('button', { type: 'button', class: 'ghost strong', id: 'edit-file', 'aria-disabled': why ? 'true' : null, title: why || 'Edit this file' }, icon('pen', 16), 'Edit');
-    const parts = () => [$('#file-meta'), b, $('#download'), $('#at-path')];
+  /// Why the file in view cannot get a new version from here, if so: it has
+  /// to be on a branch, at its latest version. `to` is what was asked.
+  function notHereWhy(to) {
+    if (view.full.startsWith('refs/tags/')) return `A tag stays as it is. Switch to a branch to ${to}.`;
+    return old || got.target.cid !== tip.cid ? `Open the latest version to ${to}.` : null;
+  }
+  /// What edit.js needs to know of the file in view.
+  function inView() {
+    return { index, names, view, d, access: got.access, target: got.target, last: got.state.h.last ?? got.state.v.n };
+  }
+
+  /// A button beside the download that loads edit.js. Where it cannot work
+  /// it is there, dimmed, and says why.
+  function changeButton(id, name, i, why, run) {
+    const b = el('button', { type: 'button', class: 'ib', id, 'aria-disabled': why ? 'true' : null, 'aria-label': why ? `${name}. ${why}` : name, title: why || name }, icon(i, 18));
     b.addEventListener('click', async () => {
       if (why || b.disabled) return;
       b.disabled = true;
       try {
-        const { editFile } = await kunai.part('edit.js');
+        const part = await kunai.part('edit.js');
         $('#file-pinned')?.remove();
-        await editFile({ index, names, view, d, access: got.access, target: got.target, last: got.state.h.last ?? got.state.v.n, text, back: () => { for (const x of parts()) x.hidden = false; b.focus(); } });
-        for (const x of parts()) x.hidden = true;
-      } catch (e) { console.warn(e); flash(b.lastChild, 'Not opened'); }
+        $('#file-delete')?.remove();
+        await run(part, b);
+      } catch (e) { console.warn(e); flash($('#file-meta'), 'Not opened'); }
       b.disabled = false;
     });
-    $('#file-meta').before(el('span', { class: 'brk' }));
-    $('#file-meta').after(b);
-    justPinned();
+    return b;
   }
 
-  /// Once, on the file that was edited here a moment ago.
+  /// Delete, for any file.
+  function offerDelete() {
+    if (!view) return;
+    $('#crumbs').append(changeButton('delete-file', 'Delete', 'trash', notHereWhy('delete'), (part, b) => part.askDelete({ ...inView(), back: () => b.focus() })));
+  }
+
+  /// Edit, for a text file.
+  function offerEdit(f) {
+    if (!view || f.size > TEXT_MAX) return;
+    const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(f.bytes);
+    const ends = text.replaceAll('\r\n', '');
+    const why = notHereWhy('edit')
+      || (ends.includes('\r') || (ends.includes('\n') && ends !== text) ? 'This file mixes different line ends, which a browser would change. Edit it on your computer.' : null);
+    const parts = () => ['#file-meta', '#edit-file', '#delete-file', '#download', '#at-path'].map((x) => $(x));
+    $('#file-meta').after(changeButton('edit-file', 'Edit', 'pen', why, async (part, b) => {
+      await part.editFile({ ...inView(), text, back: () => { for (const x of parts()) x.hidden = false; b.focus(); } });
+      for (const x of parts()) x.hidden = true;
+    }));
+  }
+
+  /// Once, on the file that was edited here a moment ago, or on the folder
+  /// that one was deleted from.
   function justPinned() {
     let p = null;
     try { p = JSON.parse(sessionStorage.getItem('kunai-pinned')); sessionStorage.removeItem('kunai-pinned'); } catch (_) { /* nothing was left */ }
@@ -504,8 +542,8 @@ async function page({ owner, index, names, view, d, href, open, old, instead, ti
     const line = el('div', { class: 'pinned-line', id: 'file-pinned', role: 'status' }, icon('check', 18));
     $('#crumbs').after(line);
     // After the line itself, so that it is read out.
-    line.append(el('span', {}, el('b', {}, `v${p.n} is pinned`), `${p.branch ? ` on ${p.branch}` : ''}. v${p.was} is kept in ${phone() ? 'Versions' : 'Details'}.`),
-      el('button', { type: 'button', class: 'ib', 'aria-label': 'Dismiss', onclick: () => { line.remove(); $('#edit-file').focus(); } }, icon('x', 16)));
+    line.append(el('span', {}, el('b', {}, `v${p.n} is pinned`), `${p.branch ? ` on ${p.branch}` : ''}${p.gone ? `, without ${p.gone}. It is still in v${p.was}.` : `. v${p.was} is kept in ${phone() ? 'Versions' : 'Details'}.`}`),
+      el('button', { type: 'button', class: 'ib', 'aria-label': 'Dismiss', onclick: () => { line.remove(); ($('#edit-file') || $('#root-crumb')).focus(); } }, icon('x', 16)));
   }
 
   /// A picture from the bytes just checked. No element ever points at a URL
@@ -594,15 +632,7 @@ async function page({ owner, index, names, view, d, href, open, old, instead, ti
 
   const link = `${location.origin}${d.link}`;
   if (!owner) {
-    $('#copy-link').addEventListener('click', async (ev) => { flash($('span', ev.currentTarget), (await copy(link)) ? 'Copied' : 'Copy failed'); });
-    if (!codePage) {
-      middle.addEventListener('click', async () => {
-        const good = await copy(link);
-        middle.setAttribute('aria-label', good ? 'Copied' : 'Copy failed');
-        middle.replaceChild(icon(good ? 'check' : 'x', 22), $('svg', middle));
-        setTimeout(() => { middle.setAttribute('aria-label', 'Copy link'); middle.replaceChild(icon('link', 22), $('svg', middle)); }, 1400);
-      });
-    }
+    for (const b of [$('#copy-link'), codePage ? null : middle]) b?.addEventListener('click', () => copyBy(b, link));
   }
 
   // --- The owner ------------------------------------------------------------------------
@@ -632,7 +662,7 @@ async function page({ owner, index, names, view, d, href, open, old, instead, ti
   if (raw && !raw.hidden) more.append(el('button', { type: 'button', onclick: () => raw.click() }, icon('down', 20), 'Download'));
   if (codePage && !owner) more.append(el('button', { type: 'button', id: 'sheet-copy-link', onclick: async (ev) => { flash(ev.currentTarget.lastChild, (await copy(link)) ? 'Copied' : 'Copy failed'); } }, icon('link', 20), el('span', {}, 'Copy link')));
   if (codePage && owner) more.append(el('button', { type: 'button', id: 'sheet-share', onclick: () => { openSheet('links'); } }, icon('link', 20), 'Share links'));
-  more.append(el('button', { type: 'button', onclick: () => { openSheet(null); showVerified(true); } }, icon('shield', 20), 'Signature'));
+  more.append(el('button', { type: 'button', onclick: goToVerified }, icon('shield', 20), 'Signature'));
   $('#history').after(more);
 
   // --- What each version changed ---------------------------------------------------------------
@@ -665,8 +695,19 @@ async function page({ owner, index, names, view, d, href, open, old, instead, ti
       }
     }
   }
-  document.addEventListener('details-open', () => countChanges());
-  if (document.documentElement.dataset.rail) countChanges();
+  /// How long the instance keeps an own pin.
+  let asked = !owner;
+  async function sayKept() {
+    if (asked) return;
+    asked = true;
+    try {
+      const at = await kunai.removedAfter(index);
+      $('#kept-until').textContent = at ? `Kept until ${day(at)}, unless somebody opens it through a link. ` : 'Kept until you unpin it. ';
+    } catch (e) { console.warn(e); asked = false; }
+  }
+  const opened = () => { countChanges(); sayKept(); };
+  document.addEventListener('details-open', opened);
+  if (document.documentElement.dataset.rail) opened();
 
   // The list of pins learns what this page found out about an own pin.
   if (owner && got && got.target.cid === got.state.h.version) {

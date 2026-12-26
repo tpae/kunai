@@ -3,7 +3,7 @@
 import * as kunai from './kunai.js';
 import * as book from './book.js';
 import { panel } from './panel.js';
-import { $, $$, el, short, planName, mac, phone } from './ui.js';
+import { $, $$, el, short, planName, mac, phone, showInitials } from './ui.js';
 
 const root = document.documentElement;
 
@@ -121,12 +121,14 @@ function switchTheme() {
 
 // --- Your pins -----------------------------------------------------------------------
 
+/// How many of them are beside every page.
+const RECENT = 5;
 let side = null;
 let find = null;
 
 export async function refreshPins() {
   side.show();
-  await book.reach(20);
+  await book.reach(RECENT);
   side.show();
 }
 
@@ -147,8 +149,9 @@ function walk(ev) {
 
 let face = null; // the picture as a URL of this page, and which one it is
 
-/// The profile's picture in every place for it, and its name beside the
-/// key. A picture is only ever an <img> of bytes that are one.
+/// The profile's picture, or the initials of its name, in every place for
+/// it, and the name itself. A picture is only ever an <img> of bytes that are
+/// one.
 export async function showWho() {
   const p = book.seen()?.profile;
   const which = p?.avatar ? `${p.avatar} ${p.at}` : null;
@@ -157,12 +160,15 @@ export async function showWho() {
     if (face) URL.revokeObjectURL(face.url);
     face = got ? { which, url: URL.createObjectURL(new Blob([got.bytes], { type: got.type })) } : null;
   }
-  for (const d of $$('.macc .disc, .account .disc, #me-picture')) {
+  for (const d of $$('.macc .disc, .account .disc, .mine .disc, #me-picture')) {
+    showInitials(d, p?.name);
     const old = $('img', d);
     if (old && old.src === face?.url) continue;
     if (old) old.remove();
     if (face) d.append(el('img', { alt: '', src: face.url }));
   }
+  // On a page of an own pin: who wrote it.
+  if ($('.mine') && $('#pin').dataset.pin) for (const at of ['#author', '#mby-key']) $(at).textContent = p?.name || 'You';
   const seed = await kunai.getSeed();
   if (seed) {
     $('.account .key').textContent = p?.name || short(kunai.K.account_id(seed));
@@ -260,8 +266,7 @@ const DO = {
 
 export async function shell() {
   side = panel({
-    scroller: $('.side .lists'), list: $('#mine-list'), count: $('#to-mine .count'), empty: $('#mine-empty'),
-    favorites: $('#favorites'), saved: $('#saved'), height: 42,
+    list: $('#mine-list'), count: $('#to-mine .count'), empty: $('#mine-empty'), max: RECENT,
   });
   find = panel({
     scroller: $('#find .results'), search: $('#q'), list: $('#found'), empty: $('#found-empty'), none: $('#found-none'),

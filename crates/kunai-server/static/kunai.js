@@ -475,6 +475,12 @@ async function usageOf(seed, index) {
   return postCBOR('/api/v1/usage', K.prepare_usage(seed, index, location.origin, now()));
 }
 
+/// When the instance removes an own pin that is in no account and that nobody
+/// opened, or null.
+export async function removedAfter(index) {
+  return (await usageOf(await getSeed(), index)).unclaimed?.removed_after || null;
+}
+
 const USAGE_MINUTES = 10;
 const USAGE_PINS = 8;
 
@@ -643,7 +649,8 @@ export async function caughtUp(index, full) {
   throw new Error('The pin kept changing. Try again.');
 }
 
-/// Put `text` in one file of an own folder pin: one commit on the branch
+/// Put `text` in one file of an own folder pin, or without a `text` take the
+/// file out: one commit on the branch
 /// `full`, which has to be at the version `base` still. Otherwise nothing is
 /// published, and the error says `moved` and the `n` it is at. What the edit
 /// needs that is sealed under an older key is sealed again in the same version.

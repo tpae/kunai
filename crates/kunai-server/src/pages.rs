@@ -109,11 +109,9 @@ fn side(s: &AppState, page: &str) -> Markup {
             }
             div.lists {
                 p.rebuilding role="status" hidden {}
-                (short_list("favorites", "Favorites"))
-                (short_list("saved", "Saved links"))
                 section #mine hidden {
-                    h2.cap { "Your pins" }
-                    ul.lane #mine-list {}
+                    h2.cap { "Recent" }
+                    ul #mine-list {}
                     p #mine-empty hidden { "Nothing pinned yet. Your pins will show up here." }
                 }
                 @if !s.official.pins.is_empty() {
@@ -544,7 +542,7 @@ pub fn own_page(s: &AppState) -> Response {
             }
         }
         div #pin hidden {}
-        (f.rail())
+        (f.rail(s))
     };
     page(shell(s, "Private pin · kunai", "own", main))
 }
@@ -625,17 +623,17 @@ impl Frame<'_> {
                     span #pin-size { @if let Some(n) = self.size { (size(n)) } }
                 }
                 a.back #newer href={ (self.link) (self.at) } hidden[self.owner || self.fixed || self.n == self.latest] { "Back to latest" }
-                button.mby.js type="button" data-do="verify" { span.disc { (icon("key", 11)) } span #mby-key { @if self.official.is_some() { (short_key(self.pin)) } @else { "Shared with you" span.from { ", by " (short_key(self.pin)) } } } (icon("shield", 14)) span.vh.verify-words { "Not checked yet" } }
+                button.mby.js type="button" data-do="verify" { span #mby-key { @if self.official.is_some() { (short_key(self.pin)) } @else { "Shared with you" span.from { ", by " (short_key(self.pin)) } } } (icon("shield", 14)) span.vh.verify-words { "Not checked yet" } }
                 div.acts {
                     @if self.owner {
-                        button.copylink.js #share-link type="button" data-do="share" aria-haspopup="dialog" aria-expanded="false" aria-controls="share" { (icon("link", 16)) span { "Share" } }
                         a.ib #new-version-link href="/" aria-label="New version" title="New version" hidden { (icon("pen", 18)) }
                         a.ib #raw-link hidden href="#" aria-label="Download" title="Download" { (icon("down", 18)) }
+                        button.ib.js #share-link type="button" data-do="share" aria-haspopup="dialog" aria-expanded="false" aria-controls="share" aria-label="Share" title="Share" { (icon("link", 18)) }
                     } @else {
-                        button.copylink.js #copy-link type="button" { (icon("link", 16)) span { "Copy link" } }
                         @if let Some(d) = &self.download { a.ib #raw-link href=(d) download aria-label="Download" title="Download" { (icon("down", 18)) } }
+                        button.ib.js #copy-link type="button" aria-label="Copy link" title="Copy link" { (icon("link", 18)) }
                     }
-                    button.showdetails.js #details-toggle type="button" data-do="rail" aria-controls="details" aria-expanded="false" title="Versions, signature and unpin" { (icon("panel", 18)) span { "Details" } }
+                    button.ib.js #details-toggle type="button" data-do="rail" aria-controls="details" aria-expanded="false" aria-label="Details" title="Details" { (icon("panel", 18)) }
                 }
             }
         }
@@ -663,18 +661,18 @@ impl Frame<'_> {
     fn byline(&self) -> Markup {
         html! {
             div.by {
-                div.line {
-                    span.disc { @if self.official.is_some() { (icon("mk", 24)) } @else { (icon("key", 19)) } }
+                div.line.mine[self.owner] {
+                    span.disc.other[!self.owner && self.official.is_none()] { @if self.official.is_some() { (icon("mk", 24)) } @else { (icon("key", 19)) } }
                     span.who {
                         span #author { @match self.official { Some(o) => (o.author), None => "Shared with you" } }
                         span.sub #author-sub { @if self.official.is_some() { (badge()) " · " } @else if !self.owner { "by " (short_key(self.pin)) " · " } @if !self.owner { "v" (self.n) " · " (day(self.created)) } }
                     }
-                    button.verify.js #verify-toggle type="button" data-do="verify" aria-expanded="false" aria-controls="verified" { (icon("shield", 17)) span.verify-words #verified-status role="status" { "Signed" } }
+                    span.vh.verify-words #verified-status role="status" {}
                 }
-                div.verified #verified hidden {
+                div.verified #verified tabindex="-1" role="group" aria-label="Signature" hidden {
                     p.ok-line { (icon("check", 18)) span { "This version was signed by " span.mono.strong #signer { (self.pin) } } }
                     p.ok-line { (icon("check", 18)) span { "The content matches its fingerprint " span.mono.strong #fingerprint { (self.content) } ", so it has not been changed since." } }
-                    p.bad-line #verify-problem hidden {}
+                    p.bad-line #verify-problem role="alert" hidden {}
                     div.yourself { span { "Check it yourself" } code #verify-command { span { "$" } " kunai verify " @if self.owner { (self.pin) } @else { "<this link>" } } }
                     p.small { "A signature proves which key published this. It does not prove who holds that key." }
                     details { summary { "What was checked" }
@@ -691,7 +689,7 @@ impl Frame<'_> {
 
     /// Details: the versions, how many links there are, the owner's actions. A column on a
     /// wide screen, a sheet from the bottom on a phone.
-    fn rail(&self) -> Markup {
+    fn rail(&self, s: &AppState) -> Markup {
         let mut history: Vec<&VersionRow> = self.versions.iter().collect();
         history.sort_by_key(|v| std::cmp::Reverse(v.n));
         html! {
@@ -731,7 +729,13 @@ impl Frame<'_> {
                         p.small { a #report href="/report" { "Report this link" } }
                     }
                 }
-                span.fingerprint #permalink title="This version's signed record" { (icon_labelled("shield", 16, "Signed")) span { (short_key(self.version)) } }
+                button.signed.js #verify-toggle type="button" data-do="verify" aria-expanded="false" aria-controls="verified" { (icon("shield", 18)) span.verify-words { "Not checked yet" } }
+                section.onipfs {
+                    h2.cap { (icon("globe", 15)) @if s.kubo.is_some() { "On IPFS" } @else { "IPFS addresses" } }
+                    p { "Always the latest" (address("latest-address", "Copy the address of the latest version", self.pin)) }
+                    p { "Only v" span #address-n { @if !self.owner { (self.n) } } (address("permalink", "Copy the address of this version", self.version)) }
+                    p.kept { span #kept-until {} "These are addresses, not share links." }
+                }
                 @if self.owner { button.unpin #unpin type="button" { (icon("x", 16)) "Unpin" } }
             }
             nav.mnav.js aria-label="Pin" hidden[self.owner] {
@@ -742,6 +746,11 @@ impl Frame<'_> {
             }
         }
     }
+}
+
+/// An address on IPFS, with a button that copies it whole.
+fn address(id: &str, label: &str, whole: &str) -> Markup {
+    html! { span.mono.address id=(id) title=(whole) { (short_key(whole)) } button.ib.js type="button" data-copies=(id) aria-label=(label) title="Copy" { (icon("link", 16)) } }
 }
 
 /// The page of a share link. All of it is rendered here; the browser then
@@ -847,7 +856,7 @@ pub fn link_page(s: &AppState, c: LinkPage) -> Response {
             data-link=(c.link) data-base=(c.base) data-path=(c.path) data-name=(name) data-lang=(c.lang.unwrap_or_default())
             data-repo=(folder) data-whole=(c.covers.is_none()) data-fixed=(c.fixed) data-official=(f.official.is_some()) {}
         main.pane #main tabindex="-1" { div.view #view { (f.bar()) div.scroll #scroll { (f.byline()) (content) } } }
-        (f.rail())
+        (f.rail(s))
     };
     let mut r = page(shell(s, &format!("{name} · kunai"), "pin", main));
     r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));

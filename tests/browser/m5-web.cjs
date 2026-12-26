@@ -2,7 +2,7 @@
 // and retries, verification that catches a lying server, new versions with
 // their diff, a reader with a link and one without, your pins, unpinning.
 // Usage: node m5-web.cjs <base-url>
-const { base, person, go, ready, pin: publish, copyShare, newLink, verdict, details, kunai, text, run, clipboard, assert } = require('./lib.cjs');
+const { base, person, go, ready, pin: publish, copyShare, newLink, verdict, details, signature, kunai, text, run, clipboard, assert } = require('./lib.cjs');
 
 const busy = (r) => r.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"busy","message":"server busy"}' });
 const type = (page) => page.textContent('#type-label');
@@ -81,7 +81,7 @@ run('m5-web', async (browser, ok) => {
   assert(await page.locator('#rendered pre [class^="hl-"]').count(), 'code highlighted');
   let v = await verdict(page);
   assert.deepStrictEqual([v.state, v.words], ['verified', 'Signed and unchanged'], v.problem);
-  await page.click('#verify-toggle');
+  await signature(page);
   await page.click('#verified details summary');
   await page.click('#show-verified');
   assert.strictEqual(await page.textContent('#verified-text'), md1);

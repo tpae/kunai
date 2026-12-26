@@ -1031,9 +1031,9 @@ Server-rendered pages, then plain ES modules on top. No framework, no bundler, n
 
 **The token** of a share link is read from the page's own address and stays in the page. No request but those to the link's own address carries it: the page's verification asks for the grant by its lookup ID.
 
-**The panel.** Beside every page, and as a page of its own at `/pins`: favorites, saved links, then every pin with the last changed first. All of it comes from the [account pin](#the-account-pin); no pin is opened to list it.
+**The list of pins.** At `/pins`: favorites, saved links, then every pin with the last changed first. Beside every page: the five that changed last, as "Recent". All of it comes from the [account pin](#the-account-pin); no pin is opened to list it.
 
-- Favorites and saved links are read with the directory of the index, before any of its files. The panel shows the first 8 favorites and 5 links (5 and 5 on `/pins`) and a button for the others.
+- Favorites and saved links are read with the directory of the index, before any of its files. The page shows the first 5 of each and a button for the others.
 - The list reads the files with the newest changes first, as many as the rows in view need, and more as it is scrolled. Only rows in view, and a few around them, are elements. A place whose file was not read yet is drawn as an empty row.
 - Search and the filters by kind run in the browser. The whole list is read when the search field gets the focus, before the first letter, so that no request can depend on what is typed. Words match anywhere in a name, all of them have to.
 - A star is on each row and in the header of an own pin. In the same place a reader's page has "Save this link", which asks for a name.
@@ -1053,14 +1053,15 @@ Server-rendered pages, then plain ES modules on top. No framework, no bundler, n
 
 **A new version** opens with the current text and shows the difference as it is edited. A folder gets new versions from the CLI, git, or by editing one of its files.
 
-**Editing a file in the browser.** The owner's view of a text file in a folder pin has "Edit". It turns the file into a text field, with the draft's difference one press away, and pins one version.
+**Editing a file in the browser.** The owner's view of a text file in a folder pin has "Edit". It turns the file into a text field, with the draft's difference one press away, and pins one version. Every file has "Delete", which asks once and pins one version without it.
 
-- The version is a git commit made in the browser on the tip of the branch in view: that tip is its only parent, one file differs, and the file's mode is kept. `git pull` receives it, and it passes `check_tree_git` like any other. It is sealed and signed with the owner's key before anything is sent.
-- "What changed" is the commit's message; without one it is `Update <path>`. The author is the profile's name, else the short key, with the address `<pin id>@kunai`. The name is in the history from then on, for whoever can clone the pin.
-- If the branch has a newer commit by then, nothing is pinned and the draft stays. If only another branch moved, the version is built again on what is there.
+- The version is a git commit made in the browser on the tip of the branch in view: that tip is its only parent, one file differs or is gone, and the mode of an edited file is kept. `git pull` receives it, and it passes `check_tree_git` like any other. It is sealed and signed with the owner's key before anything is sent.
+- "What changed" is the commit's message; without one it is `Update <path>`. A deletion's is `Delete <path>`. The author is the profile's name, else the short key, with the address `<pin id>@kunai`. The name is in the history from then on, for whoever can clone the pin.
+- If the branch has a newer commit by then, nothing is pinned, and a draft stays. If only another branch moved, the version is built again on what is there.
 - A folder that never came from git gets an ordinary version, by "kunai", and no branch is shown.
 - The scan for secrets and the limits are those of a text pin. There is no Edit for files over 1 MiB, other encodings than UTF-8, symlinks and pictures; it is dimmed on a tag, on an older version, and for a file that mixes line endings. A draft is in the page only, and leaving asks first.
-- Files are not added, renamed or removed here.
+- Delete takes files of any size, pictures and symlinks. It is dimmed on a tag and on an older version. A folder left empty goes too, as in git, and the page then opens the nearest folder that remains. The versions before still have the file, so this is not a way to take back what was published: that is unpinning.
+- Files are not added or renamed here.
 
 **A folder from the browser**
 
@@ -1071,9 +1072,9 @@ Server-rendered pages, then plain ES modules on top. No framework, no bundler, n
 
 **Signed and unchanged**
 
-Verification runs in the browser against the raw blocks: the head and version records, then every directory on the shown path against the tree ID its parent names, the root against the version's signed commit, and a shown file against its git blob ID. The server's listing must name exactly the verified entries. For a link to one path the check follows the route (see [Verifying with one path's key](#verifying-with-one-paths-key)). The panel states the result, the signer, the fingerprint, the `kunai verify` line, and that a signature proves which key published, not who holds it.
+Verification runs in the browser against the raw blocks: the head and version records, then every directory on the shown path against the tree ID its parent names, the root against the version's signed commit, and a shown file against its git blob ID. The server's listing must name exactly the verified entries. For a link to one path the check follows the route (see [Verifying with one path's key](#verifying-with-one-paths-key)). The result is in the details, and a press on it opens the panel at the top of the page; a check that fails opens it by itself. The panel states the signer, the fingerprint, the `kunai verify` line, and that a signature proves which key published, not who holds it.
 
-**Branches, tags and history.** A repository pin's page has a switcher with the branches and the tags, each opened from the sealed names in the browser. The history shows the versions the branch in view reaches, newest first, and marks merges. "Compare" takes two branches, tags or versions and lists the files that differ, with a line diff for text files, skipping equal subtrees; all of it is worked out in the browser from sealed blocks. "New link" offers the branch in view, a tag, or this exact version. Beside it "Clone" opens the lines for git and the CLI. The app moves a branch only by [editing a file](#web-client) on it; it makes and merges none. A reader's page shows only what its link follows. Requests carry pin IDs and CIDs, never a name.
+**Branches, tags and history.** A repository pin's page has a switcher with the branches and the tags, each opened from the sealed names in the browser. The history shows the versions the branch in view reaches, newest first, and marks merges. "Compare" takes two branches, tags or versions and lists the files that differ, with a line diff for text files, skipping equal subtrees; all of it is worked out in the browser from sealed blocks. "New link" offers the branch in view, a tag, or this exact version. Beside it "Clone" opens the lines for git and the CLI. The app moves a branch only by [editing or deleting a file](#web-client) on it; it makes and merges none. A reader's page shows only what its link follows. Requests carry pin IDs and CIDs, never a name.
 
 **Rendering.** Markdown through `pulldown-cmark`, sanitized with `ammonia`. Code is coloured by a small lexer in `kunai-render`, in weights and greys. CSV, TSV and JSON rows are a table, sorted in the browser, with the source one click away. HTML shows its source only and is never run. The same crate renders on the server for a share link and in WebAssembly for the owner.
 
@@ -1092,11 +1093,11 @@ author = "Kunai"          # the default
 
 These pins are listed for signed-out visitors and carry a badge. Only this file gives the badge, to the pin it names; nothing in a pin, a title or a request can. They are ordinary pins signed by a key the operator holds, and the server never has it. The links in this file are the one place where an operator writes tokens down, and they are meant to be read by everyone. `kunai-server guides <dir>` writes the guides from `docs/official/`, filled in for the instance, and `scripts/official-pins.sh` publishes them, makes the links and writes the file.
 
-**Whose pin it is.** On another person's pin the author's line says "Shared with you", with the short key, version and date below. No profile name is shown.
+**Whose pin it is.** On another person's pin the author's line says "Shared with you", with the short key, version and date below. No profile name is shown. On an own pin it has the profile's name, or "You", on this device only. An own picture is shown wherever there is a place for one, else the initials of the name, else a key.
 
 **The account page** has the profile, "Ways back in" and the plan. The ways are the passkeys, the recovery phrase and the key file, with a count above them that warns at one and is a boxed notice at none. A passkey is removed with a question in its row. The phrase counts once three of its words were typed back.
 
-**The frame.** On a wide screen a sidebar holds New pin, Search, Pins, favorites, saved links, the list of pins with the last changed first, and a menu with the account, theme, CLI, About and source. It narrows to its icons, and only its own button does that. Search is a box over the page, for pins and saved links. A pin's versions, fingerprint and Unpin are in one panel behind the "Details" button. The sidebar and that panel stay as they were left.
+**The frame.** On a wide screen a sidebar holds New pin, Search, Pins, the five pins that changed last, and a menu with the account, theme, CLI, About and source. It narrows to its icons, and only its own button does that. Search is a box over the page, for pins and saved links. A pin's versions, the result of the check, its addresses on IPFS and Unpin are in one panel behind the "Details" button. The addresses are the pin's IPNS name and the CID of the version in view; an owner also reads there until when the instance keeps the pin. The sidebar and that panel stay as they were left.
 
 **The look.** Corners are square, surfaces are the page's own black or white with 1px lines between them, and nothing has a shadow. Only what is chosen or pressed is grey.
 

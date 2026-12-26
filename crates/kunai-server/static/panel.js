@@ -1,6 +1,6 @@
-// The list of pins, beside every page and as a page of its own: favorites,
-// saved links, then every pin with the last changed first. A long list is
-// drawn only where it is in view, and read as it is scrolled to.
+// The list of pins. As a page of its own: favorites, saved links, then every
+// pin with the last changed first; a long list is drawn only where it is in
+// view, and read as it is scrolled to. Beside every page: the first few.
 import * as kunai from './kunai.js';
 import * as book from './book.js';
 import { $, $$, el, icon, day, count, KIND_ICON } from './ui.js';
@@ -81,6 +81,14 @@ function lane(ul, scroller, { height, draw, sign, more }) {
   };
 }
 
+/// Draw the rows of a short list again. The one with the focus keeps it.
+function fill(ul, items, draw) {
+  const back = ul.contains(document.activeElement) ? document.activeElement : null;
+  const [id, tag] = [back?.closest('li').dataset.id, back?.localName];
+  ul.replaceChildren(...items.map(draw));
+  if (back) $(tag, $$('li', ul).find((li) => li.dataset.id === id))?.focus();
+}
+
 /// A short list: the first few, and all of them when asked.
 function few(box, max, draw) {
   const ul = $('ul', box);
@@ -89,12 +97,10 @@ function few(box, max, draw) {
   let last = [];
   const show = (items) => {
     last = items;
-    const back = document.activeElement?.closest?.('li')?.dataset.id;
     box.hidden = !items.length;
     $('.cap span', box).textContent = items.length ? items.length.toLocaleString('en-US') : '';
     const some = open ? items : items.slice(0, max);
-    ul.replaceChildren(...some.map(draw));
-    if (back) $$('li', ul).find((li) => li.dataset.id === back)?.querySelector('button')?.focus();
+    fill(ul, some, draw);
     b.hidden = items.length <= max;
     b.textContent = open ? 'Fewer' : `All ${items.length.toLocaleString('en-US')}`;
   };
@@ -104,10 +110,11 @@ function few(box, max, draw) {
 
 /// Wire one panel. `at` has its elements: `root`, `scroller`, `search`,
 /// `list`, `count`, `empty`, `none`, `favorites`, `saved`; `height` of a
-/// row, and whether it is `large`, with version and date. The sidebar has no
-/// `search` and no `none`; the search box has no `count` and no `favorites`.
+/// row, and whether it is `large`, with version and date. The sidebar has the
+/// first `max` rows and no `search`, `none`, `favorites` or `saved`; the
+/// search box has no `count` and no `favorites`.
 export function panel(at) {
-  const here = $('#pin')?.dataset.pin;
+  const here = () => $('#pin')?.dataset.pin; // an own pin is known once it is open
   const at0 = location.origin + location.pathname;
   let type = '';
 
@@ -118,7 +125,7 @@ export function panel(at) {
     b.addEventListener('click', () => star(p.index, b.getAttribute('aria-pressed') !== 'true').catch((e) => { b.title = e.message; }));
     const name = el('span', { class: 'name' }, pinName(p));
     return el('li', { 'data-id': p.pin },
-      el('a', { href: `/p/${p.pin}`, 'aria-current': p.pin === here ? 'page' : null, title: pinName(p), onclick: () => kunai.rememberIndex(p.pin, p.index) },
+      el('a', { href: `/p/${p.pin}`, 'aria-current': p.pin === here() ? 'page' : null, title: pinName(p), onclick: () => kunai.rememberIndex(p.pin, p.index) },
         icon(pinIcon(p), at.large ? 22 : 18),
         at.large ? el('span', { class: 'words' }, name, el('span', { class: 'sub' }, el('span', {}, `v${p.n || 1}`), p.branches ? el('span', { class: 'refs' }, `${count(p.branches, 'branch', 'branches')}${p.tags ? `, ${count(p.tags, 'tag')}` : ''}`) : null, el('span', {}, day(p.updated || p.created || 0)))) : name),
       b);
@@ -150,14 +157,14 @@ export function panel(at) {
       b);
   }
 
-  const long = lane(at.list, at.scroller, {
+  const long = at.max ? (all) => fill(at.list, all.slice(0, at.max), pinRow) : lane(at.list, at.scroller, {
     height: at.height,
     draw: pinRow,
     sign: (p) => `${p.n} ${p.branches} ${p.tags} ${p.updated} ${p.name} ${book.isFavorite(p.index)}`,
     more: (n) => (looking() ? book.all() : book.reach(n)).then(show).catch(console.warn),
   });
-  const favorites = at.favorites ? few(at.favorites, at.large ? 5 : 8, pinRow) : () => {};
-  const saved = few(at.saved, 5, savedRow);
+  const favorites = at.favorites ? few(at.favorites, 5, pinRow) : () => {};
+  const saved = at.saved ? few(at.saved, 5, savedRow) : () => {};
   const words = () => (at.search ? at.search.value : '');
   const looking = () => words().trim() !== '' || type !== '';
 

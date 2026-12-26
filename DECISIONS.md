@@ -3555,3 +3555,33 @@ What it does and how is in SPEC.md, "Editing a file in the browser". The choices
 - Every artboard has a picture of the built screen under its name in `docs/screens`. `s11-ways.cjs` saves those of the recovery phrase and the ways back, `s5-screens.cjs` the others and checks that none is missing.
 - On a phone the switcher stays a menu under its button, where the canvas draws a sheet, and the line after an edit says "kept in Versions", since there is no Details on a phone.
 - `AppLocked` used to be somebody else's private pin. That screen is `AppPrivate` now; the canvas does not draw it.
+
+### D350: a file of a folder pin is deleted in the browser
+
+What it does is in SPEC.md, "Editing a file in the browser". It is the edit of D342 without a text, and all of that holds. The choices:
+
+- **Any file can be deleted,** also one that cannot be edited. Deleting reads nothing of it.
+- **One question, with the focus on Cancel.** It says which version will be without the file and which has it still. Escape closes it.
+- **The branch moved meanwhile: refused,** as for an edit. The question has to be asked again on the new version.
+- **A folder left empty goes with its last file,** since git has no empty folders. The page then opens the first folder above that still has something. The last file of a pin can go too: that is an empty tree, which git accepts. The git helper writes that tree on a fetch now: git says that it has it when it does not, and `git fsck` missed it, also after a push that emptied a repository.
+- **The history shows the commit's subject,** "Delete src/pin.rs", where the canvas has "−1 file": a folder's history shows subjects everywhere.
+- Clone is in every folder of the owner's page now and not only in the first, as the canvas has it on the page after a deletion.
+
+### D351: the page of a pin, quieter
+
+- **Share and Details are icons,** each with its name for a screen reader and as a tooltip. A reader's "Copy link" is one as well, and shows a tick when it was copied.
+- **"Signed and unchanged" is in the details.** The panel it opens stays at the top of the page, gets the focus, and the details close where they would lie over it. A failed check does not wait to be looked for: the panel opens by itself and is read out, and on a phone the shield is beside the author again.
+- **The author of an own pin is the profile's name,** and the avatar its initials. Without a name it is "You" and the key, as before. Another person's pin has the key without a disc.
+
+### D352: addresses on IPFS
+
+- They are the pin's IPNS name and the version's CID, copied bare, without `/ipns/` or `ipfs://`.
+- The heading is "On IPFS" where the instance has an IPFS node, and "IPFS addresses" where it has none: there the addresses are right, but nobody is asked to serve them.
+- **"Kept until <date>, unless somebody opens it through a link."** The canvas says "unless you add a passkey". That is so on the page right after pinning, where the passkey also puts the pin into the account. A passkey added later does not, so it is not promised here.
+- A reader sees the addresses and "These are addresses, not share links", but nothing about how long: that is the owner's to know.
+- On a phone the block keeps its buttons to copy, which the canvas leaves out.
+
+### D353: "Recent" in the sidebar
+
+- Five pins, the last changed first. Favorites, saved links and the whole list are at `/pins`; saved links are found by Search too. A favorite has its star there too.
+- The pin that is open is marked there, also when it is an own one, which it was not.

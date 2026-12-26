@@ -861,8 +861,8 @@ export class Rekey {
         }
     }
     /**
-     * To put `text` in the file at `path` of the branch `name`, which is at
-     * the version `at`, whose record is `record`. `author` and `message` go
+     * To put `text` in the file at `path` of the branch `name`, or with no
+     * `text` to take the file out. The branch is at the version `at`, whose record is `record`. `author` and `message` go
      * into the commit; an empty message says which file changed.
      * @param {Uint8Array | number[]} seed
      * @param {number} index
@@ -873,7 +873,7 @@ export class Rekey {
      * @param {string} at
      * @param {Uint8Array | number[]} record
      * @param {string} path
-     * @param {string} text
+     * @param {string | null | undefined} text
      * @param {string} author
      * @param {string} message
      * @param {boolean} from_git
@@ -902,7 +902,7 @@ export class Rekey {
             len6 = WASM_VECTOR_LEN;
             ptr7 = passStringToWasm0(path, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len7 = WASM_VECTOR_LEN;
-            ptr8 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            ptr8 = isLikeNone(text) ? 0 : passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len8 = WASM_VECTOR_LEN;
             ptr9 = passStringToWasm0(author, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len9 = WASM_VECTOR_LEN;

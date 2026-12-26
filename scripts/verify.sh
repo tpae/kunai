@@ -488,10 +488,13 @@ s12() {
   step "S12 A and B: compression and keyed boundaries (layout 4), against stored vectors; the switch; what an older kunai stored is used again"
   t -p kunai-core --test layout4 --test vectors
   t -p kunai-cli --test cli -- compression_is_a_switch_of_each_pin
+  t -p kunai-cli --test account -- the_account_pin_is_never_compressed
   t -p kunai-server --test data -- what_an_older_kunai_stored_is_used_again
   t -p kunai-server --test repos -- versions_cost_what_changed
   step "S12 C and D: packs, on local disk and in MinIO; what is told is on the disk; a restore cut short"
   t -p kunai-server --test packs --test durable
+  t -p kunai-server --lib -- batch::tests together::tests
+  KUNAI_STRANGER_PACKS=on scripts/stranger.sh
   scripts/minio.sh start
   s3store -p kunai-server --test packs --test durable --test data --test gateway --test repos
   scripts/minio.sh stop

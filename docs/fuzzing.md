@@ -41,6 +41,17 @@ them. After a long run, `scripts/fuzz.sh --minimize` makes the corpus small agai
 
 ## What was run
 
+Session 12 let `http` and `render`, the two that were still reaching new code, run until half an hour would pass with nothing new, or for three hours, with AddressSanitizer.
+**Both ran the full three hours: no crash, no hang, nothing over the memory limit.** Neither came to half an hour without a new edge; they got slower, and did not stop.
+
+| Target | Minutes | Inputs run | Edges at the start | Edges reached | Peak memory, MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `http` | 180 | 10,936,914 | 30,396 | 31,345 | 524 |
+| `render` | 180 | 4,573,360 | 14,058 | 15,490 | 608 |
+
+They ran on the code of the session's start. What the session added to the server's paths (`POST /api/v1/blocks`) and to the formats (layout 4)
+was run for 30 seconds a target, as part of `scripts/verify.sh`, with new inputs made by hand.
+
 Session 11, on the formats of session 10, with AddressSanitizer, two to four targets side by side on four shared cores: an hour each for `http`, `render` and `names`, 16 minutes for each of the others.
 **No crash, no hang, nothing over the memory limit, and so nothing to fix.**
 

@@ -7,6 +7,9 @@
 # version and checks each against its hash; kunai's Kubo sends none and
 # stores none. A repository with branches is there too: only its tips are
 # announced, and the stranger walks from them to every older version.
+# With KUNAI_STRANGER_PACKS=on small blocks share files (SPEC.md, "Packs"), and
+# the HTTPS address asks kunai-server for what the store does not have under
+# its own name, as rule 5 of the CDN rule says.
 #   scripts/stranger.sh [<image of the stranger>...]
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -15,6 +18,7 @@ STRANGERS=("$@")
 [ $# -gt 0 ] || STRANGERS=(ipfs/kubo:v0.41.0 ipfs/kubo:v0.43.2)
 P=${KUNAI_STRANGER_PREFIX:-kunai-stranger}
 RPC=${KUNAI_STRANGER_RPC_PORT:-5029} PORT=${KUNAI_STRANGER_PORT:-8099} OPERATOR=127.0.0.1:${KUNAI_STRANGER_OPERATOR_PORT:-8199}
+PACKS=${KUNAI_STRANGER_PACKS:-off} HOST=127.0.0.1
 cargo build --quiet -p kunai-server -p kunai-cli
 BIN=$PWD/target/debug
 WORK=$(mktemp -d)
@@ -63,7 +67,18 @@ ipfs config --json AutoTLS.Enabled false
 # The test's certificate is its own. The one setting a stranger has changed.
 [ -z "$STRANGER" ] || ipfs config --json HTTPRetrieval.TLSInsecureSkipVerify true
 I
-cat > "$WORK/Caddyfile" <<'C'
+docker network create --internal "$P" >/dev/null
+ASK=
+if [ "$PACKS" = on ]; then
+  # The server listens where the containers of this network reach the machine.
+  HOST=$(docker network inspect -f '{{(index .IPAM.Config 0).Gateway}}' "$P")
+  ASK="@none {
+			path /ipfs/*
+			not file
+		}
+		reverse_proxy @none $HOST:$PORT"
+fi
+cat > "$WORK/Caddyfile" <<C
 {
 	auto_https disable_redirects
 	log {
@@ -76,13 +91,13 @@ https://blocks.kunai.test {
 	@blocks path /ipfs/* /ipns/*
 	handle @blocks {
 		root * /store
+		$ASK
 		header Content-Type application/vnd.ipld.raw
 		file_server
 	}
 	respond 404
 }
 C
-docker network create --internal "$P" >/dev/null
 docker run -d --name "$P-dht" --network "$P" -v "$WORK/init:/container-init.d:ro" -e DHT= -e RPC_OPEN= -e STRANGER= "$NODE" >/dev/null
 docker run -d --name "$P-web" --network "$P" --network-alias blocks.kunai.test \
   -v "$WORK/data/store:/store:ro" -v "$WORK/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2 >/dev/null
@@ -99,9 +114,9 @@ up node 1
   \"/dns/blocks.kunai.test/tcp/443/https\"
 ]" ] || fail "the node does not announce the block address"
 
-export KUNAI_DATA=$WORK/data KUNAI_BIND=127.0.0.1:$PORT KUNAI_OPERATOR_BIND=$OPERATOR KUNAI_PUBLIC_URL=http://127.0.0.1:$PORT RUST_LOG=warn
+export KUNAI_DATA=$WORK/data KUNAI_BIND=$HOST:$PORT KUNAI_OPERATOR_BIND=$OPERATOR KUNAI_PUBLIC_URL=http://$HOST:$PORT KUNAI_PACKS=$PACKS RUST_LOG=warn
 export KUNAI_BLOCK_URL=https://blocks.kunai.test KUNAI_KUBO_API=http://127.0.0.1:$RPC KUNAI_DISK_HIGH_WATER_PCT=${KUNAI_DISK_HIGH_WATER_PCT:-90}
-export KUNAI_CONFIG_DIR=$WORK/cli KUNAI_INSTANCE=http://127.0.0.1:$PORT
+export KUNAI_CONFIG_DIR=$WORK/cli KUNAI_INSTANCE=http://$HOST:$PORT
 "$BIN/kunai-server" serve & SERVER=$!
 for _ in $(seq 50); do curl -s "$KUNAI_INSTANCE/healthz" >/dev/null && break; sleep 0.2; done
 # No sqlite3 command is needed: many Linux machines have none.
@@ -111,7 +126,7 @@ BEFORE=$(size)
 
 mkdir -p "$WORK/folder/sub"
 head -c 9000000 /dev/urandom > "$WORK/folder/weights.bin"
-for i in 1 2 3; do echo "file $i" > "$WORK/folder/sub/$i.txt"; done
+for i in $(seq 40); do echo "file $i" > "$WORK/folder/sub/$i.txt"; done
 echo "a single text" > "$WORK/text"
 pin() { sed -n 's/.*"pin": "\([^"]*\)".*/\1/p' | head -1; }
 FOLDER=$("$BIN/kunai" --json publish "$WORK/folder" 2>/dev/null | pin)
@@ -142,6 +157,11 @@ for c in $TIPS; do has "$c" || fail "the tip $c is not announced"; done
 for c in $OLD; do ! has "$c" || fail "$c is announced and is not a tip"; done
 pass "the 3 tips of the repository are announced and the 4 versions behind them are not"
 
+PACKED=$(sql "SELECT count(*) FROM packed")
+[ "$PACKS" = off ] && [ "$PACKED" = 0 ] || { [ "$PACKS" = on ] && [ "$PACKED" -gt 40 ]; } || fail "$PACKED blocks are in packs"
+# A block as it is stored, or out of its pack.
+stored() { cat "$WORK/data/store/ipfs/$1" 2>/dev/null || curl -fsS "$KUNAI_INSTANCE/ipfs/$1?format=raw"; }
+
 for image in "${STRANGERS[@]}"; do
   docker rm -fv "$P-b" >/dev/null 2>&1 || true
   mkdir -p "$WORK/init-b"; cp "$WORK/init/900-test.sh" "$WORK/init-b/"
@@ -158,7 +178,7 @@ for image in "${STRANGERS[@]}"; do
     [ "$(sort -u "$WORK/refs")" = "$WANT" ] || fail "$image: $what: got $(sort -u "$WORK/refs" | wc -l) blocks, the pin has $(echo "$WANT" | wc -l)"
     # `ipfs` checks every block it is sent; so does this, against the store.
     for c in $WANT; do
-      [ "$(ipfs b block get --offline "$c" | shasum -a 256)" = "$(shasum -a 256 < "$WORK/data/store/ipfs/$c")" ] || fail "$c differs"
+      [ "$(ipfs b block get --offline "$c" | shasum -a 256)" = "$(stored "$c" | shasum -a 256)" ] || fail "$c differs"
     done
     pass "$image resolved a $what's name and fetched all $(echo "$WANT" | wc -l | tr -d ' ') blocks in $(( $(date +%s) - T0 )) s, each matching its hash"
   done
@@ -172,5 +192,5 @@ GREW=$(( $(size) - BEFORE ))
 for c in $(sql "SELECT cid FROM held WHERE data = 1 AND cid NOT IN (SELECT content_cid FROM versions WHERE tree = 1)"); do
   ! ipfs node block stat --offline "$c" >/dev/null 2>&1 || fail "content block $c is in kunai's Kubo"
 done
-pass "kunai's Kubo sent 0 blocks (the block address answered $GETS requests), holds no content, and grew by $GREW bytes for $(du -sk "$WORK/data/store" | cut -f1) KiB published"
+pass "kunai's Kubo sent 0 blocks (the block address answered $GETS requests), holds no content, and grew by $GREW bytes for $(du -sk "$WORK/data/store" | cut -f1) KiB published; $PACKED blocks were in packs"
 echo "stranger: all checks passed"

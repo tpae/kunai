@@ -179,3 +179,21 @@ fn the_account_pin_is_not_an_ordinary_pin() {
     let live = info["versions"].as_array().unwrap().iter().filter(|v| v["removed"] != true).count();
     assert!((1..=account::KEEP as usize + 1).contains(&live), "{live} versions are live");
 }
+
+/// How large the account pin's blocks are says how long a title is, as ever,
+/// and nothing of what is in it: it holds the tokens of share links beside
+/// names that others may have chosen.
+#[test]
+fn the_account_pin_is_never_compressed() {
+    let s = start();
+    let bytes = |title: &str| {
+        let m = Machine::new(&s);
+        let f = m.file("f", "x\n");
+        let pin = m.ok(&["publish", "--title", title, &f]);
+        m.ok(&["share", &pin]);
+        assert_eq!(names(&m), [title]);
+        kunai_cli::Instance::new(&s.base).usage(&seed(&m), Some(account::FIRST)).unwrap()["usage"]["bytes"].as_u64().unwrap()
+    };
+    let noise: String = (0..150u32).map(|i| char::from(b'a' + (i.wrapping_mul(2_654_435_761) >> 13) as u8 % 26)).collect();
+    assert_eq!(bytes(&"a".repeat(150)), bytes(&noise));
+}

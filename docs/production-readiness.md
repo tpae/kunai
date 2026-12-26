@@ -1,6 +1,6 @@
 # Is kunai ready for strangers?
 
-As of session 11. Not yet: the code is in a state to be tried in public, and nobody has done so. Every
+As of session 12. Not yet: the code is in a state to be tried in public, and nobody has done so. Every
 result here was made on one machine without a public network. What is left needs a server, or a decision of the owner.
 
 **Status.** *Fixed and tested*: a test in this repository fails without it, and is named. *Fixed, offline only*: tested, but what it
@@ -28,7 +28,7 @@ here. *Deferred*: known and left. `scripts/docs-test.sh` checks that each test n
 | Slow or many senders could hold memory and connections | high | Fixed and tested | `unfinished_bodies_share_a_bounded_memory`, `one_address_cannot_take_every_connection`, `a_reader_that_stops_is_let_go` |
 | A flood from many addresses | high | Needs a server: only a CDN helps against requests. Against *publishing* an operator can ask for proof of work (off by default) | `a_pin_without_an_account_needs_work_and_one_answer_does_for_it`; [what it costs](self-hosting.md#a-flood-from-many-addresses) |
 | Records made to break the parser: nesting without end, sums that overflow | high | Fixed and tested | `a_tree_nested_without_end_does_not_stop_the_server`, `numbers_the_index_cannot_hold_are_refused`, 14 fuzz targets: `the_corpus_runs_clean` |
-| Fuzzing since the formats of session 10 was 30 seconds for each target | medium | Fixed: 16 minutes each, an hour for `http`, `render` and `names`. Nothing found; `http` and `render` still reached new code at the end. A night would be better | [fuzzing.md](fuzzing.md#what-was-run) |
+| Fuzzing since the formats of session 10 was 30 seconds for each target | medium | Fixed: 16 minutes each, and three hours each for `http` and `render`. Nothing found; both still reached new code at the end | [fuzzing.md](fuzzing.md#what-was-run) |
 | A signed command could be used twice | medium | Fixed and tested | `a_claim_sent_again_does_not_undo_what_came_after`, `a_command_for_another_time_place_or_purpose_is_refused` |
 | The same block could be opened as two texts under two keys | medium | Fixed and tested, for sealed blocks. Metadata and grants do not commit to their key | `a_block_with_another_nonce_is_refused`; the brief, question 3 |
 | Names in a pin could send commands to a terminal | medium | Fixed and tested | `names_do_not_reach_the_terminal_as_commands` |
@@ -73,15 +73,17 @@ here. *Deferred*: known and left. `scripts/docs-test.sh` checks that each test n
 
 | Gap | How bad | Status | Evidence |
 | --- | --- | --- | --- |
-| **One writer**: about 780 publishes a second here | medium | Deferred: group commit is next | [scaling.md](scaling.md) |
+| **One writer** | medium | Better, and tested: publishes that arrive together are one transaction. Short of what was aimed at: a publish still waits for four flushes in a row | `each_job_stands_and_falls_alone`, `nobody_is_told_of_what_was_lost`; [scaling.md](scaling.md) |
 | Readers waited for writers | medium | Fixed, measured | [bench/one-server](bench/one-server): links at 16 clients from 2,558 to 5,428 a second |
 | A small unpin waited for everybody's removals | medium | Fixed and tested | `an_unpin_waits_for_its_own_blocks_alone`, `unpins_at_once_each_wait_for_their_blocks` |
-| **An unpin is still slow on a saturated server**: half take over 0.9 s with 256 clients at once | low | Deferred: it answers only when the blocks are gone, and waits for the one writer | [scaling.md](scaling.md) |
+| An unpin was slow on a saturated server: half took over 1.7 s with 256 clients at once | low | Better: about a third of that. It answers only when the blocks are gone | [scaling.md](scaling.md) |
 | Kubo falls behind a long burst | medium | Deferred: it catches up at 300 versions a second | [scaling.md](scaling.md) |
 | **Nobody knows how long IPNS puts take on the public network.** If 30 s, 92,000 pins are the limit | high | Needs a server | `scripts/ipns-measure.sh` |
-| Long histories cloned slowly over a real distance | medium | Fixed and tested | `a_long_history_is_read_ahead` |
+| Long histories cloned slowly over a real distance | medium | Fixed and tested | `a_long_history_is_read_ahead`, `a_large_fetch_that_breaks_off_leaves_nothing_half_done` |
+| A first publish into an object store made one object for each small file | medium | Fixed and tested, with MinIO: small blocks share objects (`KUNAI_PACKS`). R2 was never used | `small_blocks_share_an_object_and_nobody_can_tell`, `a_kill_at_any_step_loses_nothing` |
+| A history took 16 times git's space | medium | Better: about 6 times, by compression. Differences between versions are not stored | [performance.md](performance.md#session-12-smaller-and-farther-away) |
 | The app's page takes 120 MB | low | 7 MB less on the pages that seal nothing; the rest is Chromium | `tests/browser/s9-memory.cjs` |
-| All speeds are loopback speeds of a shared machine | medium | Needs a server | [scaling.md](scaling.md) |
+| All speeds were loopback speeds of a shared machine | medium | Better: measured with 20 and 80 ms of delay put in. Loss, small bandwidth and a second machine still need a server | [performance.md](performance.md#session-12-smaller-and-farther-away) |
 
 ## Operations
 
@@ -111,6 +113,7 @@ here. *Deferred*: known and left. `scripts/docs-test.sh` checks that each test n
 | An IPFS node of a stranger fetched a pin on a closed network only | medium | Needs a server | `scripts/stranger.sh`, `scripts/exit-test.sh` (never run) |
 | A cancelled folder upload in the browser starts over | low | Deferred | |
 | Commit messages and file names are not scanned for secrets | low | Deferred | |
+| The app cannot turn compression off for a pin; the CLI can, and the app keeps to what is set | low | Deferred | D324 |
 
 ## What was not to be started, and what was learned about it
 

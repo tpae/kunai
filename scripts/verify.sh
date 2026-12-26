@@ -502,6 +502,7 @@ s12() {
   t -p kunai-server --test gateway -- several_blocks_in_one_request
   t -p kunai-server --test app -- the_apps_files_are_sent_small
   t -p kunai-server --lib -- pages_name_their_modules
+  t -p kunai-cli --test git -- a_history_is_sealed_as_its_files_are a_large_fetch_that_breaks_off
   scripts/browser-test.sh tests/browser/s12-together.cjs
 }
 

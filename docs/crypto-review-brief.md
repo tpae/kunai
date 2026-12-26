@@ -242,7 +242,7 @@ unique, and claims are remembered (D242).
 Session 12. SPEC.md, "Compression"; `squeeze.rs`; vectors `layout_4_blocks`, checked by `vectors/check_v4.py`.
 
 **Built.** `P` is the text of a file block, or the CBOR entries of a folder. `Z = 0x01 ‖ zstd(P)`, one frame, a fixed
-level and a fixed public dictionary. If `|Z| < |P|`, the block is `seal_det(K, "kunai/v4/file" ‖ pin, Z)` (or `tree`),
+level and a fixed public dictionary. (From 256 KiB on, `P` is first tried at the fastest level, and counts as not compressible if that finds nothing.) If `|Z| < |P|`, the block is `seal_det(K, "kunai/v4/file" ‖ pin, Z)` (or `tree`),
 else `seal_det(K, "kunai/v2/file" ‖ pin, P)` as always. The nonce is over `Z`, not `P`. A reader tries the `v4` label,
 then the `v2` one; it opens at most one of them, but for a forgery.
 

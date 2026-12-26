@@ -52,19 +52,22 @@ pub fn header(roots: &[Cid]) -> Vec<u8> {
 
 /// Append one block to a stream.
 pub fn put_block(out: &mut Vec<u8>, cid: &Cid, bytes: &[u8]) {
-    let c = cid.to_bytes();
-    put_varint(out, (c.len() + bytes.len()) as u64);
-    out.extend_from_slice(&c);
+    out.extend_from_slice(&frame(cid, bytes.len()));
     out.extend_from_slice(bytes);
 }
 
-/// What [`put_block`] writes before the bytes of a block of `size` bytes:
-/// the number of bytes.
+/// What [`put_block`] writes before the bytes of a block of `size` bytes.
+pub fn frame(cid: &Cid, size: usize) -> Vec<u8> {
+    let c = cid.to_bytes();
+    let mut out = Vec::with_capacity(48);
+    put_varint(&mut out, (c.len() + size) as u64);
+    out.extend_from_slice(&c);
+    out
+}
+
+/// The length of [`frame`].
 pub fn framing(cid: &Cid, size: usize) -> usize {
-    let c = cid.to_bytes().len();
-    let mut n = vec![];
-    put_varint(&mut n, (c + size) as u64);
-    n.len() + c
+    frame(cid, size).len()
 }
 
 /// Decodes a stream fed to it in pieces.

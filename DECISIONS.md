@@ -3455,3 +3455,16 @@ A commit is built on the one before it, so the import of a history used one core
 ### D334: what may be kept between blocks
 
 A new zstd compressor is made for every block, because a used one could give other bytes (D310). To *de*compress, one context per thread is used again: the bytes that come out do not depend on it, and making one, with the dictionary, took longer than most blocks do. The same goes for zlib in git's packs, whose bytes nobody compares.
+
+### D335: a large block is tried at the fastest level first, and the compressor's memory is kept
+
+Publishing 1 GiB of random bytes had become 45% slower than the baseline (8.05 s against 5.5). It was not the search for matches, which gives up fast, but the megabytes of tables around it: fresh pages from the system for each block, then cleared.
+
+- **From 256 KiB on, level 1 is asked first**, whose tables are small. If it does not make the block smaller, level 9 is not asked. Large files are mostly archives, pictures and video. Of some 700 blocks of programs and archives on this machine one was given up that level 9 would have made 1,550 bytes smaller. What comes out for a given text changes, so this is in SPEC.md, and it was decided before anything was released with layout 4.
+- **A new context in used memory.** D310 stands: no context is used twice. But zstd can start one in memory that the caller gives it, and that memory is kept. Its source clears what it is going to read, and the test fills the memory with rubbish and compares with a context in new memory (`kept_memory_gives_the_bytes_that_new_memory_gives`); all 16,828 blocks of the Go repository came out the same too. Such a context starts with every parameter at 0 and not at its default, which the test found: it is reset first.
+
+### D336: the first pass over a large file is a line of steps
+
+Reading, git's ID, looking for marks, cutting, and sealing on all cores ran in turns, 16 MiB at a time, and most cores waited. Now each step has its own thread and a queue of four pieces before it, so memory stays bounded. The search for marks looks at four places at once; the cuts are the same (`four_places_at_once_see_what_one_sees`). A block is also sent without being copied behind its frame.
+
+1 GiB of random bytes now takes 5.7 s, where the baseline took 5.2. What is left is the search itself, which fixed pieces did not need.

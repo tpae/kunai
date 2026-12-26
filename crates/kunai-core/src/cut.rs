@@ -50,18 +50,41 @@ impl Knife {
     /// follows `before`: at least the [`BEFORE`] bytes in front of it, or all
     /// there are. So parts of a file can be looked through side by side.
     pub fn marks(&self, before: &[u8], data: &[u8], at: u64) -> Vec<Mark> {
-        let mut h = 0u64;
-        for b in &before[before.len().saturating_sub(BEFORE)..] {
-            h = (h << 1).wrapping_add(self.table[*b as usize]);
-        }
-        let mut out = Vec::with_capacity(data.len() / 200);
-        for (i, b) in data.iter().enumerate() {
-            h = (h << 1).wrapping_add(self.table[*b as usize]);
-            if h >> 56 == 0 {
-                out.push(self.mark(h, at + i as u64 + 1));
+        // Each byte waits for the hash before it, so four places are looked at
+        // in turns. A hash holds the last 64 bytes and nothing older.
+        let quarter = data.len() / 4;
+        let starts = [0, quarter, 2 * quarter, 3 * quarter];
+        let warm = |b: &[u8]| b[b.len().saturating_sub(BEFORE)..].iter().fold(0, |h, b| self.roll(h, *b));
+        let mut h = starts.map(|s| if s < BEFORE { warm(&[before, &data[..s]].concat()) } else { warm(&data[..s]) });
+        // Which places ask is found first: with the ranks in between, the
+        // hashes would not stay in registers.
+        let mut asked: [Vec<(u64, u64)>; 4] = starts.map(|_| Vec::with_capacity(data.len() / 800));
+        let part = |i: usize| &data[starts[i]..starts[i] + quarter];
+        for (i, (((a, b), c), d)) in part(0).iter().zip(part(1)).zip(part(2)).zip(part(3)).enumerate() {
+            h = [self.roll(h[0], *a), self.roll(h[1], *b), self.roll(h[2], *c), self.roll(h[3], *d)];
+            if h[0].min(h[1]).min(h[2]).min(h[3]) >> 56 == 0 {
+                Self::note(&mut asked, &h, i as u64);
             }
         }
-        out
+        let mut h = h[3];
+        for (i, b) in data.iter().enumerate().skip(4 * quarter) {
+            h = self.roll(h, *b);
+            if h >> 56 == 0 {
+                asked[3].push((h, (i - starts[3]) as u64));
+            }
+        }
+        asked.iter().zip(starts).flat_map(|(a, s)| a.iter().map(move |(h, i)| self.mark(*h, at + s as u64 + i + 1))).collect()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn note(asked: &mut [Vec<(u64, u64)>; 4], h: &[u64; 4], i: u64) {
+        asked.iter_mut().zip(h).filter(|(_, h)| **h >> 56 == 0).for_each(|(a, h)| a.push((*h, i)));
+    }
+
+    #[inline(always)]
+    fn roll(&self, h: u64, b: u8) -> u64 {
+        (h << 1).wrapping_add(self.table[b as usize])
     }
 
     fn mark(&self, h: u64, at: u64) -> Mark {
@@ -182,6 +205,22 @@ mod tests {
             most = most.max(changed);
         }
         assert!(most < 10 << 20, "{most} bytes changed");
+    }
+
+    /// As SPEC.md has it: one byte after the other.
+    #[test]
+    fn four_places_at_once_see_what_one_sees() {
+        let (knife, data) = (Knife::new(&key(1)), noise(40_000, 5));
+        for (from, len) in [(0, 0), (0, 1), (0, 3), (0, 70), (0, 300), (10, 255), (63, 256), (64, 1023), (5000, 35_000)] {
+            let (mut h, mut want) = (0, vec![]);
+            for (i, b) in data[..from + len].iter().enumerate() {
+                h = knife.roll(h, *b);
+                if i >= from && h >> 56 == 0 {
+                    want.push(knife.mark(h, i as u64 + 1));
+                }
+            }
+            assert_eq!(knife.marks(&data[..from], &data[from..from + len], from as u64), want, "{from} {len}");
+        }
     }
 
     #[test]

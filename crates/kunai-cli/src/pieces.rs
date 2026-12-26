@@ -5,29 +5,30 @@
 //! that changed in between is found out by its hash.
 
 use crate::blocks::Get;
-use crate::par;
 use crate::repo::human;
 use anyhow::{Context, Result, anyhow, bail};
 use bytes::Bytes;
 use kunai_core::SEAL_OVERHEAD;
 use kunai_core::car;
 use kunai_core::cids::Cid;
-use kunai_core::cut::{BEFORE, Cuts, Knife, LEAST};
+use kunai_core::cut::{BEFORE, Cuts, Knife, LEAST, Mark};
 use kunai_core::git::{BlobHasher, Oid};
 use kunai_core::keys::NodeKey;
 use kunai_core::scan::{self, Finding};
 use kunai_core::tree::{self, CHUNK, Child, Cut, Kind};
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{IsTerminal, Read};
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Pieces of a file read and sealed together in the first pass.
-const TOGETHER: usize = 16;
+/// How much of a file waits for each step of the first pass, in pieces.
+const WAITING: usize = 4;
 
 /// A file up to this size is read once and kept.
 pub const SMALL: u64 = 256 << 10;
@@ -139,11 +140,15 @@ impl Piece {
     pub fn seal(&self, cid: &Cid) -> Result<Vec<u8>> {
         let (got, block) = match &*self.from {
             From::File { content, key } => {
-                let mut buf = vec![0; self.len as usize];
+                // Kept by the thread that sends, for its next piece.
+                thread_local!(static READ: RefCell<Vec<u8>> = const { RefCell::new(vec![]) });
+                let mut buf = READ.take();
+                buf.resize(self.len as usize, 0);
                 // What was not worth compressing the first time is not tried again.
                 let key = &key.clone().squeezing(key.squeezes() && self.size < self.len + SEAL_OVERHEAD as u32);
                 content.read_at(&mut buf, self.at).map_err(|e| anyhow!("reading {} again: {e}", content.name()))?;
                 let b = tree::seal_piece(key, &buf);
+                READ.set(buf);
                 if b.0 != *cid {
                     bail!("{} changed while it was being uploaded; run the same command again", content.name());
                 }
@@ -183,38 +188,55 @@ pub fn file(name: &str, content: Content, size: u64, exec: bool, key: &NodeKey, 
         let (cid, b) = tree::seal_piece(key, p);
         (cid, p.len() as u64, b.len() as u32)
     };
-    let (knife, mut cuts) = (Knife::new(key), Cuts::new(size));
-    // What was read of the piece that is not ended yet, and a little before it.
-    let (mut left, mut left_at, mut start): (Vec<u8>, u64, u64) = (vec![], 0, 0);
-    each_batch(&content, size, TOGETHER, |parts| {
-        std::thread::scope(|s| {
-            s.spawn(|| parts.iter().for_each(|p| hasher.update(p)));
-            if size <= CHUNK as u64 {
-                made.push(seal(parts[0]));
-                return;
-            }
-            let old = left.len();
-            left.reserve_exact(TOGETHER * CHUNK + CHUNK);
-            parts.iter().for_each(|p| left.extend_from_slice(p));
-            let new: Vec<usize> = (old..left.len()).step_by(CHUNK).collect();
-            let marks = par::map(&new, |from| {
-                let to = left.len().min(from + CHUNK);
-                knife.marks(&left[from.saturating_sub(BEFORE)..*from], &left[*from..to], left_at + *from as u64)
+    if size <= CHUNK as u64 {
+        each_chunk(&content, size, |p| {
+            hasher.update(p);
+            made.push(seal(p));
+            Ok(())
+        })
+    } else {
+        // Reading, the git ID, cutting and sealing side by side (D336). The
+        // queues hold a few MiB each, whatever the file has.
+        let (to_hash, hashed) = sync_channel::<Chunk>(WAITING);
+        let (to_cut, uncut) = sync_channel::<Chunk>(WAITING);
+        let (to_marked, marked) = sync_channel(WAITING);
+        let (to_seal, unsealed) = sync_channel::<(usize, Vec<u8>)>(WAITING);
+        let unsealed = Arc::new(Mutex::new(unsealed));
+        let sealed = Mutex::new(vec![]);
+        let read = std::thread::scope(|s| {
+            s.spawn(|| {
+                for p in hashed {
+                    hasher.update(&p);
+                }
             });
-            marks.into_iter().for_each(|m| cuts.add(m));
-            let seen = left_at + left.len() as u64;
-            let mut ready = vec![];
-            while let Some(end) = cuts.next(seen) {
-                ready.push((start - left_at) as usize..(end - left_at) as usize);
-                start = end;
+            s.spawn(|| mark(key, uncut, to_marked));
+            s.spawn(|| cut(size, marked, to_seal));
+            for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get()) {
+                let (unsealed, sealed, seal) = (unsealed.clone(), &sealed, &seal);
+                s.spawn(move || {
+                    loop {
+                        let next = unsealed.lock().unwrap().recv();
+                        let Ok((n, p)) = next else { return };
+                        let b = seal(&p);
+                        sealed.lock().unwrap().push((n, b));
+                    }
+                });
             }
-            made.extend(par::map(&ready, |r| seal(&left[r.clone()])));
-            let done = (start - left_at) as usize;
-            let done = done.saturating_sub(BEFORE);
-            left.drain(..done);
-            left_at += done as u64;
+            // Who sends is stopped when nobody is left to receive: then a
+            // thread has panicked, which the scope passes on.
+            drop(unsealed);
+            each_chunk(&content, size, move |p| {
+                let p = Arc::new(p.to_vec());
+                let gone = |_| anyhow!("stopped");
+                to_hash.send(p.clone()).map_err(gone)?;
+                to_cut.send(p).map_err(gone)
+            })
         });
-    })
+        let mut sealed = sealed.into_inner().unwrap();
+        sealed.sort_unstable_by_key(|p| p.0);
+        made.extend(sealed.into_iter().map(|p| p.1));
+        read
+    }
     .with_context(|| format!("reading {what}"))?;
     let mut lists = vec![];
     let child = tree::file_of_pieces(name, &made.iter().map(|m| (m.0, m.1)).collect::<Vec<_>>(), Cut::Keyed, exec, hasher.finish()?, key, &mut lists)?;
@@ -232,24 +254,62 @@ pub fn file(name: &str, content: Content, size: u64, exec: bool, key: &NodeKey, 
     Ok((child, pieces))
 }
 
+type Chunk = Arc<Vec<u8>>;
+
+/// Where each part of the file says it may be cut.
+fn mark(key: &NodeKey, from: Receiver<Chunk>, to: SyncSender<(Chunk, Vec<Mark>)>) {
+    let (knife, mut before, mut at) = (Knife::new(key), vec![], 0);
+    for p in from {
+        let marks = knife.marks(&before, &p, at);
+        before = p[p.len().saturating_sub(BEFORE)..].to_vec();
+        at += p.len() as u64;
+        if to.send((p, marks)).is_err() {
+            return;
+        }
+    }
+}
+
+/// Cut a file of `size` bytes into numbered pieces.
+fn cut(size: u64, from: Receiver<(Chunk, Vec<Mark>)>, to: SyncSender<(usize, Vec<u8>)>) {
+    let mut cuts = Cuts::new(size);
+    // What was read of the piece that is not ended yet, and where it is.
+    let (mut left, mut start, mut n) = (Vec::with_capacity(2 * CHUNK), 0u64, 0);
+    for (p, marks) in from {
+        cuts.add(marks);
+        left.extend_from_slice(&p);
+        let (seen, mut done) = (start + left.len() as u64, 0);
+        while let Some(end) = cuts.next(seen) {
+            let to_end = left.len() - (seen - end) as usize;
+            if to.send((n, left[done..to_end].to_vec())).is_err() {
+                return;
+            }
+            (start, done, n) = (end, to_end, n + 1);
+        }
+        left.drain(..done);
+    }
+}
+
 /// The git blob ID of a file.
 pub fn blob_id(content: &Content, size: u64) -> Result<Oid> {
     let mut h = BlobHasher::new(size);
-    each_batch(content, size, 1, |parts| parts.iter().for_each(|p| h.update(p))).with_context(|| format!("reading {}", content.name()))?;
+    each_chunk(content, size, |p| {
+        h.update(p);
+        Ok(())
+    })
+    .with_context(|| format!("reading {}", content.name()))?;
     Ok(h.finish()?)
 }
 
-/// The file in pieces of a chunk, some at a time. An empty file has one.
-fn each_batch(content: &Content, size: u64, together: usize, mut f: impl FnMut(&[&[u8]])) -> Result<()> {
+/// The file, [`CHUNK`] bytes at a time. An empty file has one, empty.
+fn each_chunk(content: &Content, size: u64, mut f: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
     let mut r = content.reader(size)?;
-    let mut buf = vec![0u8; size.min((together * CHUNK) as u64) as usize];
+    let mut buf = vec![0u8; size.min(CHUNK as u64) as usize];
     let mut done = 0u64;
     loop {
         let n = (size - done).min(buf.len() as u64) as usize;
         r.read_exact(&mut buf[..n])
             .map_err(|e| if e.kind() == std::io::ErrorKind::UnexpectedEof { anyhow!("it got shorter while it was being read") } else { e.into() })?;
-        let parts: Vec<&[u8]> = if size == 0 { vec![&[]] } else { buf[..n].chunks(CHUNK).collect() };
-        f(&parts);
+        f(&buf[..n])?;
         done += n as u64;
         if size > 64 << 20 {
             say_read(&content.name(), done, size);
@@ -351,7 +411,7 @@ impl Stream {
 
     /// Read it from the start; `moved` hears of the bytes as they go.
     pub fn read(&self, moved: Arc<dyn Fn(u64) + Send + Sync>) -> impl Read + Send + 'static {
-        Reading { s: self.clone(), next: 0, now: Bytes::new(), moved }
+        Reading { s: self.clone(), next: 0, now: Bytes::new(), then: Bytes::new(), moved }
     }
 }
 
@@ -359,12 +419,18 @@ struct Reading {
     s: Stream,
     next: usize,
     now: Bytes,
+    /// The block whose frame is `now`.
+    then: Bytes,
     moved: Arc<dyn Fn(u64) + Send + Sync>,
 }
 
 impl Read for Reading {
     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
         while self.now.is_empty() {
+            if !self.then.is_empty() {
+                self.now = std::mem::take(&mut self.then);
+                break;
+            }
             let Some(p) = self.s.parts.get(self.next) else { return Ok(0) };
             self.now = match p {
                 Part::Here(b) => b.clone(),
@@ -374,9 +440,9 @@ impl Read for Reading {
                         self.s.failed.lock().unwrap().get_or_insert(e);
                         said
                     })?;
-                    let mut f = Vec::with_capacity(b.len() + 48);
-                    car::put_block(&mut f, c, &b);
-                    f.into()
+                    let frame = car::frame(c, b.len());
+                    self.then = b.into();
+                    frame.into()
                 }
             };
             self.next += 1;

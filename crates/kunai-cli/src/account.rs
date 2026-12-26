@@ -158,7 +158,7 @@ fn describe(inst: &Instance, seed: &Seed, i: u64) -> Result<Option<Op>> {
     let there: Vec<_> = info["versions"].as_array().into_iter().flatten().filter(|v| v["removed"] != true && v["denied"] != true).collect();
     let newest = there.iter().find(|v| v["n"] == info["latest"]).or(there.first());
     // The head has the names, and brings the record of the default version.
-    let names = if info["names"].as_u64().is_some_and(|n| n > 0) { crate::names::read(inst, seed, &pin).ok() } else { None };
+    let names = if info["names"].as_u64().is_some_and(|n| n > 0) { crate::names::read_own(inst, seed, &pin, i).ok() } else { None };
     let read = |cid: &str| -> Result<(String, &'static str, u64)> {
         let cid = cids::parse(cid)?;
         let record = match &names {

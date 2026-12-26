@@ -4,12 +4,13 @@
 //! the browser (D292).
 
 use axum::extract::Path;
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::sync::LazyLock;
+use std::io::Write;
+use std::sync::{LazyLock, OnceLock};
 
 const JS: &str = "text/javascript; charset=utf-8";
 const WASM: &str = "application/wasm";
@@ -56,6 +57,11 @@ struct Asset {
     bytes: &'static [u8],
     ctype: &'static str,
     hash: [u8; 32],
+    /// Compressed, when somebody first asks for that; empty if it does not
+    /// get smaller. These bytes are public and the same for everybody, so
+    /// their size tells nothing. Pages are not compressed: they show what
+    /// a link opens beside what a visitor may have chosen.
+    small: OnceLock<Vec<u8>>,
 }
 
 struct App {
@@ -76,7 +82,8 @@ fn sri(hash: &[u8]) -> String {
 }
 
 static APP: LazyLock<App> = LazyLock::new(|| {
-    let files: BTreeMap<_, _> = FILES.iter().map(|&(name, bytes, ctype)| (name, Asset { bytes, ctype, hash: Sha256::digest(bytes).into() })).collect();
+    let files: BTreeMap<_, _> =
+        FILES.iter().map(|&(name, bytes, ctype)| (name, Asset { bytes, ctype, hash: Sha256::digest(bytes).into(), small: OnceLock::new() })).collect();
     let lines: String = files.iter().map(|(n, a)| format!("{}  {n}\n", hex(&a.hash))).collect();
     let manifest = format!("kunai app manifest 1\nversion {}\n{lines}", env!("CARGO_PKG_VERSION"));
     let mut build = hex(&Sha256::digest(&manifest));
@@ -159,7 +166,27 @@ pub fn import_map_hash() -> &'static str {
     &APP.import_map_hash
 }
 
-fn serve(name: &str, immutable: bool) -> Response {
+impl Asset {
+    fn small(&self) -> Option<&[u8]> {
+        let b = self.small.get_or_init(|| {
+            let mut z = flate2::write::GzEncoder::new(vec![], flate2::Compression::best());
+            let out = z.write_all(self.bytes).and_then(|()| z.finish()).unwrap_or_default();
+            if out.len() < self.bytes.len() { out } else { vec![] }
+        });
+        (!b.is_empty()).then_some(b)
+    }
+}
+
+/// Whether a client reads gzip: it says so by name, and not with `q=0`.
+fn reads_gzip(h: &HeaderMap) -> bool {
+    let all = h.get_all(header::ACCEPT_ENCODING);
+    all.iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')).any(|c| {
+        let mut parts = c.split(';').map(str::trim);
+        parts.next().is_some_and(|n| n.eq_ignore_ascii_case("gzip")) && !parts.any(|q| q.strip_prefix("q=").is_some_and(|q| q.parse() == Ok(0.0)))
+    })
+}
+
+fn serve(name: &str, immutable: bool, asked: &HeaderMap) -> Response {
     let text = "text/plain; charset=utf-8";
     let (bytes, ctype) = match (name, APP.files.get(name)) {
         (_, Some(a)) => (a.bytes, a.ctype),
@@ -167,8 +194,13 @@ fn serve(name: &str, immutable: bool) -> Response {
         ("manifest.txt.sig", _) if !SIGNATURE.is_empty() => (SIGNATURE, text),
         _ => return (StatusCode::NOT_FOUND, "not found\n").into_response(),
     };
-    let mut r = bytes.into_response();
+    let small = APP.files.get(name).filter(|_| reads_gzip(asked)).and_then(Asset::small);
+    let mut r = small.unwrap_or(bytes).into_response();
     let h = r.headers_mut();
+    if small.is_some() {
+        h.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    }
+    h.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(ctype));
     let cache = if immutable { "public, max-age=31536000, immutable" } else { "no-cache" };
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
@@ -178,13 +210,13 @@ fn serve(name: &str, immutable: bool) -> Response {
 /// `/static/<build>/<name>`: immutable when `<build>` is this build. A page
 /// from an older build still gets this build's files, uncached; where the
 /// browser checks hashes it refuses what changed, and the page says to reload.
-pub async fn versioned(Path((build, name)): Path<(String, String)>) -> Response {
-    serve(&name, build == build_id())
+pub async fn versioned(Path((build, name)): Path<(String, String)>, asked: HeaderMap) -> Response {
+    serve(&name, build == build_id(), &asked)
 }
 
 /// `/static/<name>`: the current build, never cached. For tools and tests.
-pub async fn unversioned(Path(name): Path<String>) -> Response {
-    serve(&name, false)
+pub async fn unversioned(Path(name): Path<String>, asked: HeaderMap) -> Response {
+    serve(&name, false, &asked)
 }
 
 /// Pins and links are for whoever has their address.

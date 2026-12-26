@@ -298,8 +298,16 @@ pub fn index_of(seed: &Seed, pin: &PinId) -> Result<u64> {
     if let Some(g) = kunai_core::account::generation_of(seed, pin) {
         return Ok(kunai_core::account::index(g)?);
     }
+    // A command asks several times, and each try takes a key's derivation.
+    static LAST: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+    let last = *LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if &seed.pin_key(last).pin_id() == pin {
+        return Ok(last);
+    }
     let limit = local_state().next_index.max(account::known_next(seed)) + 4096;
-    find_index(seed, pin, limit).ok_or_else(|| anyhow!("pin {pin} was not made with this key"))
+    let i = find_index(seed, pin, limit).ok_or_else(|| anyhow!("pin {pin} was not made with this key"))?;
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = i;
+    Ok(i)
 }
 
 // ---------------------------------------------------------------------------

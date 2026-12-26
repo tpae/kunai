@@ -3400,3 +3400,13 @@ The switch is the CLI's (`kunai publish --no-compress`, `kunai compression <pin>
 ### D325: a page names the modules it will run
 
 `app.js` imports three modules, these import others, and each level was a round trip before the next was known. The page now lists all of them (`modulepreload`, with their hashes), computed from the files themselves, so that no list can fall behind. The WebAssembly is still loaded when something first needs it, and the renderer, the editor and the folder chooser when they are used. `kunai check-app` accepts such a line only for a script of the signed release and with its hash; a `kunai` built from an earlier commit would report it as something the release does not write.
+
+### D326: the app's files are sent compressed, and nothing else is
+
+The program, the styles and the scripts went out as they are, 2.5 MB for a shared link. They are public and the same for everybody, so their compressed size tells nothing. They are compressed with gzip when somebody first asks, and kept in memory.
+
+Pages, records and API answers are not compressed: a page can hold what a link opens beside what a visitor may have chosen, which is what a size attack needs. `kunai check-app` and the browser compare the bytes after decompression, so the signed manifest stays as it was.
+
+### D327: `kunai pins --rebuild` does not search for a number it has
+
+Reading a pin's names asked which of the seed's keys the pin is, one key after the other from 0, though the caller had the number. For 10,000 pins that is 50 million keys: it had not ended after six minutes on this machine. The names are now read with the number, and a command remembers the last number it found.

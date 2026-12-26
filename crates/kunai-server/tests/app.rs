@@ -184,3 +184,37 @@ fn a_request_with_large_headers_is_refused() {
     let _ = c.take(4096).read_to_string(&mut said);
     assert!(sent < 4096 || said.contains(" 431 "), "4 MiB of one header were taken: {said:?}");
 }
+
+/// The app's files go out compressed to who can read that, and are the same
+/// bytes. What a pin or a link shows is not compressed: its size would tell.
+#[test]
+fn the_apps_files_are_sent_small() {
+    use std::io::Read;
+    let s = Server::start(&[]);
+    let (_, files, _) = manifest(&s);
+    let build = kunai_server::assets::build_id();
+    let ask = |path: &str, coding: &str| http().get(s.url(path)).header("accept-encoding", coding).send().unwrap();
+    let (mut whole, mut small) = (0, 0);
+    for f in files.keys() {
+        let at = format!("/static/{build}/{f}");
+        let plain = ask(&at, "identity");
+        assert_eq!((header(&plain, "content-encoding"), header(&plain, "vary")), (String::new(), "accept-encoding".into()), "{f}");
+        let plain = plain.bytes().unwrap();
+        let r = ask(&at, "br, gzip;q=0.8");
+        let coded = header(&r, "content-encoding") == "gzip";
+        let kind = header(&r, "content-type");
+        let b = r.bytes().unwrap();
+        (whole, small) = (whole + plain.len(), small + b.len());
+        if coded {
+            let mut out = vec![];
+            flate2::read::GzDecoder::new(&b[..]).read_to_end(&mut out).unwrap();
+            assert!(out == plain, "{f}");
+        } else {
+            // A font is compressed as it is.
+            assert!(b == plain && (kind.starts_with("font/") || plain.len() < 1024), "{f}, {kind}");
+        }
+        assert_eq!(header(&ask(&at, "gzip;q=0, *;q=0"), "content-encoding"), "", "{f}");
+    }
+    assert!(small * 2 < whole, "{small} of {whole}");
+    assert_eq!(header(&ask("/", "gzip"), "content-encoding"), "");
+}

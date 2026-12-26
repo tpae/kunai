@@ -122,21 +122,23 @@ which is a feature.
 Read connections and cached statements (D257); an unpin that waits for itself alone (D258); an index
 for it; the republisher and `/healthz` no longer read whole tables into memory; histories are read ahead (D259).
 
+In session 12: writes that arrive together share a flush (D319, D320), unpins one emptying of the log (D321), and small blocks one object
+of a bucket (D315). What that gave is in [performance.md](performance.md#session-12-smaller-and-farther-away).
+
 ## What is not cheap
 
 | Limit | Next | What in today's code would change |
 | --- | --- | --- |
-| One commit, one `fsync` | Group commit: collect the writes of a few milliseconds into one transaction. How much it gives was not tried | `db::Db::conn` is taken in about 90 places, each with its own transaction. They would become jobs sent to one writer task that answers when the group is on disk. `grants::step` kill points and the per-pin locks (`locks.rs`) stay |
+| Commits still run one after the other, though they share flushes (D319) | One transaction for several requests | `db::Db::conn` is taken in about 90 places, each with its own transaction. They would become jobs for one writer, and one job's error must not undo the others' |
 | One machine holds the index | Postgres. Then several stateless servers | Every SQL statement (SQLite's `ON CONFLICT`, `WITHOUT ROWID`, partial indexes; migrations 6 to 10). What is in memory today and must be shared: rate limits (`limits.rs`), per-pin and per-block locks (`locks.rs`), the lock of `gc.rs`, the counts of streams and connections (`guard.rs`). `serving.lock` keeps two servers apart now, on purpose |
 | Local blocks | S3 or R2, which exists today | Nothing, but `fsck --read` and `backup` then pay for every request |
 | Blocks pass through the server on the way in | Uploads straight to the store with signed URLs | `repo.rs` counts and hashes blocks as they arrive. The store would have to refuse a block that is not its hash (S3 can check SHA-256), and what a plan allows would be checked when the pin is published |
-| Small blocks | Several in one object | The store's layout, ranges in `gateway.rs`, removal (a pack with one removed block has to be written anew), `fsck`, and the IPFS gateway rule that a block has an address |
 | Kubo, one version after another | Several operations in one call, or one provider for the whole block address | `kubo_queue.rs` has `PINS = 4` calls at once and waits for each; `pin/add` takes many CIDs. Above a million versions the provider's own memory is the question |
 | Republishing on the DHT | Measure first. Then republish only pins that were opened lately, or hand records to a delegated publisher | `state.rs`, `republish_once`: the order is stalest first and takes every live pin |
 | Links are counted at each first use a minute | Collect them in memory, write each minute | `grants::find`. Loses at most a minute of "last used" in a crash |
 
 What not to do first: a second server. It buys nothing while both would wait for the same writer, and it breaks the limits
-that are in memory. Group commit and a faster disk come before it, and S3 for blocks.
+that are in memory. A faster disk comes before it, and S3 for blocks.
 
 ## When to move
 

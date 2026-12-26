@@ -6,6 +6,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 kunai-core.workspace = true
 anyhow.workspace = true
 axum.workspace = true

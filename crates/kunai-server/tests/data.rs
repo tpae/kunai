@@ -10,7 +10,7 @@ use kunai_cli::repo::{FileNode, build_files, publish_tree_new};
 use kunai_cli::share::{self, Ask};
 use kunai_cli::{Reader, now, publish_new, update};
 use kunai_core::build;
-use kunai_core::fetch::Which;
+use kunai_core::fetch::{Source, Which};
 use kunai_core::keys::Seed;
 use kunai_core::lang::meta_for;
 use kunai_core::pinid::PinId;
@@ -123,6 +123,43 @@ fn data_from_the_start_of_this_session_is_brought_up_to_date() {
     // Known from before: the link that somebody used counts as opened.
     assert_eq!(s.count(&format!("SELECT opened IS NOT NULL FROM pins WHERE id = '{}'", m["text"].as_str().unwrap())), 1);
     check_fixture(&s, &m);
+    sound(&s);
+}
+
+/// A file that an older kunai stored, and that did not change, keeps its
+/// block in a version that this one makes, though what is new is made
+/// another way (SPEC.md, "Layout 4").
+#[test]
+fn what_an_older_kunai_stored_is_used_again() {
+    let mut s = Server::stopped(&[]);
+    let m = as_it_was(&s);
+    s.run(&[]);
+    let (seed, inst) = (fixture_seed(), s.inst());
+    let pin = PinId::parse(m["folder"].as_str().unwrap()).unwrap();
+    let held = || -> std::collections::BTreeSet<String> {
+        let c = rusqlite::Connection::open(s.data().join("kunai.db")).unwrap();
+        let mut q = c.prepare("SELECT cid FROM held WHERE pin = ?1").unwrap();
+        q.query_map([pin.to_string()], |r| r.get::<_, String>(0)).unwrap().map(Result::unwrap).collect()
+    };
+    let out = s.data().join("out");
+    let r = Reader::owner(&seed, &pin, Which::Latest).unwrap();
+    kunai_cli::dir::write_tree(&inst, Some(&inst), &kunai_cli::dir::open_version(&inst, &r).unwrap(), "", &out).unwrap();
+    let (mut files, _) = kunai_cli::dir::read_dir(&out, kunai_cli::dir::Keep::All).unwrap();
+    assert!(files.len() > 1);
+    let before = held();
+    // Long, and the same line again and again: it would be compressed.
+    files.insert("new.txt".into(), FileNode::File { data: b"a line that is new\n".repeat(500), exec: false });
+    // As `kunai update` does it.
+    let build = |k: &_, state: &kunai_core::verify::PinState| {
+        let floors = kunai_cli::rekey::floors(&seed, &pin, state)?;
+        kunai_cli::dir::build_update(&mut |c| inst.block(c), state.record.tree, &floors, &files, k)
+    };
+    kunai_cli::repo::update_tree(&inst, &seed, &pin, None, &build, &|_, _, _, _| {}).unwrap();
+    // The new file, the root, the version and the head: no other folder.
+    let new: Vec<_> = held().difference(&before).cloned().collect();
+    assert_eq!(new.len(), 4, "{new:?}");
+    let stored = |c: &String| inst.block(&kunai_core::cids::parse(c).unwrap()).unwrap().len();
+    assert!(new.iter().map(stored).sum::<usize>() < 5_000, "what is new is compressed");
     sound(&s);
 }
 

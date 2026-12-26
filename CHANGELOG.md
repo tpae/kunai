@@ -16,6 +16,7 @@ The first release that is meant to be installed. Protocol 2, and records of sche
 - A share link can follow a branch or a tag, or show one version: `kunai share --branch`, `--tag`, `--version`. `get`, `verify` and the lists take the same.
 - `kunai branches`, `kunai tags`, and `kunai prune`, which alone removes versions that no branch leads to.
 - The app switches between branches and tags, shows merges in the history, and compares two of them.
+- `kunai pins --rebuild` takes seconds for thousands of pins, not minutes; and the app's own files arrive compressed.
 - [docs/mirroring.md](docs/mirroring.md): keep a pin in step with a GitHub repository.
 - The CLI and the git helper come as binaries for Linux (static, x86_64 and
   arm64) and macOS: `scripts/install.sh`.

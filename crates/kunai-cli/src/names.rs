@@ -43,8 +43,14 @@ pub fn read(inst: &Instance, seed: &Seed, pin: &PinId) -> Result<(PinState, Name
 
 /// The same from any source of blocks.
 pub fn read_from(src: &dyn Source, seed: &Seed, pin: &PinId) -> Result<(PinState, Names)> {
+    read_own(src, seed, pin, index_of(seed, pin)?)
+}
+
+/// The same of a pin whose number is known. Finding it costs a key for each
+/// number before.
+pub fn read_own(src: &dyn Source, seed: &Seed, pin: &PinId, index: u64) -> Result<(PinState, Names)> {
     let (state, _, _) = fetch::latest(src, pin, now())?;
-    let names = Names::of_owner(seed, index_of(seed, pin)?, &state)?;
+    let names = Names::of_owner(seed, index, &state)?;
     Ok((state, names))
 }
 

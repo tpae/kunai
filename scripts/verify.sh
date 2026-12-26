@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Milestone gates. Each gate must pass before work on the next milestone
-# starts. Usage: scripts/verify.sh lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|all
+# starts. Usage: scripts/verify.sh lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|all
 # Requires Docker (offline Kubo), the wasm32 target, wasm-bindgen-cli, Node
 # with Playwright, and the Python venv for the reference vectors
 # (KUNAI_VECTOR_PYTHON, see crates/kunai-core/vectors/gen_vectors.py).
@@ -483,11 +483,30 @@ s11() {
   scripts/docs-test.sh
 }
 
+# Session 12.
+s12() {
+  step "S12 A and B: compression and keyed boundaries (layout 4), against stored vectors; the switch; what an older kunai stored is used again"
+  t -p kunai-core --test layout4 --test vectors
+  t -p kunai-cli --test cli -- compression_is_a_switch_of_each_pin
+  t -p kunai-server --test data -- what_an_older_kunai_stored_is_used_again
+  t -p kunai-server --test repos -- versions_cost_what_changed
+  step "S12 C and D: packs, on local disk and in MinIO; what is told is on the disk; a restore cut short"
+  t -p kunai-server --test packs --test durable
+  scripts/minio.sh start
+  s3store -p kunai-server --test packs --test durable --test data --test gateway --test repos
+  scripts/minio.sh stop
+  step "S12 E: many blocks in one request, by the clients and the app; the app's files small and named ahead"
+  t -p kunai-server --test gateway -- several_blocks_in_one_request
+  t -p kunai-server --test app -- the_apps_files_are_sent_small
+  t -p kunai-server --lib -- pages_name_their_modules
+  scripts/browser-test.sh tests/browser/s12-together.cjs
+}
+
 case "${1:-all}" in
-  i2m0) i2m0 ;; i2b) i2b ;; i2c) i2c ;; s2) s2 ;; s3) s3 ;; s4) s4 ;; s5) s5 ;; s6) s6 ;; s7) s7 ;; s8) s8 ;; s9) s9 ;; s10) s10 ;; s11) s11 ;;
+  i2m0) i2m0 ;; i2b) i2b ;; i2c) i2c ;; s2) s2 ;; s3) s3 ;; s4) s4 ;; s5) s5 ;; s6) s6 ;; s7) s7 ;; s8) s8 ;; s9) s9 ;; s10) s10 ;; s11) s11 ;; s12) s12 ;;
   fuzz) fuzz ;; lint) lint ;; deps) deps ;; debug) debug ;; release) release ;; web) web ;;
   1) m1 ;; 2) m2 ;; 3) m3 ;; 4) m4 ;; 5) m5 ;; 6) m6 ;; 7) m7 ;; fixes) fixes ;;
-  all) all lint deps debug release web fuzz m1 m2 m3 m4 m5 m6 m7 fixes i2m0 i2b i2c s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 ;;
-  *) echo "usage: $0 lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|all" >&2; exit 2 ;;
+  all) all lint deps debug release web fuzz m1 m2 m3 m4 m5 m6 m7 fixes i2m0 i2b i2c s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 ;;
+  *) echo "usage: $0 lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|all" >&2; exit 2 ;;
 esac
 echo; echo "verify ${1:-all}: passed"

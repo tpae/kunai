@@ -188,6 +188,8 @@ pub struct CaughtUp {
     pub seq: u64,
     pub version: crate::cids::Cid,
     pub n: u64,
+    /// Bytes of its files together.
+    pub size: u64,
 }
 
 /// The version that puts [`raise`]'s tree on the branch or tag `name`: the
@@ -197,27 +199,46 @@ pub fn catch_up(
     seed: &Seed,
     index: u64,
     prev: &PinState,
-    mut names: crate::names::Names,
+    names: crate::names::Names,
     name: &str,
     rec: &crate::records::VersionRecord,
     root: Child,
     now: u64,
 ) -> Result<CaughtUp> {
-    use crate::build;
-    use crate::wire::{BatchBody, BatchVersion};
-    let at = names.refs.get(name).cloned().ok_or_else(|| Error::Invalid("the pin has no such branch".into()))?;
-    let title = verify::open_meta(rec, &seed.root_key(index, rec.enc.epoch))?.title;
     let fields = git::by_kunai(
         &prev.pin.to_string(),
         now,
         "this branch had not moved since. Its files are sealed once more, so that it can be the\ndefault branch or be shared without the older keys",
     );
+    advance(seed, index, prev, names, name, rec, root, fields, vec![], now)
+}
+
+/// One commit on the branch `name` with the tree `root`, on top of `rec`, the
+/// version it is at.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn advance(
+    seed: &Seed,
+    index: u64,
+    prev: &PinState,
+    mut names: crate::names::Names,
+    name: &str,
+    rec: &crate::records::VersionRecord,
+    root: Child,
+    fields: git::Fields,
+    findings: Vec<crate::records::Finding>,
+    now: u64,
+) -> Result<CaughtUp> {
+    use crate::build;
+    use crate::wire::{BatchBody, BatchVersion};
+    let size = root.entry.size;
+    let at = names.refs.get(name).cloned().ok_or_else(|| Error::Invalid("the pin has no such branch".into()))?;
+    let title = verify::open_meta(rec, &seed.root_key(index, rec.enc.epoch))?.title;
     let before = build::found_before(seed, index, rec);
     let parent = build::Parent { cid: at.at, id: at.peeled()?, epoch: rec.enc.epoch, findings: &before };
     names.last += 1;
-    let made = build::prepare_commit(seed, index, names.last, &[parent], &build::Commit { root, fields, title, findings: vec![] }, now)?;
+    let made = build::prepare_commit(seed, index, names.last, &[parent], &build::Commit { root, fields, title, findings }, now)?;
     names.refs.insert(name.into(), crate::names::Ref::commit(made.cid, made.id));
     let (_, head, ipns, seq) = build::prepare_head(seed, index, Some(prev), &names, prev.version, now)?;
     let versions = vec![BatchVersion { content: None, version: made.bytes }];
-    Ok(CaughtUp { body: BatchBody { schema: crate::SCHEMA, versions, head, ipns }.encode(), seq, version: made.cid, n: names.last })
+    Ok(CaughtUp { body: BatchBody { schema: crate::SCHEMA, versions, head, ipns }.encode(), seq, version: made.cid, n: names.last, size })
 }

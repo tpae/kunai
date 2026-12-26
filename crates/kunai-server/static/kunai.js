@@ -643,6 +643,36 @@ export async function caughtUp(index, full) {
   throw new Error('The pin kept changing. Try again.');
 }
 
+/// Put `data` in place of the file at `path` on the branch `full`, which has
+/// to be at the version `at` still: one commit, one new version. Where the
+/// branch has moved, nothing is changed and the error has `moved`.
+export async function commitFile(index, { full, at, path, data, message, author }) {
+  const seed = await getSeed();
+  const pin = K.pin_id(seed, index);
+  for (let tries = 0; tries < 3; tries++) {
+    const s = await fetchState(pin);
+    const names = K.names_of(seed, index, s.ipns, s.head, s.version, now());
+    if (names.branches.find((r) => r.full === full)?.at !== at) throw Object.assign(new Error('The branch has moved'), { moved: true });
+    const job = K.Rekey.edit(seed, index, s.ipns, s.head, s.version, full, at, await getBlock(at), path, data, author, message, now());
+    try {
+      await sealAgain(job);
+      await stage(job);
+      const next = job.next(now());
+      await postCBOR('/api/v1/publish/batch', next.body);
+      recordSeq(pin, next.seq);
+      const was = book.row(pin);
+      if (was && full === names.default) await book.change({ op: 'put', row: { ...rowOf(was), n: next.n, size: next.size, updated: now() } }).catch((e) => console.warn(e));
+      await kvSet('usage', null);
+      return { version: next.version, n: next.n };
+    } catch (e) {
+      if (e.status !== 409) throw e; // another branch moved, or this one: the next round sees which
+    } finally {
+      job.free();
+    }
+  }
+  throw new Error('The pin kept changing. Try again.');
+}
+
 /// Fetch what a re-key job asks for and hand it over, sending what it sealed.
 async function sealAgain(job, progress) {
   for (let want = job.want(PARALLEL); want.length; want = job.want(PARALLEL)) {

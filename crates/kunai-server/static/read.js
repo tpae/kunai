@@ -524,6 +524,7 @@ async function showFile(e, box) {
   }
   file.text = true;
   file.words = new TextDecoder().decode(f.bytes);
+  if (c.owner && repo) file.editable = (await kunai.part('edit.js')).draftOf(f.bytes) !== null;
   if (drawn) {
     const [kind, html] = (await kunai.renderer()).view(name, whole ? c.d.lang || f.lang : f.lang, file.words);
     const div = el('div', { id: 'rendered', 'data-source': 'browser', 'data-lang': f.lang });
@@ -570,6 +571,7 @@ async function showPicture(f, type, box, file) {
   if (type !== 'image/svg+xml') { box.replaceChildren(shown); return true; }
   // An SVG is a picture and a text: the source stays one press away.
   file.text = true;
+  if (c.owner) file.editable = (await kunai.part('edit.js')).draftOf(f.bytes) !== null;
   file.words = new TextDecoder().decode(f.bytes);
   let text = $('#rendered', box);
   if (!text) {
@@ -702,6 +704,12 @@ function pinned() {
   const p = fresh;
   fresh = null;
   c.line = 'pinned';
+  if (p.path) {
+    const words = `v${p.n} is pinned${c.names.branches.length > 1 ? ` on ${p.branch}` : ''}`;
+    rest({ ...resting(), name: 'pinned', icon: 'check', text: words, sub: `v${p.was} is kept` });
+    tell(words);
+    return;
+  }
   if (p.n > 1) {
     rest({ name: 'pinned', icon: 'check', text: `v${p.n} is pinned`, sub: `v${p.n - 1} is kept. Links you have shared show v${p.n} now`, acts: [{ id: 'share-link', label: 'Share', main: true, run: share }], slash: true });
     tell(`v${p.n} is pinned.`);
@@ -787,11 +795,12 @@ async function favorite() {
 
 function canEdit() {
   const { file, view, old, owner, path } = c;
-  return owner && path && view && !old && !view.full.startsWith('refs/tags/') && file?.text && file.size <= TEXT_MAX && c.verdict.state !== 'bad';
+  // Where the newest of a branch was removed, what is shown is not its tip.
+  return owner && path && view?.at === c.cid && !old && !view.full.startsWith('refs/tags/') && file?.editable && c.verdict.state === 'ok';
 }
 async function edit() {
   const { editFile } = await kunai.part('edit.js');
-  await editFile(c, { reload: c.reload, restLine });
+  await editFile(c, { landed: (p) => { fresh = p; drawnHistory = null; }, done: restLine, go: (href) => c.reload(href).catch(console.error) });
 }
 
 function wire() {

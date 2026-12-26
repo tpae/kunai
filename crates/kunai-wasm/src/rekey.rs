@@ -8,6 +8,7 @@ use kunai_core::access::{self, Access};
 use kunai_core::build::Prepared;
 use kunai_core::car::{self, Links};
 use kunai_core::cids::{self, Cid};
+use kunai_core::edit::{self, Edit};
 use kunai_core::keys::{NodeKey, Seed};
 use kunai_core::names::Names;
 use kunai_core::records::VersionRecord;
@@ -28,6 +29,8 @@ pub struct Job {
     record: VersionRecord,
     /// The branch to bring up to the keys of now, instead of re-keying.
     branch: Option<(String, Names)>,
+    /// What to change in it on the way.
+    edit: Option<Edit>,
     path: String,
     root: Cid,
     /// Folders and the lists of large files' pieces.
@@ -102,6 +105,7 @@ impl Job {
         Ok(Job {
             record: state.record.clone(),
             branch: None,
+            edit: None,
             raised: None,
             out: Outbox::new(&seed, index),
             seed,
@@ -135,6 +139,14 @@ impl Job {
         Ok(job)
     }
 
+    /// Put a changed file on the branch `name`, in one commit. What
+    /// [`Job::catch_up`] does, where that is due, is part of it.
+    pub fn edit(seed: Seed, index: u64, state: PinState, name: &str, cid: &Cid, record: VersionRecord, edit: Edit) -> Result<Job> {
+        let mut job = Job::catch_up(seed, index, state, name, cid, record)?;
+        job.edit = Some(edit);
+        Ok(job)
+    }
+
     /// The paths that are sealed again, whole.
     fn paths(&self) -> Vec<&str> {
         match &self.branch {
@@ -146,9 +158,10 @@ impl Job {
 
     /// Seal the tree again, or as much of that as `io` does.
     fn run(&self, top: &Child, io: &mut dyn Resealing) -> Result<(Option<Resealed>, Option<Child>)> {
-        Ok(match &self.branch {
-            Some((_, names)) => (None, Some(rekey::raise(&self.seed, self.index, names, top, io)?)),
-            None => (Some(rekey::reseal_with(&self.seed, self.index, &self.state, top, &self.path, io)?), None),
+        Ok(match (&self.branch, &self.edit) {
+            (Some((_, names)), Some(e)) => (None, Some(edit::apply(&self.seed, self.index, names, top, e, io)?)),
+            (Some((_, names)), None) => (None, Some(rekey::raise(&self.seed, self.index, names, top, io)?)),
+            (None, _) => (Some(rekey::reseal_with(&self.seed, self.index, &self.state, top, &self.path, io)?), None),
         })
     }
 
@@ -288,7 +301,12 @@ impl Job {
         if root.cid == self.root {
             return Ok(None);
         }
-        rekey::catch_up(&self.seed, self.index, &self.state, names.clone(), name, &self.record, root.clone(), now).map(Some)
+        let (names, root) = (names.clone(), root.clone());
+        match &self.edit {
+            Some(e) => edit::prepare(&self.seed, self.index, &self.state, names, name, &self.record, root, e, now),
+            None => rekey::catch_up(&self.seed, self.index, &self.state, names, name, &self.record, root, now),
+        }
+        .map(Some)
     }
 
     pub fn publish(&self, now: u64) -> Result<Prepared> {
@@ -313,6 +331,7 @@ struct NextOut {
     seq: u64,
     version: String,
     n: u64,
+    size: f64,
 }
 
 #[wasm_bindgen]
@@ -341,11 +360,39 @@ impl Rekey {
         Ok(Rekey(Job::catch_up(sd, index as u64, state, name, &at, rec).map_err(crate::err)?))
     }
 
-    /// `{body, seq, version, n}` for `POST /api/v1/publish/batch`, or nothing
+    /// To put `data` in place of the file at `path` on the branch `name`, as
+    /// one commit by `author` that says `message`. The rest is as for
+    /// `catch_up`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn edit(
+        seed: &[u8],
+        index: u32,
+        ipns: &[u8],
+        head: &[u8],
+        version: &[u8],
+        name: &str,
+        at: &str,
+        record: &[u8],
+        path: &str,
+        data: Vec<u8>,
+        author: String,
+        message: String,
+        now: f64,
+    ) -> crate::R<Rekey> {
+        let sd = crate::seed(seed)?;
+        let p = sd.pin_key(index as u64).pin_id();
+        let state = verify::verify_state(&p, ipns, head, version, now as u64).map_err(crate::err)?.0;
+        let at = crate::cid(at)?;
+        let rec = verify::verify_version(&p, &at, record).map_err(crate::err)?;
+        let edit = Edit { path: tree::segments(path).map_err(crate::err)?.join("/"), data, author, message };
+        Ok(Rekey(Job::edit(sd, index as u64, state, name, &at, rec, edit).map_err(crate::err)?))
+    }
+
+    /// `{body, seq, version, n, size}` for `POST /api/v1/publish/batch`, or nothing
     /// when the branch needs no new version.
     pub fn next(&self, now: f64) -> crate::R<JsValue> {
         let next = self.0.next(now as u64).map_err(crate::err)?;
-        crate::js(&next.map(|n| NextOut { body: n.body, seq: n.seq, version: n.version.to_string(), n: n.n }))
+        crate::js(&next.map(|n| NextOut { body: n.body, seq: n.seq, version: n.version.to_string(), n: n.n, size: n.size as f64 }))
     }
 
     pub fn want(&mut self, max: usize) -> crate::R<Vec<String>> {
@@ -528,5 +575,107 @@ mod tests {
             let old = Job::catch_up(seed.clone(), 0, state, "refs/heads/old", &now.version, first.record.clone());
             assert!(old.is_err(), "it is not there any more");
         }
+    }
+
+    /// One file edited on a branch: one commit on its tip, that file and the
+    /// folders above it sealed, whatever was re-keyed since sealed with it.
+    #[test]
+    fn a_file_is_edited() {
+        let seed = Seed::generate();
+        let key = seed.root_key(0, 0);
+        let mut blocks: HashMap<Cid, Vec<u8>> = HashMap::new();
+        let mut kids = vec![];
+        for p in ["a/b/run.sh", "a/d.txt", "e/f.txt", "top.md"] {
+            let (c, b) = tree::build_file(p.rsplit('/').next().unwrap(), p.as_bytes(), p.ends_with(".sh"), &tree::path_key(&key, p).unwrap()).unwrap();
+            blocks.extend(b);
+            kids.push((p.to_string(), c));
+        }
+        let mut sink = vec![];
+        let root = tree::build_root(kids, &key, &mut |b| sink.push(b)).unwrap();
+        blocks.extend(sink);
+        let p = build::prepare_publish_tree(&seed, 0, None, &root, Some("t".into()), &[], 5).unwrap();
+        let first = verify::verify_state(&p.pin, &p.body.ipns, &p.body.head, &p.body.version, 5).unwrap().0;
+        let mut names = Names::of_owner(&seed, 0, &first).unwrap();
+        let tip = names.head().unwrap().clone();
+        names.refs.insert("refs/heads/old".into(), tip.clone());
+        let (_, head, ipns, _) = build::prepare_head(&seed, 0, Some(&first), &names, first.version, 6).unwrap();
+        let state = verify::verify_state(&p.pin, &ipns, &head, &p.body.version, 6).unwrap().0;
+        let locked = |path: &str| {
+            let r = rekey::reseal(&seed, 0, &state, &root, path, &mut |c| Ok(blocks[c].clone()), &mut |_| Ok(())).unwrap();
+            let re = rekey::prepare(&seed, 0, &state, &r, 7).unwrap();
+            verify::verify_state(&p.pin, &re.body.ipns, &re.body.head, &re.body.version, 7).unwrap().0
+        };
+        let edit = |path: &str, data: &[u8]| Edit { path: path.into(), data: data.to_vec(), author: " Ann <x>\n".into(), message: String::new() };
+        // On the default branch, and on one that a re-key left behind.
+        let cases = [(state.clone(), "refs/heads/main", 0, 3, 4), (locked("a"), "refs/heads/old", 0, 5, 6), (locked(""), "refs/heads/old", 1, 8, 9)];
+        for (now, name, epoch, fetches, sealed) in cases {
+            let mut job = Job::edit(seed.clone(), 0, now.clone(), name, &first.version, first.record.clone(), edit("a/b/run.sh", b"changed\n")).unwrap();
+            let mut fetched = 0;
+            loop {
+                let w = job.want(4).unwrap();
+                if w.is_empty() {
+                    break;
+                }
+                for c in w {
+                    job.put(c, blocks[&c].clone()).unwrap();
+                    fetched += 1;
+                }
+            }
+            assert_eq!(fetched, fetches, "{name} {epoch}");
+            job.finish().unwrap();
+            let next = job.next(8).unwrap().unwrap();
+            let mut all = blocks.clone();
+            let mut made = 0;
+            while let Some((id, _)) = job.out.pack(1 << 20) {
+                let mut d = car::Decoder::new(1 << 21);
+                d.feed(&job.out.body(id).unwrap());
+                while let Some((c, b)) = d.next_block().unwrap() {
+                    all.insert(c, b);
+                    made += 1;
+                }
+                job.out.arrived(id);
+            }
+            assert_eq!(made, sealed, "{name} {epoch}: the file, its folders and what was re-keyed, and no folder twice");
+            let body: kunai_core::wire::BatchBody = kunai_core::records::from_cbor_strict(&next.body).unwrap();
+            assert_eq!(body.versions.len(), 1, "one save is one version");
+            let rec = verify::verify_version(&p.pin, &next.version, &body.versions[0].version).unwrap();
+            assert_eq!((rec.prev, rec.parents.clone(), rec.enc.epoch, rec.n), (Some(first.version), None, epoch, next.n));
+            let meta = verify::open_meta(&rec, &seed.root_key(0, epoch)).unwrap();
+            assert_eq!(meta.title.as_deref(), Some("t"));
+            assert_eq!(meta.git.message.as_deref(), Some(&b"Update a/b/run.sh\n"[..]));
+            assert_eq!(meta.git.author.as_deref().unwrap(), format!("Ann x <{}@kunai> 8 +0000", p.pin).as_bytes());
+            let access = Access::Owner { seed: seed.clone(), index: 0 };
+            let mut src = |c: &Cid| Ok(all[c].clone());
+            for (path, want) in [("a/b/run.sh", "changed\n"), ("a/d.txt", "a/d.txt"), ("e/f.txt", "e/f.txt"), ("top.md", "top.md")] {
+                let f = access.find(&mut src, &rec, path).unwrap().unwrap();
+                assert_eq!(tree::read_file(&mut src, &f.child).unwrap(), want.as_bytes());
+                assert_eq!(f.child.entry.exec, path.ends_with(".sh"));
+                verify::check_tree_git(&rec, &meta, &f.top.entry.oid(), &[tip.peeled().unwrap()]).unwrap();
+            }
+            let kept = kunai_core::records::Signed::encode(&now.record);
+            let head = if name.ends_with("main") { &body.versions[0].version[..] } else { &kept };
+            let after = Names::of_owner(&seed, 0, &verify::verify_state(&p.pin, &body.ipns, &body.head, head, 9).unwrap().0).unwrap();
+            assert_eq!(after.refs[name].at, next.version);
+        }
+        let on = |name: &str, path: &str, data: &[u8]| {
+            let mut job = Job::edit(seed.clone(), 0, state.clone(), name, &first.version, first.record.clone(), edit(path, data))?;
+            loop {
+                let w = job.want(4)?;
+                if w.is_empty() {
+                    break;
+                }
+                w.into_iter().try_for_each(|c| job.put(c, blocks[&c].clone()))?;
+            }
+            job.finish()?;
+            job.next(8)
+        };
+        assert!(on("refs/heads/main", "a/nope", b"x").is_err(), "no such file");
+        assert!(on("refs/heads/main", "a/b", b"x").is_err(), "a folder");
+        assert!(on("refs/heads/main", "top.md", b"top.md").is_err(), "nothing changed");
+        assert!(Job::edit(seed.clone(), 0, state.clone(), "refs/heads/main", &tip.at, first.record.clone(), edit("top.md", b"x")).is_ok());
+        assert!(
+            Job::edit(seed.clone(), 0, locked(""), "refs/heads/main", &tip.at, first.record.clone(), edit("top.md", b"x")).is_err(),
+            "the branch has moved"
+        );
     }
 }

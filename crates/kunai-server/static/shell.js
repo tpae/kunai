@@ -41,12 +41,31 @@ export function openRail(open) {
 
 let before = null;
 
+/// Everything about sharing: a panel under the Share button, on a phone a
+/// sheet. `form` false leaves the form for a new link shut.
+export function openShare(open, form = true) {
+  if (phone()) { openSheet(open ? 'links' : null); return; }
+  const p = $('#share');
+  if (p.hidden === !open) return;
+  const inside = p.contains(document.activeElement);
+  p.hidden = !open;
+  $('#share-link').setAttribute('aria-expanded', String(open));
+  if (!open) { if (inside) $('#share-link').focus(); return; }
+  p.focus({ preventScroll: true });
+  if (form) document.dispatchEvent(new Event('share-open'));
+}
+
+const sheet = () => $(root.dataset.sheet === 'links' ? '#share' : '#details');
+
 /// On a phone the details come up from the bottom, one part at a time.
 export function openSheet(which) {
-  const d = $('#details');
+  const d = which === 'links' ? $('#share') : sheet();
   if (which) {
-    before = document.activeElement;
+    const from = root.dataset.sheet;
+    if (from) openSheet(null);
+    before = from ? before : document.activeElement;
     root.dataset.sheet = which;
+    if (which === 'links') d.hidden = false;
     d.setAttribute('role', 'dialog');
     d.setAttribute('aria-modal', 'true');
     d.setAttribute('aria-label', { versions: 'Versions', links: 'Share links', more: 'More' }[which]);
@@ -54,10 +73,13 @@ export function openSheet(which) {
     d.focus();
     document.dispatchEvent(new Event('details-open'));
   } else if (root.dataset.sheet) {
-    delete root.dataset.sheet;
-    d.removeAttribute('role');
     d.removeAttribute('aria-modal');
-    d.setAttribute('aria-label', 'Details');
+    if (root.dataset.sheet === 'links') { d.hidden = true; document.dispatchEvent(new Event('share-shut')); }
+    else {
+      d.removeAttribute('role');
+      d.setAttribute('aria-label', 'Details');
+    }
+    delete root.dataset.sheet;
     if (before) before.focus();
   }
 }
@@ -65,8 +87,8 @@ export function openSheet(which) {
 /// Tab stays inside an open sheet.
 function holdFocus(ev) {
   if (!root.dataset.sheet || ev.key !== 'Tab') return;
-  const d = $('#details');
-  const stops = $$('a[href],button:not(:disabled),input', d).filter((x) => x.offsetParent !== null);
+  const d = sheet();
+  const stops = $$('a[href],button:not(:disabled),input,select', d).filter((x) => x.offsetParent !== null);
   if (!stops.length) return;
   const first = stops[0];
   const last = stops[stops.length - 1];
@@ -215,6 +237,7 @@ function keys(ev) {
   } else if (ev.key === 'Escape') {
     if ($('#find').open || $('#side-menu').matches(':popover-open')) return; // the browser shuts these
     if (root.dataset.sheet) openSheet(null);
+    else if ($('#share') && !$('#share').hidden) openShare(false);
     else if (root.dataset.rail && !matchMedia('(min-width:1041px)').matches) { openRail(false); railButton().focus(); }
   }
 }
@@ -224,6 +247,8 @@ const DO = {
   rail() { openRail(!root.dataset.rail); },
   search,
   theme: switchTheme,
+  share() { openShare(phone() || $('#share').hidden); },
+  'share-close': () => openShare(false),
   'sheet-close': () => openSheet(null),
   'sheet-versions': () => openSheet('versions'),
   'sheet-links': () => openSheet('links'),
@@ -256,6 +281,10 @@ export async function shell() {
     if (DO[b.dataset.do]) DO[b.dataset.do]();
   });
   document.addEventListener('keydown', keys);
+  document.addEventListener('pointerdown', (ev) => {
+    const p = $('#share');
+    if (p && !p.hidden && !phone() && !ev.target.closest('#share,[data-do="share"]')) openShare(false);
+  });
   $('#q').addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && ev.target.value.trim()) find.first()?.click(); });
   $('#find').addEventListener('keydown', walk);
   // A press beside the box lands on the dialog itself.

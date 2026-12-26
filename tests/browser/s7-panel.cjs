@@ -1,6 +1,6 @@
 // The panel: favorites, saved links, a long list drawn only where it is in
 // view, and search. Usage: node s7-panel.cjs <base-url>
-const { base, person, go, pin: publish, newLink, details, accessible, tokens, run, assert } = require('./lib.cjs');
+const { base, person, go, pin: publish, newLink, details, sharing, accessible, tokens, run, assert } = require('./lib.cjs');
 
 const book = (page) => page.evaluateHandle(() => import(document.querySelector('script[type=module]').src.replace(/app\.js$/, 'book.js')));
 const synced = async (page) => { await (await book(page)).evaluate((b) => b.sync(true)); };
@@ -66,7 +66,7 @@ run('s7-panel', async (browser, ok) => {
   assert.doesNotMatch(await r.page.textContent('#saved'), /Ended/);
   r.bad.splice(0, r.bad.length, ...r.bad.filter((b) => !/status of 404/.test(JSON.stringify(b))));
   ok('a reader keeps a link under a name of their own; neither is in any request but the link\'s own, and it opens from the list');
-  await details(page);
+  await sharing(page);
   await page.click('#links .revoke');
   await page.click('#really-revoke');
   await page.waitForFunction(() => /Revoked/.test(document.querySelector('#links-note').textContent));

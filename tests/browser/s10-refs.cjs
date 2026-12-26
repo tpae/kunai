@@ -3,7 +3,7 @@
 // links that follow a branch, a tag or one version, and that no name of any
 // of them is in a request. With KUNAI_SCREENS=<dir> it saves its screens.
 // Usage: node s10-refs.cjs <base-url>
-const { base, sealed, person, go, pin: pinText, ready, verdict, details, learn, cliFor, text, folder, accessible, run, assert, path, execFileSync } = require('./lib.cjs');
+const { base, sealed, person, go, pin: pinText, ready, verdict, details, sharing, learn, cliFor, text, folder, accessible, run, assert, path, execFileSync } = require('./lib.cjs');
 
 const OUT = process.env.KUNAI_SCREENS;
 const DEV = 'zebra/dev-line';
@@ -148,8 +148,7 @@ run('s10-refs', async (browser, ok) => {
 
   // Links.
   const make = async (value, whole = true) => {
-    await details(page);
-    await page.click('#new-link');
+    await sharing(page, true);
     if (value !== undefined) await page.selectOption('#link-follows', value);
     if (whole && await page.locator('#link-what').count()) await page.click('#link-what button >> nth=0');
     // The link made before stays in view until this one is there.
@@ -162,8 +161,7 @@ run('s10-refs', async (browser, ok) => {
   };
   await go(page, `/p/${pin}#@zebra%2Fdev-line/`);
   await verdict(page);
-  await details(page);
-  await page.click('#new-link');
+  await sharing(page, true);
   assert.deepEqual(await page.$$eval('#link-follows optgroup', (gs) => gs.map((g) => g.label)), ['The branch in view', 'One version', 'Tags']);
   await page.click('#link-cancel');
   const onBranch = await make();
@@ -240,7 +238,7 @@ run('s10-refs', async (browser, ok) => {
       await p.page.waitForTimeout(300);
       await shot('BranchHistory');
       if (phone) { await p.page.keyboard.press('Escape'); await p.page.click('[data-do="sheet-links"]'); }
-      await p.page.click('#new-link');
+      if (phone) await p.page.click('#new-link'); else await sharing(p.page, true);
       await p.page.locator('#link-follows').scrollIntoViewIfNeeded();
       await shot('LinkFollows');
       await go(p.page, `/p/${pin}#compare/@main/@zebra%2Fdev-line`);

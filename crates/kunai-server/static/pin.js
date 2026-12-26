@@ -6,7 +6,7 @@ import * as kunai from './kunai.js';
 import { $, $$, el, icon, copy, flash, size, count, day, short, span, phone, save, fileIcon, secretsIn, TEXT_MAX, KIND_ICON, wireView, wireLines, trusted } from './ui.js';
 import * as book from './book.js';
 import { showStar, star } from './panel.js';
-import { openSheet, openRail } from './shell.js';
+import { openSheet, openShare } from './shell.js';
 import { where, hashOf, pick, refBar, showHistory, comparePage, kindly, said } from './repo.js';
 
 const SHOW_MAX = 25 * 1024 * 1024;
@@ -624,9 +624,9 @@ async function page({ owner, index, names, view, d, href, open, old, instead, ti
   const raw = $('#raw-link');
   if (raw && !raw.hidden) more.append(el('button', { type: 'button', onclick: () => raw.click() }, icon('down', 20), 'Download'));
   if (codePage && !owner) more.append(el('button', { type: 'button', id: 'sheet-copy-link', onclick: async (ev) => { flash(ev.currentTarget.lastChild, (await copy(link)) ? 'Copied' : 'Copy failed'); } }, icon('link', 20), el('span', {}, 'Copy link')));
-  if (codePage && owner) more.append(el('button', { type: 'button', id: 'sheet-share', onclick: () => { openSheet(null); openSheet('links'); } }, icon('link', 20), 'Share links'));
+  if (codePage && owner) more.append(el('button', { type: 'button', id: 'sheet-share', onclick: () => { openSheet('links'); } }, icon('link', 20), 'Share links'));
   more.append(el('button', { type: 'button', onclick: () => { openSheet(null); showVerified(true); } }, icon('shield', 20), 'Signature'));
-  $('#link-panel').before(more);
+  $('#history').after(more);
 
   // --- What each version changed ---------------------------------------------------------------
 
@@ -770,8 +770,8 @@ function linkPanel({ index, names, view, d, version, old }) {
     try {
       const { links, limit } = await kunai.shareLinks(index);
       rows = links;
+      $('#share-count span').textContent = rows.length ? count(rows.length, 'share link') : 'No share links';
       $('#link-count').textContent = limit === null ? String(rows.length) : `${rows.length} of ${limit}`;
-      $('#links-none').hidden = rows.length > 0;
       $('#links').replaceChildren(...rows.map(row));
       note.textContent = '';
     } catch (e) {
@@ -850,6 +850,7 @@ function linkPanel({ index, names, view, d, version, old }) {
 
   function showForm(open) {
     form.hidden = !open;
+    $('#share').dataset.step = open ? 'new' : 'list';
     add.hidden = open;
     add.setAttribute('aria-expanded', String(open));
     if (!open) { form.replaceChildren(); return; }
@@ -857,6 +858,7 @@ function linkPanel({ index, names, view, d, version, old }) {
     const make = el('button', { type: 'submit', class: 'solid', id: 'make-link' }, icon('link', 16), el('span', {}, 'Copy new link'));
     const problem = el('p', { class: 'strong', id: 'link-problem', role: 'alert' });
     form.replaceChildren(
+      el('h2', { class: 'cap' }, 'New link'),
       ...(path ? [el('p', { class: 'ask' }, 'What it shows'), seg('What it shows', 'link-what', [['The whole pin', ''], [inView, path]], 1)] : []),
       ...(view ? follows() : []),
       el('p', { class: 'ask' }, 'When it ends'), seg('When it ends', 'link-ends', ENDS, 2),
@@ -927,9 +929,13 @@ function linkPanel({ index, names, view, d, version, old }) {
   }
 
   add.addEventListener('click', () => showForm(true));
-  $('#share-link').addEventListener('click', () => { openRail(true); showForm(true); });
+  $('#share-title').textContent = `Share ${d.name}`;
+  document.addEventListener('share-open', () => { if (form.hidden && !$('#made-link')) showForm(true); });
+  // A sheet starts with the links again.
+  document.addEventListener('share-shut', () => showForm(false));
   let left = null;
   try { left = sessionStorage.getItem('kunai-note'); sessionStorage.removeItem('kunai-note'); } catch (_) { /* nothing was left */ }
-  if (left) openRail(true);
+  if (left) openShare(true, false);
+  else if (!$('#share').hidden && !phone()) showForm(true); // pressed before this was here
   refresh().then(() => { if (left) note.textContent = left; });
 }

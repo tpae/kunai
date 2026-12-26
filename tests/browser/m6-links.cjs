@@ -2,7 +2,7 @@
 // owner's list; a link for one folder; ends and revoking; the secret
 // warning; and proof that neither a key nor a token leaves the author's
 // browser. Usage: node m6-links.cjs <base-url>
-const { base, person, go, pin: publish, landed, newLink, copyShare, newVersion, verdict, details, folder, cliFor, kunai, text, tokens, run, clipboard, assert, fs } = require('./lib.cjs');
+const { base, person, go, pin: publish, landed, newLink, copyShare, newVersion, verdict, sharing, folder, cliFor, kunai, text, tokens, run, clipboard, assert, fs } = require('./lib.cjs');
 
 const AWS = 'AKIA' + 'Q'.repeat(16);
 
@@ -51,7 +51,7 @@ run('m6-links', async (browser, ok) => {
 
   // --- The panel
   await go(page, own);
-  await details(page);
+  await sharing(page);
   await page.waitForSelector('#links li');
   const words = async (n = 0) => (await page.locator('#links li').nth(n).innerText()).replace(/\s+/g, ' ');
   assert.match(await words(), /^Link [\w-]+ Revoke The whole pin Ends in \d days? Last used /);
@@ -68,7 +68,7 @@ run('m6-links', async (browser, ok) => {
   assert.match(await words(), /^Quick Revoke The whole pin Ends in (59 minutes|1 hour), or 10 minutes after it is first opened/);
   await go(B.page, quick);
   await go(page, own);
-  await details(page);
+  await sharing(page);
   await page.waitForSelector('#links li');
   assert.match(await words(), /^Quick Revoke The whole pin Ends in (9|10) minutes Last used just now/);
   ok('"ends 10 minutes after it is first opened" starts at the first opening');
@@ -156,8 +156,7 @@ run('m6-links', async (browser, ok) => {
   // Taken out in version 2, it is still in version 1, which a link opens.
   await newVersion(page, s.pin, '# Deploy\n\nnothing here\n');
   await go(page, s.own);
-  await details(page);
-  await page.click('#new-link');
+  await sharing(page, true);
   await page.click('#make-link');
   await page.waitForSelector('#link-form #share-secrets');
   assert.match(await page.textContent('#share-secrets'), /Line 3 in v1/);
@@ -181,8 +180,7 @@ run('m6-links', async (browser, ok) => {
   // --- A server that refuses a link
   await page.route('**/api/v1/grants', (r) => r.fulfill({ status: 413, contentType: 'application/json', body: '{"error":"plan_limit","message":"this pin has 25 share links"}' }));
   await go(page, own);
-  await details(page);
-  await page.click('#new-link');
+  await sharing(page, true);
   await page.click('#make-link');
   await page.waitForFunction(() => /No link was made: this pin has 25/.test(document.querySelector('#link-problem').textContent));
   assert.strictEqual(await page.locator('#made-text').count(), 0);

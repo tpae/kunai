@@ -524,6 +524,7 @@ pub fn own_page(s: &AppState) -> Response {
             // Blank here; the owner's browser fills it.
             div.view #view hidden {
                 (f.bar())
+                (Frame::share())
                 div.scroll #scroll {
                     (f.byline())
                     section #content {
@@ -622,14 +623,33 @@ impl Frame<'_> {
                 button.mby.js type="button" data-do="verify" { span.disc { (icon("key", 11)) } span.mono #mby-key { (short_key(self.pin)) } (icon("shield", 14)) span.vh.verify-words { "Not checked yet" } }
                 div.acts {
                     @if self.owner {
-                        button.copylink.js #share-link type="button" { (icon("link", 16)) span { "Share" } }
+                        button.copylink.js #share-link type="button" data-do="share" aria-haspopup="dialog" aria-expanded="false" aria-controls="share" { (icon("link", 16)) span { "Share" } }
                         a.ib #new-version-link href="/" aria-label="New version" title="New version" hidden { (icon("pen", 18)) }
                         a.ib #raw-link hidden href="#" aria-label="Download" title="Download" { (icon("down", 18)) }
                     } @else {
                         button.copylink.js #copy-link type="button" { (icon("link", 16)) span { "Copy link" } }
                         @if let Some(d) = &self.download { a.ib #raw-link href=(d) download aria-label="Download" title="Download" { (icon("down", 18)) } }
                     }
-                    button.showdetails.js #details-toggle type="button" data-do="rail" aria-controls="details" aria-expanded="false" title="Versions, link and unpin" { (icon("panel", 18)) span { "Details" } }
+                    button.showdetails.js #details-toggle type="button" data-do="rail" aria-controls="details" aria-expanded="false" title="Versions, signature and unpin" { (icon("panel", 18)) span { "Details" } }
+                }
+            }
+        }
+    }
+
+    /// Everything about sharing, for the owner: under the Share button on a
+    /// wide screen, a sheet from the bottom on a phone.
+    fn share() -> Markup {
+        html! {
+            div.sharepanel #share role="dialog" aria-label="Share links" tabindex="-1" hidden {
+                span.grip aria-hidden="true" {}
+                div.sharehead { h2 #share-title { "Share" } button.ib type="button" data-do="share-close" aria-label="Close" title="Close" { (icon("x", 18)) } }
+                section #link-panel {
+                    p.why { "Only you can open this pin. A link lets whoever has it read it, until it ends or you revoke it." }
+                    h2.cap { "Share links" span #link-count {} }
+                    ul.links #links {}
+                    p.small role="status" #links-note {}
+                    button.ghost.strong #new-link type="button" aria-expanded="false" aria-controls="link-form" { (icon("plus", 16)) "New link" }
+                    form #link-form hidden {}
                 }
             }
         }
@@ -664,7 +684,7 @@ impl Frame<'_> {
         }
     }
 
-    /// Details: the versions, the links, the owner's actions. A column on a
+    /// Details: the versions, how many links there are, the owner's actions. A column on a
     /// wide screen, a sheet from the bottom on a phone.
     fn rail(&self) -> Markup {
         let mut history: Vec<&VersionRow> = self.versions.iter().collect();
@@ -695,14 +715,7 @@ impl Frame<'_> {
                     p.pager #older-page hidden[last.is_none()] { a #older-versions href={ (self.link) "?before=" (last.unwrap_or(0)) } { "Older versions" } }
                 }
                 @if self.owner {
-                    section #link-panel {
-                        h2.cap { "Share links" span #link-count {} }
-                        ul.links #links {}
-                        p.small #links-none hidden { "Nobody else can open this pin. A share link lets whoever has it read what it covers." }
-                        p.small role="status" #links-note {}
-                        button.ghost.strong #new-link type="button" aria-expanded="false" aria-controls="link-form" { (icon("plus", 16)) "New link" }
-                        form #link-form hidden {}
-                    }
+                    button.sharecount #share-count type="button" data-do="share" aria-haspopup="dialog" aria-controls="share" { (icon("link", 17)) span { "Share links" } (icon("chev", 16)) }
                 } @else {
                     section #link-panel {
                         h2.cap { "Link" }

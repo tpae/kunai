@@ -1,7 +1,7 @@
 // "Lock out past readers" in a real browser: a key a reader kept opens
 // nothing from the next version on, and the page says what it does not undo.
 // Usage: node s7-rekey.cjs <base-url>
-const { base, person, go, pin: publish, landed, newLink, verdict, details, folder, cliFor, kunai, text, accessible, run, assert } = require('./lib.cjs');
+const { base, person, go, pin: publish, landed, newLink, verdict, sharing, folder, cliFor, kunai, text, accessible, run, assert } = require('./lib.cjs');
 
 run('s7-rekey', async (browser, ok) => {
   const A = await person(browser);
@@ -85,7 +85,7 @@ run('s7-rekey', async (browser, ok) => {
 
   // --- The whole pin, and a pin of one file
   await go(page, f.own);
-  await details(page);
+  await sharing(page);
   await page.waitForSelector(words);
   await page.locator(words, { hasText: 'Everything' }).locator('.lockout').click();
   await page.click('#really-lock');
@@ -101,7 +101,7 @@ run('s7-rekey', async (browser, ok) => {
   assert.strictEqual(cli('get', `${whole}/files/other/keep.txt`), 'kept\n');
   const single = await publish(page, 'one.md', 'one\n');
   await go(page, single.own);
-  await details(page);
+  await sharing(page);
   await page.waitForSelector(words);
   await page.click(`${words} .lockout`);
   await page.click('#really-lock');

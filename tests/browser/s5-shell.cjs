@@ -125,7 +125,8 @@ run('s5-shell', async (browser, ok) => {
   assert.strictEqual(await page.locator('[data-do="rail"]:visible').count(), 1, 'one way in');
   assert.strictEqual((await page.innerText('#details-toggle')).trim(), 'Details');
   await page.click('#details-toggle');
-  assert(await page.isVisible('#history') && await page.isVisible('#link-panel'));
+  assert(await page.isVisible('#history') && !(await page.isVisible('#link-panel')));
+  assert.match(await page.textContent('#share-count'), /share link/);
   assert.strictEqual(await toggle(), 'true');
   await accessible(page, 'Details');
   await go(page, note);

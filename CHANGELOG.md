@@ -6,7 +6,21 @@ takes a version's section for its release; the version is the one in
 
 ## 0.1.0
 
-The first release that is meant to be installed. Protocol 2, and records of schema 3.
+The first release that is meant to be installed. Protocol 2, and records of schema 4, the candidate for v1. Records of schema 2 and 3 are read as they are.
+
+**Update instances first, then clients.** A kunai from before does not open a pin once a newer one has changed it: it says "unsupported schema 4: made by a newer kunai" and shows nothing.
+Links go on working in a browser and with `curl`. A newer CLI cannot publish to an instance from before.
+
+### Forks, sources and agents
+
+- **`kunai fork <link>`** makes a pin of your own from a share link: a text, a folder, or a repository with the same commit IDs. The link has to allow it: `kunai share --allow-fork`, or the switch in the app. That is a permission, not a barrier: whoever can read can copy.
+- A fork says where it is from to everybody who can read it, in every version. The app, `kunai verify` and `kunai proof` show it. The instance does not see it.
+- The app has a Fork button on such links, for texts and folders of up to 64 MiB. Plans can cap a fork's size: `fork_size`.
+- `kunai publish --source <pin or link>` names what a version was made with, encrypted. `kunai publish --after` names a recent Bitcoin block: not made before it.
+- **`kunai key agent <name> <file>`** makes a seed for one agent from yours. `kunai pins --agent <name>`, and `--agent` with any command, opens its pins. It cannot be taken back for pins the agent already made.
+- Timestamps' proofs travel with the pin. Whoever has a link gets the proof of the version it shows.
+- `kunai mcp` has `fork`.
+- Fixed: a pin whose signed head was larger than 64 KiB, which takes some hundred branches and tags, could be written and then not read.
 
 ### For agents
 

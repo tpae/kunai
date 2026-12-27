@@ -22,6 +22,10 @@ grants_per_pin = 25
 names_per_pin = 1000
 versions_per_pin = 10000
 
+# The largest fork the client makes, in bytes of distinct files. Left out: what
+# the limits above allow. The instance is not told that an upload is a fork.
+# fork_size = "100 MiB"
+
 [plans.pro]
 file_size = "100 MiB"
 files_per_version = 50000

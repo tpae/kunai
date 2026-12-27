@@ -910,6 +910,60 @@ fn lists_of_a_very_large_file() {
 
 // ------------------------------------------------------------------ layout 4
 
+/// `vectors/schema4.json`, by `gen_schema4.py`, which has none of this code:
+/// what it sealed and signed opens here and says what it put in.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn schema_4_records_of_the_second_implementation() {
+    use kunai_core::crypto::{open_committed, seal_committed};
+    let v: Value = serde_json::from_str(include_str!("../vectors/schema4.json")).unwrap();
+    let (seed, index) = (Seed::from_slice(&hex(&v["seed"])).unwrap(), v["index"].as_u64().unwrap());
+    let (key, root) = (seed.pin_key(index), seed.root_key(index, 0));
+    let own = seed.owner_key(index);
+    assert_eq!(h(&key.public()), s(&v["pin"]));
+    for (name, want) in v["agents"].as_object().unwrap() {
+        assert_eq!(h(seed.agent(name).unwrap().as_bytes()), s(want), "{name}");
+    }
+    for c in v["commit"].as_array().unwrap() {
+        let (k, ad, text, sealed) = (hex(&c["key"]).try_into().unwrap(), hex(&c["ad"]), hex(&c["text"]), hex(&c["sealed"]));
+        assert_eq!(open_committed(&k, &ad, &sealed, "vector").unwrap(), text);
+        assert_eq!(seal_committed(&k, &ad, &text).len(), sealed.len());
+    }
+
+    let (bytes, at) = (hex(&v["version"]["record"]), cid(&v["version"]["cid"]));
+    let r = verify::verify_version(&key.pin_id(), &at, &bytes).unwrap();
+    assert_eq!((r.schema, r.ext.as_ref().unwrap().0.len(), r.after.as_ref().unwrap().height), (4, 1, 900_123));
+    let m = verify::open_meta(&r, &root).unwrap();
+    let from = m.forked.clone().unwrap();
+    assert_eq!((h(&from.pin), from.version), (s(&v["other"]).to_string(), cid(&v["version"]["before"])));
+    assert_eq!((m.title.as_deref(), m.sources.len(), m.sources[1].content.as_ref().map(|c| c.len())), (Some("Plan"), 2, Some(20)));
+    assert!(verify::open_note(&r, &own).unwrap().findings.is_empty());
+    let mut block = |c: &Cid| if *c == r.content.unwrap() { Ok(hex(&v["version"]["content"])) } else { Err(Error::Invalid("no block".into())) };
+    let owner = Access::Owner { seed: seed.clone(), index };
+    let top = owner.top(&mut block, &r).unwrap().unwrap();
+    assert_eq!(tree::read_file(&mut block, &top).unwrap(), hex(&v["version"]["text"]));
+    // Signed again here, it is the same to the last byte.
+    assert_eq!(r.clone().sign_with(&key).encode(), bytes);
+
+    let p = &v["proof"];
+    assert_eq!(kunai_core::build::open_proof(&root, &cid(&p["cid"]), &hex(&p["block"])).unwrap(), hex(&p["text"]));
+    assert_eq!(kunai_core::build::seal_proof(&root, &hex(&p["text"])).0, cid(&p["cid"]));
+
+    let hc = cid(&v["head"]["cid"]);
+    let head = verify::verify_head(&key.pin_id(), &hc, &hex(&v["head"]["record"])).unwrap();
+    let state =
+        verify::PinState { pin: key.pin_id(), seq: 1, head_record: hc, version: head.head, latest_n: 1, record: r, schema: head.schema, names: head.names };
+    let n = kunai_core::names::Names::of_owner(&seed, index, &state).unwrap();
+    assert_eq!((n.default.as_deref(), n.forked, n.proofs.get(&at)), (Some("refs/heads/main"), Some(from), Some(&cid(&p["cid"]))));
+
+    let t = Token::from_bytes(hex(&v["token"]).try_into().unwrap());
+    let g = Grant::decode(&hex(&v["grant"]["record"])).unwrap();
+    let Access::Shared(a) = g.open(&t.wrap()).unwrap() else { unreachable!() };
+    assert!(a.fork && a.follow.unwrap().1 == "refs/heads/dev" && a.key.pin == root.pin);
+    let note = g.note(&own).unwrap();
+    assert_eq!((note.label.as_deref(), note.fork), (Some("for a friend"), true));
+}
+
 /// The texts of `vectors/v4.json`, by its recipes.
 fn recipe(v: &Value, r: &Value) -> Vec<u8> {
     let size = r["size"].as_u64().unwrap() as usize;

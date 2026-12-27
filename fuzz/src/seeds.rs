@@ -7,7 +7,7 @@ use kunai_core::cids::raw_cid;
 use kunai_core::grant::{Terms, Token, grant_body, prepare_grant};
 use kunai_core::keychain::{Keychain, KeychainKeys, KeychainPut};
 use kunai_core::keys::Seed;
-use kunai_core::records::{Finding, Git, Meta, Note, Signed, VersionRecord, from_cbor_strict, to_cbor};
+use kunai_core::records::{After, Cited, Finding, Git, Meta, Note, Origin, Signed, VersionRecord, from_cbor_strict, to_cbor};
 use kunai_core::tree::{Entry, Kind};
 use kunai_core::{git, tree};
 use serde::Serialize;
@@ -258,4 +258,37 @@ fn main() {
     put("grants", to_cbor(&Follows { key: vec![1; 32], epoch: 0, name: None, route: vec![], follow: serde_bytes::ByteBuf::from(follow.to_vec()) }));
     put("http", [&[34][..], format!("{{\"versions\":[[\"{}\"]],\"send\":\"records\"}}", text.version_cid).as_bytes()].concat());
     put("http", [vec![35], prune].concat());
+
+    // Schema 4: a version, a head and a grant that hold all they may.
+    let (d, other) =
+        (Draft { text: b"hello\n", meta: kunai_core::lang::meta_for("markdown", None), findings: vec![] }, Seed::from_bytes([4; 32]).pin_key(0).pin_id());
+    let from = Origin::new(&other, text.version_cid);
+    let with = With {
+        after: Some(After { height: 900_123, hash: serde_bytes::ByteBuf::from(vec![7; 32]) }),
+        sources: vec![Cited { pin: from.pin.clone(), version: from.version, content: Some(serde_bytes::ByteBuf::from(vec![1; 20])) }],
+        forked: Some(from.clone()),
+        proofs: vec![(text.version_cid, raw_cid(b"proof"))],
+    };
+    let p = prepare_publish_with(&seed, 0, None, &d, &key, &with, NOW).unwrap();
+    for t in ["records", "signed"] {
+        put(t, p.body.version.clone());
+    }
+    for t in ["records", "heads"] {
+        put(t, p.body.head.clone());
+    }
+    let mut v: VersionRecord = from_cbor_strict(&p.body.version).unwrap();
+    let meta = Meta { sources: with.sources.clone(), forked: with.forked.clone(), ..kunai_core::lang::meta_for("rust", Some("a".into())) };
+    v.enc.meta = to_cbor(&meta);
+    put("signed", to_cbor(&v));
+    v.ext = from_cbor_strict(&to_cbor(&std::collections::BTreeMap::from([("new", 1)]))).unwrap();
+    put("signed", to_cbor(&v));
+    v.crit = Some(vec!["new".into()]);
+    put("signed", to_cbor(&v));
+    put("records", to_cbor(&v));
+    let t = Terms { fork: true, forked: Some(from), version: None, follow: None, label: None, ..t };
+    put("grants", to_cbor(&prepare_grant(&seed, 0, at, &token, &t, NOW).unwrap()));
+    put("keychain", to_cbor(&Op::Agent { name: "reviewer".into(), at: NOW }));
+    let aside = prepare_aside(&seed, 0, at, &[seal_proof(&key, b"proof")], NOW).unwrap().encode();
+    put("records", aside.clone());
+    put("http", [vec![254], aside].concat());
 }

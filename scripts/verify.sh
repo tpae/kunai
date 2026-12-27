@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Milestone gates. Each gate must pass before work on the next milestone
-# starts. Usage: scripts/verify.sh lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|s13|s14|all
+# starts. Usage: scripts/verify.sh lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|s13|s14|s15|all
 # Requires Docker (offline Kubo), the wasm32 target, wasm-bindgen-cli, Node
 # with Playwright, and the Python venv for the reference vectors
 # (KUNAI_VECTOR_PYTHON, see crates/kunai-core/vectors/gen_vectors.py).
@@ -76,6 +76,7 @@ m1() {
   "$PY" -I crates/kunai-core/vectors/gen_vectors.py > "$TMP/v2.json"
   diff -q "$TMP/v2.json" crates/kunai-core/vectors/v2.json
   "$PY" -I crates/kunai-core/vectors/check_v4.py
+  "$PY" -I crates/kunai-core/vectors/gen_schema4.py | diff -q - crates/kunai-core/vectors/schema4.json
   step "M1: kunai-core tests (native)"
   t -p kunai-core
   step "M1: kunai-core vectors under wasm32 (Node)"
@@ -546,12 +547,36 @@ s14() {
   step "S14: the inputs of the fuzz target for proofs"
   t --manifest-path fuzz/Cargo.toml --no-default-features --test corpus
 }
+s15() {
+  step "S15 A: what a calendar is sent, who is given a proof, and the warning about dates"
+  t -p kunai-core --test ots
+  t -p kunai-server --test agents
+  step "S15 B, C and D: additions, sealing that commits, signatures as a list; and schema 4 as a second implementation writes it"
+  t -p kunai-core --test v4 --test account
+  t -p kunai-core --test vectors -- schema_4
+  t -p kunai-core --target wasm32-unknown-unknown --test vectors -- schema_4
+  step "S15 E: proofs in the pin, made after, sources"
+  t -p kunai-cli --test stamps
+  step "S15 F: forks, what a link follows, and the tools"
+  t -p kunai-cli --test forks --test mcp
+  t -p kunai-server --test waits
+  t -p kunai-wasm --lib
+  scripts/browser-test.sh tests/browser/s15-fork.cjs
+  step "S15 G: a seed for each agent"
+  t -p kunai-cli --test seeds
+  step "S15 H: a store of session 14, on local disk and in MinIO; and every input of the fuzz targets"
+  t -p kunai-cli --test schema3
+  scripts/minio.sh start
+  s3store -p kunai-cli --test schema3
+  scripts/minio.sh stop
+  corpus
+}
 
 case "${1:-all}" in
-  i2m0) i2m0 ;; i2b) i2b ;; i2c) i2c ;; s2) s2 ;; s3) s3 ;; s4) s4 ;; s5) s5 ;; s6) s6 ;; s7) s7 ;; s8) s8 ;; s9) s9 ;; s10) s10 ;; s11) s11 ;; s12) s12 ;; s13) s13 ;; s14) s14 ;;
+  i2m0) i2m0 ;; i2b) i2b ;; i2c) i2c ;; s2) s2 ;; s3) s3 ;; s4) s4 ;; s5) s5 ;; s6) s6 ;; s7) s7 ;; s8) s8 ;; s9) s9 ;; s10) s10 ;; s11) s11 ;; s12) s12 ;; s13) s13 ;; s14) s14 ;; s15) s15 ;;
   fuzz) fuzz ;; lint) lint ;; deps) deps ;; debug) debug ;; release) release ;; web) web ;;
   1) m1 ;; 2) m2 ;; 3) m3 ;; 4) m4 ;; 5) m5 ;; 6) m6 ;; 7) m7 ;; fixes) fixes ;;
-  all) all lint deps debug release web fuzz m1 m2 m3 m4 m5 m6 m7 fixes i2m0 i2b i2c s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13 s14 ;;
-  *) echo "usage: $0 lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|s13|s14|all" >&2; exit 2 ;;
+  all) all lint deps debug release web fuzz m1 m2 m3 m4 m5 m6 m7 fixes i2m0 i2b i2c s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13 s14 s15 ;;
+  *) echo "usage: $0 lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|s13|s14|s15|all" >&2; exit 2 ;;
 esac
 echo; echo "verify ${1:-all}: passed"

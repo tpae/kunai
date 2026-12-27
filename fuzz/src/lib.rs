@@ -7,7 +7,7 @@
 
 use kunai_core::build::{Draft, prepare_publish};
 use kunai_core::cids::{self, Cid, cbor_cid};
-use kunai_core::crypto::{AD_GRANT_BODY, AD_GRANT_OWN, ad_grant, ad_names, ad_names_own, ad_tree, seal_det, seal_padded_as};
+use kunai_core::crypto::{AD_GRANT_BODY, AD_GRANT_OWN, ad_grant, ad_meta, ad_names, ad_names_own, ad_own, ad_tree, seal_as, seal_det, seal_padded_as};
 use kunai_core::grant::{Grant, Terms, Token, prepare_grant};
 use kunai_core::keychain::{self, KeychainKeys, KeychainPut};
 use kunai_core::keys::{NodeKey, Seed};
@@ -96,6 +96,15 @@ pub fn signed(b: &[u8]) {
     }
     let _ = from_cbor_strict::<Note>(&v.enc.own);
     let _ = kunai_core::util::rfc3339(v.created);
+    // And sealed again, as the schema does it, so that it opens.
+    let (p, mut v) = (*k.pin_id().public(), v);
+    v.enc.meta = seal_as(v.schema, &root().meta_key(), &ad_meta(&p, v.n), &v.enc.meta);
+    v.enc.own = seal_padded_as(v.schema, &[9; 32], &ad_own(&p, v.n), &v.enc.own);
+    let _ = verify::open_note(&v, &[9; 32]);
+    if let Ok(m) = verify::open_meta(&v, &root()) {
+        assert!(m.sources.len() <= kunai_core::records::MAX_SOURCES);
+        let _ = m.sources.iter().map(|c| c.pin_id()).chain(m.forked.iter().map(|o| o.pin_id())).all(|p| p.is_ok());
+    }
 }
 
 /// A head record, an IPNS record and a version as one state.
@@ -433,6 +442,10 @@ pub fn ipns(b: &[u8]) {
 /// a proof and as a calendar's answer; and a source's header.
 pub fn proofs(b: &[u8]) {
     let _ = ProofBody::decode(b);
+    // The block that a head names: what was sealed, and anything else.
+    let (c, sealed) = kunai_core::build::seal_proof(&root(), b);
+    assert!(kunai_core::build::open_proof(&root(), &c, &sealed).expect("what was sealed") == b);
+    let _ = kunai_core::build::open_proof(&root(), &cids::raw_cid(b), b);
     let of = |digest: &[u8]| Cid::try_from([&[1, 0x71, 0x12, 0x20][..], digest].concat()).expect("a CID");
     let on = ots::Calendars::parse(ots::CALENDARS).expect("the public ones");
     let begin = b"\x00OpenTimestamps\x00\x00Proof\x00\xbf\x89\xe2\xe8\x84\xe8\x92\x94\x01\x08";

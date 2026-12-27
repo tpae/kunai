@@ -3,7 +3,11 @@
 For a reviewer from outside, who has a few days. It lists each construction that
 kunai made up, exactly how it is built, what it must guarantee, where its test vectors
 are, and what its authors could not answer. SPEC.md is the format's definition; this
-says where to look hard. **Nobody outside the project has reviewed any of it.**
+says where to look hard. **Nobody outside the project has reviewed any of it.** What passes this
+review is frozen as v1: the format is that of SPEC.md with schema 4.
+
+Sections 1 to 9 are the format as it was. Sections 10 to 15 are what schema 4 changed, once each: read those
+with fresh eyes first. The open questions are at the end, and so are the ones that are closed.
 
 The primitives come from published crates: XChaCha20-Poly1305 (`chacha20poly1305`),
 HKDF- and HMAC-SHA256 (`hkdf`, `hmac`, `sha2`), Ed25519 with strict verification
@@ -12,8 +16,9 @@ browser `crypto.getRandomValues`). All uses of them are in `crates/kunai-core`, 
 400 lines: `crypto.rs`, `keys.rs`, `grant.rs`, `keychain.rs`, and the opening and
 sealing calls in `tree.rs`, `verify.rs`, `rekey.rs`.
 
-Vectors are in `crates/kunai-core/vectors/v2.json`, and those of sections 8 and 9 in `v4.json`. The first were made by a second
-implementation in Python (`scripts/verify.sh 1`) and are checked by
+Vectors are in `crates/kunai-core/vectors/v2.json`, those of sections 8 and 9 in `v4.json` (layout 4), and those of
+sections 11 to 15 in `schema4.json`. The first and the last were made by a second
+implementation in Python (`gen_vectors.py`, `gen_schema4.py`; `scripts/verify.sh 1`) and are checked by
 `crates/kunai-core/tests/vectors.rs`, natively and in WebAssembly.
 
 Notation: `HKDF(k, info)` is HKDF-SHA256 with no salt, 32 bytes out. `‖` joins bytes.
@@ -133,6 +138,9 @@ The instance stores the grant under its lookup ID. `seal` uses random nonces. Th
 git send only the lookup ID; a browser or curl sends the token, in the path, and the
 instance derives and opens for that request.
 
+In schema 4 `seal` is that of section 11 here, the body also holds `follow`, `ref`, `fork` and `forked`, and the handle
+of the name that the link follows is in the clear as `follows`. The two have to be the same.
+
 **Must guarantee.** The database gives nothing without tokens. A grant's padded size does
 not say whether it is for the whole pin or a path. A grant cannot be moved to another pin,
 instance or lookup ID, or made last longer.
@@ -228,7 +236,7 @@ from the same address. SPEC.md says so.
 ## 7. Signatures
 
 One Ed25519 key per pin signs version, head, grant, command and claim records, each as
-`label\0 ‖ canonical DAG-CBOR without the signature`, and IPNS records as IPNS prescribes
+`label\0 ‖ canonical DAG-CBOR without the signature` (in schema 4 without `sigs`: section 12), and IPNS records as IPNS prescribes
 (`"ipns-signature:" ‖ data`). Labels are listed at the top of `records.rs`. A claim is
 signed by the account key too, over the same bytes. Decoding is strict: what does not
 encode back to the same bytes is refused.
@@ -300,28 +308,174 @@ windows give equal distances, and the cuts repeat with it.
 - `h` has 64 bits and only its values under `2^56` reach the function. Does the reuse of `C` over all of a file's versions matter?
 - HChaCha20 is used as a pseudorandom function with 256 bits out, as XChaCha20 does. Is reading only 12 of its bytes, one part modulo a power of two, beyond question?
 
-## Questions we could not answer
+## 10. What a calendar is sent
 
-1. Is there a reduction, or an attack, for `K` as the key of both XChaCha20-Poly1305 and
+**Built** (`ots.rs`, `Asked`). For the version whose CID has the digest `d`:
+
+```
+r     = 16 random bytes, new for every stamp
+sent  = SHA-256(d ‖ r)          the same value to each calendar
+proof = d, append r, SHA-256, then what the calendar answers
+```
+
+**Why.** Session 14 sent `d`, which is in the version's CID, so a calendar that knew the CID knew which version was
+stamped. OpenTimestamps' own clients do it as above, and their tools check the proof.
+
+**Must guarantee.** A calendar that has every CID cannot tell which version was stamped, nor that two stamps are of one
+version. The proof still commits to `d`.
+
+**Not taken:** HMAC under a key derived from the seed. The proof has to be checkable by anybody who has it, so the
+key would have to be in it.
+
+**Attack:** the proof holds `r`, so whoever has the proof and the calendar's log can join them. Is there a place where the proof
+is given to somebody who should not have it? Proofs of session 14 hold no `r`, stay valid, and a calendar that kept their digests keeps
+them. The aggregated tree in a completed proof is public in Bitcoin only through its root.
+
+## 11. Sealing that commits to its key
+
+**Built** (`crypto.rs`, `seal_committed`, `open_committed`; vectors `commit`). For every value with a random nonce in a record of schema 4:
+a version's `enc.meta` and `enc.own`, a head's `names.sealed` and `names.own`, a grant's `body` and `own`.
+
+```
+n      = 24 random bytes
+C ‖ K' = HKDF-SHA256(K, info = "kunai/v4/commit" ‖ n ‖ AD), 64 bytes
+value  = n ‖ C ‖ XChaCha20-Poly1305(K', n, AD, text)
+```
+
+A reader computes `C ‖ K'`, compares `C` in constant time, then opens. `K` and `AD` are the ones of the sections above.
+
+**Why.** Poly1305 does not commit: one ciphertext can be made that opens under two keys. The test
+`what_opens_under_two_keys_without_a_commitment_is_refused_with_it` makes one, by solving for one block, and it opens under
+both keys in the construction of schema 3 and under neither in this one. **What the test is not:** the two texts are bytes and not
+two well-formed metadata maps. We did not build a version that shows two titles to two readers.
+
+**Support.** Deriving a commitment and a key from one key with a collision-resistant function is the generic transform analyzed by
+Albertini, Duong, Gueron, Kölbl, Luykx and Schmieg, "How to Abuse and Fix Authenticated Encryption Without Key Commitment" (USENIX Security 2022), and
+Bellare and Hoang, "Efficient Schemes for Committing Authenticated Encryption" (Eurocrypt 2022); the AWS Encryption SDK
+commits so. Because nonce and AD are in `info`, `C` commits to all three. A second opening needs a collision of HMAC-SHA256 with chosen keys, about `2^128`.
+
+**Sealed tree entries** (files, folders, pieces, proofs) are not changed. They commit already, by the nonce that is a MAC of the text (section 1),
+at about `2^96`. A change there would name every stored block anew and end the reuse of unchanged blocks.
+
+**Not taken:** CTX (Chan and Rogaway, "On Committing Authenticated-Encryption", ESORICS 2022): replace the tag `T` by `H(K, N, A, T)`. It is 32 bytes
+shorter and has a proof for all of the context, but needs the tag apart from the cipher and a check of our own in place of the library's. The present way
+uses the library's AEAD as it is.
+
+**Attack:** HKDF's `info` is `label ‖ n ‖ AD` with no lengths. The label is 15 bytes and `n` 24, so the split is fixed, and each `AD` begins with its own label:
+is that enough? `K` also has other uses (the owner's key seals three kinds of value; the metadata key one): is `K` as an HKDF key beside its old use as an XChaCha20-Poly1305
+key for records of schema 3 safe? Can a record of schema 4 be made to be read as schema 3? (The schema is signed, so only the pin's owner could.) What is left at `2^96` for tree entries, and
+does it matter that metadata now commits more strongly than content?
+
+## 12. Signatures as a list
+
+**Built** (`records.rs`, `Signed`). `sigs = [{alg, sig}]`. Signed is `label\0 ‖ canonical DAG-CBOR of the record without sigs`. A reader wants
+exactly one entry with `alg` "ed25519", by the pin's key, and ignores entries of another `alg` unless `crit` names something it does not know.
+
+**Why.** Room for a second, quantum-safe signature without a new format.
+
+**Must guarantee.** What one key signed is accepted as before. No entry changes what the record says.
+
+**Not taken:** an outer envelope `{payload: bytes, signatures}`, as in DSSE or COSE. It avoids encoding the record again to check it, but every record would be bytes in bytes and none
+of the present code or vectors would carry over. Our decoder refuses what does not encode back to the same bytes, which gives the same assurance.
+
+**Attack:**
+
+- *The entries are not signed.* A stranger can add `{alg: "x", sig: …}` to a signed record and gets another CID for the same statement. Records name each other by CID, and an instance takes no
+  record with a second entry, so we found nothing that follows. Look at the IPNS record: it names a head by CID and is signed.
+- *Stripping.* Once a second signature means something, taking it away must not go unnoticed. Then `crit` has to say that it is required, and `crit` is signed.
+- `alg` is not under the signature. With one accepted algorithm that is harmless. With two, both must sign which are there.
+
+### How a quantum-safe key would be bound to a pin
+
+Not built. A pin's ID is an Ed25519 public key, so whoever breaks Ed25519 can sign as the pin from then on. A second key helps only if it was bound to the pin *before* that, and if readers can tell what was before.
+
+1. The seed gives a second key pair for each pin, for example ML-DSA-65 (FIPS 204), with a label of its own. HKDF-SHA256 from 32 bytes is not what a quantum computer breaks.
+2. The pin's version 1, or a head for a pin that exists, holds `ext.pq = {alg, key}`, or its hash, with `pq` in `crit` from some day on. The Ed25519 signature over it is the binding.
+3. From there on each record has both signatures. A reader that knows the binding refuses a record with only one, and refuses another `pq` key unless the old one signed it.
+4. **The weak point is step 2 for a pin that exists.** Somebody who breaks Ed25519 later makes another history with another key. What tells the two apart is time: a [timestamp](../SPEC.md#timestamps) of the
+   head that binds the key, from before Ed25519 was in doubt. Its proof stands on SHA-256 alone. So the binding would be stamped, and readers would take the earliest stamped one.
+5. A reader who has only the pin's ID and an IPFS gateway cannot be protected so: the IPNS record is Ed25519 too. That needs an ID which is a hash of the first record, and so another kind of pin.
+
+## 13. Additions: `ext` and `crit`
+
+**Built** (`records.rs`, `check_additions`, `check_crit`). SPEC.md, "Rules for additions". `ext` holds what a reader may ignore, `crit` names what it must understand. Both are signed. Sealed
+maps have the same two. X.509 and JWS do it so.
+
+**Not taken:** a new schema number for each addition. Then every reader would refuse a pin for a detail it could do without.
+
+**Attack:** a reader that ignores an addition shows something that its author meant otherwise. Is there an addition planned in [design-rotation.md](design-rotation.md) that could be written without `crit` by mistake and be read
+wrongly? The three names reserved for it are refused in `ext` alone. A future one is only as safe as whoever writes it. Unknown sealed keys are not kept by a client that writes the next head: is
+that a way to remove something silently?
+
+## 14. Proofs, sealed with the pin
+
+**Built** (`build.rs`, `seal_proof`, `open_proof`; vectors `proof`). The proof of a version is a block of its own:
+
+```
+block = seal_det(sealing key of the root under the version's epoch, AD "kunai/v4/proof" ‖ pin, pad(proof))
+names.sealed.proofs = [[version CID, block CID], …]
+```
+
+`seal_det` is section 1's, `pad` section 3's. The sealing key has one more use, with an AD of its own.
+
+**Must guarantee.** Only who has the root key learns that a block is a proof, or of which version. (The instance knows which versions it
+stamped, and that these blocks are the pin's and in no version's tree.) A reader checks the proof itself against the version, so a wrong block can mislead nobody.
+
+**Not taken:** a key of its own for proofs, `HKDF(root key, "kunai/v4/proofs")`. It would let one hand out proofs without contents, which nobody asked for, and one label less is one less to check.
+
+**Attack:** the AD does not name the version. The owner alone can put the block of one version beside another, and the check of the proof finds it. Is there anyone else who can?
+
+## 15. The seed of an agent
+
+**Built** (`keys.rs`, `Seed::agent`; vectors `agents`).
+
+```
+agent's seed = HKDF(owner's seed, "kunai/v4/agent/<name>")      name: [a-z0-9][a-z0-9-]{0,63}
+```
+
+It is then used as a seed, with all the labels of section 2.
+
+**Must guarantee.** An agent learns nothing of its owner's seed or of another agent's. Nobody but the owner can tell that two pins are of an owner and an agent, or of two agents.
+
+**Not taken:** a random seed for each agent, kept sealed in the owner's account pin. The owner could forget one, and it would be lost with the account pin. A derived one is found again from the owner's phrase and a name.
+
+**Attack:** names are short and can be guessed; is the 32-byte random seed as HKDF's key all that is needed? No other label under the seed begins with `kunai/v4/agent/`. An agent can derive agents of its own; the
+chain is HKDF of HKDF, as in section 2. A recovery phrase typed by hand is the full 256 bits. **Not a question but a limit:** the seed cannot be taken back.
+
+## Open questions
+
+The number each had before session 15 is in brackets.
+
+1. (1) Is there a reduction, or an attack, for `K` as the key of both XChaCha20-Poly1305 and
    HMAC-SHA256 (section 1)?
-2. Is checking the nonce on opening enough for key commitment at a level worth claiming, and
+2. (2) Is checking the nonce on opening enough for key commitment at a level worth claiming, and
    does the order (open, then check) matter anywhere? The text is not released before the
-   check, but a file of many chunks is written chunk by chunk.
-3. `enc.meta` and grant bodies have random nonces and do not commit. We believe that nothing
-   follows: a second root key would have to open the content too, which does commit. Is that
-   right for a version whose tree is *empty*?
-4. Does an 8-byte public tag, `HKDF` of a node key, help an attacker who can guess names but
+   check, but a file of many chunks is written chunk by chunk. Schema 4 now leans on it: it is what commits tree entries (section 11).
+3. (4) Does an 8-byte public tag, `HKDF` of a node key, help an attacker who can guess names but
    has no key? We think not, since the parent's key is unknown to them.
-5. Is a chain of up to 512 HKDFs, each with extract and expand and no salt, sound as a tree of
+4. (5) Is a chain of up to 512 HKDFs, each with extract and expand and no salt, sound as a tree of
    pseudorandom functions, given that names are chosen by an attacker who may hold sibling keys?
-6. One Ed25519 key signs for two protocols (ours and IPNS). Is separation by prefix enough,
+5. (6) One Ed25519 key signs for two protocols (ours and IPNS). Is separation by prefix enough,
    when IPNS's prefix is not ours to change?
-7. Should random nonces become synthetic ones at the next format change?
-8. What should a design with seed rotation look like, given that the pin's ID *is* a key
+6. (7) Random nonces are still random in schema 4. Should they be synthetic ones (HMAC with extra randomness)? **This is the last format change before
+   the freeze**, so if the answer is yes it has to be said now. The commitment does not help against a repeated nonce: `K'` is then repeated too.
+7. (8) What should a design with seed rotation look like, given that the pin's ID *is* a key
    derived from the seed? [design-rotation.md](design-rotation.md) is our proposal, with its own list of what to check.
+8. (9) Is a 16-byte `HKDF` output of the root key enough as a public handle for a ref name, given that names like
+   `refs/heads/main` are guessed at once, and that the same handle stays until the pin is re-keyed? Since schema 4 a grant shows the handle that it follows to whoever has its lookup ID.
+9. (new) Is `HKDF(K, label ‖ n ‖ AD)` in section 11 a sound use of `info`, which RFC 5869 calls "application-specific information", for a value that has to bind?
+10. (new) Entries of `sigs` that are not ours are outside the signature (section 12). Is there a harm that we did not find?
+11. (new) Is the way to bind a quantum-safe key (section 12) worth reserving a name for before the freeze?
 
-9. Is a 16-byte `HKDF` output of the root key enough as a public handle for a ref name, given that names like
-   `refs/heads/main` are guessed at once, and that the same handle stays until the pin is re-keyed?
+### Closed
+
+- **(3) `enc.meta` and grant bodies have random nonces and do not commit. Does anything follow?** Closed for what is written from now on: in schema 4 they commit (section 11), whatever the
+  answer is. It stays open for records of schema 2 and 3, which keep their construction for ever. There our argument stands: a second root key would have to open the content too, which does commit. It does not cover a version whose tree is
+  *empty*, where an owner could show two readers two titles, and nothing else.
+
+## Since session 14
+
+Session 15 made sections 10 to 15. Each is one change; nothing else is sealed, signed or derived differently, and what was sealed and signed before is read as it was.
 
 ## Since session 11
 
@@ -340,5 +494,6 @@ Session 11 changed no construction and no record. Three things beside them use c
 ```bash
 cargo test -p kunai-core          # vectors, hostile input
 scripts/verify.sh 1               # the second implementation, and WebAssembly
-scripts/fuzz.sh 600 signed heads names grants keychain tree
+scripts/fuzz.sh 600 records signed heads names grants proofs keychain tree
+cargo test -p kunai-core --test v4   # two keys for one ciphertext, additions, signatures
 ```

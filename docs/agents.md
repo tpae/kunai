@@ -49,12 +49,41 @@ curl -s https://kunai.io/agents/skill.md -o ~/.claude/skills/kunai/SKILL.md
 For agents that read `AGENTS.md`, [this repository's](../AGENTS.md) has a short
 section to copy.
 
+## A key for each agent
+
+An agent that has your key file owns all your pins. Give it a seed of its own,
+made from yours by a name:
+
+```bash
+kunai key agent reviewer ./reviewer.seed
+```
+
+Put that file, or its content in `KUNAI_SEED`, where the agent runs, and not your
+own key. The agent then has pins and an account like any user. You see and open them
+with your key:
+
+```bash
+kunai pins --agent reviewer
+```
+
+`--agent reviewer` works with every command. **What you gave cannot be taken back**
+for pins the agent already made: you can re-key them and stop handing the seed out.
+The instance is not told that the agent is yours.
+
+## Work on what somebody sent
+
+A share link is read-only. `kunai fork <link>` makes a pin of your own from it, if
+the link was made with `kunai share --allow-fork`. The fork says where it is from to
+whoever reads it. That permission is no barrier: whoever can read can copy. In git a
+fork is another remote: fetch from the link, merge, push to the fork. To name what
+a new text was made with, without copying it: `kunai publish --source <link>`.
+
 ## Tools over MCP
 
 `kunai mcp` is an MCP server over standard input and output. The client starts
 it; it opens no port and no window. Its tools are `publish`, `update`, `get`,
-`share`, `links`, `unshare`, `wait`, `verify`, `stamp`, `proof`, `compare` and
-`history`, each the command of that name.
+`share`, `links`, `unshare`, `fork`, `wait`, `verify`, `stamp`, `proof`, `compare`
+and `history`, each the command of that name.
 
 ### Claude Code
 
@@ -124,7 +153,7 @@ command -v kunai
   programs that run as you.
 - **Your say.** Reading tools are marked as such and `unshare` as one that
   takes away, so that a client can ask you before the others. Keep it asking for
-  `publish`, `update` and `share`: `publish` with a path reads that file or
+  `publish`, `update`, `fork` and `share`: `publish` with a path reads that file or
   folder, and `share` gives it to whoever has the link.
 - **Possible secrets.** A link to a pin in which `kunai` found one is refused.
   You can allow it on the command line, with `--allow-secrets`; a tool cannot.

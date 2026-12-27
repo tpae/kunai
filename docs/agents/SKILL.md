@@ -46,6 +46,19 @@ kunai unshare <link>                        # turn a link off
 kunai stamp <pin>                           # for a version whose date matters
 ```
 
+To change what somebody else's link shows and send it back, fork it: a pin of
+your own, which says where it is from to everybody who reads it.
+
+```bash
+kunai --json fork <link> --share 7d         # a new "pin", and "share.link" to pass on
+kunai update <that pin> better.md           # your version, under the same new link
+kunai share <pin> --allow-fork              # let others do so with a pin of yours
+kunai publish new.md --source <link>        # or: name what you used, without its content
+```
+
+A link that does not allow it is refused: ask whoever gave it to you for one that
+does. Do not publish a copy without the origin instead.
+
 The person you work for does not see what a command prints: when they asked for
 a link, write it in your answer. Keep the pin ID for the next version. Give a
 link the shortest life that does the job. Every command takes `--json`.

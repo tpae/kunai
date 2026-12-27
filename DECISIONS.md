@@ -3729,3 +3729,100 @@ A 304 may unwrap no key, and which branch or tag a link follows is sealed with t
 - Now a proof comes through a link that shows the version, by its lookup ID, or to a command signed by the pin's key. The old address answers one constant 404 and looks nothing up, so there is no difference to time either. The version list at `/api/v1/pins/<pin>` says nothing of proofs any more.
 - **A grant of session 14 that follows a branch does not say which.** Until its link has been opened once since the server started, the instance cannot know, and gives the proof of any version that a name of the pin reaches. Its holder knows of all of those: they are in the pin's public list.
 - The warning at three hours: a block's time may be two hours ahead by Bitcoin's rules and lag behind by the median of the blocks before. Below that, two honest clocks can disagree.
+
+### D374: additions go into `ext`, and `crit` says what must be understood
+
+- Two places and one rule each. A field beside them that is not known still refuses the record: a reader that ignored any strange field would also ignore a mistyped one.
+- This kunai knows no name, so every `crit` refuses the pin. The error is `needs_newer_kunai`, its text says to update, and nothing of the pin is shown.
+- `writers`, `moves` and `rc` in `ext` without `crit` make the record malformed, whoever signed it. A reader that ignored one of them would be wrong about who may write.
+- An unknown sealed key is ignored, and a client that writes the next head does not carry it on. Carrying on what one does not understand can be wrong too: "the proofs of these versions" after the versions were pruned. Whoever needs it kept names it in `crit`.
+- `enc.alg` `none` is kept for a pin in the open. Nothing writes it and every reader refuses it.
+
+### D375: what a random nonce seals commits to its key
+
+- One HKDF-SHA256 over nonce and associated data gives a commitment of 32 bytes and the key of the cipher. The reason, the literature and the way not taken are in the review brief, section 11.
+- It holds for the metadata, the owner's note, a head's two sealed parts and a grant's two, in schema 4. The account's keychain is no record of a pin and stays as it was.
+- **Tree entries keep their construction.** They commit by their nonce, which is a MAC of the text and checked on opening. Changing them would give every stored block another name and end the reuse of unchanged ones between a pin's schema 3 and schema 4 versions.
+- 32 bytes more for each value. Grants and notes are padded after that is counted in, so their size says as little as before.
+
+### D376: a list of signatures, and one that counts
+
+- `sigs` holds one Ed25519 signature. Two of them, or none, refuse the record; one of another kind is ignored.
+- The entries are outside what is signed, so a stranger can add one and get another CID for the same statement. Instances take no record with a second entry. Links between records go by CID and so are not moved. The brief asks a reviewer to look for more.
+- `alg` is `ed25519`, in small letters as `xchacha20poly1305` is.
+
+### D377: proofs are blocks of the pin, given by a request of their own
+
+- `POST /api/v1/aside` takes blocks that no version leads to. It is signed by the pin's key. The instance is told that they are the pin's and not what they are: "aside" and not "proofs".
+- The client does it when it signs a head for another reason. It makes no version and no head for a proof alone, since that would show when a proof was completed.
+- One request more before a head, to learn which proofs are complete. A failure there does not stop a push: the proof stays with the instance until the next time.
+- At most 64 with one head and 4,000 in all. Those after that stay with the instance. The names' padding hides a few of them at a time.
+- **After `reindex` with no old index these rows are gone,** as grants are. No signed record names the blocks in the clear, and it should not.
+- A proof that an instance made up can get into the head, sealed by the owner's client, if it passes that client's check. So a reader checks it again, and asks the instance when the one in the head does not check out.
+
+### D378: any link gives the proof of the version it shows
+
+- The instance gives it by lookup ID and version, whatever the link covers. The holder of a link to one file cannot open the root key's blocks, so that is the only way for them.
+- The other way, the proof's key in each grant, would have to be written again when a proof is completed, which is hours after the link was made.
+
+### D379: `after` is a field in the clear, two blocks deep, and off
+
+- In the clear, since it says nothing of the content and is of use to whoever has the version alone. It does say that this version's maker asked for a block, and about when: that is its purpose.
+- The lower of two sources' heights less 2, and both have to name the same hash. A block that Bitcoin drops would make the version say something false for ever.
+- `kunai proof` prints "Not before". With a proof the two dates enclose the moment of signing.
+
+### D380: sources and origins are a pin and a version
+
+- Never a link: whoever reads the pin would have it. A link given to `--source` is opened for the pin, the version and the content ID and dropped. A test looks for the token in every file and request.
+- Showing one says whether the record exists here, whether that pin signed it, and by when it existed. The content ID beside it is what the author says. A pin with no link is checked no further, and `kunai verify` still passes: the claim is about another pin.
+- The proof's JSON had `sources` already, for the block's header, so these are `named_sources`.
+- **Checking costs a request that names the other pin,** from the same address. The CLI does it when asked to verify; the app only when the reader presses for it.
+
+### D381: a grant says in the clear what it follows
+
+- D354 is taken back. The table in memory was empty after each start, and an answer to a link depended on it. A handle in the clear says no more than the server sees when the link is read.
+- The handle is in the sealed body too, and the two have to be the same, so the open part cannot be wrong without the reader noticing.
+- Links from before are opened to learn it, and the key is let go before a request is held.
+
+### D382: allowing a fork is a permission
+
+- It is in the grant's sealed body. SPEC, the Share panel and the command's help say that it is no barrier. There is no attempt to make it one: a tool that hides the origin can be written in an afternoon.
+- A link from before does not allow it. Its maker was not asked.
+- The refusal says to ask whoever gave the link. It cannot say who that is, because nobody told kunai.
+
+### D383: what a fork is made of
+
+- A new pin with its own keys. Blocks are sealed again, since each is bound to its pin; nothing is copied within the instance, which would have to know.
+- A repository is fetched as git fetches it and pushed as git pushes it, through a directory of its own among kunai's files. So commit IDs, signed commits and tags are the same by git's own check. The link's one branch is the fork's default.
+- A history that the link does not open to its beginning is refused, with `--no-history` as the way out. A fork with half a history and no word of it would be a trap.
+- The origin is in the metadata of every version, in the head's sealed names, and in the sealed body of a link to a path, whose holder can open neither of the first two. Clients write it on. There is no flag to leave it out.
+
+### D384: the fork's size is the client's to check
+
+- `fork_size` is in the plan, and the client compares it with what it is about to upload. An instance that checked it would have to be told which uploads are forks. A changed client can get around it, up to the plan's other limits, which the instance keeps.
+- It counts the bytes of distinct contents before sealing, which is what a person can add up.
+
+### D385: a fork in the browser, up to 64 MiB, and not of a repository
+
+- The page holds the files in memory while it seals them. 64 MiB is safe on a phone. Above that, and for a repository, which needs git, the page has the command.
+- "Forked from" is shown at once. Whether the origin's record is there is asked when the reader presses, for the reason in D380.
+
+### D386: an agent's seed comes from its owner's by a name
+
+- One label, `kunai/v4/agent/<name>`. The result is a seed, so nothing else in kunai has to know of agents: an agent has an account pin, plans and limits like anybody.
+- The name goes into the owner's account pin first and the file is written after that. The other way round, a break between the two would leave an agent whose name nobody knows.
+- `--agent` is a flag for every command, not for `pins` alone: an owner who can list an agent's pins wants to open one. The notes that this machine keeps, such as the highest number seen, are apart for each agent.
+- A name that is not in the list is refused. With a typing error it would otherwise open an empty account, and publish into it.
+- Names are never removed. The pins made with a seed stay, and are found by its name alone.
+- The command says that it cannot be taken back, each time it writes one.
+
+### D387: a kunai from before is not fooled, and not helped
+
+- It refuses a schema 4 record by its number. That cannot be changed any more, and it is right: it would check the wrong bytes.
+- So one push by a new client shuts older ones out of a pin, and one write to the account pin out of the list of pins. Instances first, then clients; the changelog says so.
+- An instance does not refuse a schema 3 head on top of a schema 4 one. An older client cannot make one, because it cannot read the head it would have to replace.
+
+### D388: a head record may be larger than 64 KiB when it is read
+
+- Since session 10 a head with some hundred names could be written and stored, up to its own limit, and then not read: the reader had the limit of all other records. Found because proofs make heads larger.
+- Each kind of record has its limit in one place now, for both sides.

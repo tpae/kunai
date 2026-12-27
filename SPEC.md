@@ -127,7 +127,7 @@ A small DAG-CBOR block, deterministically encoded and signed by the pin key. Its
 
 | Field | Meaning |
 | --- | --- |
-| `schema` | Record format version, `3`; `2` before [names](#history-as-a-graph) |
+| `schema` | Record format version, `4` (see [Schema 4](#schema-4-the-v1-candidate)); `3` before, and `2` before [names](#history-as-a-graph) |
 | `pin` | Pin public key |
 | `n` | Arrival number, starting at 1 |
 | `content` | CID of the content block of a single-file pin, else null |
@@ -138,7 +138,9 @@ A small DAG-CBOR block, deterministically encoded and signed by the pin key. Its
 | `created` | Unix time in seconds, set by the author |
 | `enc` | `{alg, epoch, meta, own}`: the algorithm, the root key's epoch, the sealed metadata, and a sealed note only the owner can open |
 | `author` | Optional profile public key and its signature. Unused |
-| `sig` | Ed25519 signature by the pin key over all other fields |
+| `after` | A Bitcoin block that existed before the version was made, `{height, hash}`; left out unless asked for (see [Made after a block](#made-after-a-block)) |
+| `ext`, `crit` | Room for later additions (see [Rules for additions](#rules-for-additions)) |
+| `sigs` | `[{alg, sig}]`: one Ed25519 signature by the pin key over all other fields. `sig`, the signature alone, before schema 4 |
 
 **Metadata** (sealed into `enc.meta`)
 
@@ -148,6 +150,8 @@ A small DAG-CBOR block, deterministically encoded and signed by the pin key. Its
 | `mime` | `text/markdown` or `text/plain` for a single file; `inode/directory` for a repository |
 | `lang` | Language hint for code, such as `rust`; null for prose and repositories |
 | `git` | `{id, author, committer, headers, message}`: `id` is the 20-byte SHA-1 commit ID and always written. The other four are the raw bytes of the commit fields when the version came from git, or all null; then they are synthesized (see [Versions as git commits](#versions-as-git-commits)). `parents`, left out unless it is needed: the commit IDs of all parents, when one of them is a version under another epoch |
+| `sources` | What this version was made with: a list of `{pin, version, content}`, at most 64 (see [Sources](#sources)). Left out when there are none |
+| `forked` | What the pin is a fork of: `{pin, version}`, the same in every version (see [Forks](#forks)). Left out when it is none |
 
 **Owner's note** (sealed into `enc.own`)
 
@@ -159,7 +163,7 @@ A standard IPNS record signed by the pin key. Its value is `/ipfs/<head record C
 
 **Head record**
 
-A small signed DAG-CBOR block that the IPNS record points to: `{schema, pin, seq, head, names, sig}`. `seq` increases with every head record and is also the IPNS sequence number; `head` is the CID of the version the default branch points at; `names` holds every branch and tag (see [History as a graph](#history-as-a-graph)). It holds no keys.
+A small signed DAG-CBOR block that the IPNS record points to: `{schema, pin, seq, head, names, ext, crit, sigs}`. `seq` increases with every head record and is also the IPNS sequence number; `head` is the CID of the version the default branch points at; `names` holds every branch and tag (see [History as a graph](#history-as-a-graph)). It holds no keys.
 
 **What verification means**
 
@@ -178,7 +182,7 @@ SQLite holds pins, versions, cached IPNS records, grants, passkey keychains, and
 
 ### Schema versions
 
-Records, request bodies and commands of this protocol have `schema` 2, and every derivation, signature and associated-data string starts with `kunai/v2/`. Protocol 1 (public pins, link keys) was never launched and is not read:
+Every record and request body of this protocol says its `schema`: signed records 2, 3 or 4, all else 2. Every derivation, signature and associated-data string starts with `kunai/v2/`, and the ones added later with `kunai/v3/` or `kunai/v4/`. Protocol 1 (public pins, link keys) was never launched and is not read:
 
 - A record or body with another `schema` is refused with `unsupported schema 1: made by an older kunai, which this one does not read`. Decoding looks at `schema` before anything else, so a protocol 1 record gets this message and not a parse error.
 - The pin key derivation changed too, so one seed gives different pin IDs in protocol 1 and 2, and a protocol 2 record can never extend a protocol 1 pin.
@@ -197,7 +201,76 @@ A pin is a git repository of one owner: versions with any number of parents, and
 | Head record | `{schema, pin, seq, head, sig}` | Has `names` too |
 | Grant | `body` is `{key, epoch, name, route}` | `body` has `follow` and `ref` too |
 
-Clients write schema 3. Everything signed under schema 2 stays valid and is read as it was; nothing is signed again. The first change to an old pin puts a schema 3 head on top of its schema 2 versions. After that an instance refuses a schema 2 head for the pin. Domains and derivations of schema 2 stay as they are, since the schema is inside what is signed; new ones begin with `kunai/v3/`. Request bodies, commands, claims, tree blocks and chunk lists have not changed and stay at schema 2.
+Everything signed under schema 2 stays valid and is read as it was; nothing is signed again. The first change to an old pin puts a schema 3 head on top of its schema 2 versions. After that an instance refuses a schema 2 head for the pin. Domains and derivations of schema 2 stay as they are, since the schema is inside what is signed; new ones begin with `kunai/v3/`. Request bodies, commands, claims, tree blocks and chunk lists have not changed and stay at schema 2.
+
+### Schema 4, the v1 candidate
+
+This is the last change of the format before outside review. What passes that review is frozen as v1. Clients write schema 4. Every record of schema 2 and 3 stays valid for ever, as it was signed: nothing is signed or sealed again, one pin may hold versions of all three, and a reader takes all three.
+
+| | Schema 3 | Schema 4 |
+| --- | --- | --- |
+| Signature | `sig`, 64 bytes | `sigs`, a list of `{alg, sig}` |
+| Additions | An unknown field refuses the record | `ext` and `crit`, in the clear and in sealed data |
+| What a random nonce seals | Does not commit to its key | Commits to its key (see [Sealing](#sealing)) |
+| Version record | | `after`; in its metadata `sources` and `forked` |
+| Head record | | In `names.sealed`: `forked` and `proofs` |
+| Grant | What it follows is sealed | `follows`, in the clear. In its sealed body `fork` and `forked` |
+
+What an instance checks goes by the schema of each record. Blocks, trees, commands, claims and request bodies have not changed.
+
+A kunai from before schema 4 does not open such a pin and shows nothing of it. It says `unsupported schema 4: made by a newer kunai` for each command that reads the pin, and does the same with a grant of schema 4 on an older pin. The first change that a newer client makes to a pin puts a schema 4 head on it, and links to it then need a newer kunai; `curl` and a browser at the instance go on as before. So instances are updated first, then clients.
+
+#### Rules for additions
+
+- **`ext`** is a map from names to any values. A reader ignores a name that it does not know. It is signed like the rest. A record without additions has no `ext`; an empty one is refused.
+- **`crit`** is a list of names without repeats: what a reader has to understand. One that meets a name it does not know refuses the pin with `needs_newer_kunai` and says to update. It guesses nothing and shows no part of the pin. This kunai knows no name, so it refuses every `crit`.
+- Any other field that is not known refuses the record, as before.
+- **Sealed data has the same two rules:** an unknown key of metadata, a note, the names, or a grant's body is ignored, unless a `crit` beside it names it. What is unknown is not carried on by a client that writes the next head. An addition that has to survive that is named in `crit`.
+- **Reserved names**, which nobody builds yet: `writers`, `moves`, `rc` ([docs/design-rotation.md](docs/design-rotation.md)). A record that uses one has it in `ext` and names it in `crit`; in `ext` alone it is malformed.
+- **Reserved for `enc.alg`:** `none`, for a pin stored in the open. Unused: a reader refuses it with `needs_newer_kunai`.
+
+#### Signatures
+
+What is signed is the record without `sigs`, after the domain of its kind. `sigs` holds exactly one entry with `alg` `ed25519`, by the pin's key; a record without it, or with two, is refused. Entries of another `alg` are ignored, unless `crit` says otherwise. They are not under the signature, so somebody else can add one, which gives the same signed record another CID: links between records name a CID, so none of them is moved by that. An instance takes no record with more than the one entry.
+
+#### Every field
+
+Who reads what is sealed: **P**, whoever has the pin's root key, which is its owner and the holder of a link to the whole pin; **O**, the owner alone; **T**, whoever has the token of that link. The instance reads what a link opens only while it answers a request that brings the token. All that is clear can be read by anyone who can fetch the record: for a version and a head, whoever has its CID or the pin's ID; for a grant, the instance and whoever has the lookup ID.
+
+| Record | Field | | Since | Who reads it |
+| --- | --- | --- | --- | --- |
+| Version | `schema`, `pin`, `n`, `content`, `tree`, `prev`, `created` | clear | 2 | anyone |
+| | `origin` (reserved), `author` (reserved) | clear | 2 | anyone |
+| | `parents` | clear | 2, used since 3 | anyone |
+| | `after` `{height, hash}` | clear | 4 | anyone |
+| | `ext`, `crit` | clear | 4 | anyone |
+| | `sig` | clear | 2 and 3 only | anyone |
+| | `sigs` | clear | 4 | anyone |
+| | `enc.alg`, `enc.epoch` | clear | 2 | anyone |
+| | `enc.meta`: `title`, `mime`, `lang`, `git` | sealed | 2 | P |
+| | `enc.meta`: `sources`, `forked` | sealed | 4 | P |
+| | `enc.own`: `findings`, `rekeyed` | sealed | 2 | O |
+| Head | `schema`, `pin`, `seq`, `head` | clear | 2 | anyone |
+| | `names.replaces`, `.last`, `.epoch`, `.refs` (handles), `.kept` | clear | 3 | anyone |
+| | `names.sealed`: `default`, `refs` (names, git IDs, tag objects) | sealed | 3 | P |
+| | `names.sealed`: `forked`, `proofs` | sealed | 4 | P |
+| | `names.own`: `rekeyed`, `plain` | sealed | 3 | O |
+| | `ext`, `crit`, `sigs` | clear | 4 | anyone |
+| | `sig` | clear | 2 and 3 only | anyone |
+| Grant | `schema`, `origin`, `pin`, `lookup`, `version`, `expires`, `window`, `created` | clear | 2 | instance, T |
+| | `follows` (a handle) | clear | 4 | instance, T |
+| | `body`: `key`, `epoch`, `name`, `route` | sealed | 2 | T |
+| | `body`: `follow`, `ref` | sealed | 3 | T |
+| | `body`: `fork`, `forked` | sealed | 4 | T |
+| | `own`: `path`, `label` | sealed | 2 | O |
+| | `own`: `follows` (a name) | sealed | 3 | O |
+| | `own`: `fork` | sealed | 4 | O |
+| | `ext`, `crit`, `sigs` | clear | 4 | instance, T |
+| | `sig` | clear | 2 and 3 only | instance, T |
+
+No field, clear or sealed, holds a share link or a token.
+
+### Layout 4
 
 **Layout 4** changes blocks and no signed record. What is inside a file block or a tree block may be [compressed](#compression), and a large file is a [piece list](#pieces) in place of a chunk list. Blocks carry no schema number; the layout is in the labels, which begin with `kunai/v4/`. Clients write layout 4; every block of an older layout stays valid for ever and is read as it is. Nothing is sealed again for the change: a file that did not change, at a path that did not change, keeps the blocks it has, and a file that changed is written in the new layout. A kunai from before layout 4 cannot open such a block and says that it cannot decrypt it.
 
@@ -214,7 +287,7 @@ Clients write schema 3. Everything signed under schema 2 stays valid and is read
 | `epoch` | The epoch of the pin's root key that new versions use, and under which `sealed` is sealed |
 | `refs` | `[[handle, version CID], …]`, one for each name, in order of the handles |
 | `kept` | CIDs of versions that no name reaches and that nothing in this list follows from: the tips of what force pushes, deletions and unfinished pushes left. Everything they reach is kept too |
-| `sealed` | `{default, refs}` sealed under the names key (HKDF of the root key, info `kunai/v3/names`), associated data `kunai/v3/names` ‖ pin, random nonce, padded to a multiple of 512 bytes |
+| `sealed` | `{default, refs, forked, proofs}` sealed under the names key (HKDF of the root key, info `kunai/v3/names`), associated data `kunai/v3/names` ‖ pin, random nonce, padded to a multiple of 512 bytes |
 | `own` | `{rekeyed}` sealed under the owner's key, associated data `kunai/v3/names-own` ‖ pin, padded the same way |
 
 - `sealed.default` is the full name of the default branch, or null. `sealed.refs` is one entry for each name in order of its bytes: `{name, id, tags, what}`. `name` is the full ref name (`refs/heads/dev`), `id` the object ID git has for the ref, `tags` the raw tag objects from the ref to the commit, the outermost first, and `what` is null. A ref that leads to a tree or a blob and not to a commit has `what` = `tree` or `blob`; its version is one made for it, holding that tree, or one file `blob`.
@@ -342,9 +415,13 @@ Everything is sealed with XChaCha20-Poly1305; a sealed value is a 24-byte nonce,
 | The same, compressed (layout 4) | the node's sealing key | `kunai/v4/file` ‖ pin | deterministic |
 | Entries of a tree block, compressed (layout 4) | the directory's sealing key | `kunai/v4/tree` ‖ pin | deterministic |
 | `sealed` of a piece list (layout 4) | the file's sealing key | `kunai/v4/pieces` ‖ pin | deterministic |
+| The block of a [timestamp's proof](#where-a-proof-is) (schema 4) | the root's sealing key | `kunai/v4/proof` ‖ pin | deterministic |
 | `enc.meta` | the metadata key | `kunai/v2/meta` ‖ pin ‖ `n` (u64 BE) | random |
 | `enc.own` | the owner's key | `kunai/v2/own` ‖ pin ‖ `n` (u64 BE) | random |
+| A head's `names.sealed` and `names.own` | see [The head record's names](#the-head-records-names) | | random |
 | A grant's `body` and `own` | see [Share links](#share-links) | | random |
+
+**What a random nonce seals commits to its key** in a record of schema 4. The key above is not used as it is. With `HKDF-SHA256(key, info = kunai/v4/commit ‖ nonce ‖ associated data)`, 64 bytes, the first 32 are the commitment `C` and the last 32 the key that XChaCha20-Poly1305 seals under, with the same nonce and associated data. The value is nonce (24) ‖ `C` (32) ‖ ciphertext and tag. A reader computes both again, compares `C` in constant time, and only then opens. A value that opens under two keys, to two texts, would need a collision of SHA-256. In records of schema 2 and 3 the value is nonce ‖ ciphertext and tag, under the key itself, and is still read so: the schema, which is signed, says which. Why this and not another way: [docs/crypto-review-brief.md](docs/crypto-review-brief.md), section 10.
 
 The deterministic nonce is the first 24 bytes of HMAC-SHA256(nonce key, AD ‖ plaintext), where the nonce key is HMAC-SHA256(sealing key, `kunai/v2/nonce-key`). Equal plaintexts at one path under one epoch therefore have equal blocks; nothing else repeats a nonce. A reader computes the nonce again from what it opened and refuses a block that has another: the cipher does not commit to its key, and without this check an owner could make one block that opens to different texts under two keys. The associated data holds no version number, so an unchanged file keeps its block; hash links from the signed record fix where each block sits.
 
@@ -507,7 +584,7 @@ After the publish has answered, Kubo gets the head record and the record and roo
 
 ## Plans and accounts
 
-Limits are instance policy, set per plan in a configuration file. The shipped plans and the file format are in [docs/plans.md](docs/plans.md): `file_size`, `files_per_version`, `bytes_per_version`, `live_bytes_per_pin`, `live_bytes_per_account`, `upload_burst`, `upload_per_hour` and `grants_per_pin`, each optional.
+Limits are instance policy, set per plan in a configuration file. The shipped plans and the file format are in [docs/plans.md](docs/plans.md): `file_size`, `files_per_version`, `bytes_per_version`, `live_bytes_per_pin`, `live_bytes_per_account`, `upload_burst`, `upload_per_hour`, `grants_per_pin` and `fork_size`, each optional. `fork_size` is kept by the client: the instance is not told that an upload is a fork (see [Forks](#forks)).
 
 - **Accounts.** An account is the seed's profile key (`Seed::profile_key`), written like a pin ID. The server learns of it only through claims and the operator's plan assignments.
 - **Claims.** `POST /api/v1/claim` with `ClaimBody {schema, claim}`. A `Claim {schema, op, origin, pin, account, ts, sig, account_sig}` is signed by the pin key (`sig`) and the account key (`account_sig`) over `kunai/v2/claim\0` followed by the claim's encoding without both signatures. `op` is `claim` (link) or `unclaim` (unlink); the origin must be this instance's and `ts` within five minutes. Linking is opt-in per pin and may come before the pin's first version. Unpinning a whole pin removes its claim. A claim or unclaim that changes the pin's plan is refused (403 `plan_limit`, naming the plan and the limit) unless everything the pin holds fits the new plan: its largest live file (`file_size`), its largest live version (`files_per_version`, `bytes_per_version`), what it stores (`live_bytes_per_pin`) and, when linking, the receiving account's total with it (`live_bytes_per_account`). An unclaim is checked against the default plan; a claim that moves a pin from one account to another is checked against the receiving account. A claim for a pin with no published version is not counted among the account's pins.
@@ -526,7 +603,18 @@ Every key a user needs derives from one 32-byte seed. The seed lives in the brow
 | Pin signing key | info `kunai/v2/pin/<index>` | Signing records, grants and commands of pin number `index` |
 | Root key | info `kunai/v2/enc/<index>/<epoch>` | The top of a pin's [node keys](#node-keys). Epoch 0 until the pin is re-keyed |
 | Owner's key | info `kunai/v2/own/<index>` | Notes only the owner reads: `enc.own` and a grant's `own` |
+| Agent's seed | info `kunai/v4/agent/<name>` | The seed of one agent, which derives all of the above for itself (see [Agent seeds](#agent-seeds)) |
 | Profile key | info `kunai/v2/profile` | The account key (see Plans and accounts); reserved for author signatures. Not the [account pin](#the-account-pin)'s key |
+
+### Agent seeds
+
+`kunai key agent <name> <file>` derives the seed of one agent from its owner's: HKDF-SHA256 of the seed with info `kunai/v4/agent/<name>`, 32 bytes. A name is 1 to 64 lowercase letters, digits and `-`, and does not begin with `-`.
+
+- **To the agent it is a seed like any other.** It has pins, an account pin and an account key of its own, and could have agents of its own. HKDF is one-way: it does not lead to its owner's seed, nor to that of another agent, and opens none of their pins.
+- **The owner derives it again from the name.** `kunai pins --agent <name>` lists the agent's pins, and `--agent <name>` before or after any command uses the agent's seed for it. `KUNAI_AGENT` does the same, for git too. The names are kept in the owner's account pin, sealed, in [`index/agents`](#what-is-in-it), so every device of the owner knows them. A name that is not there is refused, so that a typing error does not open an empty account.
+- **The file** is one that is not there yet, with mode 0600. The seed is not printed unless `--print` asks for it.
+- **Nothing the instance is sent or stores ties the agent to its owner:** no name, no common key, no claim. What it can see is what it sees of anybody: from which address requests come, and when. An owner who opens an agent's pins does it from their own address.
+- **This cannot be taken back for pins the agent already made.** Whoever has the seed can read, change and remove them. The owner can re-key them, which shuts out who had their links and not who has the seed, and can stop handing the seed out. An owner who has to be sure publishes the content again as a pin of their own.
 
 **Where the seed lives**
 
@@ -587,6 +675,7 @@ It is pin number `4294967295 - g` of the seed, with `g` its generation, 0 for a 
 index/                    for the owner only
   favorites
   saved
+  agents
   pins/
     000012-1766500000-63  one file for 64 pins
 profile/                  may be shared
@@ -617,6 +706,8 @@ All files but the profile's are canonical DAG-CBOR with `schema: 1`; a file with
 **`index/favorites`**: `{schema, pins: [{row, on, at}]}`, at most 500. `row` is a copy of the pin's row, so that favorites show before any file under `index/pins/` is read; a change to a starred pin rewrites this file too. A pin that lost its star stays with `on: false` until the list is full.
 
 **`index/saved`**: `{schema, links: [{id, link, name, at, ended, on}]}`, at most 500. `id` is the first 16 bytes of the SHA-256 of the link. The `link` is somebody else's secret: it is in this file and nowhere else, and is emptied when the entry is removed.
+
+**`index/agents`**: `{schema, agents: [{name, at}]}`, at most 500, in order of their names: who has a [seed of this one](#agent-seeds), and since when. A name is never taken out, since the agent's pins are found by it.
 
 **`profile/profile.json`**: `{"schema": 1, "name": …, "bio": …, "avatar": "avatar.png", "at": …}`, a name of at most 64 characters and a bio of at most 280. The avatar is a PNG, JPEG, GIF or WebP image of at most 256 kB (262,144 bytes), checked by its bytes.
 
@@ -668,17 +759,18 @@ A **grant** is a DAG-CBOR record the pin key signs (domain `kunai/v2/grant\0`). 
 
 | Field | Meaning |
 | --- | --- |
-| `schema` | `3`; `2` in a grant from before names, which follows the default branch or shows one version |
+| `schema` | `4`; `3` before, and `2` in a grant from before names, which follows the default branch or shows one version |
 | `origin` | The instance's origin; an instance refuses a grant made for another |
 | `pin` | Pin public key |
 | `lookup` | The lookup ID |
 | `version` | A version record's CID, or null to follow a name |
-| `body` | `{key, epoch, name, route, follow, ref}` sealed under the wrapping key, with associated data `kunai/v2/grant/body` ‖ pin ‖ lookup ID: the node key of the path, that node's own epoch, its last name (null for the whole pin) and its route (empty for the whole pin). `follow` is the handle of the branch or tag the link follows and `ref` its name; both left out for the default branch, or when `version` is set |
-| `own` | `{path, label}` sealed under the owner's key, with associated data `kunai/v2/grant/own` ‖ pin ‖ lookup ID |
+| `follows` | The handle of the branch or tag the link follows, when that is not the default branch; left out otherwise. It is in the signed head, so it tells the instance nothing that it does not see when the link is read |
+| `body` | `{key, epoch, name, route, follow, ref, fork, forked}` sealed under the wrapping key, with associated data `kunai/v2/grant/body` ‖ pin ‖ lookup ID: the node key of the path, that node's own epoch, its last name (null for the whole pin) and its route (empty for the whole pin). `follow` is the handle of the branch or tag the link follows and `ref` its name; both left out for the default branch, or when `version` is set. `follow` has to be the same as `follows`. `fork` is true when the reader may make a [fork](#forks). `forked` is what the pin is itself a fork of, in a link to a path: its holder cannot open the metadata that says it to others |
+| `own` | `{path, label, follows, fork}` sealed under the owner's key, with associated data `kunai/v2/grant/own` ‖ pin ‖ lookup ID |
 | `expires` | Unix seconds, or null |
 | `window` | Seconds after first use at which the grant ends, or null. At most 30 days |
 | `created` | Unix seconds, set by the signer |
-| `sig` | Ed25519 signature by the pin key |
+| `ext`, `crit`, `sigs` | As in the other records (see [Schema 4](#schema-4-the-v1-candidate)); `sig` before |
 
 - `body` and `own` are padded to a multiple of 512 bytes before sealing (a 4-byte big-endian length, the value, zeros), so their size does not give away a path or a label.
 - The path is sealed and not a field in the clear, because file names never appear outside sealed data. A person whose link covers `src/api` learns the name `api` and not `src`.
@@ -723,13 +815,13 @@ Every response is `Cache-Control: no-store` with `Referrer-Policy: no-referrer` 
 
 **Tags.** Every answer to a link has an `ETag` made from the version's CID and the form of the answer: `"<version CID>.<form>"`, where the form is `text`, `raw`, `ls`, `tar` or `about`. When the link follows a named branch or tag, a dot and the name's handle in base64url come after it. The page for a browser has a weak tag, which also changes with the build of the app and when there is a newer version. A tag tells nothing new: `Kunai-Version` names the version, and the handle is in the signed head that anyone can read.
 
-`If-None-Match` with that tag answers `304` with no body while the link shows that version. No key is unwrapped and no block is read. `*` and the bare `"<version CID>"` match too. The server cannot know what a link follows without opening it, since that is sealed with the key. The tag says it; for a tag without it the server remembers, per lookup ID and in memory only, the handle it saw when the link was last opened, and answers in full when it does not know. Because nothing is opened, a 304 does not say that the path in the address exists.
+`If-None-Match` with that tag answers `304` with no body while the link shows that version. No key is unwrapped and no block is read. `*` and the bare `"<version CID>"` match too. What the link follows is in the clear part of its grant. In a grant from before schema 4 it is sealed with the key; there the tag says it. Because nothing is opened, a 304 does not say that the path in the address exists.
 
-`HEAD` answers the headers of a GET. It decrypts no content and reads no block. What only the content would tell is left out: `Content-Length`, `Content-Type` and `Content-Disposition` of a file, and whether a path exists. If the server has not opened the link since it started, it unwraps the grant once, to learn what the link follows.
+`HEAD` answers the headers of a GET. It decrypts no content and reads no block. What only the content would tell is left out: `Content-Length`, `Content-Type` and `Content-Disposition` of a file, and whether a path exists. For a grant from before schema 4 it unwraps the key once, to learn what the link follows.
 
 **Waiting, with headers.** A GET with `If-None-Match` and `Prefer: wait=<seconds>` (RFC 7240) is held until the link shows another version, and then answers 200 with it, or until the time runs out, and then answers 304. `Preference-Applied: wait` says that it was honoured.
 
-**Waiting, with an address alone.** `GET /s/<token>/after/<n>` answers 200 with the first version after number `n` in the history of what the link follows, at once if there is one; or `204` with the current `Kunai-Number` when the time runs out. Whoever goes on from the number of each answer sees every version in order. A removed version is passed over. A link that the server has not opened since it started is opened first, to learn what it follows; if there is nothing after `n`, that one request answers 204 at once and is not held. A branch that is moved back to an older version has nothing after `n`; its tag does change.
+**Waiting, with an address alone.** `GET /s/<token>/after/<n>` answers 200 with the first version after number `n` in the history of what the link follows, at once if there is one; or `204` with the current `Kunai-Number` when the time runs out. Whoever goes on from the number of each answer sees every version in order. A removed version is passed over. A grant from before schema 4 is opened first, to learn what the link follows; the key is let go before the request is held. A branch that is moved back to an older version has nothing after `n`; its tag does change.
 
 **Waiting, without the server seeing the token.** `GET /api/v1/grants/<lookup ID>/after/<seq>` is held until the pin's signed record has a `seq` higher than the one given, and answers `{"seq": …}`, or 204 when the time runs out. It says no more than that something changed in the pin; the client reads and checks the rest.
 
@@ -752,11 +844,25 @@ Every response is `Cache-Control: no-store` with `Referrer-Policy: no-referrer` 
 | `ends` | Unix seconds at which the link ends as things stand, or null |
 | `paths` | Addresses that read it: `raw`, `v`, and as they apply `file`, `ls`, `bundle`, `after`, `proof`. `{path}` and `{number}` are to be filled in |
 | `wait` | `{seconds, next, how}`: the longest hold, the address that waits for the next version, and how; null when the link cannot change |
-| `fork` | `false`. Reserved |
+| `fork` | Whether the link allows its reader a [fork](#forks) |
+| `forked_from` | What the pin says it is a fork of, `{pin, version}`, or null |
 | `timestamp` | `{state, block, time}`: `none`, `pending` or `complete`, with the block's height and time, or nulls (see [Timestamps](#timestamps)). The instance's word |
 | `help` | The address of `/agents.txt` |
 
 `GET /agents.txt` is plain text of under 80 lines that tells an agent how to read a link, check and wait for a change, and install the CLI, with the instance's own address in it. `GET /agents/skill.md` is the skill file for coding agents ([docs/agents/SKILL.md](docs/agents/SKILL.md)). Both are the same for everybody, name no pin, and may be cached for a day.
+
+### Forks
+
+A fork is a new pin under the reader's own key, made from what a share link shows. It says in sealed data what it is a fork of.
+
+- **Allowing one.** `kunai share --allow-fork`, a switch in the app's Share panel, or `allow_fork` in the `share` tool set `fork` in the grant's sealed body. It is off by default, and `/about` answers it. **This is a permission and a record of it, not a barrier.** Whoever can read can copy; nothing here prevents that, and nothing can. What it does: kunai's own tools ask for it, and a fork they make says where it is from.
+- **Making one.** `kunai fork <link>`, the `fork` tool, or the Fork button of the link's page. A text or a folder: the version that the link shows, sealed again under keys of the new pin. A repository: its history, as far as the link opens it, with the same commit IDs. `--no-history` takes the version alone. A link that does not allow it is refused with the advice to ask whoever sent it. A repository whose history the link does not open to its beginning (it was re-keyed) is refused and pointed to `--no-history`.
+- **In the app** a text or a folder of up to 64 MiB is forked in the browser. For more than that, and for a repository, the page shows the command.
+- **The origin** is `{pin, version}`, a public key and a version record's CID, never a link. It is in the metadata of every version of the fork and in the sealed names of its head, and clients write it on in each. A link to a path of the fork has it in its sealed body. So every reader of the fork finds it, from any version. kunai's tools always show it, and have no flag to leave it out.
+- **What a reader can check of it** without a link to the origin: that the version's record exists, and that the origin's pin signed it; and by when it existed, if its proof can be fetched. Not what it holds, nor that the fork came from it: that is the word of whoever made the fork. The app asks only when the reader presses for it.
+- **What the instance can see.** No request, row, log line or clear field of one pin holds an ID of the other. It is not told that a pin is a fork, so a plan's `fork_size`, the most bytes of distinct contents that a fork may hold, is checked by the client before it uploads anything. What stays: both come from one address within minutes, and the sealed sizes of equal files are equal. And a server that is asked to show a fork through a share link opens its metadata for that one answer, as it does its title.
+- **A fork is a full copy** and counts against the plan of whoever made it.
+- **In git a fork is another remote.** Fetch from the origin's link, merge, push to the fork.
 
 ### Reading without the server seeing the token
 
@@ -817,7 +923,14 @@ A proof shows that a pin's key had signed one exact version by a given Bitcoin b
 
 **What the instance checks.** An uploaded proof is untrusted. It has to be for a version of the pin that signed the request, within the limits, and name listed calendars only. One that names a Bitcoin block is `complete` only after the instance has compared it with a header that its own sources agree on; until then it is `pending`. A complete proof is not replaced by a pending one. This spares readers a look at bad proofs. It is not what they rely on.
 
-**Reading one.** `GET /s/<token>/proof` answers the proof of the version that the link shows, or 404 `no_proof`; `/s/<token>/v/<n>/proof` that of another version. The type is `application/vnd.opentimestamps.v1`. Every answer to a link has the header `Kunai-Timestamp`: `none`, `pending`, or `complete; block=<height>; time=<Unix seconds>`. It is not about the signature, which every version has. A client that keeps the link to itself asks `GET /api/v1/grants/<lookup ID>/proof/<version CID>`. The owner asks with a signed command: `POST /api/v1/proofs/get` for one, `POST /api/v1/proofs/list` for what the instance holds of a pin. **Nobody else is told whether a version has a proof,** since that would say that it was shared, and when: `GET /api/v1/proofs/<anything>` is one 404 for all, and nothing is looked up for it (D373). The block address never serves a proof. A proof goes with its version when that is removed, and is in the index's backup, not in `reindex`.
+#### Where a proof is
+
+- **With the pin.** Each time the owner's client signs a head, it seals the complete proofs that the instance holds and the head does not name yet. Each goes into a raw block of its own, under the root key that its version is under, and the client gives those blocks to the instance (`POST /api/v1/aside`). `names.sealed.proofs` is then a list of `[version CID, block CID]`, in order of the versions, at most 4,000. The proof travels with the pin from then on: whoever has the head and the key finds it by its CID, wherever the pin's blocks are. Backups hold these blocks. `reindex` cannot see from the signed records that they are the pin's, so it takes that from the old index; with no old index they are lost, as grants are, and the client can stamp and give them again.
+- **With the instance.** A proof that was completed since the last head is in the instance's index until the next one.
+- **Who can read it.** Whoever has the root key reads the list and the blocks. The instance serves the proof of the version that a link shows, whatever the link covers, so the holder of a link to one file gets it too. A client asks the instance, looks among its own files, and then in the pin's head. The first proof that is complete and checks out counts.
+- **What the instance learns** from the blocks: that these belong to the pin and to no version's tree. It knows that a version was stamped anyway, since it completed the proof.
+
+**Reading one.** `GET /s/<token>/proof` answers the proof of the version that the link shows, or 404 `no_proof`; `/s/<token>/v/<n>/proof` that of another version. The type is `application/vnd.opentimestamps.v1`. Every answer to a link has the header `Kunai-Timestamp`: `none`, `pending`, or `complete; block=<height>; time=<Unix seconds>`. It is not about the signature, which every version has. A client that keeps the link to itself asks `GET /api/v1/grants/<lookup ID>/proof/<version CID>`. The owner asks with a signed command: `POST /api/v1/proofs/get` for one, `POST /api/v1/proofs/list` for what the instance holds of a pin. **Nobody else is told whether a version has a proof,** since that would say that it was shared, and when: `GET /api/v1/proofs/<anything>` is one 404 for all, and nothing is looked up for it (D373). The block address never serves a proof. A proof goes with its version when that is removed.
 
 **Checking one.** `kunai proof <pin or link>` takes the version as `kunai get` does, checks the signature, and follows the proof from the version's CID to the block's Merkle root. It takes the instance's word for nothing. When "Existed by" is more than three hours before "Author says", it warns that both cannot be true: a block's own time may be off by about two hours. Each refusal has a code:
 
@@ -833,12 +946,19 @@ A proof shows that a pin's key had signed one exact version by a given Bitcoin b
 
 **Limits** are the instance's: `KUNAI_RATE_PIN_STAMPS_PER_HOUR` (12) and `KUNAI_RATE_IP_STAMPS_PER_HOUR` (60), for stamping and uploading together.
 
-**Planned for schema 4.** None of this is built.
+### Made after a block
 
-- The head record will point at a pin's proofs, so that they travel with the pin on IPFS and need no instance.
-- A version may carry a recent Bitcoin block hash, which shows that it was not made before that block.
-- A grant's clear part may carry the handle of the name that it follows, which removes the table in memory of what each link follows (D354).
-- Sources: a version names what it was built from, in sealed data.
+A version's `after` is `{height, hash}`: a Bitcoin block whose hash its maker had. Nobody could know that hash before the block was found, so the version was not made before it. With a proof, that puts a version between two dates.
+
+It is off by default: `kunai publish --after`, `kunai update --after`. The client asks two of its header sources for the newest height, takes the lower of the two less 2, so that a block that Bitcoin drops is not named, and asks both for that block's hash. If they differ, nothing is published. This tells those sources the machine's address, and that somebody there wants a recent block: nothing else about the pin. The field is in the clear, so anyone who can fetch the record can read it.
+
+`kunai proof` checks it with two sources and prints "Not before <date>", the block's own time. It says nothing about when after that block the version was made.
+
+### Sources
+
+A version may name what it was made with: `kunai publish --source <pin or link>`, more than once if need be, and `kunai update` too. Each entry of the sealed `sources` is `{pin, version, content}`: a public key, a version record's CID, and the git ID of what was used of it (a file or a folder), if the client could open it. A link given to `--source` is opened to look these up, and is then dropped: it is in no record, sealed or not. `--source -` takes the links from `KUNAI_LINK`, which keeps them out of the shell's history. The next version names its own sources, or none.
+
+`kunai verify` and `kunai proof` show each source with what can be checked without a link to it: whether the version's record exists on this instance, whether that pin signed it, and by when it existed if its proof can be fetched. They never say more than that. What the source held, and that it was really used, is the word of whoever made the version. Asking for a source's record tells the instance that somebody at this address is interested in both.
 
 ## HTTP API
 
@@ -859,6 +979,7 @@ Writes are authenticated by the signed records themselves, so the API has no ses
 | `POST /api/v1/stage` | Stage a batch of blocks for a pin's next repository version |
 | `POST /api/v1/stage/car` | Stage many blocks from one CAR stream |
 | `POST /api/v1/claim` | Link a pin to an account, or unlink it |
+| `POST /api/v1/aside` | Give the instance blocks of a pin that no version leads to: a `StageBody` with the signed command `aside`. They hold proofs, which the instance is not told. They count as the pin's bytes, at most 16,000 of them |
 | `POST /api/v1/proofs/stamp` | Have a version stamped: the signed command `stamp`, whose target is the version. 201, or 200 when it has a proof (see [Timestamps](#timestamps)) |
 | `POST /api/v1/proofs` | Upload a proof: `ProofBody {schema, command, version, proof}`. The command is `proof`, and its target the hash of the version and the proof's own CID |
 | `POST /api/v1/proofs/get` | The proof file of one version: the signed command `proof-get`, whose target is the version |
@@ -1212,7 +1333,7 @@ Server-rendered pages, then plain ES modules on top. No framework, no bundler, n
 4. While the key is in this browser only, one line below says until when the pin is kept, with a link that opens the ways to keep it: a passkey, the recovery phrase, the key file.
 5. Text over 1 MiB is not a text pin; the app offers to pin it as a file. Something over the plan is refused before upload.
 
-**Share links.** "Share" opens a panel under it, on a phone a sheet; "Details" has only the count. It lists the pin's live links: label, what each covers, when it ends, when it was last used, and Revoke. Beside Revoke is "Lock out past readers", which [re-keys](#re-keying-a-path) what that link covers: it asks first, and says that the links to it end, that everything under it is uploaded again, and that versions already published stay readable to whoever kept the old key. "New link" offers the whole pin or the file or folder in view; an end after 1 hour, 1 day, 7 days or none; a label; and "ends 10 minutes after it is first opened". When the pin has scan findings the link would reach, they are named first and the button becomes "Share anyway". A link is shown and copied once, when it is made: the server cannot give it back, and the browser does not keep it.
+**Share links.** "Share" opens a panel under it, on a phone a sheet; "Details" has only the count. It lists the pin's live links: label, what each covers, when it ends, when it was last used, and Revoke. Beside Revoke is "Lock out past readers", which [re-keys](#re-keying-a-path) what that link covers: it asks first, and says that the links to it end, that everything under it is uploaded again, and that versions already published stay readable to whoever kept the old key. "New link" offers the whole pin or the file or folder in view; an end after 1 hour, 1 day, 7 days or none; a label; "ends 10 minutes after it is first opened"; and "Allow a fork", off, beside which it says that this is a permission and not a barrier: whoever can read can copy. When the pin has scan findings the link would reach, they are named first and the button becomes "Share anyway". A link is shown and copied once, when it is made: the server cannot give it back, and the browser does not keep it.
 
 **A new version** opens with the current text and shows the difference as it is edited. A folder gets new versions from the CLI, git, or by editing one of its files.
 
@@ -1262,6 +1383,8 @@ These pins are listed for signed-out visitors and carry a badge. Only this file 
 
 **The account page** has the profile, "Ways back in" and the plan. The ways are the passkeys, the recovery phrase and the key file, with a count above them that warns at one and is a boxed notice at none. A passkey is removed with a question in its row. The phrase counts once three of its words were typed back.
 
+**Forks.** The page of a link that allows it has a Fork button for a reader who has a key in this browser. A text, a file or a folder of up to 64 MiB is fetched, checked and sealed again in the page, under a new pin of the reader's own; for more than that, and for a repository, the page shows the `kunai fork` command instead. A link that does not allow a fork has no button. In "Details" a fork has "Forked from", with the origin's pin and version, for its owner and for every link; a button there asks the instance whether that version's record exists and is signed by that pin, and says no more than that. See [Forks](#forks).
+
 **The frame.** On a wide screen a sidebar holds New pin, Search, Pins, the five pins that changed last, and a menu with the account, theme, CLI, About and source. It narrows to its icons, and only its own button does that. Search is a box over the page, for pins and saved links. A pin's versions, the result of the check, its addresses on IPFS and Unpin are in one panel behind the "Details" button. The addresses are the pin's IPNS name and the CID of the version in view; an owner also reads there until when the instance keeps the pin. The sidebar and that panel stay as they were left.
 
 **The look.** Corners are square, surfaces are the page's own black or white with 1px lines between them, and nothing has a shadow. Only what is chosen or pressed is grey.
@@ -1291,6 +1414,8 @@ kunai publish notes.md             prints the pin's address; nobody else can ope
 cat context.md | kunai publish -
 kunai publish ./project            a folder
 kunai publish --share 7d notes.md  publishes, then makes a share link
+kunai publish --source <pin or link> notes.md   names what it was made with; again for more
+kunai publish --after notes.md     names a recent Bitcoin block: not made before it
 kunai publish --no-compress ./logs a pin whose content is never compressed
 kunai compression <pin> [on|off]   says or changes that for blocks made from now on
 
@@ -1300,6 +1425,7 @@ kunai share <pin> [path]           makes a share link for the pin, or for one fi
       --branch <name> | --tag <name>   follows that name instead of the default branch
       --version <n>                names one version instead of following a name
       --label <text>               a note only you can read
+      --allow-fork                 whoever has the link may make a fork
 kunai links <pin>                  lists the pin's share links
 kunai unshare <pin> <id>           revokes one (also: kunai unshare <link>)
 
@@ -1307,6 +1433,8 @@ kunai stamp <pin> [--version <n>]  sends the version's hash to OpenTimestamps ca
       --upgrade                    completes a pending proof; without a pin, all on this machine
 kunai proof <pin or link>          checks it: Existed by <time>, block <height>, and the calendars
 kunai compare <A> <B>              of two pins or links: each one's block and content ID, and which block is earlier
+
+kunai fork <link> [--no-history]   a pin of your own with what the link shows, which says where it is from
 
 kunai update <pin> notes.md        a new version; for a folder, uploads only what changed
 kunai get <pin or link>            fetches, verifies signatures and hashes, decrypts locally
@@ -1328,6 +1456,8 @@ kunai prune <pin> [--yes]          lists versions no name reaches; removes them 
 kunai rekey <pin> [path]           locks out whoever kept a key of the pin, or of one file or folder
 kunai pins [--search words]        lists your pins, from the account pin
            [--favorites] [--rebuild]
+kunai key agent <name> <file>      the seed of an agent of yours, in a file; without a name, lists them
+kunai --agent <name> <command>     any command with that agent's seed, `pins` first of all
 kunai unpin <pin>
 kunai account | claim | unclaim    your account's plan and usage; link pins to it
 ```
@@ -1335,7 +1465,7 @@ kunai account | claim | unclaim    your account's plan and usage; link pins to i
 - **`<pin>`** is a pin ID or its address, with `/v/<n>` or `/files/<path>` after it. The owner's seed opens it. Without the seed the CLI says that the pin is private and that its owner can create a share link.
 - **`--branch`, `--tag`, `--version`** say what `get`, `verify`, `history` and `diff` read of one's own pin; without them it is the default branch. `update` adds to the default branch.
 - **`<link>`** is a share link. The CLI sends only its lookup ID and never the token.
-- **A link need not be an argument,** where other users of the machine can see it. In place of `<link>`, `-` reads it from the first line of standard input, and without one it is taken from `KUNAI_LINK`: `get`, `wait`, `history`, `diff`, `verify`, `proof`, `unshare` and `compare` (whose two links are two lines, or two words of the variable). An argument goes before the variable. git takes `kunai::link` for the link in `KUNAI_LINK`. The commands that kunai starts do not get the variable.
+- **A link need not be an argument,** where other users of the machine can see it. In place of `<link>`, `-` reads it from the first line of standard input, and without one it is taken from `KUNAI_LINK`: `get`, `wait`, `history`, `diff`, `verify`, `proof`, `fork`, `unshare` and `compare` (whose two links are two lines, or two words of the variable). An argument goes before the variable. git takes `kunai::link` for the link in `KUNAI_LINK`. The commands that kunai starts do not get the variable.
 - `get` never trusts the server or the block address. It fetches raw blocks, up to 24 at a time, checks them with `kunai-core`, and decrypts on the machine. A file goes to standard output or into `-o` as it arrives and is never held whole: `-o` names it only once all of it was checked, and standard output that ends in an error is not a whole file. For a link that covers one path it checks the route and says that names above it were not checked.
 - `verify` also prints the **content ID**, the git ID that the version holds for what was opened: of a file its blob ID, of a folder its tree ID. Two pins with the same content have the same one, whoever published them. For a folder it is what the signer states, checked as far as the names were read. The proof's result is beside it, does not change whether `verify` passes, and is `not asked` with `--gateway`.
 - `verify --gateway` reads blocks and IPNS records from any public IPFS gateway. For a share link the grant still comes from the instance; the owner needs no instance at all.
@@ -1364,24 +1494,25 @@ kunai account | claim | unclaim    your account's plan and usage; link pins to i
 
 | Command | Fields |
 | --- | --- |
-| `publish`, `update` | `pin`, `n` (the version's number), `version` (CID), `content` (CID), `address`, `permanent` (the version's own address), `removed_after` (Unix seconds or null). `publish --share` adds `share`, as `kunai share` prints it. Folders add `sent` and `summary` |
+| `publish`, `update` | `pin`, `n` (the version's number), `version` (CID), `content` (CID), `address`, `permanent` (the version's own address), `removed_after` (Unix seconds or null). `publish --share` adds `share`, as `kunai share` prints it. `fork` prints the same, with `forked_from`: `pin`, `version`. Folders add `sent` and `summary` |
 | `share` | `link`, `id`, `short`, `path` (empty for the whole pin), `expires` and `window` (or null) |
-| `links` | `links`, a list of `id`, `short`, `path`, `follows`, `version`, `label`, `created`, `expires`, `window`, `first_used`, `last_used`, `ends`; and `limit` |
+| `links` | `links`, a list of `id`, `short`, `path`, `follows`, `version`, `label`, `fork`, `created`, `expires`, `window`, `first_used`, `last_used`, `ends`; and `limit` |
 | `unshare` | `revoked` (the ID) |
 | `get` of a text | `pin`, `n`, `latest`, `version`, `content`, `signer`, `title`, `mime`, `lang`, `created`, `permalink`, `text` |
 | `get` of a file in a folder | `path`, `kind`, `size`, `text` (null when it is not text of one block) |
 | `get` of a folder | A list of `name`, `kind`, `size`, `cid` |
 | `wait` | `changed` (true), `pin`, `n`, `latest`, `version`, `created`, `kind` (`text`, `file`, `dir`), `path`, and `size` and `text`, or `entries` as for a folder. When the time ran out: `changed` (false) and `n` |
 | `history` | A list, newest first, of `n`, `version`, `content`, `created`, `title`, `available`. With `--path`: `n`, `version`, `created`, `change`, `kind`, `size`, `git` |
-| `verify` | `source`, `pin`, `signer`, `version`, `n`, `latest`, `content`, `checked`, `history`, `content_id` (`id`, `kind`: `blob` or `tree`, `read`: whether kunai computed it from the content itself), `proof` (the fields of `proof` from `state` on) |
+| `verify` | `source`, `pin`, `signer`, `version`, `n`, `latest`, `content`, `checked`, `history`, `content_id` (`id`, `kind`: `blob` or `tree`, `read`: whether kunai computed it from the content itself), `proof` (the fields of `proof` from `state` on), `after`, `forked_from` and `named_sources` as for `proof` |
 | `stamp` | `pin`, `n`, `version`, `state` (`pending` or `complete`), `block`, `time`, `existed_by` (or null), `calendars`, `sent` (whether calendars were asked to stamp it now), `failed` (a list of `calendar` and `why`), `file`, `uploaded`, `warnings`. `stamp --upgrade` without a pin: `proofs`, a list of these |
-| `proof` | `pin`, `n`, `version`, `author_says`, `state` (`complete` or `pending`), `block`, `block_hash`, `time` (Unix seconds), `existed_by`, `calendars`, `sources`, and `error` and `message` (null). When a check fails: `error` (the code) and `message`, and the exit code is 1 |
+| `proof` | `pin`, `n`, `version`, `author_says`, `state` (`complete` or `pending`), `block`, `block_hash`, `time` (Unix seconds), `existed_by`, `calendars`, `sources` (of the block's header), and `error` and `message` (null). `after` (null, or `block`, `block_hash`, `time`, `not_before`, `sources`, `error`, `message`), `forked_from` (null, or one of the following) and `named_sources`: a list of `pin`, `version`, `content`, `signed` (null when the record is not there), `author_says`, `proof`. When a check fails: `error` (the code) and `message`, and the exit code is 1 |
 | `compare` | `a` and `b`, each with the fields of `proof` and `content` (as `content_id` above); `earlier` (`a`, `b`, `tie`, or null when a completed proof is missing), `same_content`, `says`. `state` may be `none` or `failed` here; with a failed one the exit code is 1 |
+| `key agent` | `agent`, `file`, and `seed` only with `--print`. Without a name, a list of `agent`, `since` |
 | `pins` | A list of `pin`, `kind`, `n`, `size`, `updated`, `name`, `favorite` and more |
 
 ### Tools over MCP
 
-`kunai mcp` speaks the Model Context Protocol over standard input and output, for a client on the same machine. It opens no listener. Its tools are `publish`, `update`, `get`, `share`, `links`, `unshare`, `wait`, `verify`, `stamp`, `proof`, `compare` and `history`. Each runs the `kunai` command of that name, with `--json`, in a process of its own, so what a tool checks and refuses is what the command does. Setup: [docs/agents.md](docs/agents.md).
+`kunai mcp` speaks the Model Context Protocol over standard input and output, for a client on the same machine. It opens no listener. Its tools are `publish`, `update`, `get`, `share`, `links`, `unshare`, `fork`, `wait`, `verify`, `stamp`, `proof`, `compare` and `history`. Each runs the `kunai` command of that name, with `--json`, in a process of its own, so what a tool checks and refuses is what the command does. Setup: [docs/agents.md](docs/agents.md).
 
 - **The key** stays in the key file or `KUNAI_SEED`, where the command reads it. No tool prints it.
 - **What a tool cannot do.** There is no argument for `--allow-secrets`, for `--accept-rollback` or for writing a file. A person can do these on the command line. An unknown argument is refused, and no value is read as an option.

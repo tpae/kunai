@@ -748,6 +748,12 @@ impl Frame<'_> {
                 }
                 button.signed.js #verify-toggle type="button" data-do="verify" aria-expanded="false" aria-controls="verified" { (icon("shield", 18)) span.verify-words { "Not checked yet" } }
                 (self.stamped())
+                // Filled in the browser, from what the pin holds sealed.
+                section.onipfs #forked hidden {}
+                @if !self.owner {
+                    button.signed #fork type="button" hidden { (icon("branch", 18)) span { "Fork" } }
+                    p.small #fork-says role="status" hidden {}
+                }
                 @if self.owner { button.signed #stamp type="button" hidden { (icon("hist", 18)) span { "Stamp this version" } } }
                 section.onipfs {
                     h2.cap { (icon("globe", 15)) @if s.kubo.is_some() { "On IPFS" } @else { "IPFS addresses" } }

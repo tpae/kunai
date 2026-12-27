@@ -34,6 +34,14 @@ export class Access {
         return v1;
     }
     /**
+     * Whether the link allows its reader a fork.
+     * @returns {boolean}
+     */
+    forks() {
+        const ret = wasm.access_forks(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * The one version a link shows; nothing when it follows the latest.
      * @returns {string | undefined}
      */
@@ -496,14 +504,16 @@ export class Ask {
      * `fixed` the link shows this version only, with `follow` what that
      * branch or tag (its full name) leads to, else the default branch.
      * `epoch` is that of `names_of`.
+     * With `fork` its reader may make a fork.
      * @param {string | null | undefined} label
      * @param {number | null | undefined} expires
      * @param {number | null | undefined} window
      * @param {boolean} fixed
      * @param {string | null} [follow]
      * @param {number | null} [epoch]
+     * @param {boolean | null} [fork]
      */
-    constructor(label, expires, window, fixed, follow, epoch) {
+    constructor(label, expires, window, fixed, follow, epoch, fork) {
         const val3 = +(isLikeNone(expires) ? 0 : expires);
         const val4 = +(isLikeNone(window) ? Number.MAX_SAFE_INTEGER : (window) >>> 0);
         const val5 = +fixed;
@@ -519,7 +529,7 @@ export class Ask {
             if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
             throw e;
         }
-        const ret = wasm.ask_new(ptr0, len0, !isLikeNone(expires), val3, val4, val5, ptr1, len1, val6);
+        const ret = wasm.ask_new(ptr0, len0, !isLikeNone(expires), val3, val4, val5, ptr1, len1, val6, isLikeNone(fork) ? 0xFFFFFF : fork ? 1 : 0);
         this.__wbg_ptr = ret;
         AskFinalization.register(this, this.__wbg_ptr, this);
         return this;
@@ -746,6 +756,214 @@ export class Folder {
     }
 }
 if (Symbol.dispose) Folder.prototype[Symbol.dispose] = Folder.prototype.free;
+
+export class Fork {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        ForkFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_fork_free(ptr, 0);
+    }
+    /**
+     * @param {number} id
+     */
+    arrived(id) {
+        wasm.fork_arrived(this.__wbg_ptr, id);
+    }
+    /**
+     * @param {number} id
+     * @returns {Uint8Array}
+     */
+    body(id) {
+        const ret = wasm.fork_body(this.__wbg_ptr, id);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * @param {number} id
+     * @param {string} instance
+     * @param {number} now
+     * @returns {string}
+     */
+    command(id, instance, now) {
+        let deferred5_0;
+        let deferred5_1;
+        try {
+            const val2 = +id;
+            const val3 = +now;
+            const ptr0 = passStringToWasm0(instance, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.fork_command(this.__wbg_ptr, val2, ptr0, len0, val3);
+            var ptr4 = ret[0];
+            var len4 = ret[1];
+            if (ret[3]) {
+                ptr4 = 0; len4 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred5_0 = ptr4;
+            deferred5_1 = len4;
+            return getStringFromWasm0(ptr4, len4);
+        } finally {
+            wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
+        }
+    }
+    finish() {
+        const ret = wasm.fork_finish(this.__wbg_ptr);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * `text`, or `folder`, and the title it gets; after `finish`.
+     * @returns {boolean}
+     */
+    folder() {
+        const ret = wasm.fork_folder(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * How many possible secrets the scan found.
+     * @returns {number}
+     */
+    found() {
+        const ret = wasm.fork_found(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {string}
+     */
+    lang() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.fork_lang(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * Of a version that a share link opens, for the unused pin `index`.
+     * @param {Uint8Array | number[]} seed
+     * @param {number} index
+     * @param {Version} version
+     */
+    constructor(seed, index, version) {
+        _assertClass(version, Version);
+        const val2 = +index;
+        const ptr0 = passArray8ToWasm0(seed, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.fork_new(ptr0, len0, val2, version.__wbg_ptr);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        this.__wbg_ptr = ret[0];
+        ForkFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * @param {number} max
+     * @returns {Uint32Array}
+     */
+    pack(max) {
+        const ret = wasm.fork_pack(this.__wbg_ptr, max);
+        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * `[sealed, all]`.
+     * @returns {Uint32Array}
+     */
+    progress() {
+        const ret = wasm.fork_progress(this.__wbg_ptr);
+        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * @param {number} now
+     * @returns {any}
+     */
+    publish(now) {
+        const ret = wasm.fork_publish(this.__wbg_ptr, now);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return takeFromExternrefTable0(ret[0]);
+    }
+    /**
+     * @param {string} cid
+     * @param {Uint8Array | number[]} bytes
+     */
+    put(cid, bytes) {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(cid, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.fork_put(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * @returns {number | undefined}
+     */
+    size() {
+        const ret = wasm.fork_size(this.__wbg_ptr);
+        return ret[0] === 0 ? undefined : ret[1];
+    }
+    /**
+     * @returns {string | undefined}
+     */
+    title() {
+        const ret = wasm.fork_title(this.__wbg_ptr);
+        let v1;
+        if (ret[0] !== 0) {
+            v1 = getStringFromWasm0(ret[0], ret[1]);
+            wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        }
+        return v1;
+    }
+    /**
+     * @returns {number}
+     */
+    waiting() {
+        const ret = wasm.fork_waiting(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @param {number} max
+     * @returns {string[]}
+     */
+    want(max) {
+        const ret = wasm.fork_want(this.__wbg_ptr, max);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v1 = getArrayJsValueFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+}
+if (Symbol.dispose) Fork.prototype[Symbol.dispose] = Fork.prototype.free;
 
 export class Rekey {
     static __wrap(ptr) {
@@ -1095,6 +1313,17 @@ export class Version {
         const ptr0 = passStringToWasm0(path, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.version_findings(this.__wbg_ptr, ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return takeFromExternrefTable0(ret[0]);
+    }
+    /**
+     * What the pin is a fork of, `{pin, version}`, or nothing.
+     * @returns {any}
+     */
+    forked() {
+        const ret = wasm.version_forked(this.__wbg_ptr);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
@@ -2775,6 +3004,9 @@ const CompareFinalization = (typeof FinalizationRegistry === 'undefined')
 const FolderFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_folder_free(ptr, 1));
+const ForkFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_fork_free(ptr, 1));
 const RekeyFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_rekey_free(ptr, 1));

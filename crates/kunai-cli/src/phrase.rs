@@ -1,7 +1,7 @@
 //! `kunai key new`, `phrase` and `restore`: the recovery phrase on a terminal.
 //! The words are shown on stderr, so that nothing that keeps stdout keeps them.
 
-use crate::{config_dir, load_seed, write_secret};
+use crate::{key_dir, load_seed, write_secret};
 use anyhow::{Context, Result, bail};
 use kunai_core::keys::{Seed, random_bytes};
 use kunai_core::phrase::WORDS;
@@ -81,9 +81,9 @@ pub fn write_down(seed: &Seed) -> Result<()> {
 
 /// `kunai key new`: a key if there is none, and the offer of its phrase.
 pub fn new(phrase: bool) -> Result<()> {
-    let there = config_dir().join("seed").exists() || std::env::var_os("KUNAI_SEED").is_some();
+    let there = key_dir().join("seed").exists() || std::env::var_os("KUNAI_SEED").is_some();
     let seed = load_seed(true)?;
-    println!("{}", config_dir().join("seed").display());
+    println!("{}", key_dir().join("seed").display());
     if phrase {
         return write_down(&seed);
     }
@@ -119,7 +119,7 @@ pub fn restore() -> Result<()> {
         std::io::stdin().lock().take(4096).read_to_string(&mut text)?;
     }
     let seed = Seed::from_any(&text).context("that is no recovery phrase and no key")?;
-    let path = config_dir().join("seed");
+    let path = key_dir().join("seed");
     if path.exists() {
         let here = std::fs::read_to_string(&path).map(Zeroizing::new)?;
         if Seed::from_text(&here).is_ok_and(|s| s.as_bytes() == seed.as_bytes()) {

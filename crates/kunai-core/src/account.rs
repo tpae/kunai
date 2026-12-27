@@ -36,6 +36,7 @@ pub const TITLE: &str = "Kunai account";
 pub const MAX_NAME: usize = 200;
 pub const MAX_FAVORITES: usize = 500;
 pub const MAX_SAVED: usize = 500;
+pub const MAX_AGENTS: usize = 500;
 pub const MAX_DISPLAY_NAME: usize = 64;
 pub const MAX_BIO: usize = 280;
 pub const MAX_AVATAR: usize = 256 * 1024;
@@ -48,6 +49,7 @@ pub const MAX_HISTORY: u64 = 4_000;
 
 const FAVORITES: &str = "index/favorites";
 const SAVED: &str = "index/saved";
+const AGENTS: &str = "index/agents";
 const PINS: &str = "index/pins";
 const PROFILE: &str = "profile/profile.json";
 /// The one folder of an account pin that may be shared.
@@ -137,6 +139,15 @@ pub struct Saved {
     pub on: bool,
 }
 
+/// An agent that has a seed of this one ([`Seed::agent`]). The name is all it
+/// takes to derive it again, so it is kept for good.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Agent {
+    pub name: String,
+    /// When it first got its seed.
+    pub at: u64,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Profile {
     pub schema: u64,
@@ -158,6 +169,11 @@ struct RowFile {
 struct FavoriteFile {
     schema: u64,
     pins: Vec<Favorite>,
+}
+#[derive(Serialize, Deserialize)]
+struct AgentFile {
+    schema: u64,
+    agents: Vec<Agent>,
 }
 #[derive(Serialize, Deserialize)]
 struct SavedFile {
@@ -257,6 +273,11 @@ pub enum Op {
         link: String,
         at: u64,
     },
+    /// An agent got a seed.
+    Agent {
+        name: String,
+        at: u64,
+    },
     /// The name and bio. `avatar`: absent keeps the picture, empty takes it
     /// away.
     Profile {
@@ -329,6 +350,7 @@ pub fn check(op: &Op) -> Result<()> {
             }
             Ok(())
         }
+        Op::Agent { name, .. } => crate::keys::agent_name(name),
         Op::Profile { name, bio, avatar, .. } => {
             if name.chars().count() > MAX_DISPLAY_NAME {
                 return Err(Error::Invalid(format!("a name is at most {MAX_DISPLAY_NAME} characters")));
@@ -460,6 +482,12 @@ impl Account {
     fn all_saved(&self, src: &mut Fetch) -> Result<Vec<Saved>> {
         let Some(b) = self.file(src, SAVED)? else { return Ok(vec![]) };
         Ok(decode::<SavedFile>("saved links", &b, false)?.links)
+    }
+
+    /// The agents that have a seed of this one, by name.
+    pub fn agents(&self, src: &mut Fetch) -> Result<Vec<Agent>> {
+        let Some(b) = self.file(src, AGENTS)? else { return Ok(vec![]) };
+        Ok(decode::<AgentFile>("agents", &b, false)?.agents)
     }
 
     /// The saved links, the last one saved first.
@@ -609,6 +637,23 @@ impl Account {
             }
         }
 
+        // Agents.
+        if ops.iter().any(|o| matches!(o, Op::Agent { .. })) {
+            let old = self.agents(src)?;
+            let mut agents: BTreeMap<String, u64> = old.iter().map(|a| (a.name.clone(), a.at)).collect();
+            for o in &ops {
+                let Op::Agent { name, at } = o else { continue };
+                agents.entry(name.clone()).and_modify(|a| *a = (*a).min(*at)).or_insert(*at);
+            }
+            if agents.len() > MAX_AGENTS {
+                return Err(Error::TooLarge(format!("your account holds at most {MAX_AGENTS} agents")));
+            }
+            let new: Vec<Agent> = agents.into_iter().map(|(name, at)| Agent { name, at }).collect();
+            if new != old {
+                files.push((AGENTS.into(), Some(to_cbor(&AgentFile { schema: SCHEMA, agents: new }))));
+            }
+        }
+
         // The profile.
         if ops.iter().any(|o| matches!(o, Op::Profile { .. })) {
             let was = self.profile(src)?;
@@ -703,7 +748,7 @@ impl Account {
     }
 
     /// Start the index over with what a scan of the seed's pins found, as
-    /// puts and gones. Favorites, saved links and the profile are kept when
+    /// puts and gones. Favorites, saved links, agents and the profile are kept when
     /// they open, and so is what the index says of removed pins. A file that
     /// a newer kunai wrote is an error, never something to replace.
     pub fn rebuild(&mut self, src: &mut Fetch, found: &[Op]) -> Result<Vec<Block>> {
@@ -732,6 +777,7 @@ impl Account {
             kept.push(Op::Save { link: s.link.clone(), name: s.name, at: s.at });
             kept.extend(s.ended.map(|at| Op::Ended { link: s.link, at }));
         }
+        kept.extend(whole(&missing, self.agents(&mut look))?.unwrap_or_default().into_iter().map(|a| Op::Agent { name: a.name, at: a.at }));
         if let Some(Some(p)) = whole(&missing, self.profile(&mut look))? {
             let avatar = whole(&missing, self.avatar(&mut look))?.flatten().map(serde_bytes::ByteBuf::from);
             kept.push(Op::Profile { name: p.name, bio: p.bio, avatar, at: p.at });

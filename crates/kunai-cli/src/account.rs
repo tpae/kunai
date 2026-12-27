@@ -36,6 +36,9 @@ struct State {
     /// Pins that changed since the account pin was written.
     #[serde(default)]
     dirty: BTreeSet<u64>,
+    /// The agents that were in the account pin when it was last read.
+    #[serde(default)]
+    agents: BTreeSet<String>,
 }
 
 struct Kept {
@@ -208,6 +211,11 @@ impl<'a> Book<'a> {
     /// applied. A missing or broken one is found again from the seed, as
     /// `look` allows.
     pub fn open(inst: &'a Instance, seed: &'a Seed, look: Look) -> Result<Self> {
+        Self::open_with(inst, seed, look, &[])
+    }
+
+    /// [`Book::open`], with these changes too.
+    fn open_with(inst: &'a Instance, seed: &'a Seed, look: Look, more: &[Op]) -> Result<Self> {
         let kept = Kept::of(inst, seed);
         let state = kept.read();
         let mut generation = state.generation;
@@ -242,7 +250,7 @@ impl<'a> Book<'a> {
         }
         let dirty: Vec<u64> = state.dirty.iter().copied().collect();
         let ops = par::map(&dirty, |i| describe(inst, seed, *i)).into_iter().collect::<Result<Vec<_>>>()?;
-        let ops: Vec<Op> = ops.into_iter().flatten().collect();
+        let ops: Vec<Op> = ops.into_iter().flatten().chain(more.iter().cloned()).collect();
         let made = b.with(|core, src| core.apply(src, &ops))?;
         b.keep(made);
         b.done = state.dirty;
@@ -281,6 +289,7 @@ impl<'a> Book<'a> {
         self.with(|c, src| {
             c.favorites(src)?;
             c.saved(src)?;
+            c.agents(src)?;
             c.profile(src)?;
             c.next(src).map(|_| ())
         })
@@ -302,6 +311,11 @@ impl<'a> Book<'a> {
     /// The numbers of the starred pins, the last one starred first.
     pub fn favorites(&mut self) -> Result<Vec<u64>> {
         Ok(self.with(|c, src| c.favorites(src))?.into_iter().map(|f| f.row.i).collect())
+    }
+
+    /// The agents that got a seed of this key's.
+    pub fn agents(&mut self) -> Result<Vec<account::Agent>> {
+        self.with(|c, src| c.agents(src))
     }
 
     /// Publish what changed. `Ok(false)`: another device was first.
@@ -353,12 +367,14 @@ impl<'a> Book<'a> {
             self.trim(p.n)?;
         }
         let next = self.with(|c, src| c.next(src))?;
+        let agents = self.agents()?;
         let known = self.core.prev.is_some() || self.core.changed();
         Kept::of(inst, seed).change(|s| {
             s.generation = self.core.generation;
             s.known = known;
             s.next = s.next.max(next);
             s.dirty.retain(|i| !self.done.contains(i));
+            s.agents = agents.into_iter().map(|a| a.name).collect();
         })?;
         Ok(true)
     }
@@ -393,8 +409,12 @@ impl std::error::Error for Unreachable {}
 /// Open the account pin and publish what this machine changed. Returns it
 /// as it is with the changes, and why they are only here if they are.
 pub fn sync<'a>(inst: &'a Instance, seed: &'a Seed, look: Look) -> Result<(Book<'a>, Option<anyhow::Error>)> {
+    sync_with(inst, seed, look, &[])
+}
+
+fn sync_with<'a>(inst: &'a Instance, seed: &'a Seed, look: Look, more: &[Op]) -> Result<(Book<'a>, Option<anyhow::Error>)> {
     for _ in 0..8 {
-        let mut b = Book::open(inst, seed, look)?;
+        let mut b = Book::open_with(inst, seed, look, more)?;
         match b.publish() {
             Ok(true) => return Ok((b, None)),
             Ok(false) => continue,
@@ -402,6 +422,25 @@ pub fn sync<'a>(inst: &'a Instance, seed: &'a Seed, look: Look) -> Result<(Book<
         }
     }
     bail!("other devices keep changing it")
+}
+
+/// The agents that have a seed of this one.
+pub(crate) fn agents(inst: &Instance, seed: &Seed) -> Result<Vec<account::Agent>> {
+    sync(inst, seed, Look::Lost)?.0.agents()
+}
+
+/// Whether this machine has seen that agent in the account pin. It asks nothing.
+pub(crate) fn knows_agent(inst: &Instance, seed: &Seed, name: &str) -> bool {
+    Kept::of(inst, seed).read().agents.contains(name)
+}
+
+/// Put an agent in the account pin. Unlike a pin's row, it is not left for
+/// later: nothing else tells of it.
+pub(crate) fn add_agent(inst: &Instance, seed: &Seed, name: &str) -> Result<()> {
+    match sync_with(inst, seed, Look::Lost, &[Op::Agent { name: name.into(), at: now() }])? {
+        (_, Some(e)) => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// Remember that pin `index` changed, for the next `sync`.

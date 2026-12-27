@@ -247,3 +247,28 @@ fn a_fixture_is_left_as_it_was_by_a_look() {
     let (was, is) = (blocks(&fixture().join("data")), blocks(Path::new(&cfg.data)));
     assert!(was.iter().all(|b| is.contains(b)), "a record that was signed is as it was signed");
 }
+
+/// The canary writes schema 4 into a store of session 14, and takes away the
+/// pin of schema 3 that session 14's canary left when it was cut off.
+#[test]
+fn the_canary_runs_on_a_store_of_session_14() {
+    let m: Value = serde_json::from_slice(&std::fs::read(fixture().join("manifest.json")).unwrap()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    copy(&fixture().join("data"), dir.path());
+    let mut c = Config::for_tests(dir.path().to_str().unwrap(), None);
+    (c.blockstore, c.s3_bucket, c.s3_endpoint) = ("local".into(), None, None);
+    for_ever(&mut c);
+    let left = rt(async {
+        let st = kunai_server::AppState::open(c.clone()).await.unwrap();
+        st.db.set_meta("canary_pin", s(&m["left"])).unwrap();
+        for _ in 0..2 {
+            let r = kunai_server::canary::run(&st).await;
+            assert!(r.failed.is_none() && r.took.len() == 6, "{:?}", r.failed);
+        }
+        let there = |k: &str| st.db.pin(s(&m[k])).unwrap().is_some();
+        assert!(there("text") && there("repo") && there("keyed"));
+        there("left")
+    });
+    assert!(!left);
+    sound(&c);
+}

@@ -18,6 +18,10 @@ struct Cli {
     /// Print JSON instead of plain text.
     #[arg(long, global = true)]
     json: bool,
+    /// Use the seed of this agent, one that got it by `kunai key agent`, in
+    /// place of your own: to list, open and change its pins.
+    #[arg(long, global = true, value_name = "NAME", env = "KUNAI_AGENT")]
+    agent: Option<String>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -503,6 +507,23 @@ enum KeyCmd {
     /// Bring a key back from its recovery phrase (or from a key file's text),
     /// read from stdin.
     Restore,
+    /// Make the seed of an agent of yours, from your own by the agent's name:
+    /// the agent has pins and an account like any user, and you can open its
+    /// pins with --agent. Your own seed cannot be found from it. Without a
+    /// name, list your agents.
+    Agent {
+        /// 1 to 64 lowercase letters, digits and -. It is kept encrypted in
+        /// your account pin.
+        name: Option<String>,
+        /// Where to write the seed: a file that is not there yet, which only
+        /// you will be able to read.
+        #[arg(requires = "name", conflicts_with = "print")]
+        file: Option<std::path::PathBuf>,
+        /// Print the seed, instead of writing it to a file. Whoever sees it can
+        /// use it.
+        #[arg(long, requires = "name")]
+        print: bool,
+    },
     /// Print the seed (keep it secret: it controls every pin you made).
     Export,
     /// Print where the key file lives.
@@ -1185,7 +1206,7 @@ fn main() -> std::process::ExitCode {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
     kunai_cli::return_freed_blocks();
-    kunai_cli::private::close(&kunai_cli::config_dir());
+    kunai_cli::private::close(&kunai_cli::key_dir());
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         // Not a failure: a script tells the two apart by the code.
@@ -1203,6 +1224,13 @@ fn main() -> std::process::ExitCode {
 fn run() -> Result<()> {
     let cli = Cli::parse();
     let json = cli.json;
+    if let Some(a) = cli.agent.as_deref().filter(|a| !a.is_empty()) {
+        if matches!(&cli.cmd, Cmd::Key { cmd } if !matches!(cmd, KeyCmd::Agent { .. })) {
+            bail!("an agent's key is made by `kunai key agent {a} <file>`");
+        }
+        agent::known(&cli.instance, a)?;
+        act_as(a);
+    }
     match cli.cmd {
         Cmd::Publish { file, title, lang, account, no_compress, share, allow_secrets, take, made } => {
             let life = share.as_deref().map(lifetime).transpose()?;
@@ -1557,12 +1585,25 @@ fn run() -> Result<()> {
             KeyCmd::New { phrase } => kunai_cli::phrase::new(phrase),
             KeyCmd::Phrase => kunai_cli::phrase::write_down(&load_seed(false)?),
             KeyCmd::Restore => kunai_cli::phrase::restore(),
+            KeyCmd::Agent { name: None, .. } => print(json, &agent::list(&cli.instance)?, |l| l.iter().for_each(|a| println!("{}", a.agent))),
+            KeyCmd::Agent { name: Some(name), file, print: out } => {
+                if file.is_none() && !out {
+                    bail!("name a file for the seed: kunai key agent {name} <file>. `--print` prints it instead");
+                }
+                let a = agent::make(&cli.instance, &name, file, out)?;
+                agent::say(&a);
+                print(json, &a, |a| {
+                    if let Some(s) = &a.seed {
+                        println!("{s}");
+                    }
+                })
+            }
             KeyCmd::Export => {
                 println!("{}", load_seed(false)?.to_text());
                 Ok(())
             }
             KeyCmd::Path => {
-                println!("{}", config_dir().join("seed").display());
+                println!("{}", kunai_cli::key_dir().join("seed").display());
                 Ok(())
             }
         },

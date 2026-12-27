@@ -78,7 +78,7 @@ pub fn sync_dir(path: &Path) {
 
 /// Whether kunai writes a file of this name into the config directory.
 fn ours(name: &str) -> bool {
-    ["seed", "state.json", "seen.json"].contains(&name)
+    ["seed", "state.json", "seen.json", "agents"].contains(&name)
         || ["account-", "made-", "wait.tmp", "state.tmp", "seen.tmp", "seed.tmp"].iter().any(|p| name.starts_with(p))
 }
 

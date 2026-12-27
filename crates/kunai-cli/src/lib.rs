@@ -20,6 +20,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub mod account;
+pub mod agent;
 pub mod blocks;
 pub mod car;
 pub mod dir;
@@ -75,8 +76,30 @@ fn http() -> Http {
 // ---------------------------------------------------------------------------
 // Key file
 
-/// `KUNAI_CONFIG_DIR`, else `$XDG_CONFIG_HOME/kunai`, else `~/.config/kunai`.
+static ACTING: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// From here on, use the seed of this agent of the key's owner.
+pub fn act_as(agent: &str) {
+    let _ = ACTING.set(agent.into());
+}
+
+/// The agent whose seed is used in place of the key's own: `--agent`, or
+/// `KUNAI_AGENT`, which git's helper reads.
+pub fn acting() -> Option<String> {
+    ACTING.get().cloned().or_else(|| std::env::var("KUNAI_AGENT").ok().filter(|a| !a.is_empty()))
+}
+
+/// Where this key's notes are: [`key_dir`], and below it for an agent.
 pub fn config_dir() -> PathBuf {
+    match acting() {
+        // Checked before a seed is derived; here it must be no path.
+        Some(a) if kunai_core::keys::agent_name(&a).is_ok() => key_dir().join("agents").join(a),
+        _ => key_dir(),
+    }
+}
+
+/// `KUNAI_CONFIG_DIR`, else `$XDG_CONFIG_HOME/kunai`, else `~/.config/kunai`.
+pub fn key_dir() -> PathBuf {
     if let Ok(d) = std::env::var("KUNAI_CONFIG_DIR") {
         return d.into();
     }
@@ -87,12 +110,20 @@ pub fn config_dir() -> PathBuf {
 }
 
 /// The seed from `KUNAI_SEED`, or the key file. With `create`, a missing key
-/// file is generated with mode 0600.
+/// file is generated with mode 0600. For an agent, its seed of that one.
 pub fn load_seed(create: bool) -> Result<Seed> {
+    match acting() {
+        Some(a) => Ok(owner_seed(false)?.agent(&a)?),
+        None => owner_seed(create),
+    }
+}
+
+/// [`load_seed`], whoever acts.
+pub fn owner_seed(create: bool) -> Result<Seed> {
     if let Ok(s) = std::env::var("KUNAI_SEED") {
         return Seed::from_text(&s).context("KUNAI_SEED is not a valid seed");
     }
-    let path = config_dir().join("seed");
+    let path = key_dir().join("seed");
     match std::fs::read_to_string(&path) {
         Ok(s) => Seed::from_text(&s).with_context(|| format!("{} is not a valid seed", path.display())),
         Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) && create => {
@@ -100,7 +131,7 @@ pub fn load_seed(create: bool) -> Result<Seed> {
             if let Err(e) = write_secret(&path, &seed.to_text()) {
                 // Another kunai was first: its key is the one of this machine.
                 if path.exists() {
-                    return load_seed(false);
+                    return owner_seed(false);
                 }
                 return Err(e.context("this machine has no key yet, and one cannot be kept there; KUNAI_CONFIG_DIR names another directory"));
             }

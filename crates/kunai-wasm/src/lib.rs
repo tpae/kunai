@@ -8,6 +8,7 @@
 pub mod account;
 pub mod compare;
 mod folder;
+mod fork;
 pub mod outbox;
 pub mod rekey;
 
@@ -500,6 +501,8 @@ struct GrantOut {
     expires: Option<u64>,
     window: Option<u64>,
     created: u64,
+    /// Its reader may make a fork.
+    fork: bool,
 }
 
 /// One grant of a pin this seed owns, with the note only its owner reads.
@@ -521,6 +524,7 @@ pub fn read_grant(s: &[u8], index: u32, record: &[u8]) -> R<JsValue> {
         expires: g.expires,
         window: g.window,
         created: g.created,
+        fork: note.fork,
     })
 }
 
@@ -582,6 +586,11 @@ impl Access {
             _ => h.default_version(),
         }
         .map(|c| c.to_string()))
+    }
+
+    /// Whether the link allows its reader a fork.
+    pub fn forks(&self) -> bool {
+        matches!(&self.access, CoreAccess::Shared(s) if s.fork)
     }
 
     /// The last name of the one path this opens; nothing for a whole pin.
@@ -671,6 +680,12 @@ struct SharedOut {
     token: String,
     id: String,
     short: String,
+}
+
+#[derive(Serialize)]
+struct OriginOut {
+    pin: String,
+    version: String,
 }
 
 #[derive(Serialize)]
@@ -780,6 +795,12 @@ impl Version {
         js(&self.access.meta(&self.record).map_err(err)?.as_ref().map(meta_out))
     }
 
+    /// What the pin is a fork of, `{pin, version}`, or nothing.
+    pub fn forked(&self) -> R<JsValue> {
+        let o = self.access.forked(&self.record).map_err(err)?;
+        js(&o.map(|o| Ok::<_, JsError>(OriginOut { pin: o.pin_id().map_err(err)?.to_string(), version: o.version.to_string() })).transpose()?)
+    }
+
     /// Possible secrets that the scans up to this version have found under
     /// `path`, for its owner: `{n, path, line, kind}`.
     pub fn findings(&self, path: &str) -> R<JsValue> {
@@ -878,6 +899,10 @@ impl Version {
 }
 
 impl Version {
+    fn parts(&self) -> (CoreAccess, Cid, VersionRecord) {
+        (self.access.clone(), self.cid, self.record.clone())
+    }
+
     /// The same version, without the blocks fetched for it.
     fn again(&self) -> Version {
         let (access, record, parents) = (self.access.clone(), self.record.clone(), self.parents.clone());

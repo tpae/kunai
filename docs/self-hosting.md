@@ -391,6 +391,11 @@ protect the server:
 | `KUNAI_RATE_LINK_BURST` / `_PER_MIN` | 300 / 300 | Requests that use a share link, per client address |
 | `KUNAI_WAIT_MAX` | 50 | The longest that a request may wait for a new version, in seconds. A proxy in front has to allow a little more. 0: nothing waits |
 | `KUNAI_WAITS_PER_LINK` / `KUNAI_WAITS_PER_IP` | 64 / 64 | Requests that wait at one time, for one link and from one client address. More get 429 |
+| `KUNAI_CALENDARS` | the four public ones | [Timestamps](../SPEC.md#timestamps): the OpenTimestamps calendars that this instance sends hashes to and takes proofs of, separated by commas; two at least. `off`: it sends nothing, and still takes proofs of the public ones |
+| `KUNAI_BITCOIN_SOURCES` | `https://blockstream.info/api,https://mempool.space/api` | Block explorers with that interface, for block headers. Two at least, or one beside a node |
+| `KUNAI_BITCOIN_NODE` | none | Your own node, as `http://user:password@host:8332`. It counts as a source |
+| `KUNAI_STAMP_PAUSE_SECS` | 1800 | The first pause before a calendar is asked again about a pending proof. Each is twice as long, up to a day |
+| `KUNAI_RATE_PIN_STAMPS_PER_HOUR` / `KUNAI_RATE_IP_STAMPS_PER_HOUR` | 12 / 60 | Versions stamped and proofs uploaded, for one pin and from one client address |
 | `KUNAI_WAITS` | half of `KUNAI_MAX_CONNECTIONS` | Requests that wait at one time, in all. Each keeps a connection open |
 | `KUNAI_RATE_LINK_MISS_BURST` / `_PER_MIN` | 30 / 10 | Links that do not work, per client address. Over it, all links are refused for that address with 429 |
 | `KUNAI_RATE_REPORTS_PER_HOUR` | 10 | Reports per client address |

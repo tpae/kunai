@@ -16,13 +16,13 @@ use kunai_core::pinid::PinId;
 use kunai_core::records::{Claim, Command, HeadNames, HeadRecord, Note, Signed, VersionRecord, from_cbor_strict, to_cbor};
 use kunai_core::tree::{self, Child, ChunkList, Entry, Kind, TreeBlock};
 use kunai_core::verify::PinState;
-use kunai_core::wire::{BatchBody, ClaimBody, CommandBody, GrantBody, HaveBody, PruneBody, PublishBody, StageBody};
-use kunai_core::{Error, Result, account, car, git, ipns, links, verify};
+use kunai_core::wire::{BatchBody, ClaimBody, CommandBody, GrantBody, HaveBody, ProofBody, PruneBody, PublishBody, StageBody};
+use kunai_core::{Error, Result, account, car, git, ipns, links, ots, verify};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 type Target = fn(&[u8]);
-pub const TARGETS: [(&str, Target); 15] = [
+pub const TARGETS: [(&str, Target); 16] = [
     ("records", records),
     ("signed", signed),
     ("heads", heads),
@@ -36,6 +36,7 @@ pub const TARGETS: [(&str, Target); 15] = [
     ("git", git),
     ("links", links),
     ("ipns", ipns),
+    ("proofs", proofs),
     ("render", render),
     ("http", http),
 ];
@@ -417,6 +418,42 @@ pub fn ipns(b: &[u8]) {
         let _ = ipns::IpnsRecord::decode(&r.encode());
     }
     let _ = kunai_server::store::record_cache(b);
+}
+
+/// A timestamp's proof: a whole file; what follows the digest of a version, as
+/// a proof and as a calendar's answer; and a source's header.
+pub fn proofs(b: &[u8]) {
+    let _ = ProofBody::decode(b);
+    let of = |digest: &[u8]| Cid::try_from([&[1, 0x71, 0x12, 0x20][..], digest].concat()).expect("a CID");
+    let on = ots::Calendars::parse(ots::CALENDARS).expect("the public ones");
+    let begin = b"\x00OpenTimestamps\x00\x00Proof\x00\xbf\x89\xe2\xe8\x84\xe8\x92\x94\x01\x08";
+    let (zero, version) = ([0; 32], of(&[0; 32]));
+    for (v, file) in [(b.get(begin.len()..begin.len() + 32).map_or(version, of), b.to_vec()), (version, [&begin[..], &zero, b].concat())] {
+        let Ok(p) = ots::Proof::decode(&v, &file) else { continue };
+        let again = p.encode();
+        assert!(ots::Proof::decode(&v, &again).expect("what kunai writes") == p);
+        assert!(p.pending().len() + p.blocks().len() <= ots::MAX_ENDS);
+        let mut twice = p.clone();
+        twice.join(p.clone()).expect("the same twice");
+        assert!(twice == p);
+        let _ = p.check_calendars(&on);
+        let few = ots::agreed(1, &[]);
+        let _ = p.check(|_| few);
+        if let Ok(a) = ots::Answer::decode(&zero, b) {
+            let _ = a.check_calendars(&on);
+            twice.add(a);
+            let _ = ots::Proof::decode(&v, &twice.encode()).expect("within the limits");
+        }
+    }
+    if let Some((hash, raw)) = std::str::from_utf8(b).ok().and_then(|s| s.split_once(' ')) {
+        if let Ok(h) = ots::Header::parse(hash, raw) {
+            assert_eq!(h.hash_text(), hash.to_ascii_lowercase());
+        }
+    }
+    if let Ok(s) = std::str::from_utf8(b) {
+        let _ = ots::Calendars::parse(s);
+        let _ = ots::sources(s, false);
+    }
 }
 
 /// Text of a stranger's file as the server draws it: the first line is the

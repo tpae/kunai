@@ -168,6 +168,8 @@ enum Cmd {
     /// Make a share link for one of your pins, or for one file or folder in
     /// it. Prints the link. Whoever has it can read what it covers until it
     /// ends or you revoke it. This is the only copy: it cannot be shown again.
+    /// Stamps the version if it has no timestamp, as `kunai stamp` does;
+    /// KUNAI_CALENDARS=off turns that off.
     Share {
         /// The pin's ID or address.
         pin: String,

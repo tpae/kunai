@@ -17,6 +17,7 @@ Every parser of data that can come from a stranger has a target in `fuzz/`:
 | `git` | Commit and tree objects, names and paths of a repository |
 | `links` | Addresses, share-link paths, tokens, IDs, ranges, remote URLs |
 | `ipns` | IPNS records |
+| `proofs` | An OpenTimestamps proof, a calendar's answer, a block header, and the request that uploads a proof |
 | `render` | A file's name and text, as the server draws it |
 | `http` | Whole requests to every route, on a server with a pin and a link |
 
@@ -40,6 +41,8 @@ target. An input that ever failed is kept in `fuzz/regressions/<target>` and run
 them. After a long run, `scripts/fuzz.sh --minimize` makes the corpus small again.
 
 ## What was run
+
+SESSION14
 
 Session 12 let `http` and `render`, the two that were still reaching new code, run until half an hour would pass with nothing new, or for three hours, with AddressSanitizer.
 **Both ran the full three hours: no crash, no hang, nothing over the memory limit.** Neither came to half an hour without a new edge; they got slower, and did not stop.

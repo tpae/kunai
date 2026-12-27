@@ -53,8 +53,8 @@ section to copy.
 
 `kunai mcp` is an MCP server over standard input and output. The client starts
 it; it opens no port and no window. Its tools are `publish`, `update`, `get`,
-`share`, `links`, `unshare`, `wait`, `verify` and `history`, each the command of
-that name.
+`share`, `links`, `unshare`, `wait`, `verify`, `stamp`, `proof`, `compare` and
+`history`, each the command of that name.
 
 ### Claude Code
 
@@ -134,5 +134,14 @@ command -v kunai
 - **Waiting.** `wait` answers after 50 seconds if nothing changed, and the agent
   asks again. A client that stops a tool sooner needs a smaller
   `timeout_seconds`.
+- **A call that is given up.** If the client goes away before a tool has answered,
+  the call is dropped: the command is stopped and its answer is lost. What it had
+  done by then stays, so a `publish` may have made a pin that nobody was told of;
+  `kunai pins` lists it. A client that starts again has to call again.
 - **On a shared machine** others can see the command line of a program while it
-  runs, and with it a link that is given to `kunai`, by you or by `kunai mcp`.
+  runs. `kunai mcp` puts no link there. On the command line you need not either:
+  `kunai get -` reads the link from standard input, and every command that takes
+  a link takes it from `KUNAI_LINK` when there is no argument.
+- **Timestamps.** `share` and `stamp` send one hash to public OpenTimestamps
+  calendars, and `proof` asks two public block explorers for a block header. Set
+  `KUNAI_CALENDARS=off` to send none.

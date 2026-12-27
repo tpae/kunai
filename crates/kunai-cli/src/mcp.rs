@@ -86,7 +86,8 @@ static TOOLS: &[Tool] = &[
         says: "Publish a text, a file or a folder as a new pin, as `kunai publish` does. \
                What leaves this machine: the content, its title and file names, encrypted here; the instance stores them without a key and sees sizes and times. \
                Of a folder, .git, ignored files, dependencies and files that may hold secrets are left out. \
-               Only this machine's key opens the pin, until a share link is made: with share set, whoever has the link that is returned can read the pin until it ends.",
+               Only this machine's key opens the pin, until a share link is made: with share set, whoever has the link that is returned can read the pin until it ends. \
+               Whoever asked you for a link does not see this result: write share.link in your answer. The version that is shared is stamped, as by share.",
         params: &[
             TEXT,
             FILE,
@@ -130,7 +131,8 @@ static TOOLS: &[Tool] = &[
         name: "share",
         says: "Make a share link for one of your pins, or for one file or folder in it. The link lets its holder read the pin until it ends: \
                everything it covers, in newer versions and in older ones. No name or password is asked, and the instance can read it while it answers a request made with the link. \
-               The link is returned once and cannot be shown again. A pin in which possible secrets were found is refused; only a person can allow that, on the command line.",
+               The link is returned once and cannot be shown again: whoever asked you for it does not see this result, so write it in your answer. \
+               A version without a timestamp is stamped, which sends one hash to public calendars (see stamp). A pin in which possible secrets were found is refused; only a person can allow that, on the command line.",
         params: &[
             PIN,
             p("path", "string", false, At::Place, "Only this file or folder in the pin."),

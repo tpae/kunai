@@ -197,7 +197,7 @@ impl Shown {
             Shown::Complete(_) => "complete",
         }
     }
-    /// The `Kunai-Proof` header.
+    /// The `Kunai-Timestamp` header.
     pub fn header(&self) -> String {
         match self {
             Shown::Complete(e) => format!("complete; block={}; time={}", e.block, e.time),
@@ -392,7 +392,7 @@ pub fn file(s: &AppState, version: &str) -> ApiResult<Response> {
     Ok(r)
 }
 
-pub const HEADER: &str = "kunai-proof";
+pub const HEADER: &str = "kunai-timestamp";
 
 /// `GET /api/v1/proofs/<version CID>`.
 pub async fn get(State(s): State<AppState>, Path(version): Path<String>) -> ApiResult<Response> {

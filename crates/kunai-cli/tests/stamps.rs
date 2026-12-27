@@ -126,7 +126,7 @@ fn a_version_is_stamped_completed_and_checked() {
     assert_eq!(stranger.code(&link), "no_proof");
     let r = get(&format!("{link}/proof"));
     assert_eq!((r.status().as_u16(), header(&r, "kunai-error")), (404, "no_proof".into()));
-    assert_eq!(header(&get(&link), "kunai-proof"), "none");
+    assert_eq!(header(&get(&link), "kunai-timestamp"), "none");
 
     let t = a.json(&["stamp", pin]);
     assert_eq!(
@@ -142,7 +142,7 @@ fn a_version_is_stamped_completed_and_checked() {
     assert_eq!((&again["sent"], &again["state"], all.sky.digests().len()), (&json!(false), &json!("pending"), 2), "it is not sent again");
 
     let r = get(&format!("{link}/proof"));
-    assert_eq!((header(&r, "kunai-proof"), header(&r, "content-type"), header(&r, "etag")), ("pending".into(), ots::MIME.into(), "".into()));
+    assert_eq!((header(&r, "kunai-timestamp"), header(&r, "content-type"), header(&r, "etag")), ("pending".into(), ots::MIME.into(), "".into()));
     assert_eq!((header(&r, "cache-control"), header(&r, "kunai-version")), ("no-store".into(), version.into()));
     let bytes = r.bytes().unwrap().to_vec();
     assert_eq!(bytes, std::fs::read(s(&t["file"])).unwrap());
@@ -152,12 +152,12 @@ fn a_version_is_stamped_completed_and_checked() {
     let tag = header(&get(&format!("{link}/about")), "etag");
 
     all.sky.confirm(900_000, MAY);
-    within("the instance completes it", || header(&get(&link), "kunai-proof").starts_with("complete"));
-    assert_eq!(header(&get(&link), "kunai-proof"), format!("complete; block=900000; time={MAY}"));
+    within("the instance completes it", || header(&get(&link), "kunai-timestamp").starts_with("complete"));
+    assert_eq!(header(&get(&link), "kunai-timestamp"), format!("complete; block=900000; time={MAY}"));
     let r = get(&format!("{link}/about"));
     assert_ne!(header(&r, "etag"), tag);
     let about: Value = r.json().unwrap();
-    assert_eq!(about["proof"], json!({ "state": "complete", "block": 900_000, "time": MAY }), "{about}");
+    assert_eq!(about["timestamp"], json!({ "state": "complete", "block": 900_000, "time": MAY }), "{about}");
     assert_eq!(about["paths"]["proof"], format!("{link}/proof"));
 
     let v = stranger.json(&["proof", &link]);
@@ -326,7 +326,7 @@ fn share_stamps_what_it_shares_once() {
     let r = a.run(&["share", pin]);
     assert!(r.ok && r.out.contains("/s/") && r.out.lines().count() == 1, "{}", r.out);
     assert_eq!(all.sky.digests().len(), 2);
-    assert_eq!(header(&get(&r.out), "kunai-proof"), "pending");
+    assert_eq!(header(&get(&r.out), "kunai-timestamp"), "pending");
     a.ok(&["share", pin]);
     assert_eq!(all.sky.digests().len(), 2, "it has a proof");
     // Another version is another matter; one that is named is the one stamped.
@@ -341,7 +341,7 @@ fn share_stamps_what_it_shares_once() {
     let v = a.run(&["--json", "publish", "--share", "1h", &a.m.file("b.md", "three\n")]);
     let j: Value = serde_json::from_str(&v.out).unwrap();
     assert!(v.ok && v.err.contains("warning: timestamp: http://"), "{}", v.err);
-    assert_eq!(header(&get(s(&j["share"]["link"])), "kunai-proof"), "pending");
+    assert_eq!(header(&get(s(&j["share"]["link"])), "kunai-timestamp"), "pending");
     // One that names a calendar that is not on the list is not used.
     all.sky.mood(0, Mood::Lies);
     let r = a.run(&["share", s(&a.publish("four\n")["pin"])]);
@@ -354,7 +354,7 @@ fn share_stamps_what_it_shares_once() {
         let r = a.run(&["share", s(&pin["pin"])]);
         assert!(r.ok && r.out.contains("/s/") && r.err.contains("warning: the link works"), "{}", r.err);
         assert!(t.elapsed() < Duration::from_secs(longest), "{:?}", t.elapsed());
-        assert_eq!(header(&get(&r.out), "kunai-proof"), "none");
+        assert_eq!(header(&get(&r.out), "kunai-timestamp"), "none");
     }
 }
 

@@ -354,10 +354,24 @@ impl Proof {
     }
 
     /// What another calendar said, about the version or a value in the proof.
+    /// Left out if the proof would be over a limit with it.
     pub fn add(&mut self, mut a: Answer) {
         if a.0.tidy() {
+            let before = self.0.clone();
             self.0.attach(&a.0);
+            if self.within_limits().is_err() {
+                self.0 = before;
+            }
         }
+    }
+
+    /// Whether it would be read again.
+    fn within_limits(&self) -> Result<()> {
+        let v = self.encode();
+        if v.len() > MAX_PROOF {
+            return Err(ProofError::Invalid("it is too large"));
+        }
+        Reader::new(&v[MAGIC.len() + 34..]).node(self.0.value.clone(), 0).map(|_| ())
     }
 
     /// Both proofs in one.
@@ -366,10 +380,7 @@ impl Proof {
             return Err(ProofError::OtherVersion);
         }
         self.0.merge(other.0);
-        // As it would be refused when it is read again.
-        let v = self.encode();
-        let mut r = Reader::new(&v[MAGIC.len() + 34..]);
-        if v.len() > MAX_PROOF { Err(ProofError::Invalid("it is too large")) } else { r.node(self.0.value.clone(), 0).map(|_| ()) }
+        self.within_limits()
     }
 
     /// The calendars it names, each with the value to ask it about.

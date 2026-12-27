@@ -276,3 +276,28 @@ fn it_stops_what_nobody_waits_for_and_opens_no_port() {
         !std::path::Path::new(&format!("/proc/{child}/cmdline")).exists() || std::fs::read(format!("/proc/{child}/cmdline")).unwrap_or_default().is_empty()
     });
 }
+
+/// However early in a tool's start the client goes, nothing is left behind.
+#[test]
+#[cfg(target_os = "linux")]
+fn nothing_is_left_when_the_client_goes_at_once() {
+    let s = start();
+    let m = Machine::new(&s);
+    let link = first(&Client::new(&m).ok("publish", json!({ "text": "one\n", "share": "1h" })))["share"]["link"].as_str().unwrap().to_string();
+    for n in 0..60u64 {
+        let mut c = Client::new(&m);
+        c.ask("ping", json!({}));
+        for _ in 0..4 {
+            c.start("tools/call", json!({ "name": "wait", "arguments": { "link": link } }));
+        }
+        std::thread::sleep(Duration::from_micros(n * 50));
+        c.input = None;
+        c.child.wait().unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let left = std::fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter(|e| std::fs::read(e.path().join("cmdline")).is_ok_and(|c| String::from_utf8_lossy(&c).contains(&link)));
+    assert_eq!(left.count(), 0, "programs that wait for nobody");
+}

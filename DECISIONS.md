@@ -3640,6 +3640,7 @@ A 304 may unwrap no key, and which branch or tag a link follows is sealed with t
 - **Written by hand,** some 200 lines for the part of the protocol that has tools. The protocol's Rust library would bring an async runtime and a macro crate into the CLI for that. A test drives it with the authors' own client.
 - Arguments go behind `--` or `=`, so that no value is read as an option. `--allow-secrets`, `--accept-rollback` and `-o` are not offered: each is a decision that should be a person's.
 - Text from a share link stands between two lines with 32 random bytes, so that the text cannot close the mark itself. One's own share link is marked too: the token does not say whose it is.
+- **A program is started under the lock that stops it.** A client that went away in the moment of a tool's start left the program running without anybody; a test that leaves at sixty different moments found up to 64 of them.
 - A wait that finds nothing is an ordinary result and not an error, which models take as a reason to give up.
 
 ### D361: the key of the first run

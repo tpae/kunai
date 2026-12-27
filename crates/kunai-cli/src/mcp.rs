@@ -313,12 +313,16 @@ fn run(instance: &str, c: &Call, running: &Running) -> Result<Ran> {
     let mut cmd = Command::new(std::env::current_exe()?);
     cmd.arg(format!("--instance={instance}")).args(&c.args);
     cmd.stdin(if c.input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn()?;
-    let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
-    *lock(&running.child) = Some(child);
-    if running.given_up.load(Ordering::SeqCst) {
-        running.stop();
-    }
+    // Started under the lock that `stop` takes: whoever stops this finds the
+    // program, or it is never started.
+    let (stdin, stdout, stderr) = {
+        let mut place = lock(&running.child);
+        if running.given_up.load(Ordering::SeqCst) {
+            bail!("given up");
+        }
+        let child = place.insert(cmd.spawn()?);
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    };
     fn all(r: Option<impl Read>) -> Vec<u8> {
         let mut b = vec![];
         if let Some(r) = r {

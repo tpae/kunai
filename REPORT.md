@@ -27,10 +27,10 @@ The planned parts of schema 4 are in SPEC.md, and none of them is built.
 
 | | Result |
 | --- | --- |
-| `scripts/verify.sh s14`, this session's gate | passes, about 3 minutes beside a release build |
+| `scripts/verify.sh s14`, this session's gate | passes |
 | `scripts/verify.sh lint` | passes |
 | Every test of the workspace, debug | 518 passed, **1 failed,** 6 ignored; the failure is explained below, and passes since |
-| Every test of the workspace, release | was still running when this was written |
+| Every test of the workspace, release | **511 passed,** 0 failed, 16 ignored by name, 9 of them for want of kill points |
 | Browser | 28 of 29 runs passed. `s5-shell` failed on a fault of this session: the new row had taken the name by which that test finds another line. Fixed; it and `s14-stamp` pass since, the others were not repeated |
 | `scripts/agents-test.sh`, `scripts/docs-test.sh` | pass; 12 tools, with Claude Code and Codex |
 | Fuzzing `proofs` | one minute, 879,961 inputs, no crash and no hang. Short: the other targets were not run |
@@ -48,7 +48,7 @@ The fake calendars were asked what they had heard: 32 bytes for each version, an
 They were out of reach at first; you allowed them near the end. By hand, on 27 December 2026, with a throwaway key and an instance on this machine:
 
 - **Stamping:** all four calendars took a version from `kunai stamp`, and a second one from `kunai share`, which needed 1.7 seconds with them.
-- **Completing:** `--upgrade` asked all four, and each said that Bitcoin had not confirmed it. Asked again some 25 minutes later: the same.
+- **Completing:** `--upgrade` asked all four, and each said that Bitcoin had not confirmed it. Asked for the last time 49 minutes after the stamping: the same.
 - **Checking:** both explorers give the three block headers that are recorded in the fixtures, byte for byte. kunai's own code then checked a recorded real proof (block 523364, "Existed by 2018-05-19T08:50:49Z") against both.
 - **The recorded proofs are of files, not of versions of a pin.** They come from the OpenTimestamps project's examples.
 

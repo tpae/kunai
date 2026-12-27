@@ -3,6 +3,7 @@
 # commands of kunai-server, metrics, tests. And every setting is in a document or in
 # --help alone on purpose.
 set -euo pipefail
+export KUNAI_CALENDARS=off # no test speaks to the public calendars
 cd "$(dirname "$0")/.."
 cargo build --quiet -p kunai-server -p kunai-cli
 exec python3 -I - "$PWD" <<'PY'

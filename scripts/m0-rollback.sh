@@ -10,6 +10,7 @@
 # refuse, accept, publish again, verify from the owner's second machine and
 # from a stranger's with a share link.
 set -euo pipefail
+export KUNAI_CALENDARS=off # no test speaks to the public calendars
 cd "$(dirname "$0")/.."
 cargo build --quiet -p kunai-server -p kunai-cli
 BIN=$PWD/target/debug

@@ -61,6 +61,7 @@ pub mod repo;
 pub mod reports;
 pub mod sample;
 pub mod serve;
+pub mod stamps;
 pub mod state;
 pub mod stats;
 pub mod steady;
@@ -171,6 +172,7 @@ pub async fn serve_until(listener: tokio::net::TcpListener, state: AppState, mut
     kubo_queue::spawn(&state);
     purge::spawn(&state);
     policy::spawn(&state);
+    stamps::spawn(&state);
     removal::spawn_watch(&state);
     let total = Duration::from_secs(cfg.request_timeout_secs);
     // A request for a link may be held for so long before it is answered.

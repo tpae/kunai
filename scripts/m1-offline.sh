@@ -9,6 +9,7 @@
 #      Another seed opens none of it, and no block holds readable text.
 # KUNAI_KUBO_CONTAINER, KUNAI_KUBO_RPC_PORT and KUNAI_KUBO_GW_PORT move Kubo.
 set -euo pipefail
+export KUNAI_CALENDARS=off # no test speaks to the public calendars
 cd "$(dirname "$0")/.."
 cargo test -p kunai-core --quiet
 cargo build -p kunai-core --target wasm32-unknown-unknown --quiet

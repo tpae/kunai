@@ -546,6 +546,12 @@ export async function shareLinks(index) {
   return { links, limit: r.limit };
 }
 
+/// Ask the instance to have a version stamped. It answers with what it holds
+/// about the version then: a promise by the calendars, or more.
+export async function stamp(index, versionCid) {
+  return postCBOR('/api/v1/proofs/stamp', K.prepare_stamp(await getSeed(), index, location.origin, versionCid, now()));
+}
+
 export async function unshare(index, id) {
   await postCBOR('/api/v1/grants/revoke', K.prepare_unshare(await getSeed(), index, location.origin, id, now()));
 }

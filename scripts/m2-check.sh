@@ -6,6 +6,7 @@
 # and its summary must report each fault. This does NOT measure IPNS on the
 # real network: that is scripts/ipns-measure.sh, on a server with a public IP.
 set -euo pipefail
+export KUNAI_CALENDARS=off # no test speaks to the public calendars
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 cargo build -q -p kunai-tools --bin kunai-ipns-measure

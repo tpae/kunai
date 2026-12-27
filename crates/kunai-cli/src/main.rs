@@ -275,6 +275,41 @@ enum Cmd {
         #[arg(long)]
         accept_rollback: bool,
     },
+    /// Stamp a version of one of your pins, so that it can be shown later that
+    /// it existed by now. The hash of its signed record, and nothing else, goes
+    /// from this machine to public OpenTimestamps calendars, and Bitcoin
+    /// confirms it within hours. The proof is kept here and on the instance,
+    /// which completes it; --upgrade does that from this machine.
+    Stamp {
+        /// The pin's ID or address. With --upgrade it can be left out: then
+        /// every pending proof that this machine keeps is completed.
+        #[arg(required_unless_present = "upgrade")]
+        pin: Option<String>,
+        /// The latest version when left out.
+        #[arg(long)]
+        version: Option<u64>,
+        /// Ask the calendars whether Bitcoin has confirmed a pending proof.
+        #[arg(long)]
+        upgrade: bool,
+    },
+    /// Check a version's timestamp, from its content ID to a Bitcoin block
+    /// header that two sources agree on, and print by when it existed.
+    Proof {
+        /// A share link, or the address or ID of a pin of yours. `-` reads it
+        /// from standard input. Without it, KUNAI_LINK. Other users of the
+        /// machine can see an argument, and neither of these.
+        link: Option<String>,
+        #[command(flatten)]
+        of: Of,
+    },
+    /// Say of two pins, or two share links, by when each existed, which has the
+    /// earlier Bitcoin block, and whether their content is the same.
+    Compare {
+        /// As for `kunai proof`. With - for both, one line of standard input
+        /// each; without both, KUNAI_LINK holds the two with a space between.
+        a: Option<String>,
+        b: Option<String>,
+    },
     /// List your pins, the last changed first. The list is kept in your
     /// account pin, where every device with this key finds it.
     Pins {
@@ -441,7 +476,7 @@ fn publish_text(
     let pin = kunai_core::pinid::PinId::parse(&p.pin)?;
     account::pin_changed(&inst.base, &seed, &pin);
     let link = life.map(|l| share_new(&inst, &seed, &p, l, allow_secrets)).transpose()?;
-    print_published(json, &p, &p.address, link)
+    print_published(json, &p, &inst, &seed, &p, link)
 }
 
 /// Publish one text as the next version of a pin.
@@ -509,6 +544,70 @@ fn warn(found: &[Finding], name: &str) {
     if !found.is_empty() {
         eprintln!("only you can open this pin, so it is published; a share link that reaches this needs --allow-secrets");
     }
+}
+
+fn stamp_cmd(json: bool, instance: &str, pin: Option<&str>, version: Option<u64>, upgrade: bool) -> Result<()> {
+    let seed = load_seed(false)?;
+    let tell = |s: &stamp::Stamped| {
+        for w in &s.warnings {
+            eprintln!("warning: {w}");
+        }
+        for f in &s.failed {
+            eprintln!("{}: {}", f.calendar, f.why);
+        }
+        let what = s.n.map_or_else(|| s.version.clone(), |n| format!("version {n}"));
+        match (&s.existed_by, s.block) {
+            (Some(by), Some(block)) => println!("{what}: Existed by {by}, block {block}"),
+            (None, Some(block)) => println!("{what}: the proof names block {block}, which was not checked"),
+            _ if s.sent => println!("{what}: sent to be stamped. Bitcoin confirms it within hours; it proves nothing until then"),
+            _ => println!("{what}: Timestamp pending: it proves nothing yet"),
+        }
+    };
+    let Some(pin) = pin else {
+        if version.is_some() {
+            bail!("--version needs a pin");
+        }
+        let all = stamp::upgrade_all(&Instance::new(instance), &seed)?;
+        return print(json, &serde_json::json!({ "proofs": all }), |_| {
+            if all.is_empty() {
+                println!("no proof on this machine is pending");
+            }
+            all.iter().for_each(tell);
+        });
+    };
+    let (l, inst) = parse_link(pin, instance)?;
+    let inst = inst.with_fresh(fresh(false));
+    let pin = own_pin(&inst, &l)?;
+    let which = version.map_or_else(|| open::which_of(&l.target), Which::Number);
+    let s = stamp::stamp(&inst, &seed, &Reader::owner(&seed, &pin, which)?, upgrade)?;
+    print(json, &s, |_| tell(&s))
+}
+
+fn compare_cmd(json: bool, instance: &str, a: Option<&str>, b: Option<&str>) -> Result<()> {
+    let [a, b] = given::all([a, b])?;
+    let side = |name: &str, link: &str| -> Result<stamp::Side> {
+        let (l, inst) = parse_link(link, instance)?;
+        let inst = inst.with_fresh(fresh(false));
+        stamp::side(&inst, &open(&inst, &l)?, l.path.as_deref().unwrap_or("")).with_context(|| format!("reading {name}"))
+    };
+    let c = stamp::compare(side("A", &a)?, side("B", &b)?);
+    print(json, &c, |c| {
+        for (name, s) in [("A", &c.a), ("B", &c.b)] {
+            println!("{name}  {}", s.report.proof.line());
+            println!("   version  v{}  {}", s.report.n, s.report.version);
+            println!(
+                "   content  {} ({}{})",
+                s.content.id,
+                s.content.kind,
+                if s.content.read { "" } else { ", as its signer has it: the files were not read" }
+            );
+        }
+        println!("{}", c.says);
+    })?;
+    if [&c.a, &c.b].iter().any(|s| s.report.proof.state == "failed") {
+        bail!("a proof failed its check, so this says nothing about which block is earlier");
+    }
+    Ok(())
 }
 
 /// By the link alone, or by the pin and what names the link in its list.
@@ -609,7 +708,15 @@ fn share_new(inst: &Instance, seed: &kunai_core::keys::Seed, p: &Published, life
 }
 
 /// Print what was published: its address, or the link made for it.
-fn print_published<T: serde::Serialize>(json: bool, v: &T, address: &str, link: Option<share::NewLink>) -> Result<()> {
+fn print_published<T: serde::Serialize>(
+    json: bool,
+    v: &T,
+    inst: &Instance,
+    seed: &kunai_core::keys::Seed,
+    p: &Published,
+    link: Option<share::NewLink>,
+) -> Result<()> {
+    let address = &p.address;
     let mut j = serde_json::to_value(v)?;
     if let Some(l) = &link {
         j["share"] = serde_json::to_value(l)?;
@@ -617,6 +724,10 @@ fn print_published<T: serde::Serialize>(json: bool, v: &T, address: &str, link: 
     print(json, &j, |_| println!("{}", link.as_ref().map_or(address, |l| &l.link)))?;
     let after = j["removed_after"].as_u64().or_else(|| j["published"]["removed_after"].as_u64());
     kunai_cli::say_kept(after, address);
+    if link.is_some() {
+        let (me, version, pin) = (seed.clone(), kunai_core::cids::parse(&p.version)?, kunai_core::pinid::PinId::parse(&p.pin)?);
+        stamp::after_share(inst, seed, move |_| Reader::owner(&me, &pin, Which::Version(version)));
+    }
     Ok(())
 }
 
@@ -914,12 +1025,16 @@ struct Report {
     content: String,
     /// How far the content was read and checked.
     checked: String,
+    /// The git ID that the version holds for what was opened.
+    content_id: stamp::Content,
+    /// Not a part of what `verify` proves: it says when, not whether.
+    proof: stamp::Shown,
     history: Vec<HistoryEntry>,
 }
 
 /// Verify one version from the pin ID down and open what the reader covers:
 /// a single file whole, a repository's or folder's top directory.
-fn verify_report(src: &dyn Source, r: &Reader, source: String) -> Result<Report> {
+fn verify_report(src: &dyn Source, r: &Reader, source: String, proof: impl FnOnce(&kunai_core::cids::Cid) -> stamp::Shown) -> Result<Report> {
     let rv = dir::open_version(src, r)?;
     let checked = if rv.record.is_tree() {
         match dir::resolve(src, &rv, "")? {
@@ -943,6 +1058,8 @@ fn verify_report(src: &dyn Source, r: &Reader, source: String) -> Result<Report>
         latest: rv.latest_n,
         content: rv.record.body_cid().to_string(),
         checked: checked.into(),
+        content_id: stamp::content(src, &rv, "")?,
+        proof: proof(&rv.cid),
         history: history(src, r)?,
     })
 }
@@ -998,7 +1115,7 @@ fn run() -> Result<()> {
             account::pin_changed(&inst.base, &seed, &kunai_core::pinid::PinId::parse(&p.published.pin)?);
             report_upload(&p);
             let link = life.map(|l| share_new(&inst, &seed, &p.published, l, allow_secrets)).transpose()?;
-            print_published(json, &p, &p.published.address, link)
+            print_published(json, &p, &inst, &seed, &p.published, link)
         }
         Cmd::Account => {
             let seed = load_seed(false)?;
@@ -1150,7 +1267,10 @@ fn run() -> Result<()> {
                 label,
             };
             let made = share_cmd(&inst, &seed, &pin, &ask, allow_secrets)?;
-            print(json, &made, |m| println!("{}", m.link))
+            print(json, &made, |m| println!("{}", m.link))?;
+            let me = seed.clone();
+            stamp::after_share(&inst, &seed, move |inst| of.of(inst, Reader::owner(&me, &pin, Which::Latest)?));
+            Ok(())
         }
         Cmd::Links { pin } => {
             let (l, inst) = parse_link(&pin, &cli.instance)?;
@@ -1242,17 +1362,44 @@ fn run() -> Result<()> {
             };
             let src = Checked::accepting(src.as_ref(), SeenSeqs::default_store(), accept_rollback);
             let r = of.of(&src, open::open_with(&inst, &l, &src)?)?;
-            let rep = verify_report(&src, &r, name)?;
+            // A gateway has no proofs, and with one no instance is asked.
+            let proof = |v: &kunai_core::cids::Cid| if gateway.is_some() { stamp::Shown::not_asked() } else { stamp::look(&inst, v) };
+            let rep = verify_report(&src, &r, name, proof)?;
             print(json, &rep, |r| {
                 println!("verified via {}", r.source);
                 println!("  signer   {}", r.signer);
                 println!("  version  v{} of {}  {}", r.n, r.latest, r.version);
                 println!("  content  {} ({})", r.content, r.checked);
+                println!("  git ID   {} ({})", r.content_id.id, r.content_id.kind);
+                println!("  time     {}", r.proof.line());
                 println!("  history  {} versions, each signed and linked", r.history.len());
                 println!("  latest   the source's word: signatures cannot show that no newer version exists;");
                 println!("           this machine refuses a head older than one it has verified before");
             })
         }
+        Cmd::Stamp { pin, version, upgrade } => stamp_cmd(json, &cli.instance, pin.as_deref(), version, upgrade),
+        Cmd::Proof { link, of } => {
+            let done = given::one(link.as_deref()).and_then(|l| parse_link(&l, &cli.instance)).and_then(|(l, inst)| {
+                let inst = inst.with_fresh(fresh(false));
+                stamp::proof(&inst, &of.of(&inst, open(&inst, &l)?)?)
+            });
+            let p = done.inspect_err(|e| {
+                if json {
+                    println!("{:#}", stamp::failure(e));
+                }
+            })?;
+            print(json, &p, |p| {
+                println!("{}", p.proof.line());
+                println!("  version    v{}  {}", p.n, p.version);
+                println!("  calendars  {}", p.proof.calendars.join(", "));
+                if let Some(h) = &p.proof.block_hash {
+                    println!("  header     {h}");
+                    println!("             {} agree on it", p.proof.sources.join(" and "));
+                }
+                println!("Author says {}", p.author_says);
+            })
+        }
+        Cmd::Compare { a, b } => compare_cmd(json, &cli.instance, a.as_deref(), b.as_deref()),
         Cmd::CheckApp { address, key } => check_app_cmd(json, address.as_deref().unwrap_or(&cli.instance), key.as_deref()),
         Cmd::Key { cmd } => match cmd {
             KeyCmd::New { phrase } => kunai_cli::phrase::new(phrase),

@@ -97,7 +97,7 @@ fn the_tools_are_listed_and_say_what_leaves_the_machine() {
     let l = c.ask("tools/list", json!({}));
     let tools = l["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["publish", "update", "get", "share", "links", "unshare", "wait", "verify", "history"]);
+    assert_eq!(names, ["publish", "update", "get", "share", "links", "unshare", "wait", "verify", "stamp", "proof", "compare", "history"]);
     let says = |n: &str| tools.iter().find(|t| t["name"] == n).unwrap()["description"].as_str().unwrap().to_string();
     assert!(says("share").contains("The link lets its holder read the pin until it ends"));
     for t in ["publish", "update"] {

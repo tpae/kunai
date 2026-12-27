@@ -38,6 +38,7 @@ pub mod release;
 pub mod remote_helper;
 pub mod repo;
 pub mod share;
+pub mod stamp;
 pub mod wait;
 
 /// Give freed blocks back to the system at once. glibc raises the size from

@@ -6,6 +6,7 @@
 #   - three alerts fire for a real reason: a canary whose block address is dead,
 #     a block that the store lost, and a replica that is stopped.
 set -euo pipefail
+export KUNAI_CALENDARS=off # no test speaks to the public calendars
 cd "$(dirname "$0")/.."
 IMAGE=${KUNAI_PROMETHEUS_IMAGE:-prom/prometheus@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c} # v3.17.0
 WORK=$(mktemp -d) PORT=${KUNAI_ALERTS_PORT:-18190} NAME=kunai-s11-prometheus

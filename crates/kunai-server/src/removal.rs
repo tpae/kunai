@@ -91,6 +91,7 @@ pub async fn pin(s: &AppState, r: &PinRow, by: By, reason: &str) -> Result<Optio
         tx.execute("UPDATE versions SET removed = ?2 WHERE pin = ?1 AND removed = 0", params![id, by.mark()])?;
         tx.execute("DELETE FROM claims WHERE pin = ?1", [id])?;
         crate::grants::delete_of_pin(tx, id)?;
+        crate::stamps::delete_of_pin(tx, id)?;
         crate::purge::add(s, tx, &purge, crate::purge::HOLD)?;
         Ok(Some(purge))
     };
@@ -124,6 +125,7 @@ pub async fn version(s: &AppState, v: &VersionRow, by: By, reason: &str) -> Resu
             kubo_queue::drop_block(s, tx, &v.pin, &v.content_cid)?;
         }
         crate::grants::delete_of_version(tx, &v.cid)?;
+        crate::stamps::delete_of_version(tx, &v.cid)?;
         crate::purge::add(s, tx, &purge, crate::purge::HOLD)?;
         Ok(Some(purge))
     };
@@ -166,6 +168,7 @@ pub fn prune(s: &AppState, r: &PinRow, gone: &[VersionRow]) -> Result<Option<Vec
         }
         crate::api::unhold_record(s, &tx, id, &v.cid)?;
         crate::grants::delete_of_version(&tx, &v.cid)?;
+        crate::stamps::delete_of_version(&tx, &v.cid)?;
         tx.prepare_cached("DELETE FROM parents WHERE pin = ?1 AND n = ?2")?.execute(params![id, v.n])?;
         tx.prepare_cached("DELETE FROM versions WHERE pin = ?1 AND n = ?2")?.execute(params![id, v.n])?;
     }

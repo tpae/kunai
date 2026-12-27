@@ -8,6 +8,7 @@
 # There is no IPFS network here: what an announcement or a put costs on it
 # is not measured.
 set -euo pipefail
+export KUNAI_CALENDARS=off # no test speaks to the public calendars
 cd "$(dirname "$0")/.."
 PINS=${1:?usage: $0 <pins> <versions> [port] [seconds]} VERSIONS=${2:?} PORT=${3:-8360} LIMIT=${4:-36000}
 cargo build --quiet --release -p kunai-server -p kunai-tools

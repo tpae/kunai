@@ -10,6 +10,7 @@
 # KUNAI_FIXTURE_BIN names a directory with that revision's binaries, if they
 # are built already. The seed is a throwaway test key.
 set -euo pipefail
+export KUNAI_CALENDARS=off # no test speaks to the public calendars
 cd "$(dirname "$0")/.."
 REV=${1:?usage: $0 <git revision> <output dir>}
 OUT=${2:?usage: $0 <git revision> <output dir>}

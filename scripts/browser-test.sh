@@ -8,6 +8,7 @@
 # KUNAI_BROWSER_JOBS (3) says how many run at once, KUNAI_BROWSER_PORT (8091)
 # where their ports start, KUNAI_SCREENS where s5-screens.cjs saves pictures.
 set -euo pipefail
+export KUNAI_CALENDARS=off # no test speaks to the public calendars
 cd "$(dirname "$0")/.."
 cargo build --quiet -p kunai-server -p kunai-cli
 WORK=$(mktemp -d)

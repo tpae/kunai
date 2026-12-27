@@ -475,6 +475,12 @@ pub fn prepare_unshare(s: &[u8], index: u32, origin: &str, grant_cid: &str, now:
     Ok(build::prepare_unshare(&seed(s)?, index as u64, origin, &cid(grant_cid)?, now as u64).map_err(err)?.encode())
 }
 
+/// Ask the instance to have this version of a pin stamped.
+#[wasm_bindgen]
+pub fn prepare_stamp(s: &[u8], index: u32, origin: &str, version_cid: &str, now: f64) -> R<Vec<u8>> {
+    Ok(build::prepare_stamp(&seed(s)?, index as u64, origin, &cid(version_cid)?, now as u64).map_err(err)?.encode())
+}
+
 #[derive(Serialize)]
 struct GrantOut {
     id: String,

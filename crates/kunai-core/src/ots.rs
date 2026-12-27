@@ -258,6 +258,17 @@ impl Node {
         self.next.retain(|_, n| n.tidy());
         !self.ends.is_empty() || !self.next.is_empty()
     }
+    fn pending(&self) -> Vec<(String, Vec<u8>)> {
+        let mut out = vec![];
+        self.each(&mut |n| out.extend(n.ends.iter().filter_map(|e| Some((e.url()?.to_string(), n.value.clone())))));
+        out
+    }
+    fn check_calendars(&self, on: &Calendars) -> Result<()> {
+        match self.pending().into_iter().find(|(u, _)| on.listed(u).is_none()) {
+            Some((u, _)) => Err(ProofError::Calendar(u)),
+            None => Ok(()),
+        }
+    }
     /// Put `more` wherever the value is that it is about.
     fn attach(&mut self, more: &Node) {
         if self.value == more.value {
@@ -280,6 +291,10 @@ impl Answer {
         let mut r = Reader::new(bytes);
         let n = r.node(value.to_vec(), 0)?;
         r.end(Answer(n))
+    }
+
+    pub fn check_calendars(&self, on: &Calendars) -> Result<()> {
+        self.0.check_calendars(on)
     }
 }
 
@@ -359,9 +374,12 @@ impl Proof {
 
     /// The calendars it names, each with the value to ask it about.
     pub fn pending(&self) -> Vec<(String, Vec<u8>)> {
-        let mut out = vec![];
-        self.0.each(&mut |n| out.extend(n.ends.iter().filter_map(|e| Some((e.url()?.to_string(), n.value.clone())))));
-        out
+        self.0.pending()
+    }
+
+    /// The calendars it names, each once.
+    pub fn calendars(&self) -> Vec<String> {
+        self.pending().into_iter().map(|(u, _)| u).collect::<BTreeSet<_>>().into_iter().collect()
     }
 
     /// The Bitcoin blocks it names, the lowest first, each with the Merkle
@@ -375,18 +393,18 @@ impl Proof {
 
     /// Refuse a proof that names a calendar that is not on the list.
     pub fn check_calendars(&self, on: &Calendars) -> Result<()> {
-        match self.pending().into_iter().find(|(u, _)| !on.has(u)) {
-            Some((u, _)) => Err(ProofError::Calendar(u)),
-            None => Ok(()),
-        }
+        self.0.check_calendars(on)
     }
 
-    /// What it shows, with block headers from `header`. `None`: it is pending.
+    /// What it shows by the lowest block it names, with that block's header
+    /// from `header`. `None`: it is pending.
     pub fn check(&self, header: impl FnOnce(u64) -> Result<Header>) -> Result<Option<Existed>> {
-        match self.blocks().first() {
-            Some((height, root)) => header(*height)?.shows(*height, root).map(Some),
-            None => Ok(None),
-        }
+        let all = self.blocks();
+        let Some((height, _)) = all.first() else { return Ok(None) };
+        let h = header(*height)?;
+        // Two calendars may have led to one block: either way will do.
+        let shown = all.iter().take_while(|b| b.0 == *height).any(|(_, root)| *root == h.root);
+        if shown { Ok(Some(Existed { block: *height, time: h.time.into() })) } else { Err(ProofError::Mismatch(*height)) }
     }
 }
 
@@ -423,10 +441,6 @@ impl Header {
     /// The hash as people write it.
     pub fn hash_text(&self) -> String {
         self.hash.iter().rev().map(|b| format!("{b:02x}")).collect()
-    }
-
-    pub fn shows(&self, height: u64, root: &[u8]) -> Result<Existed> {
-        if root == self.root { Ok(Existed { block: height, time: self.time.into() }) } else { Err(ProofError::Mismatch(height)) }
     }
 }
 
@@ -507,9 +521,16 @@ impl Calendars {
     pub fn list(&self) -> &[String] {
         &self.0
     }
-    pub fn has(&self, url: &str) -> bool {
-        self.0.iter().any(|c| c == url.trim_end_matches('/'))
+    /// The calendar on the list that a proof names: ask at this address, and
+    /// not at the one in the proof.
+    pub fn listed(&self, url: &str) -> Option<&str> {
+        self.0.iter().find(|c| *c == url.trim_end_matches('/')).map(String::as_str)
     }
+}
+
+/// The host in an address, to name a server by.
+pub fn host_of(url: &str) -> &str {
+    url.split_once("://").map_or(url, |x| x.1).split('/').next().unwrap_or_default()
 }
 
 /// Explorers with the API that Esplora has, from a setting. How many are
@@ -528,8 +549,9 @@ mod tests {
         assert_eq!(Calendars::parse(CALENDARS).unwrap().list().len(), 4);
         assert!(Calendars::parse("off").unwrap().off());
         let c = Calendars::parse("https://a.example/, http://127.0.0.1:9/x").unwrap();
-        assert!(c.has("https://a.example") && c.has("https://a.example/") && c.has("http://127.0.0.1:9/x"));
-        assert!(!c.has("https://a.example/x") && !c.has("https://a.example.evil") && !c.has("http://a.example"));
+        let has = |u| c.listed(u).is_some();
+        assert!(has("https://a.example") && has("https://a.example/") && has("http://127.0.0.1:9/x"));
+        assert!(!has("https://a.example/x") && !has("https://a.example.evil") && !has("http://a.example"));
         for bad in
             ["", "https://a.example", "https://a.example,https://a.example/2", "http://a.example,https://b.example", "https://u@a.example,https://b.example"]
         {

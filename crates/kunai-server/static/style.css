@@ -458,6 +458,7 @@ a.ver:hover{background:var(--g1c)}
 .onipfs .address{margin-left:auto;font-size:12px;color:var(--ga8)}
 .onipfs .ib{width:36px;height:36px;margin-right:-10px;color:var(--ga8)}
 .onipfs .kept{display:block;min-height:0;padding-top:6px;font-size:12px;line-height:1.45;color:var(--g8f);white-space:normal}
+.stamped code{font-size:11px;word-break:break-all;color:var(--gd0)}
 .unpin{margin:auto 8px 0;min-height:40px;padding:0 12px;color:var(--g8f);font-size:13px;text-align:left;display:flex;align-items:center;gap:8px}
 .unpin:hover{color:var(--gf2)}
 .confirm{margin:auto 8px 0;display:flex;flex-direction:column;gap:10px;font-size:13px;line-height:1.5;color:var(--ga8)}

@@ -11,6 +11,7 @@
 #     a wrong address.
 # Needs the image: scripts/docker-build.sh
 set -euo pipefail
+export KUNAI_CALENDARS=off # no test speaks to the public calendars
 cd "$(dirname "$0")/.."
 docker image inspect "${KUNAI_IMAGE:-kunai:local}" >/dev/null 2>&1 || { echo "build the image first: scripts/docker-build.sh"; exit 1; }
 cargo build --quiet -p kunai-cli

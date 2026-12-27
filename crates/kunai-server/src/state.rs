@@ -32,6 +32,7 @@ pub struct Inner {
     pub canary: crate::canary::Canary,
     pub sample: crate::sample::Sample,
     pub work: crate::work::Work,
+    pub stamping: crate::stamps::Stamping,
     /// Requests held until a pin changes.
     pub waits: crate::waits::Waits,
     /// Keys unwrapped to answer a request for a share link.
@@ -157,13 +158,17 @@ impl AppState {
             unclaimed_bytes: plans.unclaimed.bytes_per_address_per_day.map(Bucket::daily),
             new_accounts: plans.unclaimed.accounts_per_address_per_day.map(Bucket::daily),
             reports: Bucket::new(cfg.rate_reports_per_hour, cfg.rate_reports_per_hour / 60.0),
+            stamp_ip: Bucket::new(cfg.rate_ip_stamps_per_hour, cfg.rate_ip_stamps_per_hour / 60.0),
+            stamp_pin: Bucket::new(cfg.rate_pin_stamps_per_hour, cfg.rate_pin_stamps_per_hour / 60.0),
         };
         limits.spare(&canary.free);
         let proxies = crate::guard::Proxies::new(&cfg)?;
         let body_room = std::sync::Arc::new(tokio::sync::Semaphore::new(cfg.body_buffer_mib.max(1) as usize * (1 << 20) / crate::guard::STEP));
         let (streams, link_streams) = (crate::car::Streams::new(cfg.max_streams), crate::car::Streams::new(cfg.max_streams));
         let upload_room = std::sync::Arc::new(tokio::sync::Semaphore::new(cfg.upload_buffer_mib.max(1) as usize * 1024));
+        let stamping = crate::stamps::Stamping::new(&cfg)?;
         let s = AppState(Arc::new(Inner {
+            stamping,
             cfg,
             db,
             store,
@@ -364,6 +369,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/grants/revoke", post(crate::grants::revoke))
         .route("/api/v1/grants/{lookup}", get(crate::grants::lookup))
         .route("/api/v1/grants/{lookup}/after/{seq}", get(crate::grants::after))
+        .route("/api/v1/proofs", post(crate::stamps::upload))
+        .route("/api/v1/proofs/stamp", post(crate::stamps::stamp))
+        .route("/api/v1/proofs/{version}", get(crate::stamps::get))
         .route("/api/v1/publish", post(api::publish))
         .route("/api/v1/unpin", post(api::unpin))
         .route("/api/v1/prune", post(api::prune))

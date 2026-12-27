@@ -7,6 +7,7 @@
 #   scripts/import-test.sh <repository or its URL> [port]
 # Only branches and tags are taken.
 set -euo pipefail
+export KUNAI_CALENDARS=off # no test speaks to the public calendars
 cd "$(dirname "$0")/.."
 FROM=$1 PORT=${2:-8360}
 cargo build --quiet --release -p kunai-server -p kunai-cli

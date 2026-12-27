@@ -3,6 +3,7 @@
 # scripts/official-pins.sh, restart it with the file, and look at the result
 # in a browser. Usage: scripts/official-test.sh
 set -euo pipefail
+export KUNAI_CALENDARS=off # no test speaks to the public calendars
 cd "$(dirname "$0")/.."
 cargo build --quiet -p kunai-server -p kunai-cli
 W=$(mktemp -d)

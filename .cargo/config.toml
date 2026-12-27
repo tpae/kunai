@@ -1,2 +1,7 @@
 [target.wasm32-unknown-unknown]
 runner = "wasm-bindgen-test-runner"
+
+# What cargo starts, tests above all, sends nothing to the public calendars.
+# To try timestamps with `cargo run`, set the variable to them.
+[env]
+KUNAI_CALENDARS = "off"

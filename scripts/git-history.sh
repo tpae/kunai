@@ -5,6 +5,7 @@
 #   scripts/git-history.sh [port] [sizes...]
 # KUNAI_ROUND_TRIP_MS puts the server that far away.
 set -euo pipefail
+export KUNAI_CALENDARS=off # no test speaks to the public calendars
 cd "$(dirname "$0")/.."
 PORT=${1:-8340}; shift || true
 SIZES=("$@"); [ ${#SIZES[@]} -gt 0 ] || SIZES=(500 1000 2500 5000)

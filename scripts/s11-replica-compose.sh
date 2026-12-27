@@ -4,6 +4,7 @@
 # notice, and scripts/restore.sh --replica. Needs the image: scripts/docker-build.sh
 # KUNAI_MINIO_BIN and KUNAI_MINIO_IMAGE as in scripts/minio.sh.
 set -euo pipefail
+export KUNAI_CALENDARS=off # no test speaks to the public calendars
 cd "$(dirname "$0")/.."
 IMG=${KUNAI_IMAGE:-kunai:local}
 docker image inspect "$IMG" >/dev/null 2>&1 || { echo "build the image first: scripts/docker-build.sh"; exit 1; }

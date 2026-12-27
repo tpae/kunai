@@ -7,6 +7,7 @@
 # KUNAI_KUBO_CONTAINER, KUNAI_KUBO_RPC_PORT and KUNAI_KUBO_GW_PORT move the
 # offline Kubo, for a machine where the default ports are taken.
 set -euo pipefail
+export KUNAI_CALENDARS=off # no test speaks to the public calendars
 cd "$(dirname "$0")/.."
 step() { echo; echo "=== $*"; }
 

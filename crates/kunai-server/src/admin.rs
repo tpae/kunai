@@ -85,11 +85,13 @@ pub async fn deny(cfg: Config, target: &str, reason: &str) -> Result<()> {
             crate::removal::log(&tx, By::Operator, &t, None, reason)?;
             crate::removal::keep_links(&tx, By::Operator, "pin", &t)?;
             crate::grants::delete_of_pin(&tx, &t)?;
+            crate::stamps::delete_of_pin(&tx, &t)?;
             crate::kubo_queue::drop_pin(&s, &tx, &t)?;
         } else if let Some(v) = &version {
             crate::removal::log(&tx, By::Operator, &v.pin, Some(&v.cid), reason)?;
             crate::removal::keep_links(&tx, By::Operator, "version", &v.cid)?;
             crate::grants::delete_of_version(&tx, &v.cid)?;
+            crate::stamps::delete_of_version(&tx, &v.cid)?;
             crate::kubo_queue::drop_block(&s, &tx, &v.pin, &v.cid)?;
             crate::kubo_queue::drop_block(&s, &tx, &v.pin, &v.content_cid)?;
         } else {

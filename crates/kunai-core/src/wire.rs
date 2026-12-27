@@ -158,6 +158,29 @@ fn decode_capped<T: Serialize + serde::de::DeserializeOwned>(b: &[u8], cap: usiz
     Ok(v)
 }
 
+/// Body of `POST /api/v1/proofs`: a timestamp of a version (`ots`). `command`
+/// is a signed [`crate::records::Command`] with op `proof` and `target` =
+/// [`batch_target`] of the version and the raw CID of the proof.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct ProofBody {
+    pub schema: u64,
+    #[serde(with = "serde_bytes")]
+    pub command: Vec<u8>,
+    pub version: Cid,
+    #[serde(with = "serde_bytes")]
+    pub proof: Vec<u8>,
+}
+
+impl ProofBody {
+    pub fn encode(&self) -> Vec<u8> {
+        to_cbor(self)
+    }
+    pub fn decode(b: &[u8]) -> Result<Self> {
+        let v: Self = decode_capped(b, crate::ots::MAX_PROOF + 4096)?;
+        if v.schema == SCHEMA { Ok(v) } else { Err(Error::Record(format!("schema {} where {SCHEMA} was expected", v.schema))) }
+    }
+}
+
 /// Body of `POST /api/v1/grants`: one signed [`crate::grant::Grant`].
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct GrantBody {

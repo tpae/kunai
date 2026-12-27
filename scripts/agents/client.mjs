@@ -26,7 +26,7 @@ const json = (t) => JSON.parse(t.slice(0, t.lastIndexOf('\n}') + 2));
 
 const [writer, reader] = [await party('writer'), await party('reader')];
 const { tools } = await writer.listTools();
-assert.deepEqual(tools.map((t) => t.name).sort(), ['get', 'history', 'links', 'publish', 'share', 'unshare', 'update', 'verify', 'wait']);
+assert.deepEqual(tools.map((t) => t.name).sort(), ['compare', 'get', 'history', 'links', 'proof', 'publish', 'share', 'stamp', 'unshare', 'update', 'verify', 'wait']);
 console.log(`ok   ${writer.getServerVersion().name}: ${tools.length} tools`);
 const { pin } = json(await writer.use('publish', { text: 'version one\n', title: 'From a client' }));
 const { link } = json(await writer.use('share', { pin, expires: '1h' }));

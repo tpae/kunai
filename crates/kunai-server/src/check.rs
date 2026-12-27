@@ -127,7 +127,7 @@ pub fn settings(cfg: &Config) -> Vec<Finding> {
     }
 
     // With a zero in any of these nothing works, or nothing ever ends.
-    let at_least_one: [(&str, u64); 14] = [
+    let at_least_one: [(&str, u64); 15] = [
         ("KUNAI_MAX_CONNECTIONS", cfg.max_connections as u64),
         ("KUNAI_MAX_CONNECTIONS_PER_IP", cfg.max_connections_per_ip.unwrap_or(1) as u64),
         ("KUNAI_HEADER_TIMEOUT_SECS", cfg.header_timeout_secs),
@@ -139,6 +139,7 @@ pub fn settings(cfg: &Config) -> Vec<Finding> {
         ("KUNAI_STREAM_TIMEOUT_SECS", cfg.stream_timeout_secs),
         ("KUNAI_MAX_BATCH_VERSIONS", cfg.max_batch_versions as u64),
         ("KUNAI_MAX_VERSIONS", cfg.max_versions),
+        ("KUNAI_STAMP_PAUSE_SECS", cfg.stamp_pause_secs),
         ("KUNAI_REPUBLISH_CONCURRENCY", cfg.republish_concurrency as u64),
         ("KUNAI_REPUBLISH_PUT_TIMEOUT_SECS", cfg.republish_put_timeout_secs),
         ("KUNAI_KUBO_WRITE_TIMEOUT_SECS", cfg.kubo_write_timeout_secs),
@@ -146,11 +147,13 @@ pub fn settings(cfg: &Config) -> Vec<Finding> {
     for (name, _) in at_least_one.iter().filter(|(_, v)| *v == 0) {
         f.say(Is::Wrong, format!("{name} is 0: it must be at least 1"));
     }
-    let rates: [(&str, f64); 16] = [
+    let rates: [(&str, f64); 18] = [
         ("KUNAI_RATE_IP_BURST", cfg.rate_ip_burst),
         ("KUNAI_RATE_IP_PER_MIN", cfg.rate_ip_per_min),
         ("KUNAI_RATE_IP_NEW_KEYCHAINS_PER_DAY", cfg.rate_ip_new_keychains_per_day),
         ("KUNAI_RATE_REPORTS_PER_HOUR", cfg.rate_reports_per_hour),
+        ("KUNAI_RATE_IP_STAMPS_PER_HOUR", cfg.rate_ip_stamps_per_hour),
+        ("KUNAI_RATE_PIN_STAMPS_PER_HOUR", cfg.rate_pin_stamps_per_hour),
         ("KUNAI_RATE_LINK_BURST", cfg.rate_link_burst),
         ("KUNAI_RATE_LINK_PER_MIN", cfg.rate_link_per_min),
         ("KUNAI_RATE_LINK_MISS_BURST", cfg.rate_link_miss_burst),
@@ -166,6 +169,9 @@ pub fn settings(cfg: &Config) -> Vec<Finding> {
     ];
     for (name, v) in rates.iter().filter(|(_, v)| !(*v >= 0.0 && v.is_finite())) {
         f.say(Is::Wrong, format!("{name} is {v}: it must be a number that is not below 0"));
+    }
+    if let Err(e) = crate::stamps::Stamping::new(cfg) {
+        f.say(Is::Wrong, format!("{e:#}"));
     }
     if !(0.0..=100.0).contains(&cfg.disk_high_water_pct) {
         f.say(Is::Wrong, format!("KUNAI_DISK_HIGH_WATER_PCT is {}: it is a percentage", cfg.disk_high_water_pct));

@@ -6,6 +6,7 @@
 # Needs Node and, the first time, the npm registry. The clients go into
 # KUNAI_AGENT_CLIENTS (default target/agent-clients), at the versions below.
 set -euo pipefail
+export KUNAI_CALENDARS=off # no test speaks to the public calendars
 cd "$(dirname "$0")/.."
 cargo build --quiet -p kunai-server -p kunai-cli
 BIN=$PWD/${CARGO_TARGET_DIR:-target}/debug

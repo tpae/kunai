@@ -316,6 +316,40 @@ fn what_is_not_right_is_refused() {
     assert_eq!(post(version, &good), "");
 }
 
+/// One explorer and a node of one's own are two sources, for the instance and
+/// for the machine.
+#[test]
+fn a_node_of_ones_own_is_a_source() {
+    let sky = Sky::new();
+    let both = sky.sources();
+    let (one, node) = both.split_once(',').unwrap();
+    let srv = start_with(|c| {
+        (c.calendars, c.bitcoin_sources, c.stamp_pause_secs) = (sky.calendars(), one.into(), 1);
+        c.bitcoin_node = Some(node.into());
+    });
+    let m = Machine::new(&srv);
+    let run = |args: &[&str]| {
+        let mut c = m.command(args);
+        c.env("KUNAI_CALENDARS", sky.calendars()).env("KUNAI_BITCOIN_SOURCES", one).env("KUNAI_BITCOIN_NODE", node);
+        Clock::ended(c)
+    };
+    let p: Value = serde_json::from_str(&run(&["--json", "publish", &m.file("a.md", "one\n")]).out).unwrap();
+    let pin = s(&p["pin"]);
+    assert!(run(&["stamp", pin]).ok);
+    sky.confirm(900_030, MAY);
+    let at = format!("{}/api/v1/pins/{pin}", srv.base);
+    within("the instance completes it", || get(&at).json::<Value>().unwrap()["versions"][0]["proof"]["block"] == 900_030);
+    let r = run(&["--json", "proof", pin]);
+    let v: Value = serde_json::from_str(&r.out).unwrap();
+    assert_eq!((&v["state"], &v["sources"][1]), (&json!("complete"), &json!("your node")), "{v}");
+    sky.mood(3, Mood::Lies);
+    assert!(run(&["proof", pin]).err.contains("headers_disagree"));
+    // Neither says the node's address, which may hold a password.
+    sky.mood(3, Mood::Down);
+    let r = run(&["proof", pin]);
+    assert!(!r.ok && r.err.contains("headers_missing") && !r.err.contains(node), "{}", r.err);
+}
+
 /// A share is never late or lost for a calendar's sake.
 #[test]
 fn share_stamps_what_it_shares_once() {

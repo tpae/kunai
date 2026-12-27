@@ -699,7 +699,7 @@ impl Frame<'_> {
                 h2.cap { "Timestamp" }
                 p #existed { @if let Some(e) = e { "Existed by " time datetime=(utc(e.time)) title=(utc(e.time)) { (day(e.time)) } span.mono.address { "block " (e.block) } } @else { "Timestamp pending" } }
                 p #author-says { "Author says " time datetime=(utc(self.created)) title=(utc(self.created)) { (day(self.created)) } }
-                p.kept { "This is what the instance reports. To check it: " code #proof-command { "kunai proof " @if !self.owner { "<this link>" } } }
+                p.told { "This is what the instance reports. To check it: " code #proof-command { "kunai proof " @if !self.owner { "<this link>" } } }
             }
         }
     }

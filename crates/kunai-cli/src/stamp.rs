@@ -592,3 +592,32 @@ pub fn compare(a: Side, b: Side) -> Compared {
     let says = format!("{first}; the content IDs {}", if same { "match" } else { "differ" });
     Compared { a, b, earlier, same_content: same, says }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// By hand, once: the real explorers, about real proofs.
+    /// `cargo test -p kunai-cli --lib -- --ignored real_sources`
+    #[test]
+    #[ignore = "asks blockstream.info and mempool.space"]
+    fn real_sources_confirm_real_proofs() {
+        let s = Servers::new("https://kunai.example", Duration::from_secs(20)).unwrap();
+        let at = concat!(env!("CARGO_MANIFEST_DIR"), "/../kunai-core/tests/fixtures/ots");
+        let mut seen = 0;
+        for f in std::fs::read_dir(at).unwrap() {
+            let p = f.unwrap().path();
+            let b = std::fs::read(&p).unwrap();
+            if p.extension().is_none_or(|e| e != "ots") {
+                continue;
+            }
+            let version = Cid::try_from([&[1, 0x71, 0x12, 0x20][..], &b[33..65]].concat()).unwrap();
+            let Ok(proof) = Proof::decode(&version, &b) else { continue };
+            if let Some(e) = proof.check(|h| Ok(s.header(h)?.0)).unwrap() {
+                println!("{}: Existed by {}, block {}", p.file_name().unwrap().display(), when(e.time), e.block);
+                seen += 1;
+            }
+        }
+        assert!(seen > 0);
+    }
+}

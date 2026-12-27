@@ -130,8 +130,10 @@ fn a_command_runs_for_each_version() {
     let (pin, link) = shared(&m, "one\n");
     let log = other.dir.path().join("log");
     let l = log.display();
-    let sh =
-        format!("(echo \"$KUNAI_NUMBER $KUNAI_PIN $KUNAI_VERSION\"; cat; env | grep -c {}) >> {l}; test $KUNAI_NUMBER != 4", link.rsplit('/').next().unwrap());
+    let sh = format!(
+        "(echo \"$KUNAI_NUMBER $KUNAI_PIN $KUNAI_VERSION\"; cat; env | grep -c -e {}) >> {l}; test $KUNAI_NUMBER != 4",
+        link.rsplit('/').next().unwrap()
+    );
     let w = spawn(&other, &["wait", &link, "--exec", &sh]);
     std::thread::sleep(Duration::from_millis(500));
     for t in ["two\n", "three\n", "four\n"] {

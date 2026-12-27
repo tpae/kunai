@@ -42,7 +42,8 @@ them. After a long run, `scripts/fuzz.sh --minimize` makes the corpus small agai
 
 ## What was run
 
-SESSION14
+Session 14 added `proofs`, and ran it for one minute with AddressSanitizer: 879,961 inputs, 1,821 edges, 499 MiB at the most, **no crash and no hang**.
+That is a short run. Its corpus begins with the real proofs of `crates/kunai-core/tests/fixtures/ots`. The other targets were not run again.
 
 Session 12 let `http` and `render`, the two that were still reaching new code, run until half an hour would pass with nothing new, or for three hours, with AddressSanitizer.
 **Both ran the full three hours: no crash, no hang, nothing over the memory limit.** Neither came to half an hour without a new edge; they got slower, and did not stop.

@@ -47,6 +47,29 @@ pub fn write(path: &Path, text: &str) -> Result<()> {
     Ok(())
 }
 
+/// Write a file that is not there yet, in one step: nobody finds a part of
+/// it, and of two that do this at once one gets `AlreadyExists`.
+pub fn write_new(path: &Path, text: &str) -> Result<()> {
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    let mut f = options().create_new(true).open(&tmp)?;
+    let done = f.write_all(text.as_bytes()).and_then(|()| f.sync_all()).and_then(|()| match std::fs::hard_link(&tmp, path) {
+        // Not every file system has hard links.
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+            let mut f = options().create_new(true).open(path)?;
+            f.write_all(text.as_bytes())?;
+            f.sync_all()
+        }
+        r => r,
+    });
+    let _ = std::fs::remove_file(&tmp);
+    done?;
+    if let Some(d) = path.parent() {
+        sync_dir(d);
+    }
+    Ok(())
+}
+
 /// The name of a new file is in its directory, which is written apart from it.
 pub fn sync_dir(path: &Path) {
     #[cfg(unix)]
@@ -55,7 +78,8 @@ pub fn sync_dir(path: &Path) {
 
 /// Whether kunai writes a file of this name into the config directory.
 fn ours(name: &str) -> bool {
-    ["seed", "state.json", "seen.json"].contains(&name) || ["account-", "made-", "state.tmp", "seen.tmp"].iter().any(|p| name.starts_with(p))
+    ["seed", "state.json", "seen.json"].contains(&name)
+        || ["account-", "made-", "wait.tmp", "state.tmp", "seen.tmp", "seed.tmp"].iter().any(|p| name.starts_with(p))
 }
 
 /// Take from others what an older kunai let them read. kunai's own directory

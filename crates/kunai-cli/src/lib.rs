@@ -24,6 +24,7 @@ pub mod blocks;
 pub mod car;
 pub mod dir;
 pub mod history;
+pub mod mcp;
 pub mod names;
 pub mod open;
 pub mod pace;
@@ -36,6 +37,7 @@ pub mod release;
 pub mod remote_helper;
 pub mod repo;
 pub mod share;
+pub mod wait;
 
 /// Give freed blocks back to the system at once. glibc raises the size from
 /// which it does so each time a larger piece is freed. After the first block of
@@ -90,34 +92,39 @@ pub fn load_seed(create: bool) -> Result<Seed> {
     let path = config_dir().join("seed");
     match std::fs::read_to_string(&path) {
         Ok(s) => Seed::from_text(&s).with_context(|| format!("{} is not a valid seed", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && create => {
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) && create => {
             let seed = Seed::generate();
-            write_secret(&path, &seed.to_text())?;
+            if let Err(e) = write_secret(&path, &seed.to_text()) {
+                // Another kunai was first: its key is the one of this machine.
+                if path.exists() {
+                    return load_seed(false);
+                }
+                return Err(e.context("this machine has no key yet, and one cannot be kept there; KUNAI_CONFIG_DIR names another directory"));
+            }
             account::remember_made(&seed);
-            eprintln!("created a new key file at {} (back it up, or write down `kunai key phrase`: it is the only way to update your pins)", path.display());
+            eprintln!(
+                "created a new key file at {}\n\
+                 It is the only thing that opens and updates your pins, and nobody can give it back. To back it up, copy that\n\
+                 file to a safe place, or run `kunai key phrase` and write down the 24 words.",
+                path.display()
+            );
             Ok(seed)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             bail!("no key file at {} and KUNAI_SEED is not set", path.display())
         }
-        Err(e) => Err(e.into()),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
     }
 }
 
 /// Write a file that is not there yet, for its owner alone, and on the disk
 /// when this returns: a key must not be lost to a power cut a moment later.
+/// Whoever sees the file sees all of it.
 pub fn write_secret(path: &std::path::Path, text: &str) -> Result<()> {
     if let Some(d) = path.parent() {
-        private::dir(d)?;
+        private::dir(d).with_context(|| format!("creating {}", d.display()))?;
     }
-    use std::io::Write;
-    let mut f = private::options().create_new(true).open(path).with_context(|| format!("creating {}", path.display()))?;
-    writeln!(f, "{text}")?;
-    f.sync_all()?;
-    if let Some(d) = path.parent() {
-        private::sync_dir(d);
-    }
-    Ok(())
+    private::write_new(path, &format!("{text}\n")).with_context(|| format!("creating {}", path.display()))
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -444,6 +451,27 @@ impl Instance {
             bail!("{} answered with another link's grant", self.base);
         }
         Ok(g)
+    }
+
+    /// Hold until the pin behind a share link has a record with a higher number
+    /// than `seq`, for at most `secs`: whether it has one. Only the lookup ID
+    /// is sent.
+    pub fn grant_after(&self, token: &Token, seq: u64, secs: u64) -> Result<bool> {
+        let url = format!("{}/api/v1/grants/{}/after/{seq}", self.base, kunai_core::util::b64url(&token.lookup()));
+        let r = self.patience.send(&mut || Ok(self.http.get(&url).header("Prefer", format!("wait={secs}"))))?;
+        match r.status().as_u16() {
+            200 => Ok(true),
+            204 => Ok(false),
+            _ => {
+                let status = r.status();
+                let v = pace::json(r).unwrap_or(Value::Null);
+                match (status.as_u16(), v["error"].as_str()) {
+                    (404, Some("link")) => bail!("{}", open::DEAD_LINK),
+                    (404 | 405, _) => bail!("{} is an instance from before links could be waited on; ask its operator to update it", self.base),
+                    _ => Err(pace::refusal(status, &v)),
+                }
+            }
+        }
     }
 
     pub(crate) fn get_paced(&self, path: &str) -> Result<reqwest::blocking::Response> {

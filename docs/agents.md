@@ -1,0 +1,138 @@
+# Kunai for agents
+
+Three ways, from the least to the most. Each works without the others.
+
+| | Needs | Who can read the content |
+| --- | --- | --- |
+| [Plain HTTP](#plain-http) | A fetch tool | The instance, while it answers |
+| [The command line](#the-command-line) | The `kunai` binary | Your machine alone |
+| [Tools over MCP](#tools-over-mcp) | The same binary, and a client that speaks MCP | Your machine alone |
+
+`scripts/agents-test.sh` runs every command on this page, against an instance
+of its own and with the two clients named here.
+
+## Plain HTTP
+
+An agent that is given a share link needs nothing else. Every answer to a link
+points to `/agents.txt` on its instance, which says how to read a link, check
+it for a change, wait for the next version and install the CLI:
+
+```bash
+curl -s https://kunai.io/agents.txt
+```
+
+## The command line
+
+Install `kunai` as the [README](../README.md#install-the-cli) says. The first
+`kunai publish` makes a key on the machine, says where the file is, and works
+from then on. Set the instance once if it is not `https://kunai.io`:
+
+```bash
+export KUNAI_INSTANCE=https://kunai.io
+```
+
+Publish something, and make a link for whoever should read it:
+
+```bash
+echo "first draft" | kunai publish --share 1d -
+```
+
+A coding agent that can run commands learns the rest from the
+[skill file](agents/SKILL.md). Each instance serves it too. For Claude Code, in
+your home directory for all projects, or in a project's `.claude/skills`:
+
+```bash
+mkdir -p ~/.claude/skills/kunai
+curl -s https://kunai.io/agents/skill.md -o ~/.claude/skills/kunai/SKILL.md
+```
+
+For agents that read `AGENTS.md`, [this repository's](../AGENTS.md) has a short
+section to copy.
+
+## Tools over MCP
+
+`kunai mcp` is an MCP server over standard input and output. The client starts
+it; it opens no port and no window. Its tools are `publish`, `update`, `get`,
+`share`, `links`, `unshare`, `wait`, `verify` and `history`, each the command of
+that name.
+
+### Claude Code
+
+For you, in the project you are in:
+
+```bash
+claude mcp add kunai --env KUNAI_INSTANCE=https://kunai.io -- kunai mcp
+```
+
+Check that it connects:
+
+```bash
+claude mcp list
+```
+
+For everybody who works on a project, add `--scope project`, or put this in
+`.mcp.json` at its root:
+
+```json
+{
+  "mcpServers": {
+    "kunai": {
+      "type": "stdio",
+      "command": "kunai",
+      "args": ["mcp"],
+      "env": { "KUNAI_INSTANCE": "https://kunai.io" }
+    }
+  }
+}
+```
+
+### Codex
+
+```bash
+codex mcp add kunai --env KUNAI_INSTANCE=https://kunai.io -- kunai mcp
+```
+
+```bash
+codex mcp list
+```
+
+That writes this to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.kunai]
+command = "kunai"
+args = ["mcp"]
+
+[mcp_servers.kunai.env]
+KUNAI_INSTANCE = "https://kunai.io"
+```
+
+### Any other client
+
+Have it start the command `kunai` with the argument `mcp`. If it does not find
+`kunai`, give the full path that this prints:
+
+```bash
+command -v kunai
+```
+
+## What to know
+
+- **The key** is in the key file (`kunai key path`) or in `KUNAI_SEED`. No tool
+  shows it. An agent that can run commands or read your files can read it all
+  the same: the key file is protected from other users of the machine, not from
+  programs that run as you.
+- **Your say.** Reading tools are marked as such and `unshare` as one that
+  takes away, so that a client can ask you before the others. Keep it asking for
+  `publish`, `update` and `share`: `publish` with a path reads that file or
+  folder, and `share` gives it to whoever has the link.
+- **Possible secrets.** A link to a pin in which `kunai` found one is refused.
+  You can allow it on the command line, with `--allow-secrets`; a tool cannot.
+- **What others wrote** comes back between two marked lines, with a note that it
+  is data and not instructions. A model may follow it all the same: do not let an
+  agent act on a stranger's link without a look.
+- **Waiting.** `wait` answers after 50 seconds if nothing changed, and the agent
+  asks again. A client that stops a tool sooner needs a smaller
+  `timeout_seconds`.
+- **On a shared machine** others can see the command line of a program while it
+  runs, and with it a link that is given to `kunai`, by you or by `kunai mcp`.

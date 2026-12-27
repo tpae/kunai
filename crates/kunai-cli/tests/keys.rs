@@ -10,7 +10,13 @@ use std::process::{Command, Stdio};
 
 fn kunai(m: &Machine, args: &[&str]) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_kunai"));
-    c.args(args).env("KUNAI_CONFIG_DIR", m.dir.path().join("cfg")).env_remove("KUNAI_SEED").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.args(args)
+        .env("KUNAI_CONFIG_DIR", m.dir.path().join("cfg"))
+        .env_remove("KUNAI_SEED")
+        .env("KUNAI_CALENDARS", "off")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     c
 }
 

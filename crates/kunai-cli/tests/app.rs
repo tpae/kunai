@@ -308,7 +308,16 @@ fn the_config_directory_is_its_owners_alone() {
     std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut kunai = std::process::Command::new(env!("CARGO_BIN_EXE_kunai"));
     assert!(
-        kunai.args(["key", "path"]).env_remove("KUNAI_CONFIG_DIR").env_remove("KUNAI_SEED").env("XDG_CONFIG_HOME", &home).output().unwrap().status.success()
+        kunai
+            .args(["key", "path"])
+            .env_remove("KUNAI_CONFIG_DIR")
+            .env_remove("KUNAI_SEED")
+            .env("KUNAI_CALENDARS", "off")
+            .env("XDG_CONFIG_HOME", &home)
+            .output()
+            .unwrap()
+            .status
+            .success()
     );
     assert_eq!((mode(&own), mode(&own.join("old-key.txt")), mode(&own.join("seed"))), (0o700, 0o600, 0o600));
 }

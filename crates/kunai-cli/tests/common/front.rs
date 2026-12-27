@@ -176,6 +176,7 @@ impl Srv {
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_TERMINAL_PROMPT", "0")
             .env_remove("KUNAI_SEED")
+            .env("KUNAI_CALENDARS", "off")
             .envs(env.iter().copied());
         c
     }

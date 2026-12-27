@@ -3,7 +3,7 @@
 
 use kunai_server::{AppState, Config};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 pub struct Srv {
     pub base: String,
@@ -50,15 +50,41 @@ impl Machine {
     pub fn new(s: &Srv) -> Self {
         Machine { dir: tempfile::tempdir().unwrap(), base: s.base.clone() }
     }
+    /// `kunai` as this machine runs it, with no calendar to stamp with.
+    pub fn command(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_kunai"));
+        c.args(["--instance", &self.base]).args(args);
+        self.surroundings(&mut c);
+        c
+    }
+    pub fn surroundings(&self, c: &mut Command) {
+        c.env("KUNAI_CONFIG_DIR", self.dir.path().join("cfg")).env("NO_PROXY", "127.0.0.1").env("KUNAI_CALENDARS", "off");
+        for k in ["KUNAI_SEED", "KUNAI_LINK", "KUNAI_BITCOIN_SOURCES", "KUNAI_BITCOIN_NODE"] {
+            c.env_remove(k);
+        }
+    }
     pub fn run(&self, args: &[&str]) -> Out {
-        let o = Command::new(env!("CARGO_BIN_EXE_kunai"))
-            .args(["--instance", &self.base])
-            .args(args)
-            .env("KUNAI_CONFIG_DIR", self.dir.path().join("cfg"))
-            .env("NO_PROXY", "127.0.0.1")
-            .env_remove("KUNAI_SEED")
-            .output()
-            .unwrap();
+        Self::ended(self.command(args).output().unwrap())
+    }
+    /// With this in KUNAI_LINK and on standard input.
+    pub fn run_with(&self, args: &[&str], link: Option<&str>, input: &str) -> Out {
+        use std::io::Write;
+        let mut c = self.command(args);
+        if let Some(l) = link {
+            c.env("KUNAI_LINK", l);
+        }
+        let mut c = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        // It may not read it.
+        let _ = c.stdin.take().unwrap().write_all(input.as_bytes());
+        Self::ended(c.wait_with_output().unwrap())
+    }
+    #[track_caller]
+    pub fn ok_with(&self, args: &[&str], link: Option<&str>, input: &str) -> String {
+        let o = self.run_with(args, link, input);
+        assert!(o.ok, "{args:?}: {}", o.err);
+        o.out
+    }
+    fn ended(o: std::process::Output) -> Out {
         Out { ok: o.status.success(), out: String::from_utf8_lossy(&o.stdout).trim_end().into(), err: String::from_utf8_lossy(&o.stderr).into() }
     }
     pub fn ok(&self, args: &[&str]) -> String {

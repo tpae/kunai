@@ -76,6 +76,59 @@ fn a_link_is_made_listed_and_revoked() {
     assert_eq!(m.ok(&["links", &pin]), "");
 }
 
+/// The link says which pin it is of: nothing else is needed to end it.
+#[test]
+fn a_link_is_revoked_with_the_link_alone() {
+    let s = start();
+    let (m, other) = (Machine::new(&s), Machine::new(&s));
+    let j = m.json(&["publish", &m.file("a.txt", "one"), "--share", "1h"]);
+    let (pin, link) = (j["pin"].as_str().unwrap(), j["share"]["link"].as_str().unwrap());
+    let second = m.ok(&["share", pin]);
+    // Only for the one who made it.
+    other.ok(&["publish", &other.file("b.txt", "b")]);
+    assert!(other.err(&["unshare", link]).contains("not made with this key"));
+    assert_eq!(other.ok(&["get", link]), "one");
+
+    let r = m.json(&["unshare", link]);
+    assert_eq!(r["revoked"], j["share"]["id"]);
+    assert!(other.err(&["get", link]).contains("this link does not work"));
+    assert_eq!(other.ok(&["get", &second]), "one", "the other one goes on");
+    assert!(m.err(&["unshare", link]).contains("this link does not work"));
+    // A pin alone names no link.
+    assert!(m.err(&["unshare", pin]).contains("give the link itself, or the pin and the link's ID"));
+    // From where nobody sees it.
+    let third = m.ok(&["share", pin]);
+    m.ok_with(&["unshare", "-"], None, &format!("{second}\n"));
+    m.ok_with(&["unshare"], Some(&third), "");
+    assert_eq!(m.json(&["links", pin])["links"].as_array().unwrap().len(), 0);
+}
+
+/// Every command that takes a link takes it from standard input and from
+/// KUNAI_LINK too, and says the same.
+#[test]
+fn a_link_need_not_be_an_argument() {
+    let s = start();
+    let (m, other) = (Machine::new(&s), Machine::new(&s));
+    let j = m.json(&["publish", &m.file("a.txt", "one\n"), "--share", "1h"]);
+    let (pin, link) = (j["pin"].as_str().unwrap(), j["share"]["link"].as_str().unwrap());
+    m.ok(&["update", pin, &m.file("a.txt", "two\n")]);
+    for args in [&["get"][..], &["history"], &["diff"], &["verify"], &["wait", "--after", "1"], &["--json", "get"]] {
+        let mut with = args.to_vec();
+        with.push(link);
+        let said = other.ok(&with);
+        assert_eq!(other.ok_with(args, Some(link), ""), said, "{args:?}");
+        *with.last_mut().unwrap() = "-";
+        assert_eq!(other.ok_with(&with, None, &format!("  {link}\n")), said, "{args:?}");
+        let e = other.err(args);
+        assert!(e.contains("give a link, - to read it from standard input, or set KUNAI_LINK"), "{args:?}: {e}");
+    }
+    // An argument comes before the setting.
+    assert_eq!(other.ok_with(&["get", link], Some("nonsense"), ""), "two");
+    // What --exec runs is not told it.
+    let o = other.run_with(&["wait", "--after", "1", "--timeout", "1s", "--exec", "env | grep -c KUNAI_LINK; true"], Some(link), "");
+    assert_eq!(o.out, "0", "{}", o.err);
+}
+
 /// `--expires`, `--window`, `--version` and a path.
 #[test]
 fn what_a_link_covers_and_when_it_ends() {
@@ -274,7 +327,7 @@ fn a_reader_that_leaves_ends_the_command_quietly() {
     let dir = tempfile::tempdir().unwrap();
     let kunai = |args: &[&str]| {
         let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_kunai"));
-        c.args(args).env("KUNAI_CONFIG_DIR", dir.path()).env_remove("KUNAI_SEED");
+        c.args(args).env("KUNAI_CONFIG_DIR", dir.path()).env_remove("KUNAI_SEED").env("KUNAI_CALENDARS", "off");
         c
     };
     assert!(kunai(&["key", "init"]).output().unwrap().status.success());

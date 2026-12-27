@@ -231,6 +231,7 @@ impl Device {
             .env("KUNAI_INSTANCE", &s.base)
             .env("KUNAI_CONFIG_DIR", self.0.path())
             .env_remove("KUNAI_SEED")
+            .env("KUNAI_CALENDARS", "off")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())

@@ -57,6 +57,8 @@ enum Cmd {
     },
     /// Publish a new version of a pin you own, from a file or a directory.
     Update {
+        /// The pin's ID or address.
+        #[arg(value_name = "PIN")]
         link: String,
         file: String,
         #[command(flatten)]
@@ -75,7 +77,10 @@ enum Cmd {
     /// text. For a repository: print a file or a directory listing, or write
     /// a verified copy of a directory with -o.
     Get {
-        link: String,
+        /// A share link, or the address or ID of a pin of yours. `-` reads it
+        /// from standard input. Without it, KUNAI_LINK. Other users of the
+        /// machine can see an argument, and neither of these.
+        link: Option<String>,
         /// Write here instead of printing: a new directory for a repository
         /// (or one directory of it), a file otherwise.
         #[arg(short = 'o', long)]
@@ -99,7 +104,10 @@ enum Cmd {
     /// The instance learns the link's lookup ID, never the link. Ends with 3
     /// when --timeout runs out first, and with 1 when the link ends.
     Wait {
-        link: String,
+        /// A share link, or the address or ID of a pin of yours. `-` reads it
+        /// from standard input. Without it, KUNAI_LINK. Other users of the
+        /// machine can see an argument, and neither of these.
+        link: Option<String>,
         /// The next version after this number, which may be there already.
         #[arg(long, value_name = "N")]
         after: Option<u64>,
@@ -121,7 +129,10 @@ enum Cmd {
     /// List a pin's versions, verified back to version 1. With --path (or a
     /// link to a path), what that path of a repository was in each version.
     History {
-        link: String,
+        /// A share link, or the address or ID of a pin of yours. `-` reads it
+        /// from standard input. Without it, KUNAI_LINK. Other users of the
+        /// machine can see an argument, and neither of these.
+        link: Option<String>,
         #[command(flatten)]
         of: Of,
         #[arg(long)]
@@ -136,7 +147,10 @@ enum Cmd {
     /// the link names, or --from and --to. For a repository, the files that
     /// changed (only under --path, or the link's path) and their text diffs.
     Diff {
-        link: String,
+        /// A share link, or the address or ID of a pin of yours. `-` reads it
+        /// from standard input. Without it, KUNAI_LINK. Other users of the
+        /// machine can see an argument, and neither of these.
+        link: Option<String>,
         #[command(flatten)]
         of: Of,
         #[arg(long)]
@@ -179,12 +193,16 @@ enum Cmd {
     },
     /// List the share links of one of your pins.
     Links { pin: String },
-    /// Turn off a share link: give the link itself, or its ID from `kunai links`.
+    /// Turn off a share link: give the link itself, or the pin and the link's
+    /// ID from `kunai links`. The link can come from standard input, with `-`,
+    /// or from KUNAI_LINK, where other users of the machine do not see it.
     Unshare {
-        pin: String,
+        /// The link, or the pin's ID or address when the ID of the link follows.
+        #[arg(value_name = "LINK or PIN")]
+        pin: Option<String>,
         // One in 64 of the short IDs starts with a "-".
-        #[arg(allow_hyphen_values = true)]
-        link: String,
+        #[arg(allow_hyphen_values = true, value_name = "ID")]
+        link: Option<String>,
     },
     /// Lock out whoever kept a key of a pin you own, or of one file or
     /// folder in it: everything under the path is sealed again under new keys
@@ -235,13 +253,18 @@ enum Cmd {
     },
     /// Remove one version (--version N) or the whole pin from the instance.
     Unpin {
+        /// The pin's ID or address.
+        #[arg(value_name = "PIN")]
         link: String,
         #[arg(long)]
         version: Option<u64>,
     },
     /// Verify a pin, against any IPFS gateway with --gateway (no kunai server involved).
     Verify {
-        link: String,
+        /// A share link, or the address or ID of a pin of yours. `-` reads it
+        /// from standard input. Without it, KUNAI_LINK. Other users of the
+        /// machine can see an argument, and neither of these.
+        link: Option<String>,
         #[command(flatten)]
         of: Of,
         #[arg(long)]
@@ -269,9 +292,15 @@ enum Cmd {
     /// Your account on the instance: its plan, limits and what your linked pins store.
     Account,
     /// Link one of your pins to your account on its instance, so your plan applies to it.
-    Claim { link: String },
+    Claim {
+        #[arg(value_name = "PIN")]
+        link: String,
+    },
     /// Unlink one of your pins from your account; it goes back to the instance's default plan.
-    Unclaim { link: String },
+    Unclaim {
+        #[arg(value_name = "PIN")]
+        link: String,
+    },
     /// Check that an instance serves exactly the web app of a signed release,
     /// and say which one. The app is the code that handles your key in a
     /// browser. Ends with 1 if anything is not as it was signed. This sees
@@ -480,6 +509,31 @@ fn warn(found: &[Finding], name: &str) {
     if !found.is_empty() {
         eprintln!("only you can open this pin, so it is published; a share link that reaches this needs --allow-secrets");
     }
+}
+
+/// By the link alone, or by the pin and what names the link in its list.
+fn unshare_cmd(json: bool, instance: &str, pin: Option<&str>, link: Option<&str>) -> Result<()> {
+    let first = pin.map(|p| if p == "-" { given::one(Some(p)) } else { Ok(p.to_string()) }).transpose()?;
+    let (pin, link) = match (first, link) {
+        (Some(p), None) if given::is_share_link(&p) => (None, p),
+        (Some(p), None) => (Some(p), given::one(None).context("give the link itself, or the pin and the link's ID")?),
+        (p, l) => (p, given::one(l)?),
+    };
+    let r = match pin {
+        Some(pin) => {
+            let (l, inst) = parse_link(&pin, instance)?;
+            let pin = own_pin(&inst, &l)?;
+            let seed = load_seed(false)?;
+            let r = share::find(&share::list(&inst, &seed, &pin)?.0, &link)?;
+            share::revoke(&inst, &seed, &pin, &kunai_core::cids::parse(&r.id)?)?;
+            r
+        }
+        None => {
+            let (l, inst) = parse_link(&link, instance)?;
+            share::revoke_link(&inst, &load_seed(false)?, &l)?
+        }
+    };
+    print(json, &serde_json::json!({ "revoked": r.id }), |_| println!("revoked {}: that link no longer opens {}", r.short, covers(&r.path)))
 }
 
 /// Seconds in `10m`, `1h`, `7d`.
@@ -1009,7 +1063,7 @@ fn run() -> Result<()> {
             print(json, &p, |p| println!("{}", p.published.permanent))
         }
         Cmd::Get { link, output, range, of, accept_rollback } => {
-            let (l, inst) = parse_link(&link, &cli.instance)?;
+            let (l, inst) = parse_link(&given::one(link.as_deref())?, &cli.instance)?;
             let inst = inst.with_fresh(fresh(accept_rollback));
             let r = of.of(&inst, open(&inst, &l)?)?;
             if let Some(spec) = range {
@@ -1038,17 +1092,17 @@ fn run() -> Result<()> {
             }
             print(json, &g, |g| print!("{}", g.text))
         }
-        Cmd::Wait { link, after, timeout, exec } => wait_cmd(json, &cli.instance, &link, after, timeout.as_deref(), exec.as_deref()),
+        Cmd::Wait { link, after, timeout, exec } => wait_cmd(json, &cli.instance, &given::one(link.as_deref())?, after, timeout.as_deref(), exec.as_deref()),
         Cmd::Mcp => mcp::serve(&cli.instance),
         Cmd::Diff { link, of, from, to, path, name_only, accept_rollback } => {
-            let (l, inst) = parse_link(&link, &cli.instance)?;
+            let (l, inst) = parse_link(&given::one(link.as_deref())?, &cli.instance)?;
             let inst = inst.with_fresh(fresh(accept_rollback));
             let r = of.of(&inst, open(&inst, &l)?)?;
             let path = path.or(l.path.clone()).unwrap_or_default();
             diff_cmd(json, &inst, &r, from, to, &path, name_only)
         }
         Cmd::History { link, of, path, accept_rollback } => {
-            let (l, inst) = parse_link(&link, &cli.instance)?;
+            let (l, inst) = parse_link(&given::one(link.as_deref())?, &cli.instance)?;
             let inst = inst.with_fresh(fresh(accept_rollback));
             let r = of.of(&inst, open(&inst, &l)?)?;
             if let Some(path) = path.or(l.path.clone()).or((!r.access.whole_pin()).then(String::new)) {
@@ -1120,14 +1174,7 @@ fn run() -> Result<()> {
                 }
             })
         }
-        Cmd::Unshare { pin, link } => {
-            let (l, inst) = parse_link(&pin, &cli.instance)?;
-            let pin = own_pin(&inst, &l)?;
-            let seed = load_seed(false)?;
-            let r = share::find(&share::list(&inst, &seed, &pin)?.0, &link)?;
-            share::revoke(&inst, &seed, &pin, &kunai_core::cids::parse(&r.id)?)?;
-            print(json, &serde_json::json!({ "revoked": r.id }), |_| println!("revoked {}: that link no longer opens {}", r.short, covers(&r.path)))
-        }
+        Cmd::Unshare { pin, link } => unshare_cmd(json, &cli.instance, pin.as_deref(), link.as_deref()),
         Cmd::Rekey { pin, path, accept_rollback } => {
             let (l, inst) = parse_link(&pin, &cli.instance)?;
             let inst = inst.with_fresh(fresh(accept_rollback));
@@ -1188,7 +1235,7 @@ fn run() -> Result<()> {
             })
         }
         Cmd::Verify { link, of, gateway, accept_rollback } => {
-            let (l, inst) = parse_link(&link, &cli.instance)?;
+            let (l, inst) = parse_link(&given::one(link.as_deref())?, &cli.instance)?;
             let (src, name): (Box<dyn Source>, String) = match &gateway {
                 Some(g) => (Box::new(Gateway::new(g)), g.clone()),
                 None => (Box::new(Instance::new(&inst.base)), inst.base.clone()),

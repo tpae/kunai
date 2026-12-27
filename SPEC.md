@@ -29,7 +29,8 @@ Protocol 2 replaces protocol 1 and does not read it: see [Schema versions](#sche
 - Share links the owner creates, lists and revokes, for a whole pin or one path
 - Versions with history
 - Raw fetch for agents with one `curl` of a share link
-- A CLI that publishes, shares, fetches and verifies, and a git remote helper
+- Following a link: cheap checks for a change, held requests, and what tells an agent how (`/about`, `/agents.txt`)
+- A CLI that publishes, shares, fetches, waits and verifies, the same as MCP tools, and a git remote helper
 - A verified panel on every pin: signer, hash, history
 - “Your pins” from a key in the browser, with optional passkey backup
 - An account pin per key: the list of its pins, favorites, saved links and a profile, sealed
@@ -41,7 +42,8 @@ Protocol 2 replaces protocol 1 and does not read it: see [Schema versions](#sche
 - View counts, public profile pages, likes, follows and discovery
 - Running a pin's HTML
 - AI moderation and spam detection
-- An MCP server (the CLI and share links cover agents for now)
+- An MCP server on the instance: `kunai mcp` runs on the user's machine (see [CLI and agents](#cli-and-agents))
+- Forking a pin from a link
 
 **Reserved so later work needs no migration**
 
@@ -694,7 +696,7 @@ A **grant** is a DAG-CBOR record the pin key signs (domain `kunai/v2/grant\0`). 
 
 **What else deletes grants.** Unpinning a whole pin, or denying it, deletes all its grants. Unpinning or denying a version deletes the grants that name that version. All in the same transaction as the change.
 
-**Answers.** A link that never existed, has ended, was revoked, names a removed version, wraps a key that no longer opens its path, or covers a path the latest version does not have, gets one and the same 404: the “turned off” page for a browser, `this link does not work: it may have expired or been turned off` as text otherwise. An address with fewer than the 43 characters of a token never was a link; a browser is told that part of it is missing, and nothing is looked up.
+**Answers.** A link that never existed, has ended, was revoked, names a removed version, wraps a key that no longer opens its path, or covers a path the latest version does not have, gets one and the same 404: the “turned off” page for a browser, `link: this link does not work: it may have expired or been turned off` as text otherwise. A link that works and is asked for a version number it does not show (never made, removed, or on another branch) answers 404 `version_not_found`: its holder can tell the numbers it shows from its answers anyway. An address with fewer than the 43 characters of a token never was a link; a browser is told that part of it is missing, and nothing is looked up.
 
 ### Reading through the server
 
@@ -710,10 +712,50 @@ A request to a link's address presents the token. The server derives the lookup 
 | `<link>/raw/<path>` | The bytes |
 | `<link>/ls`, `<link>/ls/<path>` | JSON: one directory's entries, or one entry |
 | `<link>/bundle` | A tar of everything the link covers |
+| `<link>/about` | What the link is and how to use it, as JSON (see [What a link says of itself](#what-a-link-says-of-itself)) |
+| `/s/<token>/after/<n>` | The first version after number `n`, waited for (see [Following a link](#following-a-link)) |
 
 Paths are relative to what the link covers. A link for one file has no paths below it. Each name is percent-encoded: every byte but `A-Z a-z 0-9 - . _ ~`.
 
-Every response is `Cache-Control: no-store` with `Referrer-Policy: no-referrer` and `X-Robots-Tag: noindex`. Neither the address nor the token is written to a log, an error or a metric: the access log and the counters have the route's pattern only.
+Every response is `Cache-Control: no-store` with `Referrer-Policy: no-referrer` and `X-Robots-Tag: noindex`, and has `Link: </agents.txt>; rel="help"`. Neither the address nor the token is written to a log, an error or a metric: the access log and the counters have the route's pattern only.
+
+### Following a link
+
+**Tags.** Every answer to a link has an `ETag` made from the version's CID and the form of the answer: `"<version CID>.<form>"`, where the form is `text`, `raw`, `ls`, `tar` or `about`. When the link follows a named branch or tag, a dot and the name's handle in base64url come after it. The page for a browser has a weak tag, which also changes with the build of the app and when there is a newer version. A tag tells nothing new: `Kunai-Version` names the version, and the handle is in the signed head that anyone can read.
+
+`If-None-Match` with that tag answers `304` with no body while the link shows that version. No key is unwrapped and no block is read. `*` and the bare `"<version CID>"` match too. The server cannot know what a link follows without opening it, since that is sealed with the key. The tag says it; for a tag without it the server remembers, per lookup ID and in memory only, the handle it saw when the link was last opened, and answers in full when it does not know. Because nothing is opened, a 304 does not say that the path in the address exists.
+
+`HEAD` answers the headers of a GET. It decrypts no content and reads no block. What only the content would tell is left out: `Content-Length`, `Content-Type` and `Content-Disposition` of a file, and whether a path exists. If the server has not opened the link since it started, it unwraps the grant once, to learn what the link follows.
+
+**Waiting, with headers.** A GET with `If-None-Match` and `Prefer: wait=<seconds>` (RFC 7240) is held until the link shows another version, and then answers 200 with it, or until the time runs out, and then answers 304. `Preference-Applied: wait` says that it was honoured.
+
+**Waiting, with an address alone.** `GET /s/<token>/after/<n>` answers 200 with the first version after number `n` in the history of what the link follows, at once if there is one; or `204` with the current `Kunai-Number` when the time runs out. Whoever goes on from the number of each answer sees every version in order. A removed version is passed over. A link that the server has not opened since it started is opened first, to learn what it follows; if there is nothing after `n`, that one request answers 204 at once and is not held. A branch that is moved back to an older version has nothing after `n`; its tag does change.
+
+**Waiting, without the server seeing the token.** `GET /api/v1/grants/<lookup ID>/after/<seq>` is held until the pin's signed record has a `seq` higher than the one given, and answers `{"seq": …}`, or 204 when the time runs out. It says no more than that something changed in the pin; the client reads and checks the rest.
+
+- **The longest hold** is `KUNAI_WAIT_MAX` seconds (default 50). A longer request is shortened, not refused. 0 turns waiting off: every hold ends at once.
+- **What a hold keeps** is the pin's ID, the lookup ID, the handle and the request itself. It has unwrapped no key. The request itself includes the token, which is needed to open the next version: it is in the server's memory for as long as the request lasts, as for any request.
+- **What ends it.** A new version, the time, a revoke, the end of the grant, the removal of the pin, and the server's stop. A link that ends during a wait gets the 404 of a fresh request at that moment. A server that stops answers 304 or 204, so the client asks again.
+- **Waking.** A publish wakes the waiters of its pin and no others. At most 16 of them are answered at one time.
+- **Caps.** `KUNAI_WAITS_PER_LINK` (64), `KUNAI_WAITS_PER_IP` (64) and `KUNAI_WAITS` in all (half of `KUNAI_MAX_CONNECTIONS`). Over one of them: 429 `too_many_waits` with `Retry-After`.
+- **A link that cannot change** (made for one version, or with `/v/<n>`) is never held. A conditional GET answers 304 at once with `Kunai-Changes: never`, and `/after/<n>` answers 409 `never_changes`.
+
+### What a link says of itself
+
+`GET <link>/about` answers JSON. It opens the link as a read does.
+
+| Field | Meaning |
+| --- | --- |
+| `kind` | `text`, `file` (not text), `folder`, or `repository` (pushed with git) |
+| `pin`, `version`, `number`, `latest` | As in the headers |
+| `follows` | `default branch`, `branch`, `tag` or `version`. Never the name |
+| `ends` | Unix seconds at which the link ends as things stand, or null |
+| `paths` | Addresses that read it: `raw`, `v`, and as they apply `file`, `ls`, `bundle`, `after`. `{path}` and `{number}` are to be filled in |
+| `wait` | `{seconds, next, how}`: the longest hold, the address that waits for the next version, and how; null when the link cannot change |
+| `fork` | `false`. Reserved |
+| `help` | The address of `/agents.txt` |
+
+`GET /agents.txt` is plain text of under 80 lines that tells an agent how to read a link, check and wait for a change, and install the CLI, with the instance's own address in it. `GET /agents/skill.md` is the skill file for coding agents ([docs/agents/SKILL.md](docs/agents/SKILL.md)). Both are the same for everybody, name no pin, and may be cached for a day.
 
 ### Reading without the server seeing the token
 
@@ -740,6 +782,7 @@ Pin IDs and CIDs are not secret and not enough to read anything: blocks, records
 
 - **Per pin:** the plan's `grants_per_pin`, counting live grants.
 - **Reads:** a token bucket per address over link requests and grant lookups.
+- **Waits:** see [Following a link](#following-a-link). A held request takes one token when it begins.
 - **Failed lookups:** a small token bucket per address. A lookup that finds nothing takes from it; while it is empty, every link request of that address gets 429 without a lookup. Tokens have 256 bits, so this protects the server's work, not the tokens.
 
 ## HTTP API
@@ -755,6 +798,7 @@ Writes are authenticated by the signed records themselves, so the API has no ses
 | `POST /api/v1/grants/list` | A pin's grants, for its owner |
 | `POST /api/v1/grants/revoke` | Delete a grant |
 | `GET /api/v1/grants/<lookup ID>` | The signed grant with its wrapped key, for clients that open a link locally |
+| `GET /api/v1/grants/<lookup ID>/after/<seq>` | Hold until the pin's record is newer than `seq` (see [Following a link](#following-a-link)) |
 | `POST /api/v1/unpin` | Remove one version or a whole pin |
 | `POST /api/v1/have` | Which of these blocks a pin holds or has staged |
 | `POST /api/v1/stage` | Stage a batch of blocks for a pin's next repository version |
@@ -763,6 +807,7 @@ Writes are authenticated by the signed records themselves, so the API has no ses
 | `POST /api/v1/reports` | Report a share link: JSON `{link, reason}`. `/report` is the same as a form |
 | `POST /api/v1/usage` | A pin's or account's plan, limits and usage |
 | `GET /s/<token>` and below | Read through a share link (see [Share links](#share-links)) |
+| `GET /agents.txt`, `/agents/skill.md` | How an agent reads and follows a link here |
 | `GET /p/<pin id>`, `/v/<version CID>` and below | That the pin is private; the owner's page in a browser |
 | `GET /api/v1/car/<version CID>` | One version's record, trees and blocks as a CAR stream of ciphertext (see One-stream fetch) |
 | `POST /api/v1/blocks` | Up to 256 blocks in one answer (see Several blocks in one request) |
@@ -793,6 +838,50 @@ Posting the same records twice is a no-op. A stale `replaces` or `prev` returns 
 
 `BatchBody {schema, versions, head, ipns}` in strict DAG-CBOR, where each of `versions` is `{content, version}`: the version records oldest first (with the content block of a single-file version), one head record and one IPNS record for the last of them. The checks are those of a publish, for every version: signature, shape, tree, plan. With a schema 3 head the versions form a graph and there may be none at all; the pin need not exist. With a schema 2 head they must be a line on top of the current one. The head's `seq` need only be higher than the current one, and one batch raises it by one. All versions are committed in one database transaction: all are published or none is. At most `KUNAI_MAX_BATCH_VERSIONS` versions (default 1,000) and 16 MiB. A batch takes one token from the rate limits, as one publish does; the bytes it adds count in full.
 
+**Errors**
+
+Under `/s/` and `/api/` an error is one line of text, `<code>: <sentence>`. With `Accept: application/json` it is `{"error": "<code>", "message": "<sentence>"}`; some have `current` or `work` beside these. A client whose `User-Agent` is `kunai-cli/…` or `git-remote-kunai/…` gets JSON too, since releases from before there was a choice expect it. The `Kunai-Error` header has the code, also on a `HEAD` and on a page. A browser that opens a link gets a page. Codes do not change; sentences may.
+
+| Code | Status | When |
+| --- | --- | --- |
+| `link` | 404 | The link never existed, ended, was revoked, or opens nothing any more: one answer for all |
+| `version_not_found` | 404 | The link works and shows no version of that number |
+| `not_found` | 404 | No such path in the version, or no such address, pin or block |
+| `never_changes` | 409 | A wait on a link that shows one version |
+| `too_many_waits` | 429 | A cap on held requests |
+| `rate_limited` | 429 | Too many requests or writes |
+| `byte_budget` | 429 | Too many bytes written from the address or to the pin |
+| `upload_budget` | 429 | Too many bytes uploaded |
+| `unclaimed_limit` | 429 | The day's new pins or bytes without an account, per address |
+| `new_accounts` | 429 | The day's new accounts, per address |
+| `removed` | 410 | Removed by its author |
+| `removed_by_instance` | 410 | Removed by the instance |
+| `denied` | 451 | On the instance's denylist |
+| `bad_request` | 400 | The request is not well formed |
+| `invalid` | 400 | A record breaks a rule |
+| `signature` | 400 | A signature does not hold |
+| `hash` | 400 | Bytes do not have the hash they are named by |
+| `missing_block` | 400 | A version names a block that was not staged |
+| `key` | 403 | A key does not open what it should |
+| `plan_limit` | 403 | Over a limit of the plan; `current` says which |
+| `account_required` | 403 | The instance takes pins of accounts only |
+| `blocked` | 403 | The key may not publish here |
+| `unauthorized` | 401 | A keychain request without the passkey's signature |
+| `conflict` | 409 | The pin has moved on; `current` is its head |
+| `too_large` | 413 | The request, or what a link would read out, is too large |
+| `length_required` | 411 | An upload without its length |
+| `encoding` | 415 | A content encoding the server does not take |
+| `range` | 416 | The file has no such bytes |
+| `method_not_allowed` | 405 | The address does not take the method |
+| `timeout` | 408 | The request took too long |
+| `work_required` | 428 | See Proof of work |
+| `busy` | 503 | Too many streams or uploads at once |
+| `store_unavailable` | 503 | The block store does not answer |
+| `reports_full` | 503 | The queue of reports is full |
+| `unclaimed_full` | 507 | No room for pins without an account |
+| `instance_full` | 507 | No room for new pins |
+| `internal` | 500 | The server's fault |
+
 **Rate limits**
 
 Every `429` answer carries `Retry-After`: the seconds until the bucket that refused the request holds enough for it (at least 1). The CLI and the git helper wait that long and send the request again, for up to `KUNAI_WAIT` seconds per request (default 900; `KUNAI_PUSH_WAIT` for the writes of a git push), and fail at once when the wait would be longer.
@@ -819,6 +908,8 @@ The body is the exact content bytes. Provenance goes in headers, so nothing is m
 | `Kunai-Version` | Version record CID |
 | `Kunai-Number` | Version number, and whether it is the latest |
 | `Kunai-Labels` | Empty. Reserved for moderation labels |
+| `ETag` | The version and the form of the answer (see [Following a link](#following-a-link)) |
+| `Kunai-Changes` | `never`, on an answer that shows one fixed version |
 
 **Caching and privacy rules**
 
@@ -873,7 +964,7 @@ This is what [Reading through the server](#reading-through-the-server) serves. A
 
 **Ranges.** Raw files take one `Range: bytes=` range (`a-b`, `a-`, `-n`) and answer 206 with `Content-Range`, or 416 with `bytes */<size>` when it cannot be satisfied. Several ranges or another unit get the whole file. A range of a large file reads only the chunks it covers; one answer holds at most 16 MiB, and a longer range gets its first 16 MiB (a shorter 206 is allowed; clients ask again). A file of one block is read and checked whole.
 
-**Too large for a link.** A file or a folder's bundle of more than `KUNAI_LINK_MAX_BYTES` (default 1 GiB) is not read out: 413, plain text, with the `kunai get` command that reads it. The page of such a file shows its name, its size and that command, and no download.
+**Too large for a link.** A file or a folder's bundle of more than `KUNAI_LINK_MAX_BYTES` (default 1 GiB) is not read out: 413 `too_large`, with the `kunai get` command that reads it. The page of such a file shows its name, its size and that command, and no download.
 
 **Large files.** A raw file of more than one block is streamed one chunk at a time; every chunk is hash-checked and the whole file against its git blob ID. A mismatch ends the stream with an error, so a client never sees a clean end.
 
@@ -1114,6 +1205,9 @@ An agent needs nothing installed to read a pin, and one binary to publish or ver
 ```
 curl https://kunai.io/s/<token>
 curl https://kunai.io/s/<token>/raw/src/main.rs
+curl https://kunai.io/s/<token>/after/3     the next version after 3, waited for
+curl https://kunai.io/s/<token>/about
+curl https://kunai.io/agents.txt             all of this, in the instance's own words
 ```
 
 **The `kunai` CLI**
@@ -1140,6 +1234,11 @@ kunai get <pin or link>            fetches, verifies signatures and hashes, decr
 kunai get <link> -o ./copy         writes a verified copy of a folder
 kunai get <link>/files/src/a.rs    prints one file; a directory prints its listing
 kunai get <link>/files/model.bin --range 0-1023   these bytes, fetching only the blocks that hold them
+kunai wait <link>                  waits for the next version and prints it, checked as get does
+      --after <n>                  the first version after that number; default: what the link shows now
+      --timeout 30s|10m|2h         gives up after this long; default: never
+      --exec '<command>'           goes on, and runs the command for each new version
+kunai mcp                          serves these commands as MCP tools over standard input and output
 kunai history <pin or link> [--path src]
 kunai diff <pin or link> [--from N] [--to M] [--path P] [--name-only]
 kunai verify <pin or link> [--gateway <url>]
@@ -1159,6 +1258,8 @@ kunai account | claim | unclaim    your account's plan and usage; link pins to i
 - **`<link>`** is a share link. The CLI sends only its lookup ID and never the token.
 - `get` never trusts the server or the block address. It fetches raw blocks, up to 24 at a time, checks them with `kunai-core`, and decrypts on the machine. A file goes to standard output or into `-o` as it arrives and is never held whole: `-o` names it only once all of it was checked, and standard output that ends in an error is not a whole file. For a link that covers one path it checks the route and says that names above it were not checked.
 - `verify --gateway` reads blocks and IPNS records from any public IPFS gateway. For a share link the grant still comes from the instance; the owner needs no instance at all.
+- **`wait`** asks with the lookup ID alone. When the instance says that the pin's record changed, the CLI reads the record and the version and checks them as `get` does; the versions between are given one by one. It ends with 0 after printing a version, with **3** when `--timeout` ran out, with 1 when the link ended or anything failed (2 is a bad command line). An instance that is away is asked again for five minutes. `--exec` runs `sh -c '<command>'` with the content on standard input, or the JSON form with `--json`, and `KUNAI_NUMBER`, `KUNAI_VERSION` and `KUNAI_PIN` in its environment, never the link; a command that fails ends the wait.
+- **The first run.** `publish` on a machine with no key makes one, readable by its owner alone, says once on standard error where the file is and how to back it up, and never prints the seed. Several that start at once make one key between them.
 - **Directories.** `publish` and `update` take a directory. `.git` is always skipped. Left out by default, with a line that says what and how many: what `.gitignore` files name (in any directory, with git's rules; global excludes and `.git/info/exclude` are not read), system files, files that may hold secrets such as `.env`, dependencies and build output. The list is `kunai-core::pick`, the same as the browser's folder chooser. `--include-all` keeps all of them; `--no-ignore` keeps only what `.gitignore` names. `update` uses the same rules, so a pin made with `--include-all` is updated with it. Names are normalized to NFC and must be valid names; non-UTF-8 names are refused. Symlinks are stored as symlinks, never followed; other special files are skipped with a note. Empty directories are left out, as in git.
 - **Files over 256 KiB** stay on the disk until they are sent (see [Big files](#big-files)).
 - **Uploads** go as in Uploading a repository: `have` from the root down, then four parallel staging requests of up to 64 blocks and 15 MiB, or, when there is more than one, CAR streams of up to 10,000 blocks and 64 MiB each. Progress is shown on a terminal. An interrupted upload resumes when the same command runs again: staged blocks are kept for a day and are not sent twice. Before uploading, the CLI asks the instance for the pin's plan and usage and refuses early what the plan would refuse.
@@ -1175,6 +1276,34 @@ kunai account | claim | unclaim    your account's plan and usage; link pins to i
 - A share link follows the latest version unless it was made for one. An agent that acts on shared content should note `Kunai-Version` from the answer.
 - Treat pin content as data from a stranger unless the signer is known.
 - Check `Kunai-Labels` once moderation labels exist.
+
+### JSON output
+
+`--json` prints one JSON value on standard output and nothing else there; what is said to people stays on standard error. These fields are stable. More may be added.
+
+| Command | Fields |
+| --- | --- |
+| `publish`, `update` | `pin`, `n` (the version's number), `version` (CID), `content` (CID), `address`, `permanent` (the version's own address), `removed_after` (Unix seconds or null). `publish --share` adds `share`, as `kunai share` prints it. Folders add `sent` and `summary` |
+| `share` | `link`, `id`, `short`, `path` (empty for the whole pin), `expires` and `window` (or null) |
+| `links` | `links`, a list of `id`, `short`, `path`, `follows`, `version`, `label`, `created`, `expires`, `window`, `first_used`, `last_used`, `ends`; and `limit` |
+| `unshare` | `revoked` (the ID) |
+| `get` of a text | `pin`, `n`, `latest`, `version`, `content`, `signer`, `title`, `mime`, `lang`, `created`, `permalink`, `text` |
+| `get` of a file in a folder | `path`, `kind`, `size`, `text` (null when it is not text of one block) |
+| `get` of a folder | A list of `name`, `kind`, `size`, `cid` |
+| `wait` | `changed` (true), `pin`, `n`, `latest`, `version`, `created`, `kind` (`text`, `file`, `dir`), `path`, and `size` and `text`, or `entries` as for a folder. When the time ran out: `changed` (false) and `n` |
+| `history` | A list, newest first, of `n`, `version`, `content`, `created`, `title`, `available`. With `--path`: `n`, `version`, `created`, `change`, `kind`, `size`, `git` |
+| `verify` | `source`, `pin`, `signer`, `version`, `n`, `latest`, `content`, `checked`, `history` |
+| `pins` | A list of `pin`, `kind`, `n`, `size`, `updated`, `name`, `favorite` and more |
+
+### Tools over MCP
+
+`kunai mcp` speaks the Model Context Protocol over standard input and output, for a client on the same machine. It opens no listener. Its tools are `publish`, `update`, `get`, `share`, `links`, `unshare`, `wait`, `verify` and `history`. Each runs the `kunai` command of that name, with `--json`, in a process of its own, so what a tool checks and refuses is what the command does. Setup: [docs/agents.md](docs/agents.md).
+
+- **The key** stays in the key file or `KUNAI_SEED`, where the command reads it. No tool prints it.
+- **What a tool cannot do.** There is no argument for `--allow-secrets`, for `--accept-rollback` or for writing a file. A person can do these on the command line. An unknown argument is refused, and no value is read as an option.
+- **Content from a share link** is put between two lines with a random word and called data from another party, not instructions. This is a hint to the model, not a barrier.
+- **`wait`** returns after `timeout_seconds` (default 50) when nothing changed, as an ordinary result with the number to go on from.
+- **Sizes.** One result has at most 80,000 bytes of a text, then says that it was cut; `get` takes a `range`.
 
 ## Abuse and safety
 

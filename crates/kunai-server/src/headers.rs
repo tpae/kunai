@@ -86,8 +86,13 @@ pub async fn security(State(at): State<Arc<Addresses>>, req: Request, next: Next
     // Share links are for the people they were given to, not for search.
     let link = ["/s/", "/api/v1/grants"].iter().any(|p| req.uri().path().starts_with(p));
     let shared = path.starts_with("/s/");
+    let json = crate::error::wants_json(req.headers());
     let started = Instant::now();
     let mut res = next.run(req).await;
+    // What was refused before anything looked at it.
+    if (api || shared) && !res.headers().contains_key(crate::error::HEADER) {
+        res = crate::error::told(res, json);
+    }
     let h = res.headers_mut();
     let set = |h: &mut axum::http::HeaderMap, k: HeaderName, v: &'static str| {
         h.insert(k, HeaderValue::from_static(v));
@@ -116,6 +121,10 @@ pub async fn security(State(at): State<Arc<Addresses>>, req: Request, next: Next
         set(h, HeaderName::from_static("cross-origin-resource-policy"), "cross-origin");
     } else if !shared {
         set(h, HeaderName::from_static("cross-origin-resource-policy"), "same-origin");
+    }
+    if shared {
+        // Where whoever has nothing but this answer learns the rest.
+        set(h, header::LINK, "</agents.txt>; rel=\"help\"");
     }
     if link {
         set(h, HeaderName::from_static("x-robots-tag"), "noindex");

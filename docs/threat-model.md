@@ -130,8 +130,28 @@ owner cannot show two readers different contents under one version: a block's no
 commits to its key and text, and readers check it (D244). It does not promise that
 there is no newer version, only that a client never goes back behind one it has seen.
 
-A link opened in a browser sends its token to the instance, which decrypts in memory
-to draw the page. `kunai get` and `git clone` send only a lookup ID made from it.
+A link opened in a browser or with plain HTTP sends its token to the instance, which decrypts in memory
+to answer. `kunai get`, `kunai wait` and `git clone` send only a lookup ID made from it.
+
+**Following a link** ([SPEC.md](../SPEC.md#following-a-link)) shows the instance more than reading it once: that somebody waits, from which address and for how
+long, and which version they had. By plain HTTP the token is in the server's memory for as long as the request is held, up to
+`KUNAI_WAIT_MAX`; nothing that it opens is, until there is a new version. The tag of an answer names the version and, for a link to a
+branch or tag, the hash of its name that the signed head shows to anyone; whoever sees a client's `If-None-Match` learns no more than from a version's CID. A reader
+can hold requests open: each link, each address and all together have a cap, and half of the connections stay free for others.
+
+## Whoever writes what an agent reads
+
+An agent that is given a link reads text from a stranger, and a model may take a text for an order.
+
+**Can:** write anything into a pin, its title and its file names, also something new after the agent has begun to follow the link.
+
+**Kunai does** what a tool can: raw content is `text/plain`; `/agents.txt`, the skill file and the tools say that content is data; `kunai mcp` puts what a
+share link opens between two lines with random bytes that the text cannot know; errors with a stranger's words in them too. The tools for writing take no switch that
+gets around a warning about secrets. **It does not promise** that a model holds to that. What an agent may do after it has read a link is for its client and its user to limit.
+
+**The tools run as the user.** `kunai mcp` listens on nothing: whoever starts it talks to it. It reads any file the user can when a tool is given its path, and
+seals it into a pin that only the user's key opens, until a link is made. An agent with a shell does not need the tools for that, and can read the key file as any
+program of the user can. The command line of a running `kunai`, with the link in it, is visible to other users of the machine on most systems.
 
 ## A former reader
 

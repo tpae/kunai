@@ -977,6 +977,18 @@ impl Db {
         Ok(rows)
     }
 
+    /// The first version after `n` among those `tip` follows from that was not
+    /// removed.
+    pub fn next_version(&self, pin: &str, tip: u64, n: u64) -> Result<Option<VersionRow>> {
+        if tip <= n {
+            return Ok(None);
+        }
+        let c = self.read();
+        let cols = VERSION_COLS.split(", ").map(|c| format!("v.{c}")).collect::<Vec<_>>().join(", ");
+        let sql = format!("{HISTORY} SELECT {cols} FROM h JOIN versions v ON v.pin = ?1 AND v.n = h.n WHERE v.removed = 0 ORDER BY v.n LIMIT 1");
+        Ok(c.prepare_cached(&sql)?.query_row(params![pin, tip, n + 1], version_row).optional()?)
+    }
+
     /// The version a name points at, by its handle.
     pub fn name(&self, pin: &str, handle: &[u8]) -> Result<Option<u64>> {
         Ok(self.read().prepare_cached("SELECT n FROM refs WHERE pin = ?1 AND handle = ?2")?.query_row(params![pin, handle], |r| r.get(0)).optional()?)

@@ -205,6 +205,13 @@ pub fn find(s: &AppState, lookup: &[u8; 32]) -> ApiResult<Option<Grant>> {
     Ok(Some(g))
 }
 
+/// When this link ends (`None` within: never), or `None` if it works no more.
+/// Does not count as a use.
+pub fn live(s: &AppState, lookup: &[u8; 32]) -> ApiResult<Option<Option<u64>>> {
+    let ends = s.db.read().prepare_cached("SELECT ends FROM grants WHERE lookup = ?1")?.query_row([&lookup[..]], |r| r.get::<_, Option<u64>>(0)).optional()?;
+    Ok(ends.filter(|e| e.is_none_or(|e| e > now())))
+}
+
 /// What a link that is not there is answered with: the instance says so if it
 /// removed what the link was for, and nothing otherwise.
 pub fn gone(s: &AppState, lookup: &[u8; 32]) -> ApiError {
@@ -335,28 +342,72 @@ pub async fn revoke(State(s): State<AppState>, headers: HeaderMap, addr: Addr, b
     step("grant.revoke.received");
     let mut c = s.db.conn();
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let lookup: Option<Vec<u8>> =
+        tx.query_row("SELECT lookup FROM grants WHERE id = ?1 AND pin = ?2", params![id, pin.to_string()], |r| r.get(0)).optional()?;
     delete(&tx, "id = ?1 AND pin = ?2", &[&id, &pin.to_string()])?;
     step("grant.revoke.written");
     tx.commit()?;
     step("grant.revoke.committed");
     drop(c);
+    if let Some(l) = lookup.and_then(|l| l.try_into().ok()) {
+        s.waits.forget(&l);
+    }
+    s.waits.wake(&pin.to_string());
     // Also when nothing was deleted: a crash may have come before this.
     erase(&s.db);
     step("grant.revoke.erased");
     Ok(no_store(Json(json!({ "revoked": id }))))
 }
 
+/// The live grant that `id` in an address names, for a client at `ip`.
+fn asked(s: &AppState, ip: &str, id: &str) -> ApiResult<([u8; 32], Grant)> {
+    gate(s, ip)?;
+    let asked = kunai_core::util::key_from_b64url(id).ok().filter(|l| b64url(l) == id);
+    let g = asked.map(|l| Ok::<_, ApiError>(find(s, &l)?.map(|g| (l, g)))).transpose()?.flatten();
+    g.ok_or_else(|| {
+        missed(s, ip);
+        asked.map_or_else(dead, |l| gone(s, &l))
+    })
+}
+
+/// `GET /api/v1/grants/<lookup ID>/after/<seq>`: for those clients, waits
+/// until the pin's record has a higher number than `seq` and says which. What
+/// is new they read and check themselves.
+pub async fn after(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    addr: Addr,
+    held: Option<Extension<crate::stats::Held>>,
+    Path((id, seq)): Path<(String, String)>,
+) -> ApiResult<Response> {
+    let ip = client_ip(&s, &headers, addr.map(|a| (a.0).0));
+    let wait = crate::waits::preferred(&s, &headers);
+    drop(headers);
+    let seq = seq.parse::<u64>().map_err(|_| ApiError::bad("the number of a record is written in decimal"))?;
+    let (lookup, g) = asked(&s, &ip, &id)?;
+    let pin = g.pin_id()?.to_string();
+    drop(g);
+    let look = || Ok(s.db.pin(&pin)?.map(|p| p.seq).filter(|n| *n > seq));
+    let mut found = look()?;
+    if found.is_none() {
+        let who = crate::waits::Who { pin: &pin, lookup: &lookup, ip: &ip, held: held.map(|h| h.0).unwrap_or_default() };
+        found = crate::waits::hold(&s, who, wait.unwrap_or(std::time::Duration::from_secs(s.cfg.wait_max)), look).await?;
+    }
+    let mut r = no_store(match found {
+        Some(n) => Json(json!({ "seq": n })).into_response(),
+        None => StatusCode::NO_CONTENT.into_response(),
+    });
+    if wait.is_some() {
+        r.headers_mut().insert("preference-applied", HeaderValue::from_static("wait"));
+    }
+    Ok(r)
+}
+
 /// `GET /api/v1/grants/<lookup ID>`: for clients that open the link on
 /// their own machine and keep its token there.
 pub async fn lookup(State(s): State<AppState>, headers: HeaderMap, addr: Addr, Path(id): Path<String>) -> ApiResult<Response> {
     let ip = client_ip(&s, &headers, addr.map(|a| (a.0).0));
-    gate(&s, &ip)?;
-    let asked = kunai_core::util::key_from_b64url(&id).ok().filter(|l| b64url(l) == id);
-    let g = asked.map(|l| find(&s, &l)).transpose()?.flatten();
-    let Some(g) = g else {
-        missed(&s, &ip);
-        return Err(asked.map_or_else(dead, |l| gone(&s, &l)));
-    };
+    let (_, g) = asked(&s, &ip, &id)?;
     let mut r = no_store(g.encode());
     r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/cbor"));
     Ok(r)

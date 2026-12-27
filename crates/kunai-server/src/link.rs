@@ -4,7 +4,13 @@
 //!   file) or a plain-text index (a folder) otherwise;
 //! * `<link>/raw` and `<link>/raw/<path>`: always bytes or index;
 //! * `<link>/ls` and `<link>/ls/<path>`: one directory as JSON;
-//! * `<link>/bundle`: a tar of all the link covers, streamed.
+//! * `<link>/bundle`: a tar of all the link covers, streamed;
+//! * `<link>/about`: what the link is and how to read it, as JSON;
+//! * `<link>/after/<n>`: the next version after number `n`, as soon as there
+//!   is one.
+//!
+//! Each has a tag, by which a client asks whether it changed, and can wait
+//! until it does (`waits`). Neither that nor a HEAD request opens anything.
 //!
 //! `<link>` is `/s/<token>` or `/s/<token>/v/<n>`, and paths are relative to
 //! what the link covers.
@@ -22,24 +28,30 @@ use crate::db::VersionRow;
 use crate::error::{ApiError, ApiResult};
 use crate::headers::plain;
 use crate::state::AppState;
+use crate::stats::Held;
+use crate::waits::{self, Who};
 use crate::{api, grants, pages};
 use axum::Extension;
 use axum::body::Body;
 use axum::extract::rejection::PathRejection;
 use axum::extract::{ConnectInfo, Path, RawQuery, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use kunai_core::access::Access;
 use kunai_core::cids::{self, Cid};
 use kunai_core::grant::{Grant, Token};
 use kunai_core::links::encode_path;
+use kunai_core::names::Handle as NameHandle;
 use kunai_core::pinid::PinId;
 use kunai_core::records::{Meta, Signed};
 use kunai_core::tree::{self, Child, Kind};
+use kunai_core::util::b64url;
 use kunai_core::{Error, Result as CoreResult, verify};
 use std::cell::Cell;
 use std::net::SocketAddr;
+use std::sync::atomic::Ordering::Relaxed;
+use std::time::Duration;
 use tokio::runtime::Handle;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -49,12 +61,18 @@ enum Mode {
     Raw,
     Ls,
     Bundle,
+    About,
+    /// The next version after this number.
+    After(u64),
 }
 
 /// Largest byte range returned at once for a file of more than one block;
 /// a longer range is answered with its first part (a shorter 206 is
 /// allowed, and clients ask again for the rest).
 pub const MAX_RANGE: u64 = 16 << 20;
+
+/// Where the full name of a tag begins.
+const TAGS: &str = "refs/tags/";
 
 /// Largest README shown under a listing.
 pub const README_MAX: usize = 256 << 10;
@@ -122,50 +140,102 @@ struct At {
     latest: u64,
 }
 
-/// The number of the version at the tip of what a link follows. `None` when
-/// the pin is gone, or no branch or tag has that name any more.
-pub fn followed(s: &AppState, pin: &str, access: &Access) -> anyhow::Result<Option<u64>> {
-    let Some(row) = s.db.pin(pin)?.filter(|p| !p.removed) else { return Ok(None) };
-    match access {
-        Access::Shared(sh) => match &sh.follow {
-            Some((handle, _)) => s.db.name(pin, handle),
-            None => Ok((row.named || sh.version.is_some()).then_some(row.latest_n)),
-        },
-        Access::Owner { .. } => Ok(Some(row.latest_n)),
+/// What a link shows. Of the three only the version is in the open part of
+/// its grant: `Waits` remembers the rest.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Follow {
+    Version(Cid),
+    /// A branch or tag, by its handle.
+    Name(NameHandle),
+    /// The default branch.
+    Latest,
+}
+
+impl Follow {
+    pub fn of(access: &Access) -> Self {
+        match access {
+            Access::Shared(sh) => match (&sh.version, &sh.follow) {
+                (Some(v), _) => Follow::Version(*v),
+                (None, Some((h, _))) => Follow::Name(*h),
+                (None, None) => Follow::Latest,
+            },
+            Access::Owner { .. } => Follow::Latest,
+        }
+    }
+    fn named(h: Option<NameHandle>) -> Self {
+        h.map_or(Follow::Latest, Follow::Name)
+    }
+    fn handle(&self) -> Option<NameHandle> {
+        match self {
+            Follow::Name(h) => Some(*h),
+            _ => None,
+        }
     }
 }
 
+/// The number of the version at the tip of what a link follows. `None` when
+/// the pin is gone, or no branch or tag has that name any more.
+pub fn followed(s: &AppState, pin: &str, follow: &Follow) -> anyhow::Result<Option<u64>> {
+    let Some(row) = s.db.pin(pin)?.filter(|p| !p.removed) else { return Ok(None) };
+    match follow {
+        Follow::Name(handle) => s.db.name(pin, handle),
+        Follow::Latest => Ok(row.named.then_some(row.latest_n)),
+        Follow::Version(_) => Ok(Some(row.latest_n)),
+    }
+}
+
+/// The link works, and has no such version: none, one that was removed, or
+/// one that is not of what the link follows.
+fn no_version() -> ApiError {
+    ApiError::new(StatusCode::NOT_FOUND, "version_not_found", "this link has no version with that number")
+}
+
 /// The version `n` if what the link follows has it in its history, the one
-/// the grant names, or the newest that remains. `None` when the link does not show it.
-fn version(s: &AppState, pin: &str, g: &Grant, access: &Access, n: Option<u64>) -> ApiResult<Option<At>> {
-    let Some(tip) = followed(s, pin, access)? else { return Ok(None) };
-    let newest = match &g.version {
-        Some(c) => s.db.version_by_cid(&c.to_string())?.filter(|v| v.pin == pin),
-        None => s.db.remaining(pin, tip)?,
+/// the link names, or the newest that remains.
+fn version(s: &AppState, pin: &str, follow: &Follow, n: Option<u64>) -> ApiResult<At> {
+    let Some(tip) = followed(s, pin, follow)? else { return Err(grants::dead()) };
+    let newest = match follow {
+        Follow::Version(c) => s.db.version_by_cid(&c.to_string())?.filter(|v| v.pin == pin),
+        _ => s.db.remaining(pin, tip)?,
     };
     let Some(newest) = newest else {
         let last = s.db.version_by_n(pin, tip)?;
-        return if last.is_some_and(|v| v.by_instance) { Err(ApiError::removed("version", true)) } else { Ok(None) };
+        return Err(if last.is_some_and(|v| v.by_instance) { ApiError::removed("version", true) } else { grants::dead() });
     };
     // Of one version: the newest on the default branch, when that has it.
-    let latest = match &g.version {
-        Some(_) if s.db.reaches(pin, tip, newest.n)? => s.db.remaining(pin, tip)?.map_or(newest.n, |v| v.n),
+    let latest = match follow {
+        Follow::Version(_) if s.db.reaches(pin, tip, newest.n)? => s.db.remaining(pin, tip)?.map_or(newest.n, |v| v.n),
         _ => newest.n,
     };
-    let v = match (&g.version, n) {
-        (Some(_), n) => Some(newest).filter(|v| n.is_none_or(|n| n == v.n)),
-        (None, Some(n)) if !s.db.reaches(pin, tip, n)? => None,
-        (None, Some(n)) => s.db.version_by_n(pin, n)?,
-        (None, None) => Some(newest),
+    let v = match (follow, n) {
+        (_, None) => Some(newest),
+        (Follow::Version(_), Some(n)) => Some(newest).filter(|v| n == v.n),
+        (_, Some(n)) if !s.db.reaches(pin, tip, n)? => None,
+        (_, Some(n)) => s.db.version_by_n(pin, n)?,
     };
     if v.as_ref().is_some_and(|v| v.by_instance) {
         return Err(ApiError::removed("version", true));
     }
-    let Some(v) = v.filter(|v| !v.removed) else { return Ok(None) };
+    let v = v.filter(|v| !v.removed).ok_or_else(|| if n.is_some() { no_version() } else { grants::dead() })?;
     if s.db.denied(&[pin, &v.cid, &v.content_cid])? {
         return Err(ApiError::denied());
     }
-    Ok(Some(At { v, latest }))
+    Ok(At { v, latest })
+}
+
+/// The first version after number `n` in the history of what the link
+/// follows, of those that can still be read.
+fn after(s: &AppState, pin: &str, follow: &Follow, n: u64) -> ApiResult<Option<At>> {
+    let Some(tip) = followed(s, pin, follow)? else { return Err(grants::dead()) };
+    let mut n = n;
+    while let Some(v) = s.db.next_version(pin, tip, n)? {
+        if !s.db.denied(&[pin, &v.cid, &v.content_cid])? {
+            let latest = s.db.remaining(pin, tip)?.map_or(v.n, |l| l.n);
+            return Ok(Some(At { v, latest }));
+        }
+        n = v.n;
+    }
+    Ok(None)
 }
 
 /// What a path names, with what the page or raw answer needs.
@@ -220,6 +290,11 @@ struct Req<'a> {
     path: String,
 }
 
+/// The number after `/after/`: 0 comes before the first version.
+fn number(t: &str) -> Option<u64> {
+    if t == "0" { Some(0) } else { api::canonical_number(t).ok() }
+}
+
 /// Take apart what comes after `/s/`. `None` for anything that is no link.
 fn parse(rest: &str) -> Option<Req<'_>> {
     let (token, mut rest) = rest.split_once('/').unwrap_or((rest, ""));
@@ -236,6 +311,8 @@ fn parse(rest: &str) -> Option<Req<'_>> {
         "raw" => Mode::Raw,
         "ls" => Mode::Ls,
         "bundle" if path.is_empty() => Mode::Bundle,
+        "about" if path.is_empty() => Mode::About,
+        "after" if n.is_none() => return Some(Req { token, n, mode: Mode::After(number(path)?), path: String::new() }),
         _ => return None,
     };
     Some(Req { token, n, mode, path: path.to_string() })
@@ -249,24 +326,61 @@ fn no_end(rest: &str) -> bool {
     token.len() < 43 && token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// What a request says beside its address. The rest of its headers is let
+/// go, so that one that waits keeps little.
+struct Asked {
+    head: bool,
+    /// For a browser: a page.
+    page: bool,
+    /// `If-None-Match`.
+    tags: Option<String>,
+    /// `Prefer: wait`, as the instance allows it.
+    wait: Option<Duration>,
+    /// `Range` and `If-Range`, or none.
+    range: HeaderMap,
+    before: Option<String>,
+    held: Held,
+}
+
 pub async fn serve(
     State(s): State<AppState>,
+    method: Method,
     rest: Result<Path<String>, PathRejection>,
     RawQuery(q): RawQuery,
-    headers: HeaderMap,
     addr: Option<Extension<ConnectInfo<SocketAddr>>>,
+    held: Option<Extension<Held>>,
+    headers: HeaderMap,
 ) -> Response {
     let ip = api::client_ip(&s, &headers, addr.map(|a| (a.0).0));
-    let html = crate::serve::wants_html(&headers);
     let rest = rest.map(|p| p.0).unwrap_or_default();
     let req = parse(&rest);
     let short = no_end(&rest);
-    // `/raw`, `/ls` and `/bundle` are for programs, whatever they accept.
-    let page = html && req.as_ref().is_none_or(|r| r.mode == Mode::Negotiated);
-    let mut r = match answer(&s, &ip, req, page, q.as_deref(), &headers).await {
+    // `/raw`, `/ls` and the like are for programs, whatever they accept.
+    let page = crate::serve::wants_html(&headers) && req.as_ref().is_none_or(|r| r.mode == Mode::Negotiated);
+    let tags: Vec<&str> = headers.get_all(header::IF_NONE_MATCH).iter().filter_map(|v| v.to_str().ok()).collect();
+    let asked = Asked {
+        head: method == Method::HEAD,
+        page,
+        tags: (!tags.is_empty()).then(|| tags.join(",")),
+        wait: waits::preferred(&s, &headers),
+        range: [header::RANGE, header::IF_RANGE].into_iter().filter_map(|k| Some((k.clone(), headers.get(k)?.clone()))).collect(),
+        before: api::query_param(q.as_deref(), "before").map(Into::into),
+        held: held.map(|h| h.0).unwrap_or_default(),
+    };
+    drop((headers, q));
+    // Told from the address alone, so the same whether the link works.
+    let no_form = req.is_none() && Token::parse(rest.split('/').next().unwrap_or_default()).is_ok();
+    let done = match answer(&s, &ip, req, asked).await {
+        Err(e) if no_form && e.code == "link" => {
+            Err(ApiError::new(StatusCode::NOT_FOUND, "not_found", "a link has no address of this form; the link with /about after it lists those it has"))
+        }
+        r => r,
+    };
+    let mut r = match done {
         Ok(r) => r,
         Err(e) if page && e.status != StatusCode::TOO_MANY_REQUESTS => {
-            if e.code == "link" && short {
+            let said = e.said();
+            let mut r = if e.code == "link" && short {
                 pages::cut_link(&s)
             } else if e.code == "link" {
                 pages::dead_link(&s)
@@ -274,42 +388,241 @@ pub async fn serve(
                 pages::removed(&s, "pin")
             } else {
                 pages::error_page(&s, e.status)
-            }
+            };
+            r.extensions_mut().insert(said);
+            r
         }
-        Err(e) => e.plain().into_response(),
+        Err(e) => e.into_response(),
     };
     r.headers_mut().insert(header::VARY, HeaderValue::from_static("Accept"));
     r
 }
 
-async fn answer(s: &AppState, ip: &str, req: Option<Req<'_>>, page: bool, query: Option<&str>, headers: &HeaderMap) -> ApiResult<Response> {
+/// The form of an answer, as its tag has it.
+fn form(r: &Req<'_>, page: bool) -> &'static str {
+    match r.mode {
+        Mode::Negotiated if page => "page",
+        Mode::Negotiated | Mode::Raw if !r.path.is_empty() => "raw",
+        Mode::Negotiated | Mode::Raw | Mode::After(_) => "text",
+        Mode::Ls => "ls",
+        Mode::Bundle => "tar",
+        Mode::About => "about",
+    }
+}
+
+/// The tag of an answer: the version, the form, and the handle of the branch
+/// the link follows if that is not the default one. With the last, a server
+/// that has not opened the link since it started knows what to compare. A
+/// page also shows which version is the newest, and changes with the app.
+fn etag(at: &At, form: &str, follow: &Follow) -> String {
+    let handle = follow.handle().map_or(String::new(), |h| format!(".{}", b64url(&h)));
+    match form {
+        "page" => format!("W/\"{}.page-{}-{}{handle}\"", at.v.cid, crate::assets::build_id(), at.latest),
+        f => format!("\"{}.{f}{handle}\"", at.v.cid),
+    }
+}
+
+/// The tags in an `If-None-Match`, without quotes and marks of weakness.
+fn each(tags: &str) -> impl Iterator<Item = &str> {
+    tags.split(',').map(|t| t.trim().trim_start_matches("W/").trim_matches('"'))
+}
+
+fn matches(tags: &str, tag: &str, at: &At) -> bool {
+    let tag = tag.trim_start_matches("W/").trim_matches('"');
+    each(tags).any(|t| t == "*" || t == tag || t == at.v.cid)
+}
+
+/// What a tag that this server gave says about the link: used for this
+/// request alone, as anybody can write a tag.
+fn claimed(tags: &str, form: &str) -> Option<Follow> {
+    each(tags).find_map(|t| {
+        let mut parts = t.splitn(3, '.');
+        let (cid, f, handle) = (parts.next()?, parts.next()?, parts.next());
+        cids::parse(cid).ok()?;
+        if f.split('-').next() != Some(form) {
+            return None;
+        }
+        match handle {
+            None => Some(Follow::Latest),
+            Some(h) => Some(Follow::Name(kunai_core::util::from_b64url(h).ok()?.try_into().ok()?)),
+        }
+    })
+}
+
+/// Unwrap the key of a link, for this request, and remember which branch it
+/// is for.
+fn unwrap(s: &AppState, g: &Grant, token: &Token) -> ApiResult<Access> {
+    s.link_keys.fetch_add(1, Relaxed);
+    let access = g.open(&token.wrap()).map_err(|_| grants::dead())?;
+    if g.version.is_none() {
+        s.waits.learn(token.lookup(), Follow::of(&access).handle());
+    }
+    Ok(access)
+}
+
+fn numbered(at: &At) -> String {
+    if at.v.n == at.latest { format!("{}; latest", at.v.n) } else { format!("{}; latest={}", at.v.n, at.latest) }
+}
+
+/// The headers of every answer that shows a version, or says there is none newer.
+fn shown_headers(h: &mut HeaderMap, pin: &str, at: &At, tag: &str, never: bool) {
+    h.insert(header::ETAG, plain(tag));
+    h.insert("kunai-pin", plain(pin));
+    h.insert("kunai-version", plain(&at.v.cid));
+    h.insert("kunai-number", plain(&numbered(at)));
+    h.insert("kunai-labels", HeaderValue::from_static(""));
+    if never {
+        h.insert("kunai-changes", HeaderValue::from_static("never"));
+    }
+}
+
+/// The answer to a HEAD request: what is known without opening the version.
+/// Whether a file is text, its size and its name are not, nor whether there
+/// is one at that path.
+fn head(r: &Req<'_>, at: &At, page: bool) -> Response {
+    // A body of no known length: an empty one would be announced as 0 bytes.
+    let mut res = Body::from_stream(futures::stream::empty::<Result<Bytes, std::io::Error>>()).into_response();
+    let kind = match r.mode {
+        Mode::Ls | Mode::About => Some("application/json"),
+        Mode::Bundle => Some("application/x-tar"),
+        Mode::Negotiated if page => Some("text/html; charset=utf-8"),
+        // A pin that is one text.
+        _ if !at.v.tree && r.path.is_empty() => Some("text/plain; charset=utf-8"),
+        _ => None,
+    };
+    if let Some(k) = kind {
+        res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(k));
+    }
+    res
+}
+
+async fn answer(s: &AppState, ip: &str, req: Option<Req<'_>>, asked: Asked) -> ApiResult<Response> {
     grants::gate(s, ip)?;
     let Some((r, token)) = req.and_then(|r| Token::parse(r.token).ok().map(|t| (r, t))) else {
         grants::missed(s, ip);
         return Err(grants::dead());
     };
-    let Some(g) = grants::find(s, &token.lookup())? else {
+    let lookup = token.lookup();
+    let Some(g) = grants::find(s, &lookup)? else {
         grants::missed(s, ip);
-        return Err(grants::gone(s, &token.lookup()));
+        s.waits.forget(&lookup);
+        return Err(grants::gone(s, &lookup));
     };
-    let access = g.open(&token.wrap()).map_err(|_| grants::dead())?;
     let pin = g.pin_id()?.to_string();
-    let at = version(s, &pin, &g, &access, r.n)?.ok_or_else(grants::dead)?;
+    let known = g.version.map(Follow::Version).or_else(|| s.waits.follows(&lookup).map(Follow::named));
+    let form = form(&r, asked.page);
+    let who = || Who { pin: &pin, lookup: &lookup, ip, held: asked.held.clone() };
+    let applied = |mut res: Response| {
+        res.headers_mut().insert("preference-applied", HeaderValue::from_static("wait"));
+        res
+    };
+    let (mut at, mut waited, mut turn) = (None, false, None);
+    let mut follow = known;
+
+    if let Mode::After(n) = r.mode {
+        // Nothing tells which branch the link is of but the link itself. A
+        // request that had to open it is not held: what waits has had no key.
+        let f = match known {
+            Some(Follow::Version(_)) => return Err(waits::never()),
+            Some(f) => f,
+            None => Follow::of(&unwrap(s, &g, &token)?),
+        };
+        follow = Some(f);
+        waited = asked.wait.is_some();
+        let look = || after(s, &pin, &f, n);
+        at = look()?;
+        if at.is_none() && known.is_some() {
+            at = waits::hold(s, who(), asked.wait.unwrap_or(Duration::from_secs(s.cfg.wait_max)), look).await?;
+            turn = s.waits.turn().await;
+        }
+        if at.is_none() {
+            let now = version(s, &pin, &f, None)?;
+            let mut res = StatusCode::NO_CONTENT.into_response();
+            shown_headers(res.headers_mut(), &pin, &now, &etag(&now, form, &f), false);
+            return Ok(if waited { applied(res) } else { res });
+        }
+    }
+
+    // Whether it changed is told from the tag and the index alone.
+    let fixed = |f: &Follow| !asked.page && (r.n.is_some() || matches!(f, Follow::Version(_)));
+    if let Some(tags) = &asked.tags
+        && let Some(f) = follow.or_else(|| claimed(tags, form))
+    {
+        let now = match at.take() {
+            Some(at) => at,
+            None => version(s, &pin, &f, r.n)?,
+        };
+        let tag = etag(&now, form, &f);
+        if matches(tags, &tag, &now) {
+            let mut changed = None;
+            if let Some(max) = asked.wait.filter(|_| !fixed(&f) && !matches!(r.mode, Mode::After(_))) {
+                waited = true;
+                let look = || Ok(Some(version(s, &pin, &f, r.n)?).filter(|at| etag(at, form, &f) != tag));
+                changed = waits::hold(s, who(), max, look).await?;
+            }
+            if changed.is_none() {
+                let mut res = StatusCode::NOT_MODIFIED.into_response();
+                shown_headers(res.headers_mut(), &pin, &now, &tag, fixed(&f));
+                return Ok(if waited { applied(res) } else { res });
+            }
+            turn = s.waits.turn().await;
+        } else {
+            waited = asked.wait.is_some() && !fixed(&f);
+        }
+        if matches!(r.mode, Mode::After(_)) {
+            at = Some(now);
+        }
+    }
+
+    let n = at.as_ref().map(|at| at.v.n).or(r.n);
+    let res = if asked.head {
+        let f = match follow {
+            Some(f) => f,
+            None => Follow::of(&unwrap(s, &g, &token)?),
+        };
+        let at = at.map_or_else(|| version(s, &pin, &f, n), Ok)?;
+        let mut res = head(&r, &at, asked.page);
+        shown_headers(res.headers_mut(), &pin, &at, &etag(&at, form, &f), fixed(&f));
+        res
+    } else {
+        // In a box: what waits keeps no room for what comes after.
+        Box::pin(content(s, ip, &r, n, asked, &g, &token, form)).await?
+    };
+    drop(turn);
+    Ok(if waited { applied(res) } else { res })
+}
+
+/// Open the link and answer with what it shows.
+#[expect(clippy::too_many_arguments, reason = "the parts of one request")]
+async fn content(s: &AppState, ip: &str, r: &Req<'_>, n: Option<u64>, mut asked: Asked, g: &Grant, token: &Token, form: &'static str) -> ApiResult<Response> {
+    let access = unwrap(s, g, token)?;
+    let (pin, page, follow) = (g.pin_id()?.to_string(), asked.page, Follow::of(&access));
+    let at = version(s, &pin, &follow, n)?;
+    let tag = etag(&at, form, &follow);
+    // A part of another version is not mixed with one of this.
+    if asked.range.remove(header::IF_RANGE).is_some_and(|v| v.as_bytes() != tag.as_bytes()) {
+        asked.range.clear();
+    }
     let name = access.path_name().map(str::to_string);
+    let named = match &access {
+        Access::Shared(sh) => sh.follow.as_ref().map(|f| f.1.starts_with(TAGS)),
+        Access::Owner { .. } => None,
+    };
     let path = tree::segments(&r.path).map_err(|_| ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such path"))?.join("/");
     let o = open(s, access, &at.v, path.clone()).await?.ok_or_else(grants::dead)?;
     let link = format!("/s/{}", token.text());
-    let base = if r.n.is_some() { format!("{link}/v/{}", at.v.n) } else { link.clone() };
+    let base = if n.is_some() { format!("{link}/v/{}", at.v.n) } else { link.clone() };
     let is_dir = matches!(o.found, Found::Dir(..));
     let mut res = match r.mode {
         Mode::Ls | Mode::Bundle if o.top.entry.kind != Kind::Dir => {
             return Err(ApiError::new(StatusCode::NOT_FOUND, "not_found", "this is a single file: it has no paths"));
         }
         Mode::Ls => listing_json(s, &at.v, &base, &path, &o),
+        Mode::About => about(s, &link, &at, &follow, named, grants::live(s, &token.lookup())?.flatten(), &o),
         Mode::Bundle => {
             let Found::Dir(node, _) = o.found else { return Err(grants::dead()) };
             if o.top.entry.size > s.cfg.link_max_bytes {
-                return Ok(too_large(s, &base, "", o.top.entry.size));
+                return Err(too_large(s, &base, "", o.top.entry.size));
             }
             let name = name.unwrap_or_else(|| pin.get(pin.len().saturating_sub(8)..).unwrap_or("pin").to_string());
             let slot = s.link_streams.open(ip)?;
@@ -325,7 +638,7 @@ async fn answer(s: &AppState, ip: &str, req: Option<Req<'_>>, page: bool, query:
                 }
                 Found::Large(c) | Found::Gitlink(c) => pages::View::File { child: c, text: None },
             };
-            let before = match api::query_param(query, "before") {
+            let before = match &asked.before {
                 Some(b) => Some(api::canonical_number(b)?),
                 None if at.v.n + pages::HISTORY_PAGE <= at.latest => Some(at.v.n + pages::HISTORY_PAGE / 2),
                 None => None,
@@ -356,24 +669,77 @@ async fn answer(s: &AppState, ip: &str, req: Option<Req<'_>>, page: bool, query:
         }
         _ => match o.found {
             Found::Dir(_, children) => index_text(&children).into_response(),
-            Found::Small(c, b) => raw_small(&c, b, headers),
-            Found::Large(c) if c.entry.size > s.cfg.link_max_bytes => too_large(s, &base, &path, c.entry.size),
-            Found::Large(c) => raw_large(s, ip, c, headers).await?,
+            Found::Small(c, b) => raw_small(&c, b, &asked.range),
+            Found::Large(c) if c.entry.size > s.cfg.link_max_bytes => return Err(too_large(s, &base, &path, c.entry.size)),
+            Found::Large(c) => raw_large(s, ip, c, &asked.range).await?,
             Found::Gitlink(_) => {
                 return Err(ApiError::new(StatusCode::NOT_FOUND, "not_found", "this is a submodule; its content is not part of this pin"));
             }
         },
     };
+    let ok = res.status().is_success();
     let h = res.headers_mut();
-    if is_dir && !page && matches!(r.mode, Mode::Negotiated | Mode::Raw) {
+    if is_dir && !page && matches!(r.mode, Mode::Negotiated | Mode::Raw | Mode::After(_)) {
         h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"));
     }
-    let hv = |s: String| HeaderValue::from_str(&s).unwrap_or(HeaderValue::from_static(""));
-    h.insert("kunai-pin", hv(pin));
-    h.insert("kunai-version", hv(at.v.cid.clone()));
-    h.insert("kunai-number", hv(if at.v.n == at.latest { format!("{}; latest", at.v.n) } else { format!("{}; latest={}", at.v.n, at.latest) }));
-    h.insert("kunai-labels", HeaderValue::from_static(""));
+    shown_headers(h, &pin, &at, &tag, !page && (r.n.is_some() || g.version.is_some()));
+    if !ok {
+        h.remove(header::ETAG);
+    }
     Ok(res)
+}
+
+/// What `/about` answers: nothing about the content but its kind, and no name.
+fn about(s: &AppState, link: &str, at: &At, follow: &Follow, tag: Option<bool>, ends: Option<u64>, o: &Opened) -> Response {
+    let url = |p: &str| s.url(&format!("{link}{p}"));
+    let dir = o.top.entry.kind == Kind::Dir;
+    let kind = match (&o.found, &o.meta) {
+        // A commit that git made has its own author line.
+        (Found::Dir(..), Some(m)) if m.git.author.is_some() => "repository",
+        (Found::Dir(..), _) => "folder",
+        (Found::Small(c, b), _) if tree::is_text(c.entry.kind, b) => "text",
+        _ => "file",
+    };
+    let mut paths = serde_json::json!({ "raw": url("/raw"), "v": url("/v/{number}") });
+    let mut add = |k: &str, v: String| {
+        if let Some(o) = paths.as_object_mut() {
+            o.insert(k.into(), v.into());
+        }
+    };
+    if dir {
+        add("file", url("/raw/{path}"));
+        add("ls", url("/ls/{path}"));
+        add("bundle", url("/bundle"));
+    }
+    let fixed = matches!(follow, Follow::Version(_));
+    let wait = (!fixed).then(|| {
+        add("after", url("/after/{number}"));
+        serde_json::json!({
+            "seconds": s.cfg.wait_max,
+            "next": url(&format!("/after/{}", at.v.n)),
+            "how": "GET next: it answers with the next version as soon as there is one, or 204 when the time is up; then ask again. \
+                    Or GET the link with If-None-Match set to its ETag and Prefer: wait=<seconds>: 200 with the new version, or 304.",
+        })
+    });
+    axum::Json(serde_json::json!({
+        "kind": kind,
+        "pin": at.v.pin,
+        "version": at.v.cid,
+        "number": at.v.n,
+        "latest": at.latest,
+        "follows": match (follow, tag) {
+            (Follow::Version(_), _) => "version",
+            (Follow::Latest, _) => "default branch",
+            (_, Some(true)) => "tag",
+            _ => "branch",
+        },
+        "ends": ends,
+        "paths": paths,
+        "wait": wait,
+        "fork": false,
+        "help": s.url("/agents.txt"),
+    }))
+    .into_response()
 }
 
 /// A directory's README, when it is a file of one block that holds text.
@@ -546,14 +912,14 @@ pub fn get_command(s: &AppState, base: &str, path: &str) -> String {
 /// The answer for what is too large to read through the server
 /// (`KUNAI_LINK_MAX_BYTES`). The command repeats the link to whoever just
 /// used it; like every answer here it is `no-store`, and nothing logs it.
-fn too_large(s: &AppState, base: &str, path: &str, size: u64) -> Response {
+fn too_large(s: &AppState, base: &str, path: &str, size: u64) -> ApiError {
     let what = if path.is_empty() { "This folder" } else { "This file" };
     let t = format!(
-        "{what} has {size} bytes, more than this server reads out for a link ({}).\nRead it with the kunai command, which fetches it in parallel and checks it:\n\n  {}\n",
+        "{what} has {size} bytes, more than this server reads out for a link ({}). Read it with the kunai command, which fetches it in parallel and checks it: {}",
         s.cfg.link_max_bytes,
         get_command(s, base, path)
     );
-    (StatusCode::PAYLOAD_TOO_LARGE, [(header::CONTENT_TYPE, "text/plain; charset=utf-8")], t).into_response()
+    ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "too_large", t)
 }
 
 async fn raw_large(s: &AppState, ip: &str, c: Child, headers: &HeaderMap) -> ApiResult<Response> {

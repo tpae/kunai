@@ -590,6 +590,7 @@ async fn commit(s: &AppState, ip: &str, head: Head, versions: Vec<BatchVersion>,
     };
     s.db.write(write).await?;
     crate::grants::step("publish.committed");
+    s.waits.wake(&pin_s);
     drop(block_locks);
     drop(_pin_lock);
     s.kubo_wake.notify_one();

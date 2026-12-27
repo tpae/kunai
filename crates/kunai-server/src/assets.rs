@@ -227,9 +227,39 @@ pub async fn robots() -> Response {
     (h, format!("User-agent: *\n{text}")).into_response()
 }
 
+/// What an agent reads that knows nothing but a link: the same for everybody.
+pub async fn agents(axum::extract::State(s): axum::extract::State<crate::state::AppState>) -> Response {
+    guide("text/plain; charset=utf-8", agents_text(&s.cfg))
+}
+
+fn agents_text(cfg: &crate::config::Config) -> String {
+    include_str!("../../../docs/agents/agents.txt")
+        .replace("{{INSTALL}}", &cfg.install_command)
+        .replace("{{WAIT}}", &cfg.wait_max.to_string())
+        .replace("{{URL}}", cfg.public_url.trim_end_matches('/'))
+}
+
+/// The skill file for coding agents.
+pub async fn skill() -> Response {
+    guide("text/markdown; charset=utf-8", include_str!("../../../docs/agents/SKILL.md").into())
+}
+
+fn guide(ctype: &'static str, text: String) -> Response {
+    ([(header::CONTENT_TYPE, ctype), (header::CACHE_CONTROL, "public, max-age=86400")], text).into_response()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_guides_for_agents_are_short_and_filled_in() {
+        let cfg = crate::config::Config { public_url: "https://pins.example/".into(), wait_max: 41, ..crate::config::Config::for_tests("x", None) };
+        let t = agents_text(&cfg);
+        assert!(t.lines().count() < 80 && t.lines().all(|l| l.len() < 100 || l.contains(&cfg.install_command)), "{t}");
+        assert!(!t.contains("{{") && t.contains("https://pins.example/s/<token>") && t.contains("(41 s at the most)") && t.contains(&cfg.install_command));
+        assert!(include_str!("../../../docs/agents/SKILL.md").lines().count() < 60);
+    }
 
     /// Pages name the modules that app.js will load for them, and those that
     /// these import.

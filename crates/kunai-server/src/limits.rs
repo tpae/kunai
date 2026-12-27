@@ -170,7 +170,7 @@ pub fn disk_used_pct(path: &str) -> Option<f64> {
 /// how close the end is (D288). `df` counts the same way.
 fn used_pct(blocks: f64, free: f64, available: f64) -> Option<f64> {
     let used = blocks - free;
-    (used + available > 0.0).then(|| 100.0 * used / (used + available))
+    (used + available > 0.0).then_some(100.0 * used / (used + available))
 }
 
 /// Give freed blocks back to the system at once. glibc raises the size from

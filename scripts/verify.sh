@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Milestone gates. Each gate must pass before work on the next milestone
-# starts. Usage: scripts/verify.sh lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|all
+# starts. Usage: scripts/verify.sh lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|s13|all
 # Requires Docker (offline Kubo), the wasm32 target, wasm-bindgen-cli, Node
 # with Playwright, and the Python venv for the reference vectors
 # (KUNAI_VECTOR_PYTHON, see crates/kunai-core/vectors/gen_vectors.py).
@@ -506,11 +506,35 @@ s12() {
   scripts/browser-test.sh tests/browser/s12-together.cjs
 }
 
+# Session 13.
+s13() {
+  step "S13 A and B: tags, HEAD, held requests, what ends them, and their caps; a restart"
+  t -p kunai-server --test waits
+  t -p kunai-server --test links
+  step "S13 C: a link that explains itself, the guide, one answer for every dead link, and every code in SPEC.md"
+  t -p kunai-server --test agents
+  t -p kunai-server --lib -- the_guides_for_agents_are_short_and_filled_in
+  step "S13 D: kunai wait, the first run, and the fields of --json"
+  t -p kunai-cli --test agents
+  step "S13 E: the tools over MCP, by hand and with its authors' client; every command of docs/agents.md, with Claude Code and Codex"
+  t -p kunai-cli --lib -- mcp::tests
+  t -p kunai-cli --test mcp
+  scripts/agents-test.sh
+  step "S13 F: the whole loop, two processes and one server, on local disk and in MinIO"
+  t -p kunai-cli --test loop -- the_whole_loop
+  scripts/minio.sh start
+  s3store -p kunai-cli --test loop --test agents
+  s3store -p kunai-server --test waits --test agents
+  scripts/minio.sh stop
+  step "S13 B7: 10,000 requests held by one server"
+  scripts/waits-load.sh
+}
+
 case "${1:-all}" in
-  i2m0) i2m0 ;; i2b) i2b ;; i2c) i2c ;; s2) s2 ;; s3) s3 ;; s4) s4 ;; s5) s5 ;; s6) s6 ;; s7) s7 ;; s8) s8 ;; s9) s9 ;; s10) s10 ;; s11) s11 ;; s12) s12 ;;
+  i2m0) i2m0 ;; i2b) i2b ;; i2c) i2c ;; s2) s2 ;; s3) s3 ;; s4) s4 ;; s5) s5 ;; s6) s6 ;; s7) s7 ;; s8) s8 ;; s9) s9 ;; s10) s10 ;; s11) s11 ;; s12) s12 ;; s13) s13 ;;
   fuzz) fuzz ;; lint) lint ;; deps) deps ;; debug) debug ;; release) release ;; web) web ;;
   1) m1 ;; 2) m2 ;; 3) m3 ;; 4) m4 ;; 5) m5 ;; 6) m6 ;; 7) m7 ;; fixes) fixes ;;
-  all) all lint deps debug release web fuzz m1 m2 m3 m4 m5 m6 m7 fixes i2m0 i2b i2c s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 ;;
-  *) echo "usage: $0 lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|all" >&2; exit 2 ;;
+  all) all lint deps debug release web fuzz m1 m2 m3 m4 m5 m6 m7 fixes i2m0 i2b i2c s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13 ;;
+  *) echo "usage: $0 lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|s13|all" >&2; exit 2 ;;
 esac
 echo; echo "verify ${1:-all}: passed"

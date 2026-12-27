@@ -32,6 +32,10 @@ pub struct Inner {
     pub canary: crate::canary::Canary,
     pub sample: crate::sample::Sample,
     pub work: crate::work::Work,
+    /// Requests held until a pin changes.
+    pub waits: crate::waits::Waits,
+    /// Keys unwrapped to answer a request for a share link.
+    pub link_keys: std::sync::atomic::AtomicU64,
     pub cfg: Config,
     pub db: Db,
     pub store: Store,
@@ -190,6 +194,8 @@ impl AppState {
             canary,
             sample: Default::default(),
             work: Default::default(),
+            waits: Default::default(),
+            link_keys: Default::default(),
         }));
         crate::kubo_queue::trim_all(&s)?;
         Ok(s)
@@ -346,6 +352,8 @@ pub fn router(state: AppState) -> Router {
         .route("/static/{build}/{file}", get(crate::assets::versioned))
         .route("/static/{file}", get(crate::assets::unversioned))
         .route("/robots.txt", get(crate::assets::robots))
+        .route("/agents.txt", get(crate::assets::agents))
+        .route("/agents/skill.md", get(crate::assets::skill))
         .route("/p/{*rest}", get(serve::private))
         .route("/v/{*rest}", get(serve::private))
         .route("/s/{*rest}", get(crate::link::serve))
@@ -355,6 +363,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/grants/list", post(crate::grants::list))
         .route("/api/v1/grants/revoke", post(crate::grants::revoke))
         .route("/api/v1/grants/{lookup}", get(crate::grants::lookup))
+        .route("/api/v1/grants/{lookup}/after/{seq}", get(crate::grants::after))
         .route("/api/v1/publish", post(api::publish))
         .route("/api/v1/unpin", post(api::unpin))
         .route("/api/v1/prune", post(api::prune))
@@ -382,6 +391,8 @@ pub fn router(state: AppState) -> Router {
         .route(crate::repo::STAGE_CAR, post(crate::repo::stage_car))
         .layer(axum::middleware::from_fn(crate::guard::catch))
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::guard::bodies))
+        // Inside the counting, so that what an error says is counted as sent.
+        .layer(axum::middleware::from_fn(crate::error::tell))
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::stats::count))
         .layer(axum::middleware::from_fn(crate::guard::heads))
         .layer(axum::middleware::from_fn_with_state(std::sync::Arc::new(headers::Addresses::new(&state)), headers::security))

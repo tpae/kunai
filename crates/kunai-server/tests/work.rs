@@ -16,7 +16,7 @@ fn body(seed: &Seed, index: u64) -> (String, Vec<u8>) {
 }
 
 fn post(s: &Server, path: &str, body: &[u8], answer: Option<&str>) -> (u16, Value) {
-    let mut r = http().post(s.url(path)).body(body.to_vec());
+    let mut r = http().post(s.url(path)).header("Accept", "application/json").body(body.to_vec());
     if let Some(a) = answer {
         r = r.header(work::HEADER, a);
     }

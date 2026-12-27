@@ -389,6 +389,9 @@ protect the server:
 | `KUNAI_PLANS` | the shipped plans | The file with this instance's plans (see [plans.md](plans.md)) |
 | `KUNAI_STAGED_TTL_SECS` | 86400 | How long uploaded blocks wait for their publish. An interrupted upload can be resumed for this long |
 | `KUNAI_RATE_LINK_BURST` / `_PER_MIN` | 300 / 300 | Requests that use a share link, per client address |
+| `KUNAI_WAIT_MAX` | 50 | The longest that a request may wait for a new version, in seconds. A proxy in front has to allow a little more. 0: nothing waits |
+| `KUNAI_WAITS_PER_LINK` / `KUNAI_WAITS_PER_IP` | 64 / 64 | Requests that wait at one time, for one link and from one client address. More get 429 |
+| `KUNAI_WAITS` | half of `KUNAI_MAX_CONNECTIONS` | Requests that wait at one time, in all. Each keeps a connection open |
 | `KUNAI_RATE_LINK_MISS_BURST` / `_PER_MIN` | 30 / 10 | Links that do not work, per client address. Over it, all links are refused for that address with 429 |
 | `KUNAI_RATE_REPORTS_PER_HOUR` | 10 | Reports per client address |
 | `KUNAI_LINK_MAX_BYTES` | 1 GiB | A file or folder larger than this is not read out through a share link's own address: it answers with the `kunai get` command that fetches it |
@@ -534,6 +537,9 @@ is then `{"timestamp":…,"level":"INFO","target":"kunai_server::headers","field
 | Metric | What |
 | --- | --- |
 | `kunai_up`, `kunai_accepting_pins`, `kunai_kubo_up` | 1 or 0 |
+| `kunai_waits` | Requests that wait for a new version now |
+| `kunai_waits_total{result}` | Those that ended: `changed`, `time` (nothing new), `ended` (the link did), `stopped` (the server did), `left` (the client did), `refused` (over a cap) |
+| `kunai_link_keys_total` | Keys that share links gave the server, each for one request. A 304 and a wait add none |
 | `kunai_requests_total{method,route,status}` | Requests. The route is its pattern. Status 0: it ended without an answer |
 | `kunai_request_seconds{method,route}` | A histogram of the time until the answer began |
 | `kunai_received_bytes_total`, `kunai_sent_bytes_total` | Bytes of bodies |

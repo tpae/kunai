@@ -93,6 +93,31 @@ enum Cmd {
         #[arg(long)]
         accept_rollback: bool,
     },
+    /// Wait until what a share link follows has a newer version, then print
+    /// that version as `kunai get` does. Without --after, newer than what the
+    /// link shows now. Several published at once are given one after another.
+    /// The instance learns the link's lookup ID, never the link. Ends with 3
+    /// when --timeout runs out first, and with 1 when the link ends.
+    Wait {
+        link: String,
+        /// The next version after this number, which may be there already.
+        #[arg(long, value_name = "N")]
+        after: Option<u64>,
+        /// The longest to wait for a version: 30s, 10m, 2h, ... No limit when
+        /// left out.
+        #[arg(long, value_name = "TIME")]
+        timeout: Option<String>,
+        /// Go on waiting, and run this command (with `sh -c`) for each new
+        /// version. The content is on its standard input, and KUNAI_NUMBER,
+        /// KUNAI_VERSION and KUNAI_PIN say which version it is. Waiting ends
+        /// when the command fails.
+        #[arg(long, value_name = "COMMAND")]
+        exec: Option<String>,
+    },
+    /// Serve kunai's commands as tools to an agent on this machine, by the
+    /// Model Context Protocol over standard input and output. It opens no
+    /// port. An agent's client starts this; see docs/agents.md.
+    Mcp,
     /// List a pin's versions, verified back to version 1. With --path (or a
     /// link to a path), what that path of a repository was in each version.
     History {
@@ -469,6 +494,11 @@ fn span(s: &str) -> Option<u64> {
     n.bytes().all(|b| b.is_ascii_digit()).then_some(n)?.parse::<u64>().ok().filter(|n| (1..=36_500).contains(n)).map(|n| n * unit)
 }
 
+/// Seconds in `30s` too, or in a bare number.
+fn seconds(s: &str) -> Option<u64> {
+    s.strip_suffix('s').unwrap_or(s).parse().ok().or_else(|| span(s))
+}
+
 /// `--expires` and `--share`: seconds from now, or None for `never`.
 fn lifetime(s: &str) -> Result<Option<u64>> {
     if s == "never" {
@@ -602,33 +632,38 @@ fn get_repo(json: bool, inst: &Instance, rv: &dir::RepoVersion, path: &str, outp
             )
         });
     }
-    match dir::resolve(inst, rv, path)? {
-        dir::At::File(c) => {
-            if json {
-                // Text is a file of one block (`tree::is_text`).
-                let text = if c.entry.kind == kunai_core::tree::Kind::Chunked { None } else { String::from_utf8(dir::read_file(inst, &c)?).ok() };
-                let v = serde_json::json!({ "path": path, "kind": dir::kind_name(&c), "size": c.entry.size, "text": text });
-                return print(true, &v, |_| {});
+    let at = dir::resolve(inst, rv, path)?;
+    let v = match &at {
+        _ if !json => return wait::write_plain(inst, &at, &mut std::io::stdout()),
+        dir::At::File(c) => serde_json::json!({ "path": path, "kind": dir::kind_name(c), "size": c.entry.size, "text": wait::text_of(inst, c)? }),
+        dir::At::Dir(node) => wait::entries(&dir::list(inst, node)?).into(),
+    };
+    print(true, &v, |_| {})
+}
+
+/// `kunai wait`: one version, or each of them given to a command.
+fn wait_cmd(json: bool, instance: &str, link: &str, after: Option<u64>, timeout: Option<&str>, exec: Option<&str>) -> Result<()> {
+    let limit = timeout.map(|t| seconds(t).with_context(|| format!("{t:?} is not a length of time: give 30s, 10m or 2h"))).transpose()?;
+    let (l, inst) = parse_link(link, instance)?;
+    let inst = inst.with_fresh(fresh(false));
+    let mut w = wait::Waiter::new(&inst, &l, after)?;
+    let path = l.path.as_deref().unwrap_or("");
+    loop {
+        let r = match w.next(limit.map(|l| std::time::Instant::now() + std::time::Duration::from_secs(l))) {
+            Err(e) if json && exec.is_none() && e.is::<wait::TimedOut>() => {
+                print(true, &serde_json::json!({ "changed": false, "n": w.after }), |_| {})?;
+                return Err(e);
             }
-            if c.entry.kind == kunai_core::tree::Kind::Chunked {
-                return dir::read_file_to(inst, &c, None, &mut std::io::stdout());
+            r => r?,
+        };
+        let v = wait::show(&inst, &r, path)?;
+        match exec {
+            Some(c) => v.run(&inst, c, json)?,
+            None if json => return print(true, &v.json(&inst)?, |_| {}),
+            None => {
+                eprintln!("version {}", v.n());
+                return v.plain(&inst, &mut std::io::stdout());
             }
-            let bytes = dir::read_file(inst, &c)?;
-            std::io::Write::write_all(&mut std::io::stdout(), &bytes)?;
-            Ok(())
-        }
-        dir::At::Dir(node) => {
-            let children = dir::list(inst, &node)?;
-            let v: Vec<serde_json::Value> = children
-                .iter()
-                .map(|c| serde_json::json!({ "name": c.entry.name, "kind": dir::kind_name(c), "size": c.entry.size, "cid": c.cid.to_string() }))
-                .collect();
-            print(json, &v, |_| {
-                for c in &children {
-                    let slash = if c.entry.kind == kunai_core::tree::Kind::Dir { "/" } else { "" };
-                    println!("{}\t{}\t{}{slash}", dir::kind_name(c), c.entry.size, shown(&c.entry.name));
-                }
-            })
         }
     }
 }
@@ -858,6 +893,9 @@ fn verify_report(src: &dyn Source, r: &Reader, source: String) -> Result<Report>
     })
 }
 
+/// What `kunai wait` ends with when its time is up (2 is a bad command line).
+const TIMED_OUT: u8 = 3;
+
 fn main() -> std::process::ExitCode {
     // `kunai links | head -1`: end when the reader has gone, as other commands
     // do. Rust ignores the signal, and printing then panics.
@@ -870,6 +908,11 @@ fn main() -> std::process::ExitCode {
     kunai_cli::private::close(&kunai_cli::config_dir());
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
+        // Not a failure: a script tells the two apart by the code.
+        Err(e) if e.is::<wait::TimedOut>() => {
+            eprintln!("{e}");
+            std::process::ExitCode::from(TIMED_OUT)
+        }
         Err(e) => {
             kunai_cli::say_error("Error: ", &e);
             std::process::ExitCode::FAILURE
@@ -995,6 +1038,8 @@ fn run() -> Result<()> {
             }
             print(json, &g, |g| print!("{}", g.text))
         }
+        Cmd::Wait { link, after, timeout, exec } => wait_cmd(json, &cli.instance, &link, after, timeout.as_deref(), exec.as_deref()),
+        Cmd::Mcp => mcp::serve(&cli.instance),
         Cmd::Diff { link, of, from, to, path, name_only, accept_rollback } => {
             let (l, inst) = parse_link(&link, &cli.instance)?;
             let inst = inst.with_fresh(fresh(accept_rollback));

@@ -1,10 +1,70 @@
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
 /// The code of the error an answer reports, for `stats`.
 #[derive(Clone, Copy)]
 pub struct Code(pub &'static str);
+
+/// Every code there is. They do not change; SPEC.md, "Errors", says what each means.
+pub const CODES: &[&str] = &[
+    "account_required",
+    "bad_request",
+    "blocked",
+    "busy",
+    "byte_budget",
+    "conflict",
+    "denied",
+    "encoding",
+    "hash",
+    "instance_full",
+    "internal",
+    "invalid",
+    "key",
+    "length_required",
+    "link",
+    "method_not_allowed",
+    "missing_block",
+    "never_changes",
+    "new_accounts",
+    "not_found",
+    "plan_limit",
+    "range",
+    "rate_limited",
+    "removed",
+    "removed_by_instance",
+    "reports_full",
+    "signature",
+    "store_unavailable",
+    "timeout",
+    "too_large",
+    "too_many_waits",
+    "unauthorized",
+    "unclaimed_full",
+    "unclaimed_limit",
+    "upload_budget",
+    "version_not_found",
+    "work_required",
+];
+
+/// What an error says, kept beside the answer: `told` writes it as the client
+/// asked for it.
+#[derive(Clone, Debug)]
+pub struct Said {
+    pub code: &'static str,
+    pub message: String,
+    pub extra: Option<serde_json::Value>,
+}
+
+impl Said {
+    fn json(&self) -> serde_json::Value {
+        let mut body = json!({ "error": self.code, "message": self.message });
+        if let (Some(x), Some(o)) = (&self.extra, body.as_object_mut()) {
+            o.insert(if self.code == "work_required" { "work" } else { "current" }.into(), x.clone());
+        }
+        body
+    }
+}
 
 /// An API error. Always `no-store`; JSON for API routes, plain text otherwise.
 #[derive(Debug)]
@@ -22,6 +82,7 @@ pub type ApiResult<T> = Result<T, ApiError>;
 
 impl ApiError {
     pub fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
+        debug_assert!(CODES.contains(&code), "{code} is not in CODES");
         ApiError { status, code, message: message.into(), extra: None, plain: false, retry_after: None }
     }
     /// 429, with the time after which the same request can succeed.
@@ -59,6 +120,9 @@ impl ApiError {
     pub fn internal(e: impl std::fmt::Display) -> Self {
         tracing::error!("internal error: {e}");
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "internal error")
+    }
+    pub fn said(&self) -> Said {
+        Said { code: self.code, message: self.message.clone(), extra: self.extra.clone() }
     }
     pub fn plain(mut self) -> Self {
         self.plain = true;
@@ -101,21 +165,68 @@ impl From<rusqlite::Error> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let code = Code(self.code);
-        let mut r = if self.plain {
-            (self.status, format!("{}\n", self.message)).into_response()
-        } else {
-            let mut body = json!({ "error": self.code, "message": self.message });
-            if let (Some(x), Some(o)) = (self.extra, body.as_object_mut()) {
-                o.insert(if self.code == "work_required" { "work" } else { "current" }.into(), x);
-            }
-            (self.status, axum::Json(body)).into_response()
-        };
+        let (code, said) = (Code(self.code), self.said());
+        let mut r =
+            if self.plain { (self.status, format!("{}\n", self.message)).into_response() } else { (self.status, axum::Json(said.json())).into_response() };
         r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         r.extensions_mut().insert(code);
+        r.extensions_mut().insert(said);
         if let Some(s) = self.retry_after {
             r.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(s));
         }
         r
     }
+}
+
+/// Whether a client asks for errors as JSON. Releases of the CLI and the git
+/// helper from before there was a choice do not say so and need it.
+pub fn wants_json(h: &HeaderMap) -> bool {
+    let is = |k, f: fn(&str) -> bool| h.get(k).and_then(|v| v.to_str().ok()).is_some_and(f);
+    is(header::ACCEPT, |a| a.contains("application/json")) || is(header::USER_AGENT, |u| ["kunai-cli/", "git-remote-kunai/"].iter().any(|k| u.starts_with(k)))
+}
+
+/// The code of an error, for whoever gets no body, or a page.
+pub const HEADER: &str = "kunai-error";
+
+/// `told` for every request under `/s/` and `/api/`.
+pub async fn tell(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let ours = ["/s/", "/api/"].iter().any(|p| req.uri().path().starts_with(p));
+    let json = wants_json(req.headers());
+    let r = next.run(req).await;
+    if ours { told(r, json) } else { r }
+}
+
+/// An error under `/s/` or `/api/` as it is sent: its code and one sentence,
+/// as a line of text, or as JSON. Also what is refused before a handler sees
+/// it, such as a method that an address does not take.
+pub fn told(r: Response, json: bool) -> Response {
+    let status = r.status();
+    if !status.is_client_error() && !status.is_server_error() {
+        return r;
+    }
+    let said = r.extensions().get::<Said>().cloned().unwrap_or_else(|| {
+        let (code, message) = match status {
+            StatusCode::NOT_FOUND => ("not_found", "there is nothing at this address"),
+            StatusCode::METHOD_NOT_ALLOWED => ("method_not_allowed", "this address does not take this method"),
+            StatusCode::REQUEST_TIMEOUT => ("timeout", "the request took too long"),
+            StatusCode::PAYLOAD_TOO_LARGE => ("too_large", "the request is too large"),
+            StatusCode::RANGE_NOT_SATISFIABLE => ("range", "the file has no such bytes"),
+            s if s.is_client_error() => ("bad_request", "the request cannot be read"),
+            _ => ("internal", "internal error"),
+        };
+        Said { code, message: message.into(), extra: None }
+    });
+    let (mut parts, body) = r.into_parts();
+    parts.headers.insert(HEADER, HeaderValue::from_static(said.code));
+    let page = parts.headers.get(header::CONTENT_TYPE).is_some_and(|t| t.as_bytes().starts_with(b"text/html"));
+    if page {
+        return Response::from_parts(parts, body);
+    }
+    for k in [header::CONTENT_LENGTH, header::CONTENT_TYPE, header::TRANSFER_ENCODING] {
+        parts.headers.remove(k);
+    }
+    let kind = if json { "application/json" } else { "text/plain; charset=utf-8" };
+    parts.headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+    let body = if json { said.json().to_string() } else { format!("{}: {}\n", said.code, said.message) };
+    Response::from_parts(parts, axum::body::Body::from(body))
 }

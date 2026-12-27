@@ -26,6 +26,12 @@ pub fn all<const N: usize>(args: [Option<&str>; N]) -> Result<[String; N]> {
     Ok(out)
 }
 
+/// The links in `KUNAI_LINK`.
+pub fn set() -> Result<Vec<String>> {
+    let l: Vec<String> = std::env::var(ENV).unwrap_or_default().split_whitespace().map(String::from).collect();
+    if l.is_empty() { bail!("KUNAI_LINK is not set") } else { Ok(l) }
+}
+
 pub fn one(arg: Option<&str>) -> Result<String> {
     all([arg]).map(|[l]| l)
 }

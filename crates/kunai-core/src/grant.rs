@@ -7,10 +7,10 @@
 
 use crate::access::{Access, Shared};
 use crate::cids::Cid;
-use crate::crypto::{AD_GRANT_BODY, AD_GRANT_OWN, ad_grant, open_padded, seal_padded};
+use crate::crypto::{AD_GRANT_BODY, AD_GRANT_OWN, ad_grant, open_padded_as, seal_padded_as};
 use crate::keys::{NodeKey, Secret, Seed, Tag, hkdf32, random_bytes};
 use crate::names::Handle;
-use crate::records::{DOMAIN_GRANT, GRAPH, Signed, from_cbor_strict, to_cbor};
+use crate::records::{DOMAIN_GRANT, Ext, Origin, SigEntry, Signed, V4, from_cbor_strict, from_sealed, to_cbor};
 use crate::signed_record;
 use crate::util::{b64url, key_from_b64url};
 use crate::wire::GrantBody;
@@ -73,6 +73,10 @@ pub struct Grant {
     pub lookup: Vec<u8>,
     /// The one version this link shows, or null to follow the latest.
     pub version: Option<Cid>,
+    /// The handle of the branch or tag the link follows, when it is not the
+    /// default branch. Since schema 4; before, only the sealed body says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follows: Option<serde_bytes::ByteBuf>,
     /// [`Wrapped`], sealed under the token's wrapping key.
     #[serde(with = "serde_bytes")]
     pub body: Vec<u8>,
@@ -84,10 +88,17 @@ pub struct Grant {
     /// Seconds after first use.
     pub window: Option<u64>,
     pub created: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ext: Option<Ext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crit: Option<Vec<String>>,
+    /// Before schema 4.
     #[serde(with = "serde_bytes", default, skip_serializing_if = "Vec::is_empty")]
     pub sig: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sigs: Vec<SigEntry>,
 }
-signed_record!(Grant, DOMAIN_GRANT, "grant", GRAPH);
+signed_record!(Grant, DOMAIN_GRANT, "grant", v4);
 
 /// What a holder of the token gets.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
@@ -97,12 +108,19 @@ struct Wrapped {
     epoch: u64,
     name: Option<String>,
     route: Vec<serde_bytes::ByteBuf>,
-    /// The branch or tag the link follows: its handle and its name.
+    /// The branch or tag the link follows: its handle and its name. Both are
     /// left out when it follows the default branch or shows one version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     follow: Option<serde_bytes::ByteBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "ref")]
     name_of: Option<String>,
+    /// The owner lets whoever has the link make a fork.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    fork: bool,
+    /// What the pin is a fork of, for a link to a path: its holder cannot open
+    /// the metadata of a version, which says it to everybody else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    forked: Option<Origin>,
 }
 
 /// What the owner sees in the list of a pin's links.
@@ -115,6 +133,9 @@ pub struct Note {
     /// branch or one version.
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "ref")]
     pub follows: Option<String>,
+    /// Whether its reader may make a fork.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fork: bool,
 }
 
 /// What a new link gives.
@@ -131,6 +152,10 @@ pub struct Terms<'a> {
     pub label: Option<&'a str>,
     pub expires: Option<u64>,
     pub window: Option<u64>,
+    /// Whether its reader may make a fork.
+    pub fork: bool,
+    /// What the pin is a fork of.
+    pub forked: Option<Origin>,
 }
 
 impl Grant {
@@ -142,6 +167,11 @@ impl Grant {
     pub fn check_shape(&self) -> Result<()> {
         self.lookup32()?;
         let bad = |m: &str| Err(Error::Record(format!("grant: {m}")));
+        if let Some(f) = &self.follows
+            && (self.schema < V4 || f.len() != 16 || self.version.is_some())
+        {
+            return bad("what it follows is a handle of 16 bytes, in schema 4, and not beside a version");
+        }
         if self.expires.is_some_and(|e| e <= self.created) {
             return bad("it ends before it begins");
         }
@@ -168,25 +198,33 @@ impl Grant {
     /// [`Grant::decode`].
     pub fn open(&self, wrap: &[u8; 32]) -> Result<Access> {
         let (pin, lookup) = (*self.pin_id()?.public(), self.lookup32()?);
-        let bytes = open_padded(wrap, &ad_grant(AD_GRANT_BODY, &pin, &lookup), &self.body, "grant")?;
-        let w: Wrapped = from_cbor_strict(&bytes)?;
+        let bytes = open_padded_as(self.schema, wrap, &ad_grant(AD_GRANT_BODY, &pin, &lookup), &self.body, "grant")?;
+        let w: Wrapped = from_sealed(self.schema, &bytes)?;
         let key = w.key.as_slice().try_into().map_err(|_| Error::Decrypt("grant"))?;
         let route = w.route.iter().map(|t| Tag::try_from(t.as_slice()).map_err(|_| Error::Decrypt("grant"))).collect::<Result<Vec<_>>>()?;
         if w.name.is_some() == route.is_empty() {
             return Err(Error::Record("a grant for a path has a name and a route".into()));
+        }
+        if self.schema >= V4 && self.follows != w.follow {
+            return Err(Error::Record("a grant follows the name that its signed part says".into()));
         }
         let follow = match (w.follow, w.name_of) {
             (None, None) => None,
             (Some(h), Some(n)) if self.version.is_none() => Some((Handle::try_from(h.as_slice()).map_err(|_| Error::Decrypt("grant"))?, n)),
             _ => return Err(Error::Record("a grant follows a name or shows a version".into())),
         };
-        Ok(Access::Shared(Shared { key: NodeKey::new(pin, w.epoch, key), name: w.name, route, version: self.version, follow }))
+        Ok(Access::Shared(Shared { key: NodeKey::new(pin, w.epoch, key), name: w.name, route, version: self.version, follow, fork: w.fork, forked: w.forked }))
+    }
+
+    /// The handle of the name it follows, as its open part says it.
+    pub fn followed(&self) -> Option<crate::names::Handle> {
+        self.follows.as_ref().and_then(|h| h[..].try_into().ok())
     }
 
     /// The owner's own note about this link.
     pub fn note(&self, owner_key: &[u8; 32]) -> Result<Note> {
-        let bytes = open_padded(owner_key, &ad_grant(AD_GRANT_OWN, self.pin_id()?.public(), &self.lookup32()?), &self.own, "link's note")?;
-        from_cbor_strict(&bytes)
+        let bytes = open_padded_as(self.schema, owner_key, &ad_grant(AD_GRANT_OWN, self.pin_id()?.public(), &self.lookup32()?), &self.own, "link's note")?;
+        from_sealed(self.schema, &bytes)
     }
 
     /// Decode and check a grant record: canonical, signed by its pin.
@@ -231,20 +269,26 @@ pub fn prepare_grant(seed: &Seed, index: u64, instance: &str, token: &Token, t: 
         route: t.route.iter().map(|t| serde_bytes::ByteBuf::from(t.to_vec())).collect(),
         follow: t.follow.map(|f| serde_bytes::ByteBuf::from(f.0.to_vec())),
         name_of: t.follow.map(|f| f.1.into()),
+        fork: t.fork,
+        forked: t.forked.clone().filter(|_| !path.is_empty()),
     };
-    let own = Note { path: path.join("/"), label: label.map(Into::into), follows: t.follow.map(|f| f.1.into()) };
+    let own = Note { path: path.join("/"), label: label.map(Into::into), follows: t.follow.map(|f| f.1.into()), fork: t.fork };
     let g = Grant {
-        schema: GRAPH,
+        schema: V4,
         origin: crate::util::origin(instance)?,
         pin: pin.to_vec(),
         lookup: lookup.to_vec(),
         version: t.version,
-        body: seal_padded(&token.wrap(), &ad_grant(AD_GRANT_BODY, &pin, &lookup), &to_cbor(&body)),
-        own: seal_padded(&seed.owner_key(index), &ad_grant(AD_GRANT_OWN, &pin, &lookup), &to_cbor(&own)),
+        follows: t.follow.map(|f| f.0.to_vec().into()),
+        body: seal_padded_as(V4, &token.wrap(), &ad_grant(AD_GRANT_BODY, &pin, &lookup), &to_cbor(&body)),
+        own: seal_padded_as(V4, &seed.owner_key(index), &ad_grant(AD_GRANT_OWN, &pin, &lookup), &to_cbor(&own)),
         expires: t.expires,
         window: t.window,
         created: now,
+        ext: None,
+        crit: None,
         sig: vec![],
+        sigs: vec![],
     }
     .sign_with(&pk);
     g.check_shape()?;

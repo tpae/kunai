@@ -127,6 +127,8 @@ pub struct Session {
     pub which: Which,
     pub progress: bool,
     pub listed: Option<Listed>,
+    /// What a new pin is a fork of, for the first push to it.
+    pub forked: Option<kunai_core::records::Origin>,
     /// Root keys by epoch.
     keys: Mutex<HashMap<u64, NodeKey>>,
     /// Counters for the last fetch.
@@ -154,6 +156,7 @@ impl Session {
             which,
             progress: false,
             listed: None,
+            forked: None,
             keys: Default::default(),
             stats: Stats::default(),
         };

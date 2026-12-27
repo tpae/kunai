@@ -92,6 +92,7 @@ pub async fn pin(s: &AppState, r: &PinRow, by: By, reason: &str) -> Result<Optio
         tx.execute("DELETE FROM claims WHERE pin = ?1", [id])?;
         crate::grants::delete_of_pin(tx, id)?;
         crate::stamps::delete_of_pin(tx, id)?;
+        tx.execute("DELETE FROM aside WHERE pin = ?1", [id])?;
         crate::purge::add(s, tx, &purge, crate::purge::HOLD)?;
         Ok(Some(purge))
     };

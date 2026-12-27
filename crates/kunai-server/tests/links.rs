@@ -652,7 +652,18 @@ fn bad_grants_are_refused() {
     let key = seed.root_key(kunai_cli::index_of(&seed, &other).unwrap(), 0);
     let t2 = Token::generate();
     let wrong = kunai_core::keys::NodeKey::new(*seed.pin_key(index).public().first_chunk().unwrap(), 0, *key.secret());
-    let terms = kunai_core::grant::Terms { key: &wrong, path: "", route: &[], version: None, label: None, expires: None, window: None, follow: None };
+    let terms = kunai_core::grant::Terms {
+        key: &wrong,
+        path: "",
+        route: &[],
+        version: None,
+        label: None,
+        expires: None,
+        window: None,
+        follow: None,
+        fork: false,
+        forked: None,
+    };
     assert_eq!(send(&kunai_core::grant::prepare_grant(&seed, index, &s.base, &t2, &terms, now()).unwrap()), 201);
     assert_eq!(text(&format!("{}/s/{}", s.base, t2.text())), (404, DEAD.into()));
 }

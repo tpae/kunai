@@ -48,7 +48,11 @@ fn the_last_version_number_has_no_next() {
             created: 0,
             enc,
             author: None,
+            after: None,
+            ext: None,
+            crit: None,
             sig: vec![],
+            sigs: vec![],
         };
         r.sign_with(&k)
     };

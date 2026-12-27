@@ -5,10 +5,10 @@
 //! The names themselves are sealed under a key that the pin's root key gives.
 
 use crate::cids::Cid;
-use crate::crypto::{ad_names, ad_names_own, open_padded, seal_padded};
+use crate::crypto::{ad_names, ad_names_own, open_padded_as, seal_padded_as};
 use crate::git::{self, Oid};
 use crate::keys::{NodeKey, Seed, hkdf32};
-use crate::records::{GRAPH, HeadNames, HeadRecord, Rekeyed, Signed, VersionRecord, from_cbor_strict, to_cbor};
+use crate::records::{HeadNames, HeadRecord, Origin, Rekeyed, Signed, V4, VersionRecord, from_sealed, to_cbor};
 use crate::verify::{self, PinState};
 use crate::{Error, MAX_HEAD, Result};
 use serde::{Deserialize, Serialize};
@@ -89,6 +89,12 @@ struct SealedRef {
 struct Sealed {
     default: Option<String>,
     refs: Vec<SealedRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    forked: Option<Origin>,
+    /// A version and the block that holds the proof of its timestamp, in order
+    /// of the versions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    proofs: Vec<(Cid, Cid)>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -140,7 +146,15 @@ pub struct Names {
     /// The owner wants new blocks of this pin not to be compressed. Only the
     /// owner can read it.
     pub plain: bool,
+    /// What the pin is a fork of. Every version says it too.
+    pub forked: Option<Origin>,
+    /// The blocks that hold the proofs of versions' timestamps.
+    pub proofs: BTreeMap<Cid, Cid>,
 }
+
+/// Most proofs that a head names. Those after them stay with the instance
+/// that has them.
+pub const MAX_PROOFS: usize = 4_000;
 
 impl Names {
     /// The names of a pin at `state`, for its owner.
@@ -149,7 +163,7 @@ impl Names {
         let own = match &state.names {
             Some(h) => {
                 let pin = *state.pin.public();
-                from_cbor_strict::<Own>(&open_padded(&seed.owner_key(index), &ad_names_own(&pin), &h.own, "owner's names")?)?
+                from_sealed::<Own>(state.schema, &open_padded_as(state.schema, &seed.owner_key(index), &ad_names_own(&pin), &h.own, "owner's names")?)?
             }
             None => Own { rekeyed: verify::open_note(&state.record, &seed.owner_key(index)).unwrap_or_default().rekeyed, plain: false },
         };
@@ -162,7 +176,8 @@ impl Names {
     pub fn open(state: &PinState, root: &NodeKey) -> Result<Names> {
         let Some(h) = &state.names else {
             // A head from before names: one branch.
-            let id = verify::open_meta(&state.record, root)?.git.id20()?;
+            let meta = verify::open_meta(&state.record, root)?;
+            let id = meta.git.id20()?;
             return Ok(Names {
                 default: Some(MAIN.into()),
                 refs: [(MAIN.to_string(), Ref::commit(state.version, id))].into(),
@@ -171,13 +186,15 @@ impl Names {
                 epoch: state.record.enc.epoch,
                 rekeyed: vec![],
                 plain: false,
+                forked: None,
+                proofs: BTreeMap::new(),
             });
         };
         if root.pin != *state.pin.public() || root.epoch != h.epoch {
             return Err(Error::Decrypt("this key does not open the pin's names"));
         }
         let bad = |m: &str| Error::Record(format!("names: {m}"));
-        let s: Sealed = from_cbor_strict(&open_padded(&names_key(root), &ad_names(&root.pin), &h.sealed, "names")?)?;
+        let s: Sealed = from_sealed(state.schema, &open_padded_as(state.schema, &names_key(root), &ad_names(&root.pin), &h.sealed, "names")?)?;
         if s.refs.len() != h.refs.len() {
             return Err(bad("the sealed names are not those of the record"));
         }
@@ -203,7 +220,23 @@ impl Names {
         {
             return Err(bad("the default branch is not what the head names"));
         }
-        Ok(Names { default: s.default, refs, kept: h.kept.clone(), last: h.last, epoch: h.epoch, rekeyed: vec![], plain: false })
+        if s.proofs.len() > MAX_PROOFS {
+            return Err(bad("too many proofs"));
+        }
+        if let Some(f) = &s.forked {
+            f.pin_id()?;
+        }
+        Ok(Names {
+            default: s.default,
+            refs,
+            kept: h.kept.clone(),
+            last: h.last,
+            epoch: h.epoch,
+            rekeyed: vec![],
+            plain: false,
+            forked: s.forked,
+            proofs: s.proofs.into_iter().collect(),
+        })
     }
 
     /// The version of the default branch, if there is one.
@@ -216,6 +249,15 @@ impl Names {
     }
     pub fn tags(&self) -> impl Iterator<Item = (&str, &Ref)> {
         self.refs.iter().filter_map(|(n, r)| Some((n.strip_prefix(TAGS)?, r)))
+    }
+
+    /// Name the blocks of more proofs, while there is room.
+    pub fn add_proofs(&mut self, more: &[(Cid, Cid)]) {
+        for (version, block) in more {
+            if self.proofs.len() < MAX_PROOFS || self.proofs.contains_key(version) {
+                self.proofs.insert(*version, *block);
+            }
+        }
     }
 
     /// Keep a version that is about to lose its name.
@@ -250,7 +292,7 @@ impl Names {
             None => fallback,
         };
         let h = HeadRecord {
-            schema: GRAPH,
+            schema: V4,
             pin: pin.to_vec(),
             seq,
             head,
@@ -260,10 +302,23 @@ impl Names {
                 epoch: self.epoch,
                 refs,
                 kept: self.kept.iter().filter(|k| !tips.contains(k)).copied().collect(),
-                sealed: seal_padded(&names_key(&root), &ad_names(&pin), &to_cbor(&Sealed { default: self.default.clone(), refs: sealed })),
-                own: seal_padded(&seed.owner_key(index), &ad_names_own(&pin), &to_cbor(&Own { rekeyed: self.rekeyed.clone(), plain: self.plain })),
+                sealed: seal_padded_as(
+                    V4,
+                    &names_key(&root),
+                    &ad_names(&pin),
+                    &to_cbor(&Sealed {
+                        default: self.default.clone(),
+                        refs: sealed,
+                        forked: self.forked.clone(),
+                        proofs: self.proofs.iter().map(|(v, b)| (*v, *b)).collect(),
+                    }),
+                ),
+                own: seal_padded_as(V4, &seed.owner_key(index), &ad_names_own(&pin), &to_cbor(&Own { rekeyed: self.rekeyed.clone(), plain: self.plain })),
             }),
+            ext: None,
+            crit: None,
             sig: vec![],
+            sigs: vec![],
         }
         .sign_with(&key);
         let size = h.encode().len();

@@ -901,8 +901,16 @@ fn serving_repository_paths() {
                 let r = get(&format!("{base}{path}"), html, None);
                 assert_eq!(r.status(), 403, "{base}{path}");
                 not_public(&r);
-                // The pin's ID is random: it can contain "s0".
-                let body = r.text().unwrap().replace(&pin, "");
+                // These IDs are random, and so are the hashes of the app's files:
+                // they can contain "s0".
+                let body: String = r
+                    .text()
+                    .unwrap()
+                    .replace(&pin, "")
+                    .replace(&vcid, "")
+                    .split("sha256-")
+                    .map(|p| p.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || "+/=".contains(c)))
+                    .collect();
                 assert!(body.contains("private") && !body.contains("s0") && !body.contains("f0.txt"), "{body}");
             }
         }

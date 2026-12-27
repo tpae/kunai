@@ -287,6 +287,60 @@ pub async fn stage(State(s): State<AppState>, headers: HeaderMap, addr: Option<E
     Ok(staged_json(&pin_s, r))
 }
 
+/// Most blocks beside its versions that a pin may hold.
+const MAX_ASIDE: u64 = 4 * kunai_core::names::MAX_PROOFS as u64;
+
+/// `POST /api/v1/aside`: blocks that the pin holds from now on although no
+/// version leads to them. Its owner's client keeps the proofs of timestamps
+/// so, sealed; the instance is not told what they are, nor of which version.
+/// They count like the pin's other blocks and go with the pin.
+pub async fn aside(State(s): State<AppState>, headers: HeaderMap, addr: Option<Extension<ConnectInfo<SocketAddr>>>, body: Bytes) -> ApiResult<Response> {
+    let ip = ip_of(&s, &headers, addr);
+    limit_ip(&s, &ip)?;
+    let b = StageBody::decode(&body)?;
+    let (pin, cmd) = signed_command(&s, &b.command, "aside")?;
+    if cmd.target != Some(batch_target(&b.cids)) {
+        return Err(ApiError::bad("the command does not sign these CIDs"));
+    }
+    for (cid, block) in b.cids.iter().zip(&b.blocks) {
+        // One with links would be followed; a proof is one sealed block.
+        if cid.codec() != cids::RAW || block.len() > kunai_core::ots::MAX_PROOF * 2 {
+            return Err(ApiError::bad("a block beside the versions is raw and small"));
+        }
+        cids::check(cid, block)?;
+    }
+    let pin_s = pin.to_string();
+    limit_pin(&s, &pin)?;
+    check_writable(&s, &pin_s)?;
+    if s.db.pin(&pin_s)?.is_none() {
+        return Err(ApiError::not_found("pin"));
+    }
+    let blocks: Vec<(Cid, Bytes)> = b.cids.into_iter().zip(b.blocks).map(|(c, b)| (c, Bytes::from(b.into_vec()))).collect();
+    let fresh = fresh_for(&s, &pin_s, blocks.iter().map(|b| &b.0))?;
+    store_staged(&s, &ip, &pin_s, &blocks, &fresh).await?;
+    let _lock = s.locks.lock(format!("pin:{pin_s}")).await;
+    let (id, n) = (pin_s.clone(), blocks.len());
+    s.db.write(move |tx: &rusqlite::Transaction| -> ApiResult<()> {
+        if !tx.prepare_cached("SELECT 1 FROM pins WHERE id = ?1 AND removed = 0")?.exists([&id])? {
+            return Err(ApiError::removed("pin", false));
+        }
+        let had: u64 = tx.query_row("SELECT count(*) FROM aside WHERE pin = ?1", [&id], |r| r.get(0))?;
+        if had + n as u64 > MAX_ASIDE {
+            return Err(ApiError::bad(format!("a pin holds at most {MAX_ASIDE} blocks beside its versions")));
+        }
+        for (cid, b) in &blocks {
+            let cid = cid.to_string();
+            if tx.prepare_cached("INSERT OR IGNORE INTO aside (pin, cid) VALUES (?1, ?2)")?.execute(params![id, cid])? > 0 {
+                db::hold(tx, &id, &cid, Some(b.len() as u64), true, 1)?;
+            }
+            tx.prepare_cached("DELETE FROM staged WHERE pin = ?1 AND cid = ?2")?.execute(params![id, cid])?;
+        }
+        Ok(())
+    })
+    .await?;
+    Ok(Json(json!({ "pin": pin_s, "held": n })).into_response())
+}
+
 /// What a staging request stored.
 #[derive(Clone, Copy, Default)]
 struct Stored {

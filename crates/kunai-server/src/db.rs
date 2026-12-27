@@ -513,6 +513,9 @@ const MIGRATIONS: &[&str] = &[
      ) WITHOUT ROWID;
      CREATE INDEX proofs_pin ON proofs(pin);
      CREATE INDEX proofs_next ON proofs(next) WHERE next IS NOT NULL;",
+    // 15: blocks that a pin's owner gave and that no version leads to (see
+    // `aside`). Each counts once in `held` and goes with the pin.
+    "CREATE TABLE aside (pin TEXT NOT NULL, cid TEXT NOT NULL, PRIMARY KEY (pin, cid)) WITHOUT ROWID;",
 ];
 
 pub const SCHEMA_VERSION: i64 = OLDEST + MIGRATIONS.len() as i64;
@@ -623,6 +626,11 @@ pub fn add_usage(c: &Connection, pin: &str, blocks: i64, bytes: i64) -> rusqlite
     )?
     .execute(params![pin, blocks, bytes])?;
     Ok(())
+}
+
+/// The blocks a pin holds that no version leads to.
+pub fn aside(c: &Connection, pin: &str) -> rusqlite::Result<Vec<String>> {
+    c.prepare_cached("SELECT cid FROM aside WHERE pin = ?1")?.query_map([pin], |r| r.get(0))?.collect()
 }
 
 /// Queue a release of one count (`dec`) or of the whole row (`drop`) for

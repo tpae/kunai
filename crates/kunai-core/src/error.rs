@@ -18,6 +18,9 @@ pub enum Error {
     TooLarge(String),
     #[error("invalid link: {0}")]
     Link(String),
+    /// Something this kunai does not know and must not guess at: what it is.
+    #[error("this was made by a newer kunai ({0}); update kunai to read it")]
+    NeedsNewer(String),
     #[error("{0}")]
     Invalid(String),
 }

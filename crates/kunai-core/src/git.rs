@@ -239,6 +239,9 @@ pub fn synthesize(pin_id: &str, created: u64, title: Option<&str>) -> Fields {
     Fields { author: ident.clone(), committer: ident, headers: vec![], message: message.into_bytes() }
 }
 
+/// How the author line of a commit begins that nobody asked for by name.
+pub const AUTOMATIC: &[u8] = b"kunai (automatic) <";
+
 /// The commit fields of a version that kunai makes of its own accord after a
 /// re-key: git's log must not show it as somebody's work (D290). `why` ends
 /// the sentence "The pin was re-keyed, and ...".

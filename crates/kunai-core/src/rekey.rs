@@ -1,6 +1,7 @@
 //! Re-keying a path, or a whole pin: from the version made here on, keys
 //! taken before open nothing (SPEC.md, "Re-keying a path").
 
+use crate::build::With;
 use crate::build::{OnBranch, Prepared, check_prev, enc, finish};
 use crate::git;
 use crate::keys::Seed;
@@ -140,20 +141,20 @@ fn at(io: &mut dyn Resealing, dir: &Child, segs: &[&str], floor: u64) -> Result<
 }
 
 /// The version that publishes [`reseal`]'s blocks: the same files and title.
-pub fn prepare(seed: &Seed, index: u64, prev: &PinState, r: &Resealed, now: u64) -> Result<Prepared> {
+pub fn prepare(seed: &Seed, index: u64, prev: &PinState, r: &Resealed, with: &With, now: u64) -> Result<Prepared> {
     if prev.record.tree.is_none() {
         return Err(Error::Invalid("this pin is a single file".into()));
     }
-    next(seed, index, prev, &r.root.key, &r.root.entry.oid(), None, r.root.cid, r.rekeyed.clone(), now)
+    next(seed, index, prev, &r.root.key, &r.root.entry.oid(), None, r.root.cid, r.rekeyed.clone(), with, now)
 }
 
 /// Re-key a pin that is a single file: `content` is its latest content block.
-pub fn prepare_text(seed: &Seed, index: u64, prev: &PinState, content: &[u8], now: u64) -> Result<Prepared> {
+pub fn prepare_text(seed: &Seed, index: u64, prev: &PinState, content: &[u8], with: &With, now: u64) -> Result<Prepared> {
     let epoch = prev.record.enc.epoch;
     let o = verify::open_version(&prev.record, &seed.root_key(index, epoch), content)?;
     let key = seed.root_key(index, prev.epoch() + 1).squeezing(!crate::build::plain(seed, index, Some(prev)));
     let (cid, block) = tree::seal_text(&key, &o.text);
-    next(seed, index, prev, &key, &git::single_file_tree(&o.meta, &o.text), Some(block), cid, vec![], now)
+    next(seed, index, prev, &key, &git::single_file_tree(&o.meta, &o.text), Some(block), cid, vec![], with, now)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -166,6 +167,7 @@ fn next(
     content: Option<Vec<u8>>,
     cid: crate::cids::Cid,
     rekeyed: Vec<Rekeyed>,
+    with: &With,
     now: u64,
 ) -> Result<Prepared> {
     let pin = seed.pin_key(index).pin_id();
@@ -180,7 +182,7 @@ fn next(
     let is_tree = content.is_none();
     meta.check_shape(is_tree)?;
     let enc = enc(seed, index, Some(prev), n, key, &meta, &[]);
-    finish(seed, index, Some(prev), n, content, cid, is_tree.then_some(cid), enc, &meta, Some(rekeyed), !key.squeezes(), now)
+    finish(seed, index, Some(prev), n, content, cid, is_tree.then_some(cid), enc, &meta, with, Some(rekeyed), !key.squeezes(), now)
 }
 
 /// The version that puts [`raise`]'s tree on the branch or tag `name`: the

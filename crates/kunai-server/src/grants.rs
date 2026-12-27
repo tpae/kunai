@@ -8,6 +8,7 @@
 
 use crate::api::{client_ip, limit_ip, limit_pin, now};
 use crate::error::{ApiError, ApiResult};
+use crate::link::{Follow, followed};
 use crate::repo::{check_origin, plan_of, signed_command};
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -238,6 +239,7 @@ pub async fn create(State(s): State<AppState>, headers: HeaderMap, addr: Addr, b
         return Err(ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "too_large", "the grant is too large"));
     }
     let g = Grant::decode(&body.grant)?;
+    crate::api::signed_once(&g)?;
     check_origin(&s, &g.origin, "share link")?;
     let pin = g.pin_id()?;
     limit_pin(&s, &pin)?;
@@ -342,16 +344,11 @@ pub async fn revoke(State(s): State<AppState>, headers: HeaderMap, addr: Addr, b
     step("grant.revoke.received");
     let mut c = s.db.conn();
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let lookup: Option<Vec<u8>> =
-        tx.query_row("SELECT lookup FROM grants WHERE id = ?1 AND pin = ?2", params![id, pin.to_string()], |r| r.get(0)).optional()?;
     delete(&tx, "id = ?1 AND pin = ?2", &[&id, &pin.to_string()])?;
     step("grant.revoke.written");
     tx.commit()?;
     step("grant.revoke.committed");
     drop(c);
-    if let Some(l) = lookup.and_then(|l| l.try_into().ok()) {
-        s.waits.forget(&l);
-    }
     s.waits.wake(&pin.to_string());
     // Also when nothing was deleted: a crash may have come before this.
     erase(&s.db);
@@ -418,17 +415,17 @@ pub async fn lookup(State(s): State<AppState>, headers: HeaderMap, addr: Addr, P
 /// other it says what it says of one that has none.
 pub async fn proof(State(s): State<AppState>, headers: HeaderMap, addr: Addr, Path((id, version)): Path<(String, String)>) -> ApiResult<Response> {
     let ip = client_ip(&s, &headers, addr.map(|a| (a.0).0));
-    let (lookup, g) = asked(&s, &ip, &id)?;
+    let (_, g) = asked(&s, &ip, &id)?;
     let pin = g.pin_id()?.to_string();
     let v = s.db.version_by_cid(&version)?.filter(|v| v.pin == pin && !v.removed).ok_or_else(crate::stamps::none)?;
-    let shows = match (g.version, s.waits.follows(&lookup).flatten()) {
-        (Some(only), _) => only.to_string() == version,
-        (None, Some(name)) => match s.db.name(&pin, &name)? {
+    let shows = match Follow::said(&g) {
+        Some(Follow::Version(only)) => only.to_string() == version,
+        Some(f) => match followed(&s, &pin, &f)? {
             Some(tip) => s.db.reaches(&pin, tip, v.n)?,
             None => false,
         },
-        // Which name it follows is not said in the clear: one of them.
-        (None, None) => {
+        // Which name an older link follows is sealed: one of them.
+        None => {
             let tips = crate::db::tips(&s.db.read(), &pin)?;
             let mut found = false;
             for tip in tips.refs.values() {

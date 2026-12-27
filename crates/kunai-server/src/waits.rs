@@ -12,7 +12,6 @@ use crate::guard::{Counted, Counts};
 use crate::state::AppState;
 use crate::stats::{Held, Named};
 use axum::http::{HeaderMap, StatusCode};
-use kunai_core::names::Handle;
 use kunai_core::util::b64url;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
@@ -22,10 +21,6 @@ use tokio::sync::{Semaphore, SemaphorePermit, watch};
 
 /// How a hold can end, as `/metrics` counts it. `refused`: it never began.
 pub const RESULTS: [&str; 6] = ["changed", "time", "ended", "stopped", "left", "refused"];
-
-/// Links whose branch is remembered. All are forgotten when there are more:
-/// each is learned again from the next request that opens the link.
-const REMEMBERED: usize = 100_000;
 
 /// Answers that are made at once for holds that ended with something new. A
 /// publish can end thousands together, and other requests are to go on.
@@ -43,10 +38,6 @@ pub struct Waits {
     addresses: Counts,
     all: AtomicU64,
     pub ended: Named,
-    /// Which branch or tag a link follows, by lookup ID (`None`: the default
-    /// branch): it is sealed with the link's key. The handle alone is kept,
-    /// which the pin's public record shows; no key, name or token.
-    follows: Mutex<HashMap<[u8; 32], Option<Handle>>>,
     turns: Semaphore,
 }
 
@@ -59,7 +50,6 @@ impl Default for Waits {
             addresses: Default::default(),
             all: Default::default(),
             ended: Default::default(),
-            follows: Default::default(),
             turns: Semaphore::new(TURNS),
         }
     }
@@ -92,22 +82,6 @@ impl Waits {
 
     pub fn now(&self) -> u64 {
         self.all.load(SeqCst)
-    }
-
-    pub fn follows(&self, lookup: &[u8; 32]) -> Option<Option<Handle>> {
-        lock(&self.follows).get(lookup).copied()
-    }
-
-    pub fn learn(&self, lookup: [u8; 32], follow: Option<Handle>) {
-        let mut m = lock(&self.follows);
-        if m.len() >= REMEMBERED && !m.contains_key(&lookup) {
-            m.clear();
-        }
-        m.insert(lookup, follow);
-    }
-
-    pub fn forget(&self, lookup: &[u8; 32]) {
-        lock(&self.follows).remove(lookup);
     }
 
     /// Wait for one's turn to make the answer that a hold ended with.
@@ -197,7 +171,6 @@ pub async fn hold<T>(s: &AppState, who: Who<'_>, max: Duration, look: impl Fn() 
             p.result = "ended";
             // Deletes one whose time is up, as any request that finds it does.
             let _ = grants::find(s, lookup)?;
-            s.waits.forget(lookup);
             return Err(grants::gone(s, lookup));
         };
         match look() {

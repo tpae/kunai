@@ -57,7 +57,7 @@ fn fx() -> Fx {
 }
 
 fn meta(title: Option<&str>, mime: &str, lang: Option<&str>) -> Meta {
-    Meta { title: title.map(Into::into), mime: mime.into(), lang: lang.map(Into::into), git: git::unstamped() }
+    Meta { title: title.map(Into::into), mime: mime.into(), lang: lang.map(Into::into), git: git::unstamped(), ..Meta::default() }
 }
 fn plain(text: &[u8]) -> Draft<'_> {
     Draft { text, meta: meta(None, "text/plain", None), findings: vec![] }
@@ -158,7 +158,11 @@ fn single_version(f: &Fx) -> VersionRecord {
         created: f.created,
         enc: Enc { alg: "xchacha20poly1305".into(), epoch: 0, meta: sealed_meta, own },
         author: None,
+        after: None,
+        ext: None,
+        crit: None,
         sig: vec![],
+        sigs: vec![],
     }
     .sign_with(&f.seed.pin_key(f.index))
 }
@@ -186,6 +190,7 @@ fn rule_graph() {
         version: head.head,
         latest_n: 1,
         record: VersionRecord { n: 1, prev: None, parents: None, ..m },
+        schema: head.schema,
         names: head.names.clone(),
     };
     let n = Names::of_owner(&f.seed, f.index, &state).unwrap();
@@ -193,13 +198,15 @@ fn rule_graph() {
     assert_eq!((n.rekeyed[0].path.as_str(), n.rekeyed[0].epoch), ("src", 2));
     assert_eq!(h(&n.refs["refs/tags/v1"].id), s(&g["tag_id"]));
     assert_eq!(n.refs["refs/tags/v1"].peeled().unwrap(), [0x22; 20]);
-    // Built again it is the same but for the random nonces.
+    // Built again, as schema 4 now, it is the same but for the random nonces.
     let again = n.head_record(&f.seed, f.index, 4, head.names.as_ref().unwrap().replaces, head.head).unwrap();
     let blank = |r: &HeadRecord| {
         let mut r = r.clone();
-        r.sig = vec![];
+        (r.sig, r.sigs) = (vec![], vec![]);
+        let more = if r.schema == 4 { kunai_core::crypto::COMMIT_LEN } else { 0 };
+        r.schema = 4;
         let n = r.names.as_mut().unwrap();
-        let sizes = (n.sealed.len(), n.own.len());
+        let sizes = (n.sealed.len() - more, n.own.len() - more);
         (n.sealed, n.own) = (vec![], vec![]);
         (r, sizes)
     };
@@ -230,7 +237,7 @@ fn rule_records() {
     assert_eq!(vcid.to_string(), s(&p["version_cid"]));
     assert_eq!(verify::verify_version(&pin, &vcid, &vbytes).unwrap(), v);
 
-    let head = HeadRecord { schema: 2, pin: f.pk.to_vec(), seq: 1, head: vcid, names: None, sig: vec![] }.sign_with(&key);
+    let head = HeadRecord { schema: 2, pin: f.pk.to_vec(), seq: 1, head: vcid, names: None, ext: None, crit: None, sig: vec![], sigs: vec![] }.sign_with(&key);
     let (hcid, hbytes) = head.to_block();
     assert_eq!(h(&hbytes), s(&p["head_bytes"]));
     assert_eq!(hcid.to_string(), s(&p["head_cid"]));
@@ -483,7 +490,8 @@ fn rule_grants() {
     assert_eq!(rec.ends(None), Some(f.created + 604_800));
     assert_eq!(rec.ends(Some(f.created + 5)), Some(f.created + 605));
 
-    // The builder makes the same record but for its random nonces, under schema 3.
+    // The builder makes the same record but for its random nonces, and that it is
+    // of schema 4.
     let terms = Terms {
         key: &lib,
         path: "src/lib",
@@ -491,15 +499,18 @@ fn rule_grants() {
         version: None,
         label: Some(" for Sam "),
         expires: Some(f.created + 604_800),
+        fork: false,
+        forked: None,
         window: Some(600),
         follow: None,
     };
     let made = prepare_grant(&f.seed, f.index, "https://kunai.example/x", &t, &terms, f.created).unwrap();
     assert_eq!(made.open(&t.wrap()).unwrap().path_name(), Some("lib"));
     assert_eq!(made.note(&f.seed.owner_key(f.index)).unwrap(), note);
-    let blank = |g: &Grant| Grant { schema: 3, body: vec![], own: vec![], sig: vec![], ..g.clone() };
+    let blank = |g: &Grant| Grant { schema: 3, body: vec![], own: vec![], sig: vec![], sigs: vec![], ..g.clone() };
     assert_eq!(blank(&made), blank(&rec));
-    assert_eq!((made.body.len(), made.own.len()), (rec.body.len(), rec.own.len()));
+    let more = kunai_core::crypto::COMMIT_LEN;
+    assert_eq!((made.body.len(), made.own.len()), (rec.body.len() + more, rec.own.len() + more));
     // One that follows a branch.
     let dev = kunai_core::names::handle(&f.root, "refs/heads/dev");
     let on =
@@ -507,7 +518,8 @@ fn rule_grants() {
     let Access::Shared(sh) = on.open(&t.wrap()).unwrap() else { panic!() };
     assert_eq!(sh.follow, Some((dev, "refs/heads/dev".to_string())));
     assert_eq!(on.note(&f.seed.owner_key(f.index)).unwrap().follows.as_deref(), Some("refs/heads/dev"));
-    assert!(!on.encode().windows(3).any(|x| x == b"dev") && !on.encode().windows(16).any(|x| x == dev), "a name or handle in the clear");
+    assert!(!on.encode().windows(3).any(|x| x == b"dev"), "a name in the clear");
+    assert_eq!(on.follows.as_deref().map(|h| h.as_slice()), Some(&dev[..]), "the handle, which the head shows too, is");
     // Nothing names the path outside sealed data.
     for w in [&b"lib"[..], b"Sam"] {
         assert!(!made.encode().windows(w.len()).any(|x| x == w));

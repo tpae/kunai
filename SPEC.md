@@ -929,6 +929,7 @@ Under `/s/` and `/api/` an error is one line of text, `<code>: <sentence>`. With
 | `denied` | 451 | On the instance's denylist |
 | `bad_request` | 400 | The request is not well formed |
 | `invalid` | 400 | A record breaks a rule |
+| `needs_newer_kunai` | 400 | A record needs something that this kunai does not know (its `crit`): update it |
 | `signature` | 400 | A signature does not hold |
 | `hash` | 400 | Bytes do not have the hash they are named by |
 | `missing_block` | 400 | A version names a block that was not staged |

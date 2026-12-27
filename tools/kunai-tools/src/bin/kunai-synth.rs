@@ -112,6 +112,7 @@ fn pins(data: &str, pins: u64, versions: usize) -> Result<()> {
                         version: p.version_cid,
                         latest_n: p.n,
                         record: kunai_core::verify::verify_version(&p.pin, &p.version_cid, &p.body.version)?,
+                        schema: kunai_core::records::V4,
                         names: kunai_core::verify::verify_head(&p.pin, &p.head_cid, &p.body.head)?.names,
                     });
                     last = Some(p);

@@ -234,7 +234,18 @@ fn only_the_profile_can_be_shared() {
     let token = Token::generate();
     let mut grant = |path: &str| {
         let f = owner.find(&mut src, &v, path).unwrap().unwrap();
-        let t = Terms { key: &f.child.key, path, route: &f.route, version: None, label: None, expires: None, window: None, follow: None };
+        let t = Terms {
+            key: &f.child.key,
+            path,
+            route: &f.route,
+            version: None,
+            label: None,
+            expires: None,
+            window: None,
+            follow: None,
+            fork: false,
+            forked: None,
+        };
         prepare_grant(&s, i, "https://kunai.example", &token, &t, T)
     };
     for path in ["", "index", "index/pins", "index/favorites"] {
@@ -259,7 +270,7 @@ fn only_the_profile_can_be_shared() {
     assert_eq!(opened.count(), 3);
     // Other pins share what they like.
     let k = s.root_key(5, 0);
-    let t = Terms { key: &k, path: "", route: &[], version: None, label: None, expires: None, window: None, follow: None };
+    let t = Terms { key: &k, path: "", route: &[], version: None, label: None, expires: None, window: None, follow: None, fork: false, forked: None };
     prepare_grant(&s, 5, "https://kunai.example", &token, &t, T).unwrap();
 }
 

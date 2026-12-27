@@ -35,6 +35,8 @@ pub struct Ask {
     /// nor `version` is given.
     pub follow: Option<Named>,
     pub label: Option<String>,
+    /// Whether its reader may make a fork.
+    pub fork: bool,
 }
 
 /// A link just made. The instance cannot give it back: this is the only copy.
@@ -48,6 +50,7 @@ pub struct NewLink {
     pub path: String,
     pub expires: Option<u64>,
     pub window: Option<u64>,
+    pub fork: bool,
 }
 
 /// One of a pin's live links, as its owner sees it.
@@ -64,6 +67,8 @@ pub struct LinkRow {
     pub created: u64,
     pub expires: Option<u64>,
     pub window: Option<u64>,
+    /// Whether its reader may make a fork.
+    pub fork: bool,
     pub first_used: Option<u64>,
     pub last_used: Option<u64>,
     /// When it ends, as things stand.
@@ -137,6 +142,8 @@ pub fn prepare(inst: &Instance, seed: &Seed, pin: &PinId, ask: &Ask) -> Result<(
         expires: ask.expires,
         window: ask.window,
         follow: follow.as_ref().map(|(h, n)| (*h, &**n)),
+        fork: ask.fork,
+        forked: access.forked(&at.version)?,
     };
     let g = grant::prepare_grant(seed, index, &inst.base, &token, &terms, now())?;
     Ok((token, g))
@@ -154,6 +161,7 @@ pub fn create(inst: &Instance, seed: &Seed, pin: &PinId, ask: &Ask) -> Result<Ne
         path: g.note(&seed.owner_key(index_of(seed, pin)?))?.path,
         expires: g.expires,
         window: g.window,
+        fork: ask.fork,
     })
 }
 
@@ -205,6 +213,7 @@ fn row(id: String, g: &Grant, note: grant::Note, used: &Value) -> LinkRow {
         created: g.created,
         expires: g.expires,
         window: g.window,
+        fork: note.fork,
         first_used: used["first_used"].as_u64(),
         last_used: used["last_used"].as_u64(),
         ends: used["ends"].as_u64(),

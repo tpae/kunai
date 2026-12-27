@@ -3,7 +3,7 @@
 //! server: they fetch raw blocks and check them with kunai-core.
 
 use anyhow::{Context, Result, anyhow, bail};
-use kunai_core::build::{Draft, Prepared, find_index, prepare_publish, prepare_unpin};
+use kunai_core::build::{Draft, Prepared, find_index, prepare_unpin};
 use kunai_core::cids::{self, Cid};
 use kunai_core::fetch::{self, Source};
 use kunai_core::grant::{Grant, Token};
@@ -23,6 +23,7 @@ pub mod account;
 pub mod blocks;
 pub mod car;
 pub mod dir;
+pub mod fork;
 pub mod given;
 pub mod history;
 pub mod mcp;
@@ -334,6 +335,8 @@ pub struct Instance {
     fresh: Option<Fresh>,
     /// New pins are made with compression off.
     pub plain: bool,
+    /// What is said of where the next versions come from.
+    pub with: kunai_core::build::With,
     patience: Patience,
 }
 
@@ -352,6 +355,7 @@ impl Instance {
             http,
             fresh: None,
             plain: plain_wanted(),
+            with: Default::default(),
             patience: Patience::cli(),
         }
     }
@@ -374,6 +378,12 @@ impl Instance {
         if let Some(f) = &self.fresh {
             f.seen.record(pin, seq);
         }
+    }
+
+    /// `with`, and the proofs that the next head of a pin takes on.
+    pub(crate) fn with_proofs(&self, seed: &Seed, index: u64, state: &PinState) -> Result<kunai_core::build::With> {
+        let names = kunai_core::names::Names::of_owner(seed, index, state)?;
+        Ok(kunai_core::build::With { proofs: stamp::gather(self, seed, index, &names), ..self.with.clone() })
     }
 
     pub(crate) fn post_cbor(&self, path: &str, body: Vec<u8>) -> std::result::Result<Value, PublishError> {
@@ -671,7 +681,15 @@ pub fn publish_new_in(inst: &Instance, seed: &Seed, text: &[u8], meta: Meta, fin
             continue;
         }
         let root = kunai_core::build::root_key(seed, index, None).squeezing(!inst.plain);
-        let p = kunai_core::build::prepare_publish_with(seed, index, None, &Draft { text, meta: meta.clone(), findings: findings.to_vec() }, &root, now())?;
+        let p = kunai_core::build::prepare_publish_with(
+            seed,
+            index,
+            None,
+            &Draft { text, meta: meta.clone(), findings: findings.to_vec() },
+            &root,
+            &inst.with,
+            now(),
+        )?;
         if account {
             inst.claim(seed, index, "claim")?;
         }
@@ -704,7 +722,9 @@ pub fn update(inst: &Instance, seed: &Seed, pin: &PinId, text: &[u8], meta: Opti
             Some(m) => m.clone(),
             None => verify::open_meta(&latest, &seed.root_key(index, latest.enc.epoch))?,
         };
-        let p = prepare_publish(seed, index, Some(&state), &Draft { text, meta, findings: findings.to_vec() }, now())?;
+        let root = kunai_core::build::root_key(seed, index, Some(&state));
+        let with = inst.with_proofs(seed, index, &state)?;
+        let p = kunai_core::build::prepare_publish_with(seed, index, Some(&state), &Draft { text, meta, findings: findings.to_vec() }, &root, &with, now())?;
         match inst.publish(&p) {
             Ok(a) => {
                 inst.record_seq(pin, p.seq);

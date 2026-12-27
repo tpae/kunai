@@ -338,7 +338,18 @@ fn numbers_the_index_cannot_hold_are_refused() {
     s.inst().publish(&good).unwrap();
     let root = seed.root_key(0, 0);
     for expires in [u64::MAX, i64::MAX as u64 + 1] {
-        let t = Terms { key: &root, path: "", route: &[], version: None, label: None, expires: Some(expires), window: None, follow: None };
+        let t = Terms {
+            key: &root,
+            path: "",
+            route: &[],
+            version: None,
+            label: None,
+            expires: Some(expires),
+            window: None,
+            follow: None,
+            fork: false,
+            forked: None,
+        };
         let g = prepare_grant(&seed, 0, &s.base, &Token::generate(), &t, now()).unwrap();
         let (code, why) = send(&s, "/api/v1/grants", kunai_core::wire::GrantBody { schema: kunai_core::SCHEMA, grant: g.encode() }.encode());
         assert_eq!(code, 400, "{why}");

@@ -142,6 +142,11 @@ struct Head {
     ipns: Vec<u8>,
 }
 
+/// Nobody here can check another signature than the pin's own.
+pub fn signed_once(r: &impl Signed) -> ApiResult<()> {
+    if r.signed_once() { Ok(()) } else { Err(ApiError::bad("a record has one signature, by the pin's key")) }
+}
+
 fn verify_head_and_ipns(head: &[u8], ipns: &[u8]) -> ApiResult<Head> {
     if head.len() > kunai_core::MAX_HEAD {
         return Err(ApiError::new(
@@ -150,9 +155,10 @@ fn verify_head_and_ipns(head: &[u8], ipns: &[u8]) -> ApiResult<Head> {
             format!("the head record is {} bytes, over the {}-byte cap for it: the pin has too many names", head.len(), kunai_core::MAX_HEAD),
         ));
     }
-    let record: HeadRecord = from_cbor_strict(head)?;
-    let pin = record.verify_sig()?;
+    let record = HeadRecord::read(head)?;
+    let pin = record.pin_id()?;
     record.check_shape()?;
+    signed_once(&record)?;
     if !fits(record.seq) {
         return Err(ApiError::bad("the head record's seq is out of range"));
     }
@@ -293,6 +299,7 @@ struct Incoming {
 fn incoming(s: &AppState, head: &Head, v: BatchVersion) -> ApiResult<Incoming> {
     let cid = cids::cbor_cid(&v.version);
     let record: VersionRecord = verify::verify_version(&head.pin, &cid, &v.version)?;
+    signed_once(&record)?;
     if record.schema != head.record.schema {
         return Err(ApiError::bad("a new version has the schema of the head record it comes with"));
     }
@@ -369,7 +376,7 @@ fn plan_line(row: Option<&PinRow>, head: &Head, vs: &[Incoming], old: Tips) -> A
     Ok(Plan { latest_n: n, last_n: n, named: true, old, new, parents })
 }
 
-/// A publish under a head of schema 3 (SPEC.md, "What an instance checks").
+/// A publish under a head with names (SPEC.md, "What an instance checks").
 fn plan_graph(s: &AppState, pin: &str, row: Option<&PinRow>, head: &Head, vs: &[Incoming], old: Tips) -> ApiResult<Plan> {
     let Some(names) = &head.record.names else { return Err(ApiError::bad("the head record has no names")) };
     // Made on the head there is now, or somebody else came first.

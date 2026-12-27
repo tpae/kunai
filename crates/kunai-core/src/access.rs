@@ -30,6 +30,10 @@ pub struct Shared {
     /// The branch or tag the link follows, its handle and full name; `None`
     /// for the default branch.
     pub follow: Option<(crate::names::Handle, String)>,
+    /// Whether the owner lets the link's reader make a fork.
+    pub fork: bool,
+    /// What the pin is a fork of, in a link to a path.
+    pub forked: Option<crate::records::Origin>,
 }
 
 impl Access {
@@ -76,6 +80,14 @@ impl Access {
             return Ok(None);
         }
         verify::open_meta(v, &self.root_key(v)?).map(Some)
+    }
+
+    /// What the pin of `v` is a fork of.
+    pub fn forked(&self, v: &VersionRecord) -> Result<Option<crate::records::Origin>> {
+        match self {
+            Access::Shared(s) if s.name.is_some() => Ok(s.forked.clone()),
+            _ => Ok(self.meta(v)?.and_then(|m| m.forked)),
+        }
     }
 
     /// The top of what this access covers in version `v`: the root

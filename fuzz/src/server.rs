@@ -47,7 +47,7 @@ fn world() -> World {
     let root = tree::build_root(files, &key, &mut |b| blocks.push(b)).expect("a tree");
     let p = prepare_publish_tree(&seed, 0, None, &root, None, &[], now).expect("a version");
     let token = Token::from_bytes(super::TOKEN);
-    let t = Terms { key: &key, path: "", route: &[], version: None, follow: None, label: None, expires: None, window: None };
+    let t = Terms { key: &key, path: "", route: &[], version: None, follow: None, label: None, expires: None, window: None, fork: false, forked: None };
     let g = prepare_grant(&seed, 0, BASE, &token, &t, now).expect("a link");
     if std::env::var_os("KUNAI_FUZZ_SAYS").is_some() {
         eprintln!("the pin's blocks: {} {}", root.cid, p.version_cid);

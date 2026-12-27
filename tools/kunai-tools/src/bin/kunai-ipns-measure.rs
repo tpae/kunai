@@ -122,6 +122,10 @@ fn unhex(s: &str) -> Vec<u8> {
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
 }
 
+fn head(e: &PinEntry) -> kunai_core::records::HeadRecord {
+    kunai_core::records::Signed::read(&unhex(&e.head_hex)).expect("state file has the head record")
+}
+
 fn publish_version(k: &Kubo, seed: &Seed, e: &mut PinEntry, offline: bool) -> Result<()> {
     let pin = PinId::parse(&e.pin)?;
     let prev = (e.seq > 0).then(|| PinState {
@@ -131,7 +135,8 @@ fn publish_version(k: &Kubo, seed: &Seed, e: &mut PinEntry, offline: bool) -> Re
         version: kunai_core::cids::parse(&e.version).unwrap(),
         latest_n: e.latest_n,
         record: kunai_core::records::from_cbor_strict(&unhex(&e.version_hex)).expect("state file has the version record"),
-        names: kunai_core::records::from_cbor_strict::<kunai_core::records::HeadRecord>(&unhex(&e.head_hex)).expect("state file has the head record").names,
+        schema: head(e).schema,
+        names: head(e).names,
     });
     let text = format!("ipns measurement pin {}, version {}, {}\n", e.index, e.latest_n + 1, now());
     let d = Draft { text: text.as_bytes(), meta: meta_for("text", None), findings: vec![] };

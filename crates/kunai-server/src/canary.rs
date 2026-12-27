@@ -208,7 +208,7 @@ impl Run<'_> {
             "rekey" => {
                 let old = self.token()?;
                 let h = self.held.as_ref().context("nothing is published")?;
-                let p = kunai_core::rekey::prepare_text(&self.seed, 0, &h.state, &h.block, now())?;
+                let p = kunai_core::rekey::prepare_text(&self.seed, 0, &h.state, &h.block, &Default::default(), now())?;
                 let (_, id) = h.link.clone().context("no link")?;
                 if p.content_cid == h.content {
                     bail!("the content is under the same key as before");
@@ -275,6 +275,7 @@ impl Run<'_> {
             version: p.version_cid,
             latest_n: p.n,
             record: verify::verify_version(&self.pin, &p.version_cid, &p.body.version)?,
+            schema: head.schema,
             names: head.names,
         };
         let block = p.body.content.clone().context("no content")?;
@@ -286,7 +287,18 @@ impl Run<'_> {
     async fn share(&mut self) -> Result<()> {
         let h = self.held.as_ref().context("nothing is published")?;
         let (token, key) = (Token::generate(), self.seed.root_key(0, h.state.record.enc.epoch));
-        let terms = Terms { key: &key, path: "", route: &[], version: None, follow: None, label: None, expires: Some(now() + 3600), window: None };
+        let terms = Terms {
+            key: &key,
+            path: "",
+            route: &[],
+            version: None,
+            follow: None,
+            label: None,
+            expires: Some(now() + 3600),
+            window: None,
+            fork: false,
+            forked: None,
+        };
         let g = grant::prepare_grant(&self.seed, 0, &self.s.cfg.public_url, &token, &terms, now())?;
         let id = cids::cbor_cid(&kunai_core::records::Signed::encode(&g));
         self.post("/api/v1/grants", grant::grant_body(&g).encode()).await?;

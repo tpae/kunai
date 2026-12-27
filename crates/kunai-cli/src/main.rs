@@ -54,6 +54,8 @@ enum Cmd {
         allow_secrets: bool,
         #[command(flatten)]
         take: Take,
+        #[command(flatten)]
+        made: Made,
     },
     /// Publish a new version of a pin you own, from a file or a directory.
     Update {
@@ -63,6 +65,8 @@ enum Cmd {
         file: String,
         #[command(flatten)]
         take: Take,
+        #[command(flatten)]
+        made: Made,
         #[arg(long)]
         title: Option<String>,
         #[arg(long)]
@@ -186,12 +190,42 @@ enum Cmd {
         /// A note that only you can read, shown by `kunai links`.
         #[arg(long)]
         label: Option<String>,
+        /// Let whoever has the link make a fork: a pin of their own with this
+        /// content, which says where it is from. This gives permission and
+        /// nothing else. Whoever can read can copy, with or without it.
+        #[arg(long)]
+        allow_fork: bool,
         /// Make the link although it reaches possible secrets.
         #[arg(long)]
         allow_secrets: bool,
         /// See `kunai get --help`.
         #[arg(long)]
         accept_rollback: bool,
+    },
+    /// Make a pin of your own with what a share link shows, which says where it
+    /// is from to everybody who can read it. A text or a folder is copied as
+    /// the link shows it; a repository with its history, so that git can fetch
+    /// from the link, merge, and push to the fork. It is a full copy and counts
+    /// against your plan. The link has to allow it (kunai share --allow-fork).
+    /// The instance is not told that the two pins belong together.
+    Fork {
+        /// The share link. `-` reads it from standard input. Without it,
+        /// KUNAI_LINK. Other users of the machine can see an argument, and
+        /// neither of these.
+        link: Option<String>,
+        /// Take only the version that the link shows, also of a repository.
+        #[arg(long)]
+        no_history: bool,
+        /// Link the new pin to your account on this instance.
+        #[arg(long)]
+        account: bool,
+        /// Make a share link for the fork too, which ends after 1h, 7d, ... or
+        /// never.
+        #[arg(long, value_name = "EXPIRES")]
+        share: Option<String>,
+        /// Make the share link although the scan found possible secrets.
+        #[arg(long, requires = "share")]
+        allow_secrets: bool,
     },
     /// List the share links of one of your pins.
     Links { pin: String },
@@ -392,6 +426,45 @@ impl Of {
     }
 }
 
+/// What a version says of its making.
+#[derive(clap::Args)]
+struct Made {
+    /// Name a pin or a share link that this was made with; again for more. The
+    /// version holds the source's pin ID, version and content ID, sealed: who
+    /// can read the pin can read them. A link is used to look these up, and is
+    /// stored nowhere. `-` takes those in KUNAI_LINK: other users of the
+    /// machine can see an argument.
+    #[arg(long = "source", value_name = "PIN or LINK")]
+    sources: Vec<String>,
+    /// Name a recent Bitcoin block in the version, which shows that it was not
+    /// made before that block. Two public block explorers are asked for it and
+    /// learn this machine's address, and nothing of the pin.
+    #[arg(long)]
+    after: bool,
+}
+
+impl Made {
+    /// Looked up before anything is published.
+    fn with(&self, inst: &Instance) -> Result<kunai_core::build::With> {
+        let mut sources: Vec<kunai_core::records::Cited> = vec![];
+        let mut set = vec![];
+        for s in &self.sources {
+            if s == "-" { set.extend(given::set()?) } else { set.push(s.clone()) }
+        }
+        for (i, s) in set.iter().enumerate() {
+            // The link itself is not repeated: an error may be logged.
+            let c = stamp::cite(s, &inst.base).with_context(|| format!("looking up source {}", i + 1))?;
+            if !sources.contains(&c) {
+                sources.push(c);
+            }
+        }
+        if sources.len() > kunai_core::records::MAX_SOURCES {
+            bail!("a version names at most {} sources", kunai_core::records::MAX_SOURCES);
+        }
+        Ok(kunai_core::build::With { after: self.after.then(|| stamp::after(inst)).transpose()?, sources, ..Default::default() })
+    }
+}
+
 /// What to take from a directory besides its source.
 #[derive(clap::Args)]
 struct Take {
@@ -467,6 +540,7 @@ fn publish_text(
     no_compress: bool,
     life: Option<Option<u64>>,
     allow_secrets: bool,
+    made: &Made,
 ) -> Result<()> {
     let text = read_input(file)?;
     let found = scan_text(&text);
@@ -474,6 +548,7 @@ fn publish_text(
     let seed = load_seed(true)?;
     let mut inst = Instance::new(instance).with_fresh(fresh(false));
     inst.plain |= no_compress;
+    inst.with = made.with(&inst)?;
     let p = publish_new_in(&inst, &seed, &text, meta_for(&lang, title), &found, account)?;
     let pin = kunai_core::pinid::PinId::parse(&p.pin)?;
     account::pin_changed(&inst.base, &seed, &pin);
@@ -482,13 +557,24 @@ fn publish_text(
 }
 
 /// Publish one text as the next version of a pin.
-fn update_text(instance: &str, json: bool, link: &str, file: &str, title: Option<String>, lang: Option<String>, accept_rollback: bool) -> Result<()> {
+#[allow(clippy::too_many_arguments)]
+fn update_text(
+    instance: &str,
+    json: bool,
+    link: &str,
+    file: &str,
+    title: Option<String>,
+    lang: Option<String>,
+    accept_rollback: bool,
+    made: &Made,
+) -> Result<()> {
     let text = read_input(file)?;
     let (l, inst) = parse_link(link, instance)?;
-    let inst = inst.with_fresh(fresh(accept_rollback));
+    let mut inst = inst.with_fresh(fresh(accept_rollback));
     let seed = load_seed(false)?;
     let pin = own_pin(&inst, &l)?;
     account::not_account(&seed, &pin)?;
+    inst.with = made.with(&inst)?;
     let found = scan_text(&text);
     let meta = (title.is_some() || lang.is_some()).then(|| meta_for(lang.as_deref().unwrap_or_else(|| guess(&String::from_utf8_lossy(&text))), title));
     let p = update(&inst, &seed, &pin, &text, meta, &found)?;
@@ -1031,12 +1117,17 @@ struct Report {
     content_id: stamp::Content,
     /// Not a part of what `verify` proves: it says when, not whether.
     proof: stamp::Shown,
+    /// The block that it says it was made after.
+    after: Option<stamp::NotBefore>,
+    #[serde(flatten)]
+    whence: stamp::Whence,
     history: Vec<HistoryEntry>,
 }
 
 /// Verify one version from the pin ID down and open what the reader covers:
 /// a single file whole, a repository's or folder's top directory.
-fn verify_report(src: &dyn Source, r: &Reader, source: String, proof: impl FnOnce(&kunai_core::cids::Cid) -> stamp::Shown) -> Result<Report> {
+fn verify_report(from: stamp::Where, r: &Reader, source: String) -> Result<Report> {
+    let src = from.src;
     let rv = dir::open_version(src, r)?;
     let checked = if rv.record.is_tree() {
         match dir::resolve(src, &rv, "")? {
@@ -1061,9 +1152,25 @@ fn verify_report(src: &dyn Source, r: &Reader, source: String, proof: impl FnOnc
         content: rv.record.body_cid().to_string(),
         checked: checked.into(),
         content_id: stamp::content(src, &rv, "")?,
-        proof: proof(&rv.cid),
+        proof: stamp::look(from, r, &rv),
+        after: stamp::look_after(from, &rv),
+        whence: stamp::whence(from, r, &rv)?,
         history: history(src, r)?,
     })
+}
+
+/// What a version says of where it comes from, and what can be checked of it
+/// without a link to that.
+fn print_whence(w: &stamp::Whence) {
+    if let Some(f) = &w.forked_from {
+        println!("  forked from  {}", f.line());
+    }
+    for s in &w.sources {
+        println!("  source   {}", s.line());
+        if let Some(c) = &s.content {
+            println!("           git ID {c}, as this version's author says");
+        }
+    }
 }
 
 /// What `kunai wait` ends with when its time is up (2 is a bad command line).
@@ -1097,15 +1204,16 @@ fn run() -> Result<()> {
     let cli = Cli::parse();
     let json = cli.json;
     match cli.cmd {
-        Cmd::Publish { file, title, lang, account, no_compress, share, allow_secrets, take } => {
+        Cmd::Publish { file, title, lang, account, no_compress, share, allow_secrets, take, made } => {
             let life = share.as_deref().map(lifetime).transpose()?;
             let Some(files) = folder(&file, &take)? else {
-                return publish_text(&cli.instance, json, &file, title, lang, account, no_compress, life, allow_secrets);
+                return publish_text(&cli.instance, json, &file, title, lang, account, no_compress, life, allow_secrets, &made);
             };
             let found = scan_repo(&files)?;
             let seed = load_seed(true)?;
             let mut inst = Instance::new(&cli.instance).with_fresh(fresh(false));
             inst.plain |= no_compress;
+            inst.with = made.with(&inst)?;
             let p = repo::publish_tree_new(
                 &inst,
                 &seed,
@@ -1144,18 +1252,19 @@ fn run() -> Result<()> {
         }
         Cmd::Claim { link } => claim_cmd(&cli.instance, json, &link, "claim"),
         Cmd::Unclaim { link } => claim_cmd(&cli.instance, json, &link, "unclaim"),
-        Cmd::Update { link, file, title, lang, accept_rollback, take } => {
+        Cmd::Update { link, file, title, lang, accept_rollback, take, made } => {
             let Some(files) = folder(&file, &take)? else {
-                return update_text(&cli.instance, json, &link, &file, title, lang, accept_rollback);
+                return update_text(&cli.instance, json, &link, &file, title, lang, accept_rollback, &made);
             };
             // One file goes over the same file, never over a folder.
             let lone = if std::path::Path::new(&file).is_dir() { None } else { files.keys().next().cloned() };
             let (l, inst) = parse_link(&link, &cli.instance)?;
-            let inst = inst.with_fresh(fresh(accept_rollback));
+            let mut inst = inst.with_fresh(fresh(accept_rollback));
             let seed = load_seed(false)?;
             let pin = own_pin(&inst, &l)?;
             account::not_account(&seed, &pin)?;
             let found = scan_repo(&files)?;
+            inst.with = made.with(&inst)?;
             let p = repo::update_tree(
                 &inst,
                 &seed,
@@ -1253,7 +1362,7 @@ fn run() -> Result<()> {
                 }
             })
         }
-        Cmd::Share { pin, path, expires, window, of, label, allow_secrets, accept_rollback } => {
+        Cmd::Share { pin, path, expires, window, of, label, allow_fork, allow_secrets, accept_rollback } => {
             let life = lifetime(&expires)?;
             let window = window.map(|w| span(&w).with_context(|| format!("{w:?} is not a length of time: give 10m, 1h or 1d"))).transpose()?;
             let (l, inst) = parse_link(&pin, &cli.instance)?;
@@ -1267,12 +1376,28 @@ fn run() -> Result<()> {
                 version: of.version,
                 follow: of.named(),
                 label,
+                fork: allow_fork,
             };
             let made = share_cmd(&inst, &seed, &pin, &ask, allow_secrets)?;
             print(json, &made, |m| println!("{}", m.link))?;
             let me = seed.clone();
             stamp::after_share(&inst, &seed, move |inst| of.of(inst, Reader::owner(&me, &pin, Which::Latest)?));
             Ok(())
+        }
+        Cmd::Fork { link, no_history, account, share, allow_secrets } => {
+            if let Some(ran) = fork::run_clean()? {
+                std::process::exit(ran.code().unwrap_or(1));
+            }
+            let life = share.as_deref().map(lifetime).transpose()?;
+            let (l, from) = parse_link(&given::one(link.as_deref())?, &cli.instance)?;
+            let from = from.with_fresh(fresh(false));
+            let to = Instance::new(&cli.instance).with_fresh(fresh(false));
+            let seed = load_seed(true)?;
+            let f = fork::fork(&from, &to, &seed, &l, fork::How { account, no_history }, &repo::show_progress)?;
+            warn(&f.found, "line");
+            eprintln!("forked from {}, version {}: the fork says so to everybody who can read it", f.forked_from.pin, f.forked_from.version);
+            let link = life.map(|l| share_new(&to, &seed, &f.published, l, allow_secrets)).transpose()?;
+            print_published(json, &f, &to, &seed, &f.published, link)
         }
         Cmd::Links { pin } => {
             let (l, inst) = parse_link(&pin, &cli.instance)?;
@@ -1292,7 +1417,8 @@ fn run() -> Result<()> {
                     };
                     let ends = r.ends.map_or("no end".into(), |e| format!("ends in {}", human_span(e.saturating_sub(t))));
                     let used = r.last_used.map_or("never used".into(), |u| format!("used {} ago", human_span(t.saturating_sub(u))));
-                    println!("{}\t{what}{version}\t{ends}\t{used}\t{}", r.short, shown(r.label.as_deref().unwrap_or("-")));
+                    let fork = if r.fork { " (may be forked)" } else { "" };
+                    println!("{}\t{what}{version}{fork}\t{ends}\t{used}\t{}", r.short, shown(r.label.as_deref().unwrap_or("-")));
                 }
             })
         }
@@ -1364,9 +1490,8 @@ fn run() -> Result<()> {
             };
             let src = Checked::accepting(src.as_ref(), SeenSeqs::default_store(), accept_rollback);
             let r = of.of(&src, open::open_with(&inst, &l, &src)?)?;
-            // A gateway has no proofs, and with one no instance is asked.
-            let proof = |v: &kunai_core::cids::Cid| if gateway.is_some() { stamp::Shown::not_asked() } else { stamp::look(&inst, &r, v) };
-            let rep = verify_report(&src, &r, name, proof)?;
+            // Through a gateway, a proof is found in the pin itself.
+            let rep = verify_report(stamp::Where { inst: &inst, src: &src, gateway: gateway.is_some() }, &r, name)?;
             print(json, &rep, |r| {
                 println!("verified via {}", r.source);
                 println!("  signer   {}", r.signer);
@@ -1374,6 +1499,10 @@ fn run() -> Result<()> {
                 println!("  content  {} ({})", r.content, r.checked);
                 println!("  git ID   {} ({})", r.content_id.id, r.content_id.kind);
                 println!("  time     {}", r.proof.line());
+                if let Some(a) = &r.after {
+                    println!("  after    {}", a.line());
+                }
+                print_whence(&r.whence);
                 println!("  history  {} versions, each signed and linked", r.history.len());
                 println!("  latest   the source's word: signatures cannot show that no newer version exists;");
                 println!("           this machine refuses a head older than one it has verified before");
@@ -1390,15 +1519,32 @@ fn run() -> Result<()> {
                     println!("{:#}", stamp::failure(e));
                 }
             })?;
+            if let Some(none) = p.missing() {
+                let e = none.into();
+                if json {
+                    let mut v = stamp::failure(&e);
+                    v["whence"] = serde_json::to_value(&p.whence)?;
+                    println!("{v:#}");
+                } else {
+                    print_whence(&p.whence);
+                }
+                return Err(e);
+            }
             print(json, &p, |p| {
                 println!("{}", p.proof.line());
+                if let Some(a) = &p.after {
+                    println!("{}", a.line());
+                }
                 println!("  version    v{}  {}", p.n, p.version);
-                println!("  calendars  {}", p.proof.calendars.join(", "));
+                if !p.proof.calendars.is_empty() {
+                    println!("  calendars  {}", p.proof.calendars.join(", "));
+                }
                 if let Some(h) = &p.proof.block_hash {
                     println!("  header     {h}");
                     println!("             {} agree on it", p.proof.sources.join(" and "));
                 }
                 println!("Author says {}", p.author_says);
+                print_whence(&p.whence);
             })?;
             if let Some(w) = &p.warning {
                 eprintln!("warning: {w}");

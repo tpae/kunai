@@ -370,6 +370,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/grants/{lookup}", get(crate::grants::lookup))
         .route("/api/v1/grants/{lookup}/after/{seq}", get(crate::grants::after))
         .route("/api/v1/grants/{lookup}/proof/{version}", get(crate::grants::proof))
+        .route("/api/v1/aside", post(crate::repo::aside))
         .route("/api/v1/proofs", post(crate::stamps::upload))
         .route("/api/v1/proofs/stamp", post(crate::stamps::stamp))
         .route("/api/v1/proofs/get", post(crate::stamps::get))

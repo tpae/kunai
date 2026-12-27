@@ -692,6 +692,7 @@ pub struct Ask {
     follow: Option<String>,
     /// The epoch of the pin's root key now, which gives the name its handle.
     epoch: Option<u64>,
+    fork: bool,
 }
 
 /// Try `count` numbers from `from` on for an instance that asks for proof of
@@ -707,9 +708,18 @@ impl Ask {
     /// `fixed` the link shows this version only, with `follow` what that
     /// branch or tag (its full name) leads to, else the default branch.
     /// `epoch` is that of `names_of`.
+    /// With `fork` its reader may make a fork.
     #[wasm_bindgen(constructor)]
-    pub fn new(label: Option<String>, expires: Option<f64>, window: Option<u32>, fixed: bool, follow: Option<String>, epoch: Option<u32>) -> Ask {
-        Ask { label, expires: expires.map(|e| e as u64), window: window.map(u64::from), fixed, follow, epoch: epoch.map(u64::from) }
+    pub fn new(
+        label: Option<String>,
+        expires: Option<f64>,
+        window: Option<u32>,
+        fixed: bool,
+        follow: Option<String>,
+        epoch: Option<u32>,
+        fork: Option<bool>,
+    ) -> Ask {
+        Ask { label, expires: expires.map(|e| e as u64), window: window.map(u64::from), fixed, follow, epoch: epoch.map(u64::from), fork: fork == Some(true) }
     }
 }
 
@@ -858,6 +868,8 @@ impl Version {
                 expires: ask.expires,
                 window: ask.window,
                 follow,
+                fork: ask.fork,
+                forked: self.access.forked(&self.record)?,
             };
             let g = grant::prepare_grant(seed, *index, origin, &token, &terms, now as u64)?;
             Ok(SharedOut { body: grant::grant_body(&g).encode(), token: token.text(), id: cids::cbor_cid(&g.encode()).to_string(), short: g.short_id() })

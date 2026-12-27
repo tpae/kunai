@@ -2,13 +2,13 @@
 //! on the author's device: the seed and pin keys never leave it.
 
 use crate::cids::Cid;
-use crate::crypto::{ALG, ad_meta, ad_own, seal, seal_padded};
+use crate::crypto::{ALG, ad_meta, ad_own, ad_proof, open_det, pad, seal_as, seal_det, seal_padded_as, unpad};
 use crate::git::{self, Oid};
 use crate::ipns::{DEFAULT_TTL_NS, DEFAULT_VALIDITY_SECS, IpnsRecord};
 use crate::keys::{NodeKey, Seed};
 use crate::names::{MAIN, Names, Ref};
 use crate::pinid::PinId;
-use crate::records::{Command, Enc, Finding, GRAPH, MAX_FINDINGS, Meta, Note, Rekeyed, Signed, VersionRecord, to_cbor};
+use crate::records::{After, Cited, Command, Enc, Finding, MAX_FINDINGS, Meta, Note, Origin, Rekeyed, Signed, V4, VersionRecord, to_cbor};
 use crate::tree::{Child, Kind};
 use crate::verify::{PinState, check_text};
 use crate::wire::{BatchBody, BatchVersion, CommandBody, PublishBody};
@@ -19,6 +19,38 @@ pub struct Draft<'a> {
     pub meta: Meta,
     /// What the secret scan found in `text`.
     pub findings: Vec<Finding>,
+}
+
+/// What a version says of where it comes from.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct With {
+    /// It was not made before this block.
+    pub after: Option<After>,
+    pub sources: Vec<Cited>,
+    /// What the pin is a fork of. Asked for only where the pin has no head yet;
+    /// from then on its head says it, whoever writes.
+    pub forked: Option<Origin>,
+    /// Proofs that the next head names beside those it has: a version and the
+    /// block of its proof.
+    pub proofs: Vec<(Cid, Cid)>,
+}
+
+impl With {
+    fn mark(&self, meta: &mut Meta, names: Option<&Names>) {
+        meta.sources = self.sources.clone();
+        meta.forked = names.and_then(|n| n.forked.clone()).or_else(|| self.forked.clone());
+    }
+}
+
+/// The block that holds the proof of a version's timestamp, sealed under the
+/// root key that the version is under.
+pub fn seal_proof(root: &NodeKey, proof: &[u8]) -> (Cid, Vec<u8>) {
+    let b = seal_det(&root.seal_key(), &ad_proof(&root.pin), &pad(proof));
+    (crate::cids::raw_cid(&b), b)
+}
+pub fn open_proof(root: &NodeKey, cid: &Cid, block: &[u8]) -> Result<Vec<u8>> {
+    crate::cids::check(cid, block)?;
+    unpad(open_det(&root.seal_key(), &ad_proof(&root.pin), block, "proof")?, "proof")
 }
 
 /// A publish ready to send. Its links are known before the upload.
@@ -102,8 +134,8 @@ fn seal_enc(seed: &Seed, index: u64, n: u64, root: &NodeKey, meta: &Meta, note: 
     Enc {
         alg: ALG.into(),
         epoch: root.epoch,
-        meta: seal(&root.meta_key(), &ad_meta(&root.pin, n), &to_cbor(meta)),
-        own: seal_padded(&seed.owner_key(index), &ad_own(&root.pin, n), &to_cbor(note)),
+        meta: seal_as(V4, &root.meta_key(), &ad_meta(&root.pin, n), &to_cbor(meta)),
+        own: seal_padded_as(V4, &seed.owner_key(index), &ad_own(&root.pin, n), &to_cbor(note)),
     }
 }
 
@@ -128,12 +160,12 @@ pub fn findings(path: &str, found: &[crate::scan::Finding]) -> Vec<Finding> {
 /// record and IPNS record. `prev` is the verified current state of the pin,
 /// or `None` for a new pin.
 pub fn prepare_publish(seed: &Seed, index: u64, prev: Option<&PinState>, draft: &Draft, now: u64) -> Result<Prepared> {
-    prepare_publish_with(seed, index, prev, draft, &root_key(seed, index, prev), now)
+    prepare_publish_with(seed, index, prev, draft, &root_key(seed, index, prev), &With::default(), now)
 }
 
 /// [`prepare_publish`] with the root key to seal under: [`root_key`]'s, which
 /// for a new pin may say not to compress. The pin then remembers that.
-pub fn prepare_publish_with(seed: &Seed, index: u64, prev: Option<&PinState>, draft: &Draft, root: &NodeKey, now: u64) -> Result<Prepared> {
+pub fn prepare_publish_with(seed: &Seed, index: u64, prev: Option<&PinState>, draft: &Draft, root: &NodeKey, with: &With, now: u64) -> Result<Prepared> {
     let pin = seed.pin_key(index).pin_id();
     check_text(draft.text)?;
     if draft.text.len() > MAX_TEXT {
@@ -148,10 +180,12 @@ pub fn prepare_publish_with(seed: &Seed, index: u64, prev: Option<&PinState>, dr
     let parents = parent_commits(seed, index, prev)?;
     let tree = git::single_file_tree(&meta, draft.text);
     git::stamp(&mut meta, &pin.to_string(), now, &tree, &parents, older(prev, root.epoch));
+    let names = names_of(seed, index, prev)?;
+    with.mark(&mut meta, Some(&names));
     meta.check_shape(false)?;
     let (cid, content) = crate::tree::seal_text(root, draft.text);
     let enc = enc(seed, index, prev, n, root, &meta, &draft.findings);
-    finish(seed, index, prev, n, Some(content), cid, None, enc, &meta, None, !root.squeezes(), now)
+    finish(seed, index, prev, n, Some(content), cid, None, enc, &meta, with, None, !root.squeezes(), now)
 }
 
 /// Publish a repository version whose blocks were built with
@@ -166,7 +200,7 @@ pub fn prepare_publish_tree(
     findings: &[Finding],
     now: u64,
 ) -> Result<Prepared> {
-    prepare_publish_commit(seed, index, prev, root, title, findings, None, now)
+    prepare_publish_commit(seed, index, prev, root, title, findings, None, &With::default(), now)
 }
 
 /// [`prepare_publish_tree`] for a version that comes from a git commit:
@@ -182,6 +216,7 @@ pub fn prepare_publish_commit(
     title: Option<String>,
     findings: &[Finding],
     fields: Option<&git::Fields>,
+    with: &With,
     now: u64,
 ) -> Result<Prepared> {
     let pin = seed.pin_key(index).pin_id();
@@ -197,12 +232,13 @@ pub fn prepare_publish_commit(
         g.headers = Some(f.headers.clone());
         g.message = Some(f.message.clone());
     }
-    let mut meta = Meta { title, mime: crate::records::TREE_MIME.into(), lang: None, git: g };
+    let mut meta = Meta { title, mime: crate::records::TREE_MIME.into(), lang: None, git: g, ..Meta::default() };
+    with.mark(&mut meta, Some(&names_of(seed, index, prev)?));
     let parents = parent_commits(seed, index, prev)?;
     git::stamp(&mut meta, &pin.to_string(), now, &root.entry.oid(), &parents, older(prev, root.key.epoch));
     meta.check_shape(true)?;
     let enc = enc(seed, index, prev, n, &root.key, &meta, findings);
-    finish(seed, index, prev, n, None, root.cid, Some(root.cid), enc, &meta, None, !root.key.squeezes(), now)
+    finish(seed, index, prev, n, None, root.cid, Some(root.cid), enc, &meta, with, None, !root.key.squeezes(), now)
 }
 
 /// Whether the version before was sealed under an older key than `epoch`'s.
@@ -221,12 +257,13 @@ struct Place<'a> {
     parents: &'a [Cid],
     content: Option<Cid>,
     tree: Option<Cid>,
+    after: Option<&'a After>,
 }
 
 fn sign_version(seed: &Seed, index: u64, at: Place, enc: Enc, now: u64) -> Result<(Cid, Vec<u8>)> {
     let key = seed.pin_key(index);
     let version = VersionRecord {
-        schema: GRAPH,
+        schema: V4,
         pin: key.public().to_vec(),
         n: at.n,
         content: at.content,
@@ -237,7 +274,11 @@ fn sign_version(seed: &Seed, index: u64, at: Place, enc: Enc, now: u64) -> Resul
         created: now,
         enc,
         author: None,
+        after: at.after.cloned(),
+        ext: None,
+        crit: None,
         sig: vec![],
+        sigs: vec![],
     }
     .sign_with(&key);
     let (cid, bytes) = version.to_block();
@@ -274,6 +315,7 @@ pub(crate) fn finish(
     tree: Option<Cid>,
     enc: Enc,
     meta: &Meta,
+    with: &With,
     rekeyed: Option<Vec<Rekeyed>>,
     plain: bool,
     now: u64,
@@ -283,15 +325,17 @@ pub(crate) fn finish(
     if prev.is_none() {
         // An account pin's blocks are never compressed; that needs no note.
         names.plain = plain && !crate::account::is_account(index);
+        names.forked = with.forked.clone();
     }
     names.epoch = enc.epoch;
     if let Some(r) = rekeyed {
         names.rekeyed = r;
     }
     let parents: Vec<Cid> = prev.map(|p| p.version).into_iter().collect();
-    let at = Place { n, parents: &parents, content: tree.is_none().then_some(content_cid), tree };
+    let at = Place { n, parents: &parents, content: tree.is_none().then_some(content_cid), tree, after: with.after.as_ref() };
     let (version_cid, version_bytes) = sign_version(seed, index, at, enc, now)?;
     names.last = n;
+    names.add_proofs(&with.proofs);
     let branch = names.default.get_or_insert_with(|| MAIN.into()).clone();
     names.refs.insert(branch, Ref::commit(version_cid, meta.git.id20()?));
     names.kept.retain(|k| Some(k) != parents.first());
@@ -313,7 +357,7 @@ pub(crate) fn finish(
 fn after(prev: &PinState, p: &Prepared) -> Result<PinState> {
     let head = crate::verify::verify_head(&p.pin, &p.head_cid, &p.body.head)?;
     let record = crate::verify::verify_version(&p.pin, &p.version_cid, &p.body.version)?;
-    Ok(PinState { version: p.version_cid, latest_n: p.n, record, names: head.names, ..prev.clone() })
+    Ok(PinState { version: p.version_cid, latest_n: p.n, record, schema: head.schema, names: head.names, ..prev.clone() })
 }
 
 /// A commit to publish as a version anywhere in a pin's history. Its number
@@ -349,8 +393,9 @@ pub struct Parent<'a> {
     pub findings: &'a [Finding],
 }
 
-/// Sign `c` as version `n` with these parents, the first one first.
-pub fn prepare_commit(seed: &Seed, index: u64, n: u64, parents: &[Parent], c: &Commit, now: u64) -> Result<Made> {
+/// Sign `c` as version `n` with these parents, the first one first. `names` are
+/// the pin's.
+pub fn prepare_commit(seed: &Seed, index: u64, names: &Names, n: u64, parents: &[Parent], c: &Commit, now: u64) -> Result<Made> {
     let g = crate::records::Git {
         id: vec![0; 20],
         author: Some(c.fields.author.clone()),
@@ -359,14 +404,15 @@ pub fn prepare_commit(seed: &Seed, index: u64, n: u64, parents: &[Parent], c: &C
         message: Some(c.fields.message.clone()),
         parents: None,
     };
-    let mut meta = Meta { title: c.title.clone(), mime: crate::records::TREE_MIME.into(), lang: None, git: g };
+    let mut meta = Meta { title: c.title.clone(), mime: crate::records::TREE_MIME.into(), lang: None, git: g, ..Meta::default() };
+    With::default().mark(&mut meta, Some(names));
     let ids: Vec<Oid> = parents.iter().map(|p| p.id).collect();
     git::stamp(&mut meta, &seed.pin_key(index).pin_id().to_string(), now, &c.root.entry.oid(), &ids, parents.iter().any(|p| p.epoch != c.root.key.epoch));
     meta.check_shape(true)?;
     let old: Vec<&[Finding]> = parents.iter().map(|p| p.findings).collect();
     let note = note(&old, n, &c.findings);
     let cids: Vec<Cid> = parents.iter().map(|p| p.cid).collect();
-    let at = Place { n, parents: &cids, content: None, tree: Some(c.root.cid) };
+    let at = Place { n, parents: &cids, content: None, tree: Some(c.root.cid), after: None };
     let (cid, bytes) = sign_version(seed, index, at, seal_enc(seed, index, n, &c.root.key, &meta, &note), now)?;
     Ok(Made { n, cid, bytes, id: meta.git.id20()?, findings: note.findings })
 }
@@ -405,7 +451,7 @@ pub fn prepare_on_branch(
     let before = found_before(seed, index, rec);
     let parent = Parent { cid: at.at, id: at.peeled()?, epoch: rec.enc.epoch, findings: &before };
     names.last += 1;
-    let made = prepare_commit(seed, index, names.last, &[parent], &Commit { root, fields, title, findings }, now)?;
+    let made = prepare_commit(seed, index, &names, names.last, &[parent], &Commit { root, fields, title, findings }, now)?;
     names.refs.insert(name.into(), Ref::commit(made.cid, made.id));
     let (_, head, ipns, seq) = prepare_head(seed, index, Some(prev), &names, prev.version, now)?;
     let versions = vec![BatchVersion { content: None, version: made.bytes }];
@@ -420,6 +466,7 @@ pub fn prepare_commit_text(
     seed: &Seed,
     index: u64,
     root: &NodeKey,
+    names: &Names,
     n: u64,
     parents: &[Parent],
     text: &[u8],
@@ -432,6 +479,7 @@ pub fn prepare_commit_text(
         return Err(Error::TooLarge(format!("text is over {MAX_TEXT} bytes")));
     }
     let mut meta = meta.clone();
+    With::default().mark(&mut meta, Some(names));
     let ids: Vec<Oid> = parents.iter().map(|p| p.id).collect();
     let tree = git::single_file_tree(&meta, text);
     git::stamp(&mut meta, &seed.pin_key(index).pin_id().to_string(), now, &tree, &ids, parents.iter().any(|p| p.epoch != root.epoch));
@@ -440,7 +488,7 @@ pub fn prepare_commit_text(
     let old: Vec<&[Finding]> = parents.iter().map(|p| p.findings).collect();
     let note = note(&old, n, findings);
     let cids: Vec<Cid> = parents.iter().map(|p| p.cid).collect();
-    let at = Place { n, parents: &cids, content: Some(content_cid), tree: None };
+    let at = Place { n, parents: &cids, content: Some(content_cid), tree: None, after: None };
     let (cid, bytes) = sign_version(seed, index, at, seal_enc(seed, index, n, root, &meta, &note), now)?;
     Ok((Made { n, cid, bytes, id: meta.git.id20()?, findings: note.findings }, content))
 }
@@ -516,6 +564,14 @@ pub fn prepare_stamp(seed: &Seed, index: u64, instance: &str, version: &Cid, now
 pub fn prepare_proof_read(seed: &Seed, index: u64, instance: &str, version: Option<&Cid>, now: u64) -> Result<crate::wire::CommandBody> {
     let op = if version.is_some() { "proof-get" } else { "proofs" };
     Ok(crate::wire::CommandBody { schema: SCHEMA, command: sign_command(&seed.pin_key(index), instance, op, version.copied(), now)?.encode() })
+}
+
+/// Give the instance blocks of this pin that no version leads to: those that
+/// hold proofs. It is not told what they are.
+pub fn prepare_aside(seed: &Seed, index: u64, instance: &str, blocks: &[crate::tree::Block], now: u64) -> Result<crate::wire::StageBody> {
+    let cids: Vec<Cid> = blocks.iter().map(|b| b.0).collect();
+    let cmd = sign_command(&seed.pin_key(index), instance, "aside", Some(crate::wire::batch_target(&cids)), now)?;
+    Ok(crate::wire::StageBody { schema: SCHEMA, command: cmd.encode(), cids, blocks: blocks.iter().map(|b| serde_bytes::ByteBuf::from(b.1.clone())).collect() })
 }
 
 /// Upload a proof about a version of this pin.

@@ -20,22 +20,33 @@ struct Set {
     sky: Sky,
     srv: Srv,
     data: String,
+    cfg: kunai_server::Config,
 }
 
 /// An instance that looks again after so many seconds.
 fn set(pause: u64) -> Set {
     let sky = Sky::new();
-    let mut data = String::new();
+    let (mut data, mut cfg) = (String::new(), None);
     let srv = start_with(|c| {
         (c.calendars, c.bitcoin_sources, c.stamp_pause_secs) = (sky.calendars(), sky.sources(), pause);
         data = c.data.clone();
+        cfg = Some(c.clone());
     });
-    Set { sky, srv, data }
+    Set { sky, srv, data, cfg: cfg.unwrap() }
 }
 
 impl Set {
     fn machine(&self) -> Clock<'_> {
         Clock { m: Machine::new(&self.srv), set: self }
+    }
+    fn srv_dir(&self) -> &std::path::Path {
+        std::path::Path::new(&self.data)
+    }
+    fn count(&self, sql: &str) -> u64 {
+        rusqlite::Connection::open(format!("{}/kunai.db", self.data)).unwrap().query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+    fn text(&self, sql: &str) -> String {
+        rusqlite::Connection::open(format!("{}/kunai.db", self.data)).unwrap().query_row(sql, [], |r| r.get(0)).unwrap()
     }
     fn sql(&self, sql: &str, p: &[&dyn rusqlite::ToSql]) -> usize {
         rusqlite::Connection::open(format!("{}/kunai.db", self.data)).unwrap().execute(sql, p).unwrap()
@@ -560,4 +571,207 @@ fn a_proof_from_before_the_version_is_told() {
     a.ok(&["stamp", s(&q["pin"]), "--upgrade"]);
     assert_eq!(a.json(&["proof", s(&q["pin"])])["warning"], Value::Null);
     assert_eq!(a.run(&["proof", s(&q["pin"])]).err, "");
+}
+
+/// A proof is found through the pin itself once its owner signed a head after
+/// Bitcoin confirmed it, also where the instance has lost it.
+#[test]
+fn a_proof_travels_with_the_pin() {
+    let all = set(80_000);
+    let a = all.machine();
+    let p = a.publish("one\n");
+    let (pin, version) = (s(&p["pin"]), s(&p["version"]));
+    a.ok(&["stamp", pin]);
+    a.ok(&["update", pin, &a.m.file("sealed-name.md", "two\n")]);
+    let held = || all.count("SELECT count(*) FROM aside");
+    assert_eq!(held(), 0, "one that proves nothing yet stays where it is");
+    all.sky.confirm(900_006, MAY);
+    a.ok(&["stamp", pin, "--version", "1", "--upgrade"]);
+    a.ok(&["update", pin, &a.m.file("sealed-name.md", "three\n")]);
+    assert_eq!(held(), 1);
+    a.ok(&["update", pin, &a.m.file("sealed-name.md", "four\n")]);
+    assert_eq!(held(), 1, "it is not given twice");
+
+    // What the instance has of its own is gone.
+    all.sql("DELETE FROM proofs", &[]);
+    let link = a.m.ok(&["share", pin]);
+    let stranger = all.machine();
+    for who in [stranger.json(&["proof", &link, "--version", "1"]), a.json(&["proof", pin, "--version", "1"])] {
+        assert_eq!((&who["state"], &who["block"], &who["version"]), (&json!("complete"), &json!(900_006), &json!(version)), "{who}");
+    }
+    assert_eq!(stranger.code(&link), "no_proof", "the latest has none");
+    // Through a gateway, with no kunai server asked.
+    let v = stranger.json(&["verify", &link, "--version", "1", "--gateway", &all.srv.base]);
+    assert_eq!(v["proof"]["block"], 900_006, "{v}");
+    let before = all.sky.requests();
+    let v = stranger.json(&["verify", &link, "--gateway", &all.srv.base]);
+    assert_eq!((&v["proof"]["state"], all.sky.requests()), (&json!("not asked"), before), "{v}");
+
+    // Its block is sealed and says nothing of what it is; a re-key and a push
+    // of names carry it on.
+    let block: String = all.text("SELECT cid FROM aside");
+    let raw = get(&format!("{}/ipfs/{block}", all.srv.base)).bytes().unwrap().to_vec();
+    assert!(!raw.windows(13).any(|w| w == b"OpenTimestamp") && !raw.windows(32).any(|w| w == cids::parse(version).unwrap().hash().digest()));
+    a.ok(&["rekey", pin]);
+    a.ok(&["compression", pin, "off"]);
+    assert_eq!(a.json(&["proof", pin, "--version", "1"])["block"], 900_006);
+}
+
+/// The block of a proof is the pin's like any other: `fsck` counts it, a backup
+/// carries it, a new index finds it, and it goes with the pin. Nobody else can
+/// put one there.
+#[test]
+fn a_proof_in_the_pin_is_kept_as_the_pin_is() {
+    let all = set(80_000);
+    let a = all.machine();
+    let p = a.publish("one\n");
+    let pin = s(&p["pin"]);
+    a.ok(&["stamp", pin]);
+    all.sky.confirm(900_016, MAY);
+    a.ok(&["stamp", pin, "--upgrade"]);
+    a.ok(&["update", pin, &a.m.file("t.md", "two\n")]);
+    let cfg = all.cfg.clone();
+    let rt = |f: std::pin::Pin<Box<dyn Future<Output = anyhow::Result<()>>>>| tokio::runtime::Runtime::new().unwrap().block_on(f).unwrap();
+    let sound = |c: &kunai_server::Config| {
+        let o = kunai_server::fsck::Options { repair: false, read: true, all: true };
+        let f = tokio::runtime::Runtime::new().unwrap().block_on(kunai_server::fsck::run(c.clone(), o)).unwrap();
+        assert_eq!(f.left(), 0, "{:?}", f.lines);
+    };
+    sound(&cfg);
+    let asides = |c: &kunai_server::Config| -> u64 {
+        rusqlite::Connection::open(format!("{}/kunai.db", c.data))
+            .unwrap()
+            .query_row("SELECT count(*) FROM aside JOIN held USING (pin, cid)", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(asides(&cfg), 1);
+    // A new index over the old one.
+    rt(Box::pin(kunai_server::admin::reindex(cfg.clone())));
+    sound(&cfg);
+    assert_eq!(asides(&cfg), 1);
+    let (kept, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (at, to) = (kept.path().to_str().unwrap().to_string(), cfg.clone().at(dir.path().to_str().unwrap()));
+    let (from, into) = (at.clone(), to.clone());
+    rt(Box::pin(async move { kunai_server::admin::backup(cfg, &at).await }));
+    rt(Box::pin(async move { kunai_server::admin::restore(into, &from, false, false).await }));
+    sound(&to);
+    assert_eq!(asides(&to), 1);
+
+    // A key that is not a pin's puts nothing anywhere.
+    let seed = kunai_core::keys::Seed::generate();
+    let b = kunai_core::cids::raw_cid(b"x");
+    let body = kunai_core::build::prepare_aside(&seed, 0, &all.srv.base, &[(b, b"x".to_vec())], kunai_cli::now()).unwrap();
+    let bytes = kunai_core::records::to_cbor(&body);
+    let r = reqwest::blocking::Client::builder().no_proxy().build().unwrap().post(format!("{}/api/v1/aside", all.srv.base)).body(bytes).send().unwrap();
+    assert_eq!(r.status(), 404);
+
+    a.ok(&["unpin", pin]);
+    assert_eq!(all.count("SELECT count(*) FROM aside"), 0);
+}
+
+/// Whoever holds a link to one folder has the proof too: the instance gives it
+/// for the version that the link shows, whatever part of it the link covers.
+#[test]
+fn a_link_to_a_folder_has_the_proof() {
+    let all = set(80_000);
+    let a = all.machine();
+    a.m.file("dir/docs/a.txt", "a\n");
+    a.m.file("dir/b.txt", "b\n");
+    let p = a.json(&["publish", a.m.dir.path().join("dir").to_str().unwrap()]);
+    let pin = s(&p["pin"]);
+    a.ok(&["stamp", pin]);
+    all.sky.confirm(900_007, MAY);
+    a.ok(&["stamp", pin, "--upgrade"]);
+    let link = a.m.ok(&["share", pin, "docs"]);
+    assert_eq!(all.machine().json(&["proof", &link])["block"], 900_007);
+    assert_eq!(header(&get(&format!("{link}/proof")), "kunai-timestamp"), format!("complete; block=900007; time={MAY}"));
+}
+
+/// A version can name a block that its maker saw.
+#[test]
+fn a_version_says_after_which_block_it_was_made() {
+    let all = set(80_000);
+    let a = all.machine();
+    for (i, h) in (900_020..900_025).enumerate() {
+        all.sky.confirm(h, MAY + 600 * i as u32);
+    }
+    let file = a.m.file("sealed-name.md", "one\n");
+    a.publish("nothing is asked\n");
+    assert_eq!(all.sky.requests(), 0);
+    let p = a.json(&["publish", "--after", &file]);
+    let pin = s(&p["pin"]);
+    // Neither source hears of the pin, and the block is one that will stay.
+    assert!(!all.sky.heard().contains(pin) && !all.sky.heard().contains(s(&p["version"])));
+    let link = a.m.ok(&["share", pin]);
+    let v = all.machine().json(&["proof", &link]);
+    let time = MAY + 1200;
+    assert_eq!((&v["after"]["block"], &v["after"]["time"], &v["after"]["not_before"]), (&json!(900_022), &json!(time), &json!("2026-05-04T12:20:00Z")), "{v}");
+    assert_eq!(v["state"], "none");
+    assert!(all.machine().ok(&["proof", &link]).contains("Not before 2026-05-04T12:20:00Z, block 900022"));
+    // The next version is its own.
+    a.ok(&["update", pin, &file]);
+    assert_eq!(a.code(pin), "no_proof");
+    a.ok(&["update", "--after", pin, &file]);
+    assert_eq!(a.json(&["proof", pin])["after"]["block"], 900_022);
+
+    // One source that lies stops both: making one, and checking one.
+    all.sky.mood(2, Mood::Lies);
+    assert!(a.run(&["publish", "--after", &file]).err.contains("disagree"), "{}", a.run(&["publish", "--after", &file]).err);
+    assert_eq!(all.machine().code(&format!("{link}/v/1")), "headers_disagree");
+    all.sky.mood(2, Mood::Down);
+    assert!(!a.run(&["publish", "--after", &file]).ok);
+}
+
+/// What a version was made with, by pin and version and never by a link.
+#[test]
+fn sources_are_named_and_say_what_can_be_checked() {
+    let all = set(80_000);
+    let (a, b) = (all.machine(), all.machine());
+    let p = a.publish("the source\n");
+    a.ok(&["stamp", s(&p["pin"])]);
+    all.sky.confirm(900_030, MAY);
+    a.ok(&["stamp", s(&p["pin"]), "--upgrade"]);
+    let link = a.m.ok(&["share", s(&p["pin"])]);
+    let token = link.rsplit('/').next().unwrap();
+    let mine = b.publish("my own notes\n");
+    b.ok(&["stamp", s(&mine["pin"])]);
+    all.sky.confirm(900_031, MAY);
+    b.ok(&["stamp", s(&mine["pin"]), "--upgrade"]);
+
+    let text = b.m.file("made.md", "made of both\n");
+    let q = b.json(&["publish", "--source", &link, "--source", s(&mine["pin"]), &text]);
+    let pin = s(&q["pin"]);
+    // No time is shown by naming a source.
+    assert_eq!(b.code(pin), "no_proof");
+    assert!(b.run(&["proof", pin]).out.contains(s(&p["pin"])));
+    b.ok(&["stamp", pin]);
+    for of in ["proof", "verify"] {
+        let v = b.json(&[of, pin]);
+        let [x, y] = &v["named_sources"].as_array().unwrap()[..] else { panic!("{v}") };
+        assert_eq!((&x["pin"], &x["version"], &x["signed"]), (&p["pin"], &p["version"], &json!(true)), "{v}");
+        assert_eq!(s(&x["content"]).len(), 40);
+        // Its timestamp is for who has a link to it, and that was not kept.
+        assert_eq!((&x["proof"]["state"], &y["proof"]["block"]), (&json!("not asked"), &json!(900_031)), "{v}");
+        assert!(!v.to_string().contains(token) && !v.to_string().contains("the source"));
+    }
+    let shown = b.ok(&["verify", pin]);
+    assert!(shown.contains(&format!("source   {}", s(&p["pin"]))) && shown.contains("signed by that pin"), "{shown}");
+    // Nothing in the clear, nothing with the link, nowhere on the instance.
+    let raw = get(&format!("{}/ipfs/{}", all.srv.base, s(&q["version"]))).bytes().unwrap().to_vec();
+    let origin = cids::parse(s(&p["version"])).unwrap();
+    assert!(!raw.windows(32).any(|w| w == origin.hash().digest()));
+    let found = walk(all.srv_dir()).into_iter().any(|f| std::fs::read(f).unwrap().windows(token.len()).any(|w| w == token.as_bytes()));
+    assert!(!found, "the token is on the instance");
+    let kept = walk(b.m.dir.path()).into_iter().any(|f| std::fs::read(f).unwrap().windows(token.len()).any(|w| w == token.as_bytes()));
+    assert!(!kept, "the token is on the machine");
+    // The next version names its own.
+    b.ok(&["update", pin, &text]);
+    assert_eq!(b.json(&["verify", pin])["named_sources"], json!([]));
+    // One that is not there is refused before anything is published.
+    a.ok(&["unshare", &link]);
+    assert!(!b.run(&["publish", "--source", &link, &text]).ok);
+}
+
+fn walk(d: &std::path::Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(d).unwrap().flatten().flat_map(|e| if e.path().is_dir() { walk(&e.path()) } else { vec![e.path()] }).collect()
 }

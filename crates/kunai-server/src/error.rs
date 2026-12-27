@@ -28,6 +28,7 @@ pub const CODES: &[&str] = &[
     "link",
     "method_not_allowed",
     "missing_block",
+    "needs_newer_kunai",
     "never_changes",
     "new_accounts",
     "no_proof",
@@ -147,6 +148,7 @@ impl From<kunai_core::Error> for ApiError {
             TooLarge(_) => (StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
             Signature(_) => (StatusCode::BAD_REQUEST, "signature"),
             Hash(_) => (StatusCode::BAD_REQUEST, "hash"),
+            NeedsNewer(_) => (StatusCode::BAD_REQUEST, "needs_newer_kunai"),
             _ => (StatusCode::BAD_REQUEST, "invalid"),
         };
         ApiError::new(status, code, e.to_string())

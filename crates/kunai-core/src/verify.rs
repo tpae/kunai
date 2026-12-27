@@ -6,11 +6,11 @@
 //! 4. Following `prev` walks the full history, each step signed.
 
 use crate::cids::{Cid, check};
-use crate::crypto::{ad_meta, ad_own, open, open_padded};
+use crate::crypto::{ad_meta, ad_own, open_as, open_padded_as};
 use crate::ipns::{IpnsInfo, IpnsRecord};
 use crate::keys::NodeKey;
 use crate::pinid::PinId;
-use crate::records::{HeadNames, HeadRecord, Meta, Note, Signed, VersionRecord, from_cbor_strict};
+use crate::records::{HeadNames, HeadRecord, Meta, Note, Signed, VersionRecord, from_sealed};
 use crate::{Error, MAX_BLOCK, Result};
 
 /// What a client needs to know about a pin before writing to it.
@@ -23,6 +23,8 @@ pub struct PinState {
     pub latest_n: u64,
     /// The latest version record: that of the default branch.
     pub record: VersionRecord,
+    /// The schema of the head record.
+    pub schema: u64,
     /// What the head record says of names; none before schema 3.
     pub names: Option<HeadNames>,
 }
@@ -106,6 +108,7 @@ pub fn verify_state(pin: &PinId, ipns: &[u8], head_bytes: &[u8], version_bytes: 
         version: head.head,
         latest_n: version.n,
         record: version.clone(),
+        schema: head.schema,
         names: head.names.clone(),
     };
     Ok((state, head, version))
@@ -129,8 +132,8 @@ pub fn open_meta(version: &VersionRecord, root: &NodeKey) -> Result<Meta> {
     if version.pin != root.pin {
         return Err(Error::Decrypt("the key is another pin's"));
     }
-    let bytes = open(&root.meta_key(), &ad_meta(&root.pin, version.n), &version.enc.meta, "metadata")?;
-    let meta: Meta = from_cbor_strict(&bytes)?;
+    let bytes = open_as(version.schema, &root.meta_key(), &ad_meta(&root.pin, version.n), &version.enc.meta, "metadata")?;
+    let meta: Meta = from_sealed(version.schema, &bytes)?;
     meta.check_shape(version.is_tree())?;
     if meta.git.parents.as_ref().is_some_and(|p| p.len() != version.all_parents().count()) {
         return Err(Error::Record("git.parents has one commit for each parent".into()));
@@ -140,8 +143,8 @@ pub fn open_meta(version: &VersionRecord, root: &NodeKey) -> Result<Meta> {
 
 /// Open the note a version carries for its owner.
 pub fn open_note(version: &VersionRecord, owner_key: &[u8; 32]) -> Result<Note> {
-    let bytes = open_padded(owner_key, &ad_own(version.pin_id()?.public(), version.n), &version.enc.own, "owner's note")?;
-    from_cbor_strict(&bytes)
+    let bytes = open_padded_as(version.schema, owner_key, &ad_own(version.pin_id()?.public(), version.n), &version.enc.own, "owner's note")?;
+    from_sealed(version.schema, &bytes)
 }
 
 /// Check a single-file version's `git.id`: the commit of a tree holding one

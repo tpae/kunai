@@ -39,7 +39,18 @@ fn main() {
     let root = tree::build_root(vec![("a.txt".into(), file), ("b".into(), link)], &key, &mut |b| blocks.push(b)).unwrap();
     let repo = prepare_publish_tree(&seed, 0, None, &root, None, &[], NOW).unwrap();
     let token = Token::from_bytes([7; 32]);
-    let t = Terms { key: &key, path: "", route: &[], version: None, follow: None, label: Some("for a friend"), expires: Some(NOW + 60), window: Some(60) };
+    let t = Terms {
+        key: &key,
+        path: "",
+        route: &[],
+        version: None,
+        follow: None,
+        label: Some("for a friend"),
+        expires: Some(NOW + 60),
+        window: Some(60),
+        fork: false,
+        forked: None,
+    };
     let g = prepare_grant(&seed, 0, at, &token, &t, NOW).unwrap();
     let cids = [text.content_cid, text.version_cid];
     let stage = prepare_stage(&seed, 0, at, &blocks, NOW).unwrap();
@@ -139,7 +150,7 @@ fn main() {
     }
     put("grants", to_cbor(&Wrapped { key: vec![1; 32], epoch: 0, name: None, route: vec![] }));
     put("grants", to_cbor(&Wrapped { key: vec![1; 32], epoch: 1, name: Some("a".into()), route: vec![serde_bytes::ByteBuf::from(vec![2; 8])] }));
-    put("grants", to_cbor(&kunai_core::grant::Note { path: "a/b".into(), label: Some("l".into()), follows: None }));
+    put("grants", to_cbor(&kunai_core::grant::Note { path: "a/b".into(), label: Some("l".into()), follows: None, fork: true }));
     put("grants", to_cbor(&g));
 
     let keys = KeychainKeys::from_prf(&[5; 32]).unwrap();

@@ -1365,7 +1365,7 @@ fn run() -> Result<()> {
             let src = Checked::accepting(src.as_ref(), SeenSeqs::default_store(), accept_rollback);
             let r = of.of(&src, open::open_with(&inst, &l, &src)?)?;
             // A gateway has no proofs, and with one no instance is asked.
-            let proof = |v: &kunai_core::cids::Cid| if gateway.is_some() { stamp::Shown::not_asked() } else { stamp::look(&inst, v) };
+            let proof = |v: &kunai_core::cids::Cid| if gateway.is_some() { stamp::Shown::not_asked() } else { stamp::look(&inst, &r, v) };
             let rep = verify_report(&src, &r, name, proof)?;
             print(json, &rep, |r| {
                 println!("verified via {}", r.source);
@@ -1399,7 +1399,11 @@ fn run() -> Result<()> {
                     println!("             {} agree on it", p.proof.sources.join(" and "));
                 }
                 println!("Author says {}", p.author_says);
-            })
+            })?;
+            if let Some(w) = &p.warning {
+                eprintln!("warning: {w}");
+            }
+            Ok(())
         }
         Cmd::Compare { a, b } => compare_cmd(json, &cli.instance, a.as_deref(), b.as_deref()),
         Cmd::CheckApp { address, key } => check_app_cmd(json, address.as_deref().unwrap_or(&cli.instance), key.as_deref()),

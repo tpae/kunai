@@ -3714,3 +3714,18 @@ A 304 may unwrap no key, and which branch or tag a link follows is sealed with t
 
 - `scripts/agent-trials.mjs` runs Claude Code headless from an empty home against an instance of its own. It writes down every step; what was a wrong turn, a person decides.
 - It is in no gate: it costs money, and the same trial ends differently from one run to the next.
+
+## Session 15
+
+### D372: a calendar gets a hash of its own for every stamp
+
+- D365 is taken back. The value is `SHA-256(digest ‖ 16 random bytes)`, which is what OpenTimestamps clients send, and those bytes are a step of the proof. Other tools read it like any other proof, against the raw record.
+- One nonce for all calendars of one stamp. They could compare what they got and see that it is one stamp, which they can tell from the address and the second anyway; a nonce for each would make four times the proof.
+- Proofs from before are read as they were. What a calendar was sent then cannot be taken back.
+
+### D373: whether there is a proof is the reader's business
+
+- A share stamps, so a proof says that a version was shared, and when. `GET /api/v1/proofs/<version>` told anybody who knew a CID, and those are on IPFS.
+- Now a proof comes through a link that shows the version, by its lookup ID, or to a command signed by the pin's key. The old address answers one constant 404 and looks nothing up, so there is no difference to time either. The version list at `/api/v1/pins/<pin>` says nothing of proofs any more.
+- **A grant of session 14 that follows a branch does not say which.** Until its link has been opened once since the server started, the instance cannot know, and gives the proof of any version that a name of the pin reaches. Its holder knows of all of those: they are in the pin's public list.
+- The warning at three hours: a block's time may be two hours ahead by Bitcoin's rules and lag behind by the median of the blocks before. Below that, two honest clocks can disagree.

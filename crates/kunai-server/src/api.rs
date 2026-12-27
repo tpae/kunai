@@ -707,8 +707,6 @@ pub async fn pin_info(State(s): State<AppState>, Path(pin): Path<String>, axum::
     let mut versions = serde_json::to_value(page).map_err(ApiError::internal)?;
     // A denied version stays in the list (the chain is public).
     for ((v, denied), n) in versions.as_array_mut().into_iter().flatten().zip(denied).zip(numbers) {
-        let cid = v["cid"].as_str().unwrap_or_default().to_string();
-        v["proof"] = crate::stamps::shown(&s.db.read(), &cid)?.json();
         v["parents"] = json!(parents.get(&n).map(Vec::as_slice).unwrap_or_default());
         if denied {
             v["denied"] = Value::Bool(true);

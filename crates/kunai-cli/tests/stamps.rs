@@ -135,9 +135,12 @@ fn a_version_is_stamped_completed_and_checked() {
         "{t}"
     );
     assert_eq!((t["calendars"].as_array().unwrap().len(), &t["failed"], &t["existed_by"]), (2, &json!([]), &Value::Null));
-    // Each got the digest in the version's CID, and nothing else.
+    // Each got one value of 32 bytes, and it is not the digest in the version's CID.
     let digest = ots::digest_of(&cids::parse(version).unwrap()).unwrap().to_vec();
-    assert_eq!(all.sky.digests(), [digest.clone(), digest]);
+    let sent = all.sky.digests();
+    assert_eq!((sent.len(), sent[0].len(), &sent[0]), (2, 32, &sent[1]));
+    assert_ne!(sent[0], digest);
+    assert!(!all.sky.heard().contains(&digest.iter().map(|b| format!("{b:02x}")).collect::<String>()));
     let again = a.json(&["stamp", pin]);
     assert_eq!((&again["sent"], &again["state"], all.sky.digests().len()), (&json!(false), &json!("pending"), 2), "it is not sent again");
 
@@ -191,7 +194,7 @@ fn a_version_is_stamped_completed_and_checked() {
 
     // The proof goes with its version.
     a.ok(&["unpin", pin]);
-    assert_eq!(get(&format!("{}/api/v1/proofs/{version}", all.srv.base)).status(), 410);
+    assert!(stranger.run(&["proof", &link]).err.contains("this link does not work"));
     assert_eq!(all.sql("DELETE FROM proofs", &[]), 0);
 }
 
@@ -215,8 +218,8 @@ fn upgrade_from_the_machine() {
     let v = a.json(&["stamp", "--upgrade"]);
     assert_eq!((v["proofs"].as_array().unwrap().len(), &v["proofs"][0]["version"], &v["proofs"][0]["uploaded"]), (1, &q["version"], &json!(true)), "{v}");
     assert_eq!(a.ok(&["stamp", "--upgrade"]), "no proof on this machine is pending");
-    let info: Value = get(&format!("{}/api/v1/pins/{}", all.srv.base, s(&q["pin"]))).json().unwrap();
-    assert_eq!(info["versions"][0]["proof"], json!({ "state": "complete", "block": 900_001, "time": MAY }));
+    let v = a.json(&["proof", s(&q["pin"])]);
+    assert_eq!((&v["state"], &v["block"]), (&json!("complete"), &json!(900_001)));
     let other = a.publish("three\n");
     assert!(a.run(&["stamp", s(&other["pin"]), "--upgrade"]).err.contains("no timestamp to complete"));
 }
@@ -337,8 +340,8 @@ fn a_node_of_ones_own_is_a_source() {
     let pin = s(&p["pin"]);
     assert!(run(&["stamp", pin]).ok);
     sky.confirm(900_030, MAY);
-    let at = format!("{}/api/v1/pins/{pin}", srv.base);
-    within("the instance completes it", || get(&at).json::<Value>().unwrap()["versions"][0]["proof"]["block"] == 900_030);
+    let link = m.ok(&["share", pin]);
+    within("the instance completes it", || header(&get(&link), "kunai-timestamp").contains("block=900030"));
     let r = run(&["--json", "proof", pin]);
     let v: Value = serde_json::from_str(&r.out).unwrap();
     assert_eq!((&v["state"], &v["sources"][1]), (&json!("complete"), &json!("your node")), "{v}");
@@ -458,10 +461,103 @@ fn the_instance_stamps_for_the_owner() {
     let (st, v) = ask(&seed, &p.version);
     assert_eq!((st, &v["state"], v["calendars"].as_array().unwrap().len()), (201, &json!("pending"), 2), "{v}");
     assert_eq!(ask(&seed, &p.version).0, 200);
-    let digest = ots::digest_of(&cids::parse(&p.version).unwrap()).unwrap().to_vec();
-    assert_eq!(sky.digests(), [digest.clone(), digest], "once to each, and nothing but the digest");
+    let (digest, sent) = (ots::digest_of(&cids::parse(&p.version).unwrap()).unwrap().to_vec(), sky.digests());
+    assert_eq!((sent.len(), sent[0].len(), &sent[0]), (2, 32, &sent[1]), "once to each, and nothing else");
+    assert_ne!(sent[0], digest);
     let two = kunai_cli::update(&inst, &seed, &pin, b"y\n", None, &[]).unwrap();
     let (st, v) = ask(&seed, &two.version);
     assert_eq!((st, &v["error"]), (429, &json!("rate_limited")));
     assert_eq!(sky.digests().len(), 2);
+}
+
+/// Two stamps of one version have nothing in common for a calendar.
+#[test]
+fn a_calendar_cannot_tell_two_stamps_of_one_version() {
+    let all = set(80_000);
+    let a = all.machine();
+    let p = a.publish("one\n");
+    let file = s(&a.json(&["stamp", s(&p["pin"])])["file"]).to_string();
+    std::fs::remove_file(file).unwrap();
+    all.sql("DELETE FROM proofs", &[]);
+    a.ok(&["stamp", s(&p["pin"])]);
+    let sent = all.sky.digests();
+    assert_eq!(sent.len(), 4);
+    assert_ne!(sent[0], sent[2]);
+}
+
+/// A stranger who knows a pin and its versions learns nothing of proofs.
+#[test]
+fn a_proof_is_for_the_owner_and_for_who_has_a_link() {
+    let all = set(80_000);
+    let a = all.machine();
+    let p = a.publish("one\n");
+    let (pin, version) = (s(&p["pin"]), s(&p["version"]));
+    let said = || {
+        ["api/v1/proofs/", "ipfs/", "v/"]
+            .map(|at| format!("{}/{at}{version}", all.srv.base))
+            .into_iter()
+            .chain([format!("{}/api/v1/pins/{pin}", all.srv.base), format!("{}/p/{pin}", all.srv.base), format!("{}/api/v1/ipns/{pin}", all.srv.base)])
+            .map(|u| {
+                let r = get(&u);
+                let mut h: Vec<String> = r.headers().iter().filter(|(k, _)| *k != "date").map(|(k, v)| format!("{k}: {v:?}")).collect();
+                h.sort();
+                (r.status().as_u16(), h, r.bytes().unwrap().to_vec())
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = said();
+    assert_eq!(before[0].0, 404);
+    a.ok(&["stamp", pin]);
+    assert_eq!(said(), before, "with a pending proof");
+    all.sky.confirm(900_003, MAY);
+    a.ok(&["stamp", pin, "--upgrade"]);
+    assert_eq!(said(), before, "with a complete one");
+    // Nor does it answer for what is no version of it.
+    let none = get(&format!("{}/api/v1/proofs/{pin}", all.srv.base));
+    assert_eq!(none.bytes().unwrap(), before[0].2);
+
+    // The owner has it from any machine with the key.
+    let key = a.m.ok(&["key", "export"]);
+    let other = all.machine();
+    let mut c = other.command(&["--json", "proof", pin]);
+    c.env("KUNAI_SEED", &key);
+    let r = Clock::ended(c);
+    assert_eq!(serde_json::from_str::<Value>(&r.out).unwrap()["block"], 900_003, "{}", r.err);
+
+    // A link shows the proofs of the versions that it shows, and no others.
+    a.ok(&["update", pin, &a.m.file("sealed-name.md", "two\n")]);
+    let (first, latest) = (a.m.ok(&["share", pin, "--version", "1"]), a.m.ok(&["share", pin]));
+    assert_eq!(other.json(&["proof", &first])["block"], 900_003);
+    assert_eq!(other.json(&["proof", &latest, "--version", "1"])["block"], 900_003);
+    let two = s(&a.json(&["get", pin])["version"]).to_string();
+    a.ok(&["stamp", pin]);
+    let lookup = |l: &str| kunai_core::util::b64url(&kunai_core::grant::Token::parse(l.rsplit('/').next().unwrap()).unwrap().lookup());
+    let ask = |l: &str, v: &str| get(&format!("{}/api/v1/grants/{}/proof/{v}", all.srv.base, lookup(l))).status().as_u16();
+    assert_eq!((ask(&first, version), ask(&first, &two), ask(&latest, version), ask(&latest, &two)), (200, 404, 200, 200));
+    let q = a.publish("three\n");
+    a.ok(&["stamp", s(&q["pin"])]);
+    assert_eq!(ask(&latest, s(&q["version"])), 404, "another pin's");
+}
+
+/// A block of May cannot hold a version that was made in December.
+#[test]
+fn a_proof_from_before_the_version_is_told() {
+    let all = set(80_000);
+    let a = all.machine();
+    let p = a.publish("one\n");
+    let pin = s(&p["pin"]);
+    a.ok(&["stamp", pin]);
+    all.sky.confirm(900_004, MAY);
+    a.ok(&["stamp", pin, "--upgrade"]);
+    let r = a.run(&["proof", pin]);
+    assert!(r.ok && r.err.contains("both cannot be true"), "{} {}", r.out, r.err);
+    let v = a.json(&["proof", pin]);
+    assert!(s(&v["warning"]).contains("both cannot be true"), "{v}");
+    // Miners' clocks may be off by some, and a block after it says nothing.
+    let q = a.publish("two\n");
+    a.ok(&["stamp", s(&q["pin"])]);
+    all.sky.confirm(900_005, kunai_cli::now() as u32 - 7200);
+    a.ok(&["stamp", s(&q["pin"]), "--upgrade"]);
+    assert_eq!(a.json(&["proof", s(&q["pin"])])["warning"], Value::Null);
+    assert_eq!(a.run(&["proof", s(&q["pin"])]).err, "");
 }

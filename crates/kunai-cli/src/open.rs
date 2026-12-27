@@ -18,6 +18,9 @@ pub struct Reader {
     pub pin: PinId,
     pub which: Which,
     pub access: Access,
+    /// The lookup ID of the share link, for what the instance gives to those
+    /// who have one.
+    pub link: Option<[u8; 32]>,
 }
 
 pub const PRIVATE: &str = "this pin is private. Its owner can create a share link for it.";
@@ -27,7 +30,7 @@ impl Reader {
     /// A pin this seed made.
     pub fn owner(seed: &Seed, pin: &PinId, which: Which) -> Result<Self> {
         let index = index_of(seed, pin)?;
-        Ok(Reader { pin: *pin, which, access: Access::Owner { seed: seed.clone(), index } })
+        Ok(Reader { pin: *pin, which, access: Access::Owner { seed: seed.clone(), index }, link: None })
     }
 
     /// A share link, and the version number after it.
@@ -51,7 +54,7 @@ impl Reader {
             }
             (None, None) => access.follows(),
         };
-        Ok(Reader { pin: g.pin_id()?, which, access })
+        Ok(Reader { pin: g.pin_id()?, which, access, link: Some(token.lookup()) })
     }
 
     pub fn at(&self, which: Which) -> Self {

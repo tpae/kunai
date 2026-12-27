@@ -157,13 +157,15 @@ program of the user can. The command line of a running program is visible to oth
 
 Other parties that kunai speaks to for [timestamps](../SPEC.md#timestamps), when an owner stamps or shares, and when somebody checks a completed proof.
 
-**A calendar learns** the hash of a signed version record, when it was sent, and the address it came from: the owner's machine, or the instance when the app asks for it. The hash opens nothing.
-It is the digest in the version's CID and carries no nonce (D365), so a calendar that also has the CID, from IPFS or from an answer to a link, can tell that this version was stamped, and by which address.
+**A calendar learns** a hash that is different for every stamp, when it was sent, and the address it came from: the owner's machine, or the instance when the app asks for it. The hash opens nothing.
+It is the version's digest hashed with 16 random bytes (D372), so a calendar that also has the version's CID cannot tell that this version was stamped. It can once it has the proof, which holds those bytes: who can read the link can read the proof. What was stamped by session 14 was the digest itself, and a calendar may have kept it.
 It never gets a name, a title, a pin ID, a link or a token. **It can** refuse, answer late, or promise and never deliver. **It cannot** make a proof that checks for something that did not exist by then.
 
 **A block explorer learns** a block height and the address of whoever checks. One that lies is found by the second one. **Two that lie together** can make up a header, and with it a date: the work in a header is not checked. Whoever needs more than that sets a node of their own.
 
 **What a completed proof shows** is that the pin's key had signed this exact version by then. It does not show who wrote the content, nor that nobody had it before: anybody can sign and stamp what they copied. `created` in a version is what its signer says.
+
+**A stranger** who knows a pin's ID or a version's CID is not told whether it has a proof, which would say that it was shared (D373).
 
 **The instance** can withhold a proof or call a pending one completed in a header, on a page or in `/about`. `kunai proof` takes neither for an answer. A proof that somebody uploads is parsed within limits and refused if it names a calendar that is not on the list; no address in it is ever asked.
 

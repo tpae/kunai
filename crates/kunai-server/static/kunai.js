@@ -552,6 +552,11 @@ export async function stamp(index, versionCid) {
   return postCBOR('/api/v1/proofs/stamp', K.prepare_stamp(await getSeed(), index, location.origin, versionCid, now()));
 }
 
+/// What the instance says of each version of an own pin that has a timestamp.
+export async function proofs(index) {
+  return (await postCBOR('/api/v1/proofs/list', K.prepare_proof_read(await getSeed(), index, location.origin, now()))).proofs;
+}
+
 export async function unshare(index, id) {
   await postCBOR('/api/v1/grants/revoke', K.prepare_unshare(await getSeed(), index, location.origin, id, now()));
 }

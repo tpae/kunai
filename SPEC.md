@@ -790,7 +790,7 @@ Pin IDs and CIDs are not secret and not enough to read anything: blocks, records
 
 A proof shows that a pin's key had signed one exact version by a given Bitcoin block. Of two claimants it shows who can prove the earlier date. **It does not show who wrote something.** kunai says "Existed by <date>" for what a proof shows, and "Author says <date>" for the version record's own `created`, which its signer could choose.
 
-**What is stamped** is the version record's CID: the SHA-256 digest in it, which is the hash of the signed record's bytes. A calendar gets those 32 bytes and nothing else: no name, title, pin ID, link or token. Nothing in a signed record changes, and where a proof is found is the instance's index.
+**What is stamped** is the version record's CID: the SHA-256 digest in it, which is the hash of the signed record's bytes. A calendar does not get it. It gets `SHA-256(digest ‖ nonce)`, with 16 random bytes for each stamp, the same to every calendar of that stamp: no digest, name, title, pin ID, link or token. The nonce is the first step in the proof, so whoever has the proof can follow it, and nobody else can tell what was stamped. Proofs of session 14 have no such step and stay valid.
 
 **The format** is a detached [OpenTimestamps](https://opentimestamps.org) proof (`.ots`, version 1) of that digest, as other tools read it: the raw version record is the "file" that it is for. kunai takes append, prepend and SHA-256 steps, and pending and Bitcoin ends. Any other step is refused, and other kinds of ends are left out.
 
@@ -808,18 +808,18 @@ A proof shows that a pin's key had signed one exact version by a given Bitcoin b
 
 **Making one**
 
-1. `kunai stamp <pin>` sends the digest to every calendar on the list, from the machine, and joins the answers into one proof. One answer is enough. The proof is kept under `proofs/` in the configuration directory, and uploaded. A version that has a proof is not sent again.
+1. `kunai stamp <pin>` sends that value to every calendar on the list, from the machine, and joins the answers into one proof. One answer is enough. The proof is kept under `proofs/` in the configuration directory, and uploaded. A version that has a proof is not sent again.
 2. `kunai share` and `publish --share` do the same for the version they share, if it has no proof. The link is made and printed before that, and all of it takes 5 seconds at the most. What fails is a warning.
-3. `POST /api/v1/proofs/stamp` has the instance do it, which is how the app does. The instance sends the digest to the calendars of its own list.
+3. `POST /api/v1/proofs/stamp` has the instance do it, which is how the app does. The instance does the same with the calendars of its own list.
 4. Nothing else stamps. Publishing does not.
 
 **Completing one.** Bitcoin confirms within hours. The instance asks the calendars again about each pending proof it holds: after `KUNAI_STAMP_PAUSE_SECS` (30 minutes), then after twice as long each time, up to a day, and gives up after 60 tries, until its owner asks again. `kunai stamp <pin> --upgrade` does it from the machine, and `kunai stamp --upgrade` does it for every pending proof kept there. A pending proof proves nothing yet.
 
 **What the instance checks.** An uploaded proof is untrusted. It has to be for a version of the pin that signed the request, within the limits, and name listed calendars only. One that names a Bitcoin block is `complete` only after the instance has compared it with a header that its own sources agree on; until then it is `pending`. A complete proof is not replaced by a pending one. This spares readers a look at bad proofs. It is not what they rely on.
 
-**Reading one.** `GET /s/<token>/proof` answers the proof of the version that the link shows, or 404 `no_proof`; `/s/<token>/v/<n>/proof` that of another version. The type is `application/vnd.opentimestamps.v1`. Every answer to a link has the header `Kunai-Timestamp`: `none`, `pending`, or `complete; block=<height>; time=<Unix seconds>`. It is not about the signature, which every version has. Whoever has the version's CID gets the same at `GET /api/v1/proofs/<version CID>`. The block address never serves a proof. A proof goes with its version when that is removed, and is in the index's backup, not in `reindex`.
+**Reading one.** `GET /s/<token>/proof` answers the proof of the version that the link shows, or 404 `no_proof`; `/s/<token>/v/<n>/proof` that of another version. The type is `application/vnd.opentimestamps.v1`. Every answer to a link has the header `Kunai-Timestamp`: `none`, `pending`, or `complete; block=<height>; time=<Unix seconds>`. It is not about the signature, which every version has. A client that keeps the link to itself asks `GET /api/v1/grants/<lookup ID>/proof/<version CID>`. The owner asks with a signed command: `POST /api/v1/proofs/get` for one, `POST /api/v1/proofs/list` for what the instance holds of a pin. **Nobody else is told whether a version has a proof,** since that would say that it was shared, and when: `GET /api/v1/proofs/<anything>` is one 404 for all, and nothing is looked up for it (D373). The block address never serves a proof. A proof goes with its version when that is removed, and is in the index's backup, not in `reindex`.
 
-**Checking one.** `kunai proof <pin or link>` takes the version as `kunai get` does, checks the signature, and follows the proof from the version's CID to the block's Merkle root. It takes the instance's word for nothing. Each refusal has a code:
+**Checking one.** `kunai proof <pin or link>` takes the version as `kunai get` does, checks the signature, and follows the proof from the version's CID to the block's Merkle root. It takes the instance's word for nothing. When "Existed by" is more than three hours before "Author says", it warns that both cannot be true: a block's own time may be off by about two hours. Each refusal has a code:
 
 | Code | |
 | --- | --- |
@@ -861,7 +861,10 @@ Writes are authenticated by the signed records themselves, so the API has no ses
 | `POST /api/v1/claim` | Link a pin to an account, or unlink it |
 | `POST /api/v1/proofs/stamp` | Have a version stamped: the signed command `stamp`, whose target is the version. 201, or 200 when it has a proof (see [Timestamps](#timestamps)) |
 | `POST /api/v1/proofs` | Upload a proof: `ProofBody {schema, command, version, proof}`. The command is `proof`, and its target the hash of the version and the proof's own CID |
-| `GET /api/v1/proofs/<version CID>` | The proof file, for whoever has the CID |
+| `POST /api/v1/proofs/get` | The proof file of one version: the signed command `proof-get`, whose target is the version |
+| `POST /api/v1/proofs/list` | JSON: what the instance holds of a pin's proofs, `{pin, proofs: {<version CID>: {state, block, time}}}`. The signed command `proofs` |
+| `GET /api/v1/grants/<lookup ID>/proof/<version CID>` | The proof file of a version that the link shows |
+| `GET /api/v1/proofs/<anything>` | 404 `no_proof`, always the same |
 | `POST /api/v1/reports` | Report a share link: JSON `{link, reason}`. `/report` is the same as a form |
 | `POST /api/v1/usage` | A pin's or account's plan, limits and usage |
 | `GET /s/<token>` and below | Read through a share link (see [Share links](#share-links)) |
@@ -870,7 +873,7 @@ Writes are authenticated by the signed records themselves, so the API has no ses
 | `GET /api/v1/car/<version CID>` | One version's record, trees and blocks as a CAR stream of ciphertext (see One-stream fetch) |
 | `POST /api/v1/blocks` | Up to 256 blocks in one answer (see Several blocks in one request) |
 | `POST /api/v1/car` | The same for up to 256 versions of a history, each block once (see Many versions in one stream) |
-| `GET /api/v1/pins/<pin id>` | JSON: head and version list, each version with its `proof` |
+| `GET /api/v1/pins/<pin id>` | JSON: head and version list |
 | `GET /ipfs/<cid>` | Raw block bytes, ciphertext or signed records (see [The block address](#the-block-address)) |
 | `GET /ipns/<pin id>` | The signed IPNS record |
 | `GET /api/v1/ipns/<pin id>` | The same, never from a cache |

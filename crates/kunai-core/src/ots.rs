@@ -4,7 +4,10 @@
 //! the version's CID and ends in attestations: a calendar's promise, or the
 //! height of a Bitcoin block whose Merkle root the operations arrive at. The
 //! bytes are those of an `.ots` file as every OpenTimestamps tool reads it;
-//! the file it is about is the version's block.
+//! the file it is about is the version's block. What a calendar is asked about
+//! is that digest with 16 random bytes behind it, hashed: the bytes are in the
+//! proof, so any tool follows it, and the calendar cannot tell the version
+//! (D372).
 //!
 //! A proof comes from whoever uploaded it. It is read with limits on its size,
 //! depth and number of operations, and of the operations kunai follows those
@@ -307,6 +310,26 @@ pub fn digest_of(version: &Cid) -> Result<[u8; 32]> {
     h.digest().try_into().map_err(|_| ProofError::OtherVersion)
 }
 
+/// What calendars are asked about when a version is stamped.
+#[derive(Clone, Debug)]
+pub struct Asked {
+    digest: [u8; 32],
+    nonce: [u8; 16],
+    value: [u8; 32],
+}
+
+impl Asked {
+    /// With a random value of its own: no two are alike.
+    pub fn new(version: &Cid) -> Result<Self> {
+        let (digest, nonce) = (digest_of(version)?, crate::keys::random_bytes());
+        Ok(Asked { digest, nonce, value: sha256(&[&digest[..], &nonce].concat()) })
+    }
+    /// All that a calendar is sent.
+    pub fn value(&self) -> &[u8; 32] {
+        &self.value
+    }
+}
+
 /// A proof about one version. What it does not understand is left out when it
 /// is read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -344,13 +367,18 @@ impl Proof {
         out
     }
 
-    /// What the first calendar said about a version.
-    pub fn begin(version: &Cid, a: Answer) -> Result<Self> {
+    /// What a calendar said to a question about a version.
+    pub fn begin(asked: &Asked, a: Answer) -> Result<Self> {
         let Answer(mut n) = a;
-        if n.value != digest_of(version)? {
+        if n.value != asked.value {
             return Err(ProofError::OtherVersion);
         }
-        if n.tidy() { Ok(Proof(n)) } else { Err(ProofError::Invalid("the calendar attests to nothing")) }
+        if !n.tidy() {
+            return Err(ProofError::Invalid("the calendar attests to nothing"));
+        }
+        let of = |value: Vec<u8>, op, n| Node { value, ends: BTreeSet::new(), next: [(op, n)].into() };
+        let hashed = of([&asked.digest[..], &asked.nonce].concat(), Op::Sha256, n);
+        Ok(Proof(of(asked.digest.to_vec(), Op::Append(asked.nonce.to_vec()), hashed)))
     }
 
     /// What another calendar said, about the version or a value in the proof.

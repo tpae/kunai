@@ -2,28 +2,32 @@
 //! to D370; the format is `kunai_core::ots`).
 //!
 //! An owner uploads a proof, or asks the instance to have a version stamped.
-//! Then the instance sends the digest in the version's CID to the calendars
-//! of its configuration, and that is all that a calendar gets. It asks them
-//! again, with longer and longer pauses, until Bitcoin has confirmed it, and
+//! Then the instance sends a value that hides the version (`ots::Asked`) to the
+//! calendars of its configuration, and that is all that a calendar gets. It
+//! asks them again, with longer and longer pauses, until Bitcoin has confirmed it, and
 //! says that a proof is complete once two sources of block headers agree that
 //! the block is as the proof has it.
+//!
+//! Whether a version has a proof tells that it was shared, and when. So the
+//! instance says it to those who have a link that shows the version, and to
+//! the pin's key, and to nobody else (D373).
 //!
 //! None of that is what a reader relies on: `kunai proof` checks the proof
 //! from the version's CID to the block header, and does not ask here for one.
 
-use crate::api::{canonical_pin, client_ip, limit_ip, limit_pin, now};
+use crate::api::{client_ip, limit_ip, limit_pin, now};
 use crate::db::Db;
 use crate::error::{ApiError, ApiResult};
 use crate::repo::signed_command;
 use crate::state::AppState;
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, Path, State};
+use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use futures::future::join_all;
 use kunai_core::cids::{self, Cid};
-use kunai_core::ots::{self, Answer, Calendars, Existed, Header, Proof, ProofError};
+use kunai_core::ots::{self, Answer, Asked, Calendars, Existed, Header, Proof, ProofError};
 use kunai_core::wire::{CommandBody, ProofBody, batch_target};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -87,10 +91,10 @@ impl Stamping {
 
     /// A proof by the calendars that answer, and which did not and why.
     async fn begin(&self, version: &Cid) -> Result<(Option<Proof>, Vec<(String, String)>), ProofError> {
-        let digest = ots::digest_of(version)?;
+        let asked = &Asked::new(version)?;
         let all = join_all(self.calendars.list().iter().map(|c| async move {
-            let ask = self.http.post(format!("{c}/digest")).body(digest.to_vec());
-            (c.clone(), self.answer(ask, &digest).await.and_then(|a| Proof::begin(version, a).map_err(|e| e.to_string())))
+            let ask = self.http.post(format!("{c}/digest")).body(asked.value().to_vec());
+            (c.clone(), self.answer(ask, asked.value()).await.and_then(|a| Proof::begin(asked, a).map_err(|e| e.to_string())))
         }))
         .await;
         let (mut proof, mut failed): (Option<Proof>, _) = (None, vec![]);
@@ -394,12 +398,33 @@ pub fn file(s: &AppState, version: &str) -> ApiResult<Response> {
 
 pub const HEADER: &str = "kunai-timestamp";
 
-/// `GET /api/v1/proofs/<version CID>`.
-pub async fn get(State(s): State<AppState>, Path(version): Path<String>) -> ApiResult<Response> {
-    let cid = cids::parse(&version).ok().filter(|c| c.to_string() == version).ok_or_else(|| ApiError::bad("not a version's CID"))?;
-    let v = s.db.version_by_cid(&cid.to_string())?.ok_or_else(none)?;
-    of_pin(&s, &canonical_pin(&v.pin)?.to_string(), &cid)?;
-    file(&s, &version)
+/// `GET /api/v1/proofs/<anything>`: where session 14 served proofs to whoever
+/// knew a version. It looks nothing up, so it says the same of each.
+pub async fn closed() -> ApiError {
+    ApiError::new(StatusCode::NOT_FOUND, "no_proof", "a timestamp is given to who has a share link, and to the pin's owner")
+}
+
+/// `POST /api/v1/proofs/get`: a version's proof, for the pin's key.
+pub async fn get(State(s): State<AppState>, headers: HeaderMap, addr: Addr, body: Bytes) -> ApiResult<Response> {
+    let ip = client_ip(&s, &headers, addr.map(|a| (a.0).0));
+    limit_ip(&s, &ip)?;
+    let (pin, cmd) = signed_command(&s, &CommandBody::decode(&body)?.command, "proof-get")?;
+    let version = cmd.target.ok_or_else(|| ApiError::bad("name the version whose proof to give"))?;
+    of_pin(&s, &pin.to_string(), &version)?;
+    file(&s, &version.to_string())
+}
+
+/// `POST /api/v1/proofs/list`: what this instance says of each version of a
+/// pin that has a proof, for the pin's key.
+pub async fn list(State(s): State<AppState>, headers: HeaderMap, addr: Addr, body: Bytes) -> ApiResult<Response> {
+    let ip = client_ip(&s, &headers, addr.map(|a| (a.0).0));
+    limit_ip(&s, &ip)?;
+    let (pin, _) = signed_command(&s, &CommandBody::decode(&body)?.command, "proofs")?;
+    let c = s.db.read();
+    let mut q = c.prepare_cached("SELECT version, height, time FROM proofs WHERE pin = ?1 ORDER BY version")?;
+    let all = q.query_map([pin.to_string()], |r| Ok((r.get::<_, String>(0)?, Shown::of(r.get(1)?, r.get(2)?).json())))?;
+    let all: serde_json::Map<String, Value> = all.collect::<rusqlite::Result<_>>()?;
+    Ok(no_store(Json(json!({ "pin": pin.to_string(), "proofs": all })).into_response()))
 }
 
 // ----------------------------------------------------------------- the timer

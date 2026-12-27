@@ -481,6 +481,12 @@ pub fn prepare_stamp(s: &[u8], index: u32, origin: &str, version_cid: &str, now:
     Ok(build::prepare_stamp(&seed(s)?, index as u64, origin, &cid(version_cid)?, now as u64).map_err(err)?.encode())
 }
 
+/// Ask what the instance holds of the timestamps of a pin.
+#[wasm_bindgen]
+pub fn prepare_proof_read(s: &[u8], index: u32, origin: &str, now: f64) -> R<Vec<u8>> {
+    Ok(build::prepare_proof_read(&seed(s)?, index as u64, origin, None, now as u64).map_err(err)?.encode())
+}
+
 #[derive(Serialize)]
 struct GrantOut {
     id: String,

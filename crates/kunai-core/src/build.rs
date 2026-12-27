@@ -511,6 +511,13 @@ pub fn prepare_stamp(seed: &Seed, index: u64, instance: &str, version: &Cid, now
     Ok(crate::wire::CommandBody { schema: SCHEMA, command: sign_command(&seed.pin_key(index), instance, "stamp", Some(*version), now)?.encode() })
 }
 
+/// Ask for the proof of a version of this pin that the instance holds, or
+/// without one for what it says of each version that has one.
+pub fn prepare_proof_read(seed: &Seed, index: u64, instance: &str, version: Option<&Cid>, now: u64) -> Result<crate::wire::CommandBody> {
+    let op = if version.is_some() { "proof-get" } else { "proofs" };
+    Ok(crate::wire::CommandBody { schema: SCHEMA, command: sign_command(&seed.pin_key(index), instance, op, version.copied(), now)?.encode() })
+}
+
 /// Upload a proof about a version of this pin.
 pub fn prepare_proof(seed: &Seed, index: u64, instance: &str, version: &Cid, proof: Vec<u8>, now: u64) -> Result<crate::wire::ProofBody> {
     let target = crate::wire::batch_target(&[*version, crate::cids::raw_cid(&proof)]);

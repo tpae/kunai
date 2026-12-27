@@ -476,6 +476,14 @@ impl Instance {
         }
     }
 
+    /// The answer to a signed request, whatever it is.
+    pub(crate) fn post_paced(&self, path: &str, build: &mut dyn FnMut() -> Result<Vec<u8>>) -> Result<reqwest::blocking::Response> {
+        let url = format!("{}{path}", self.base);
+        let r = self.patience.send(&mut || Ok(self.http.post(&url).body(build()?)))?;
+        self.blocks.heard(&r);
+        Ok(r)
+    }
+
     pub(crate) fn get_paced(&self, path: &str) -> Result<reqwest::blocking::Response> {
         let url = format!("{}{path}", self.base);
         let r = self.patience.send(&mut || Ok(self.http.get(&url)))?;

@@ -2,7 +2,7 @@
 //! tests/fixtures/ots/README.md says where the files are from.
 
 use kunai_core::cids::{Cid, cid_of, sha256};
-use kunai_core::ots::{Answer, Calendars, Header, MAX_DEPTH, MAX_PROOF, Proof, ProofError, agreed, digest_of};
+use kunai_core::ots::{Answer, Asked, Calendars, Header, MAX_DEPTH, MAX_PROOF, Proof, ProofError, agreed, digest_of};
 
 fn file(name: &str) -> Vec<u8> {
     std::fs::read(format!("{}/tests/fixtures/ots/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
@@ -51,10 +51,10 @@ fn a_real_proof_leads_to_a_real_block() {
 fn another_real_one_as_a_calendar_gives_it() {
     let b = file("a_or_b.sha1.ots");
     let (value, rest) = (&b[33..53], &b[53..]);
-    let nonce = &rest[2..18];
     assert_eq!((rest[0], rest[1], rest[18]), (0xf0, 16, 0x08), "a nonce, then a digest");
-    let digest = sha256(&[value, nonce].concat());
-    let p = Proof::begin(&cid(&digest), Answer::decode(&digest, &rest[19..]).unwrap()).unwrap();
+    // The same bytes behind the head of a proof about that digest.
+    let digest = sha256(&[value, &rest[2..18]].concat());
+    let p = Proof::decode(&cid(&digest), &[&head(&digest)[..], &rest[19..]].concat()).unwrap();
     let e = p.check(|h| Ok(header(h))).unwrap().unwrap();
     assert_eq!((e.block, e.time), (466_906, 1_495_071_945));
 }
@@ -128,9 +128,14 @@ fn a_proof_has_limits() {
 fn a_proof_is_begun_joined_and_completed() {
     let v = cid_of(0x71, b"a version");
     let d = digest_of(&v).unwrap();
-    let mut p = Proof::begin(&v, Answer::decode(&d, &[b"\xf1\x01N\x08", PENDING].concat()).unwrap()).unwrap();
+    let ask = Asked::new(&v).unwrap();
+    let of = |ask: &Asked, mark: &[u8]| Proof::begin(ask, Answer::decode(ask.value(), &[b"\xf1\x01", mark, b"\x08", PENDING].concat()).unwrap()).unwrap();
+    let mut p = of(&ask, b"N");
+    // It is about the version, and reads so again.
+    assert_eq!(p.encode()[..65], head(&d));
+    assert_eq!(Proof::decode(&v, &p.encode()).unwrap(), p);
     let mine = p.clone();
-    p.join(Proof::begin(&v, Answer::decode(&d, &[b"\xf1\x01M\x08", PENDING].concat()).unwrap()).unwrap()).unwrap();
+    p.join(of(&ask, b"M")).unwrap();
     assert_eq!(p.pending().len(), 2);
     p.join(mine).unwrap();
     assert_eq!(p.pending().len(), 2, "the same twice is one");
@@ -146,6 +151,22 @@ fn a_proof_is_begun_joined_and_completed() {
     assert_eq!(again, p);
     let h = Header { hash: [0; 32], root, time: 5 };
     assert_eq!(p.check(|n| Ok(Header { time: n as u32, ..h })).unwrap().unwrap().time, 916_841);
+}
+
+/// What a calendar is sent does not say which version is stamped, and any tool
+/// that has the proof follows it from the version's digest.
+#[test]
+fn what_is_asked_hides_the_version() {
+    let v = cid_of(0x71, b"a version");
+    let d = digest_of(&v).unwrap();
+    let (a, b) = (Asked::new(&v).unwrap(), Asked::new(&v).unwrap());
+    assert!(a.value() != &d && b.value() != &d && a.value() != b.value());
+    let p = Proof::begin(&a, Answer::decode(a.value(), PENDING).unwrap()).unwrap().encode();
+    // Digest, append 16 bytes, SHA-256: what an OpenTimestamps client writes.
+    assert_eq!((&p[33..65], p[65], p[66], p[83]), (&d[..], 0xf0, 16, 0x08));
+    assert_eq!(&sha256(&[&d[..], &p[67..83]].concat()), a.value());
+    // An answer to one question is none to the other.
+    assert_eq!(Proof::begin(&b, Answer::decode(a.value(), PENDING).unwrap()), Err(ProofError::OtherVersion));
 }
 
 #[test]

@@ -1919,6 +1919,37 @@ export function prepare_passkeys(s, origin, now) {
 }
 
 /**
+ * Ask what the instance holds of the timestamps of a pin.
+ * @param {Uint8Array | number[]} s
+ * @param {number} index
+ * @param {string} origin
+ * @param {number} now
+ * @returns {Uint8Array}
+ */
+export function prepare_proof_read(s, index, origin, now) {
+    const val3 = +index;
+    const val4 = +now;
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArray8ToWasm0(s, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passStringToWasm0(origin, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.prepare_proof_read(ptr0, len0, val3, ptr1, len1, val4);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v5 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v5;
+}
+
+/**
  * Build a publish. For a new version, pass the pin's current IPNS record,
  * head record and latest version record: they are verified here before
  * anything is signed on top of them. For a new pin pass empty arrays.

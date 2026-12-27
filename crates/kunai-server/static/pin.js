@@ -125,8 +125,7 @@ export async function ownPage() {
     const shown = view || { full: names.default };
     showHistory({ pin, access: got.access, tip: line, view: shown, names, path, n, rowOf }).catch((e) => { console.warn(e); $('#version-count').textContent = 'not read'; });
   }
-  const stamp = info.versions.find((x) => x.cid === cid) || (await kunai.getJSON(`/api/v1/pins/${pin}?before=${n + 1}&limit=1`)).versions.find((x) => x.cid === cid);
-  stamped(stamp?.proof);
+  stamped((await kunai.proofs(index))[cid]);
   const more = compare ? () => comparePage({ pin, access: got.access, names, sides: compare, tip: got.target, rowOf }) : null;
   await page({ owner: true, index, names, view, d: box.dataset, href: (p) => `${base}${hash(p)}` || base, open: async () => got, old, instead: names ? more : null, tip });
 }

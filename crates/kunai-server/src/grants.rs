@@ -412,3 +412,36 @@ pub async fn lookup(State(s): State<AppState>, headers: HeaderMap, addr: Addr, P
     r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/cbor"));
     Ok(r)
 }
+
+/// `GET /api/v1/grants/<lookup ID>/proof/<version CID>`: the timestamp of a
+/// version that the link shows, whatever part of it the link covers. Of any
+/// other it says what it says of one that has none.
+pub async fn proof(State(s): State<AppState>, headers: HeaderMap, addr: Addr, Path((id, version)): Path<(String, String)>) -> ApiResult<Response> {
+    let ip = client_ip(&s, &headers, addr.map(|a| (a.0).0));
+    let (lookup, g) = asked(&s, &ip, &id)?;
+    let pin = g.pin_id()?.to_string();
+    let v = s.db.version_by_cid(&version)?.filter(|v| v.pin == pin && !v.removed).ok_or_else(crate::stamps::none)?;
+    let shows = match (g.version, s.waits.follows(&lookup).flatten()) {
+        (Some(only), _) => only.to_string() == version,
+        (None, Some(name)) => match s.db.name(&pin, &name)? {
+            Some(tip) => s.db.reaches(&pin, tip, v.n)?,
+            None => false,
+        },
+        // Which name it follows is not said in the clear: one of them.
+        (None, None) => {
+            let tips = crate::db::tips(&s.db.read(), &pin)?;
+            let mut found = false;
+            for tip in tips.refs.values() {
+                found = found || s.db.reaches(&pin, *tip, v.n)?;
+            }
+            found
+        }
+    };
+    if !shows {
+        return Err(crate::stamps::none());
+    }
+    if s.db.denied(&[&pin, &v.cid, &v.content_cid])? {
+        return Err(ApiError::denied());
+    }
+    crate::stamps::file(&s, &version)
+}

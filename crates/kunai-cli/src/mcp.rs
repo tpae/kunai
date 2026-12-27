@@ -90,7 +90,7 @@ const AFTER: Param = p(
     "boolean",
     false,
     At::Flag("after"),
-    "Name a recent Bitcoin block in the version, to show that it was not made before it. Two public block explorers are asked, and learn this machine's address.",
+    "Name a recent Bitcoin block in the version, to show that it was not made before it. Two block explorers on the web are asked, and learn this machine's address.",
 );
 const INSIDE: Param = p("path", "string", false, At::Here, "A file or folder inside the pin, when it holds a folder.");
 

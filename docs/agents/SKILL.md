@@ -44,24 +44,16 @@ kunai share <pin> --expires 1d              # another link; --label to tell them
 kunai links <pin>                           # what is shared
 kunai unshare <link>                        # turn a link off
 kunai stamp <pin>                           # for a version whose date matters
+kunai --json fork <link> --share 7d         # your own pin of what a link shows: update that
 ```
-
-To change what somebody else's link shows and send it back, fork it: a pin of
-your own, which says where it is from to everybody who reads it.
-
-```bash
-kunai --json fork <link> --share 7d         # a new "pin", and "share.link" to pass on
-kunai update <that pin> better.md           # your version, under the same new link
-kunai share <pin> --allow-fork              # let others do so with a pin of yours
-kunai publish new.md --source <link>        # or: name what you used, without its content
-```
-
-A link that does not allow it is refused: ask whoever gave it to you for one that
-does. Do not publish a copy without the origin instead.
 
 The person you work for does not see what a command prints: when they asked for
 a link, write it in your answer. Keep the pin ID for the next version. Give a
 link the shortest life that does the job. Every command takes `--json`.
+
+To send back a better version of what somebody's link shows, fork it: the fork
+says where it is from. If the link does not allow it, ask for one that does.
+To name a pin you only used: `publish --source <link>`.
 
 A timestamp shows that a version existed by a time, not who wrote it. It takes
 hours, and says "pending" until then. `share` stamps the version by itself.

@@ -441,7 +441,7 @@ struct Made {
     #[arg(long = "source", value_name = "PIN or LINK")]
     sources: Vec<String>,
     /// Name a recent Bitcoin block in the version, which shows that it was not
-    /// made before that block. Two public block explorers are asked for it and
+    /// made before that block. Two block explorers on the web are asked for it and
     /// learn this machine's address, and nothing of the pin.
     #[arg(long)]
     after: bool,

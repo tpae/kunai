@@ -1481,7 +1481,9 @@ fn no_block_is_fetched_twice() {
     let me = Who::owner(&seed);
     let (_a, d) = clone(&srv, &pin, &me);
     let again = |from: usize| {
-        let mut asked: Vec<String> = sent(&srv)[from..].iter().filter(|l| l.contains("GET /ipfs/")).cloned().collect();
+        // The line after a body that ends in no newline begins with that body.
+        let line = |l: &String| l.find("GET /ipfs/").map(|at| l[at..].to_string());
+        let mut asked: Vec<String> = sent(&srv)[from..].iter().filter_map(line).collect();
         assert!(asked.len() > 2, "{asked:?}");
         asked.sort();
         asked.windows(2).filter(|w| w[0] == w[1]).map(|w| w[0].clone()).collect::<Vec<_>>()

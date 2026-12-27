@@ -26,12 +26,15 @@ const json = (t) => JSON.parse(t.slice(0, t.lastIndexOf('\n}') + 2));
 
 const [writer, reader] = [await party('writer'), await party('reader')];
 const { tools } = await writer.listTools();
-assert.deepEqual(tools.map((t) => t.name).sort(), ['compare', 'get', 'history', 'links', 'proof', 'publish', 'share', 'stamp', 'unshare', 'update', 'verify', 'wait']);
+assert.deepEqual(tools.map((t) => t.name).sort(), ['compare', 'fork', 'get', 'history', 'links', 'proof', 'publish', 'share', 'stamp', 'unshare', 'update', 'verify', 'wait']);
 console.log(`ok   ${writer.getServerVersion().name}: ${tools.length} tools`);
 const { pin } = json(await writer.use('publish', { text: 'version one\n', title: 'From a client' }));
 const { link } = json(await writer.use('share', { pin, expires: '1h' }));
 assert.match(await reader.use('get', { link }), /data from another party[\s\S]*version one/);
 console.log('ok   published, shared and read by another party, marked as data');
+const { link: open } = json(await writer.use('share', { pin, expires: '1h', allow_fork: true }));
+assert.equal(json(await reader.use('fork', { link: open })).forked_from.pin, pin);
+console.log('ok   forked by another party');
 const waits = reader.use('wait', { link, after: 1 });
 await new Promise((r) => setTimeout(r, 700));
 await writer.use('update', { pin, text: 'version two\n' });

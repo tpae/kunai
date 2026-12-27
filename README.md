@@ -176,6 +176,9 @@ curl https://<instance>/s/<token>                 # the exact text, or a folder'
 curl https://<instance>/s/<token>/raw/src/main.rs # one file of a folder
 curl https://<instance>/s/<token>/ls/src          # a directory as JSON
 curl https://<instance>/s/<token>/v/2             # version 2
+curl https://<instance>/s/<token>/after/2         # the version after 2, as soon as there is one
+curl https://<instance>/s/<token>/about           # what the link is and what it can do, as JSON
+curl https://<instance>/agents.txt                # all of this, for an agent that knows nothing else
 ```
 
 The response headers name the pin (`Kunai-Pin`), the version (`Kunai-Version`)
@@ -183,6 +186,14 @@ and its number (`Kunai-Number`). A request like this shows the server the
 token, and it decrypts what was asked for in memory to answer.
 `kunai get <link>` keeps the token on your machine: it fetches ciphertext,
 checks every hash and signature, and decrypts there.
+
+To follow a link: every answer has an `ETag`, and `If-None-Match` answers 304
+while nothing changed. `kunai wait <link>` waits for the next version the way
+`kunai get` reads it, and `--exec '<command>'` runs a command for each.
+
+An agent that publishes can use the command line, or `kunai mcp`, which gives it
+the same commands as tools: [docs/agents.md](docs/agents.md) has the setup for
+Claude Code and Codex, and a skill file.
 
 - A share link follows the default branch unless it was made for another
   branch, a tag or one version. Note
@@ -234,6 +245,7 @@ moves a few GiB and takes minutes. Run `scripts/scale-test.sh`; it writes
 `scripts/verify.sh s5` is the gate of session 5 (the web app).
 `scripts/verify.sh s6` is the gate of session 6 (every pin encrypted, share
 links).
+`scripts/verify.sh s13` is the gate of session 13 (following a link, tools for agents); it needs the npm registry the first time.
 `scripts/verify.sh s8` is the gate of session 8 (one block store, big files); it needs
 Go for IPFS's conformance tests.
 `scripts/browser-test.sh` runs every browser test in about two minutes.

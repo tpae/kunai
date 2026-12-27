@@ -8,6 +8,16 @@ takes a version's section for its release; the version is the one in
 
 The first release that is meant to be installed. Protocol 2, and records of schema 3.
 
+### For agents
+
+- **A share link can be followed.** Its answers have an `ETag`: `If-None-Match` answers 304 without opening anything. `Prefer: wait=30` with it, or
+  the address `<link>/after/<number>` alone, holds the request until there is a new version. `HEAD` works.
+- `<link>/about` says what a link is, as JSON. `/agents.txt` on every instance says how to use one, and every answer to a link points there. `/agents/skill.md` is a skill file for coding agents.
+- **`kunai wait <link>`** waits for the next version, checked on your machine and without giving the instance the link; `--exec` runs a command for each.
+- **`kunai mcp`** gives an agent kunai's commands as tools over MCP: [docs/agents.md](docs/agents.md).
+- **Errors have changed form:** under `/s/` and `/api/` they are a line of text, `code: sentence`, and JSON only with `Accept: application/json`. Installed CLIs and git helpers get JSON as before; scripts of your own have to ask. All codes are in SPEC.md.
+- Several `kunai` that start at once on a new machine make one key between them.
+
 ### For people who publish
 
 - **A pin is a whole git repository:** any number of branches and tags, merges, submodules, notes and other refs. `git push` of an existing repository sends
@@ -47,6 +57,7 @@ The first release that is meant to be installed. Protocol 2, and records of sche
 ### For people who run an instance
 
 - **Upgrade the server before the clients.** Once a pin has a head of schema 3, older clients cannot push to it.
+- **Requests may be held for up to 50 seconds.** A proxy in front must not give up on them sooner, or set `KUNAI_WAIT_MAX` lower; 0 turns it off. `KUNAI_WAITS_PER_LINK`, `KUNAI_WAITS_PER_IP` and `KUNAI_WAITS` cap them, and `kunai_waits` counts them.
 - Plans have `names_per_pin` and `versions_per_pin`.
 - New headers: HSTS when the public address is https, `Permissions-Policy`, `Cross-Origin-Resource-Policy`, `Integrity-Policy`, Trusted Types. A `robots.txt`. Request headers over 16 KiB answer 431.
 - A "disk full" refusal counts what the server can really use; a block store that is not there answers 503, not 404.

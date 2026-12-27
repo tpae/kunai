@@ -3585,3 +3585,64 @@ What it does is in SPEC.md, "Editing a file in the browser". It is the edit of D
 
 - Five pins, the last changed first. Favorites, saved links and the whole list are at `/pins`; saved links are found by Search too. A favorite has its star there too.
 - The pin that is open is marked there, also when it is an own one, which it was not.
+
+## Session 13
+
+### D354: the tag of an answer says which branch it was made for
+
+A 304 may unwrap no key, and which branch or tag a link follows is sealed with the key. So the server has to be told, or to remember.
+
+- **The `ETag` carries the name's handle** when the link follows a named branch or tag. It is a keyed hash that stands in the signed head already, which anyone can fetch. It is used for the one request that brings it and never kept, since anybody can write a tag. A wrong one can only give its sender a wrong 304.
+- **The server remembers a handle for each lookup ID,** from when a link was last opened: at most 100,000, in memory, forgotten when the link ends. No token, key or name is in it. It is needed for `HEAD`, for `/after/<n>` and for a tag written by hand.
+- **When neither says it, the answer is the content,** never a guess.
+- Not done: the handle in the grant's clear part. That is a change of a record, which this session may not make. A later schema could have it, and then the last two points go away.
+- A tag without a key means that a 304 is also sent for a path that does not exist. Whoever has the tag of a real answer has seen that it does.
+
+### D355: a held request keeps its token, and nothing it opened
+
+- A hold keeps the pin's ID, the lookup ID, a handle, and the request. The request has the token, without which the next version cannot be opened. It is no other than in any request under way, but for up to 50 seconds and not for some milliseconds. The alternative, waking the client with an empty answer to ask again, costs every plain HTTP client a second step that many cannot make.
+- **`/after/<n>` on a link that was not opened since the start opens it,** and then answers at once, with the content or 204. So no request that is held ever had a key.
+- `HEAD` on such a link unwraps the grant and reads no content: the one case in which a `HEAD` does more than look at the index. Without it the headers would be wrong for a link to a branch.
+- `kunai wait` has none of this: it waits by lookup ID, and the server never has its token.
+
+### D356: a publish wakes the waiters of its pin
+
+- Waiters are in a table by pin. A publish, a removal and a revoke wake those of one pin and look at no others. An ended grant ends its waits by the clock: each knows when its own ends.
+- What an operator's command does in another process is seen by the watch of the denylist, about once a second, which wakes everybody.
+- At most 16 waiters are answered at one time, so that a link with thousands of readers does not take the whole machine at a publish.
+- The time that a request was held is not in the histogram of how long requests take; the alert on slow requests would go off otherwise.
+
+### D357: caps on waits
+
+- By link and by address 64 each, in all half of the connections, so that waits cannot take all of them. All are settings, and `KUNAI_WAIT_MAX=0` turns waiting off.
+- Over a cap is 429 at once and not an early 304, which a client would answer by asking again at once.
+- The longest hold is 50 seconds because proxies and fetch tools give up at 60.
+
+### D358: what a waiter is told, and codes
+
+- A version that cannot change: 304 at once with `Kunai-Changes: never`, and 409 `never_changes` for `/after`. An agent that got a plain 304 would ask again for ever.
+- **An error is a line of text now,** `code: sentence`, and JSON when asked for. It was JSON under `/api/` before. Released CLIs and git helpers do not ask, so their `User-Agent` counts as asking.
+- **`version_not_found` is new** and only for a link that works. A link that ended, was revoked or never was has one answer, as before, at every address, byte for byte; a test compares them. The number tells its holder nothing: every answer says which number is the newest.
+- An address of a form that no link has is `not_found`. That was the answer for a dead link before, and sent people to ask for a new one. It is told from the address alone, so it is the same for a dead link.
+
+### D359: `kunai wait` believes nothing it is told
+
+- The instance says that a record is newer. The CLI reads the record, checks it and walks back to the first version after the one it has. One that lies can only waste time.
+- **Exit code 3 for the end of the time,** since clap ends with 2 for a bad command line.
+- It waits for a share link only. An owner's own pin has no grant to ask by, and asking by pin ID would need a new route that anyone could hold open.
+- `--exec` ends when the command fails. Going on would skip a version without a word. The content is complete and checked before the command starts.
+- An instance that is away is asked again for five minutes: a restart is not the end of a wait.
+- `kunai get --json` of a folder stays a list, as it was, though it cannot say the version; `wait --json` has the same fields for all kinds.
+
+### D360: `kunai mcp` runs the `kunai` command
+
+- **Each tool runs the program again** with the command of its name and `--json`. A tool can then do nothing that the command does not do, warnings and refusals included, and a tool that hangs can be killed.
+- **Written by hand,** some 200 lines for the part of the protocol that has tools. The protocol's Rust library would bring an async runtime and a macro crate into the CLI for that. A test drives it with the authors' own client.
+- Arguments go behind `--` or `=`, so that no value is read as an option. `--allow-secrets`, `--accept-rollback` and `-o` are not offered: each is a decision that should be a person's.
+- Text from a share link stands between two lines with 32 random bytes, so that the text cannot close the mark itself. One's own share link is marked too: the token does not say whose it is.
+- A wait that finds nothing is an ordinary result and not an error, which models take as a reason to give up.
+
+### D361: the key of the first run
+
+- The key file is written whole under another name and then linked into place, so that of several processes that start at once one makes the key and the others use it. Before, the others failed, or could read half a file.
+- What is said names the file and both ways to back it up. The seed was never printed, and a test holds that now.

@@ -96,6 +96,7 @@ a.big{padding:0 24px}
 .side .lists ul,.find ul{display:flex;flex-direction:column;gap:2px}
 .side .lists li,.find li{display:flex}
 .side .lists li:hover{background:var(--g1c)}
+.side .lists li:has([aria-current]){background:var(--g1e)}
 .side .lists a{flex:1;min-width:0}
 .side .lists .ib{height:40px}
 .side .lists .name,.find .name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

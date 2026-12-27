@@ -725,7 +725,10 @@ impl Writer {
         self.db.look_up(&ask)?;
         let mut new = vec![];
         for (id, body) in objects {
-            if !self.db.has(id)? {
+            // git says that it has the empty tree when it is not stored, and
+            // `git fsck` then misses it: it is written, once.
+            let empty = matches!(kind, ObjKind::Tree) && body.is_empty() && self.seen.insert(*id);
+            if empty || !self.db.has(id)? {
                 self.db.note(*id);
                 new.push(body);
             }

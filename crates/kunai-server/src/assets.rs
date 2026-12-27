@@ -34,6 +34,7 @@ static FILES: &[(&str, &[u8], &str)] = &files![
     "book.js", "book.js", JS;
     "panel.js", "panel.js", JS;
     "repo.js", "repo.js", JS;
+    "edit.js", "edit.js", JS;
     "kunai.js", "kunai.js", JS;
     "kunai_wasm.js", "kunai_wasm.js", JS;
     "kunai_render_wasm.js", "kunai_render_wasm.js", JS;

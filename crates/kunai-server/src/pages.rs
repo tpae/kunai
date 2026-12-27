@@ -109,11 +109,9 @@ fn side(s: &AppState, page: &str) -> Markup {
             }
             div.lists {
                 p.rebuilding role="status" hidden {}
-                (short_list("favorites", "Favorites"))
-                (short_list("saved", "Saved links"))
                 section #mine hidden {
-                    h2.cap { "Your pins" }
-                    ul.lane #mine-list {}
+                    h2.cap { "Recent" }
+                    ul #mine-list {}
                     p #mine-empty hidden { "Nothing pinned yet. Your pins will show up here." }
                 }
                 @if !s.official.pins.is_empty() {
@@ -128,7 +126,7 @@ fn side(s: &AppState, page: &str) -> Markup {
                 }
             }
             div.foot {
-                a.signin href="/signin" title="Sign in with a passkey" data-when="keyless" { (icon("key", 18)) span.word { "Sign in with a passkey" } }
+                a.signin href="/signin" title="Sign in" data-when="keyless" { (icon("key", 18)) span.word { "Sign in" } }
                 button.account #account type="button" popovertarget="side-menu" title="More" {
                     span.more data-when="out" { (icon("dots", 18)) span.word { "More" } }
                     span.holder data-when="in" hidden {
@@ -209,10 +207,10 @@ pub async fn editor(State(s): State<AppState>) -> Response {
                                 button role="menuitem" type="button" #pick-files { (icon("doc", 18)) "Files" }
                                 button role="menuitem" type="button" #pick-folder { (icon("folder", 18)) "A folder" }
                             }
-                            span.type #type-label { "Markdown" }
+                            span.type #type-label hidden {}
                         }
                         label.vh for="text" { "What you want to share" }
-                        textarea.mono #text spellcheck="false" placeholder="Paste text or code here, or drop a file or folder" {}
+                        textarea.mono #text spellcheck="false" placeholder="Write or paste anything. Or drop files here." {}
                         div #preview hidden {}
                         div #folder hidden {}
                         div #diff hidden {}
@@ -229,8 +227,7 @@ pub async fn editor(State(s): State<AppState>) -> Response {
                     }
                     (note_noscript("Making a pin needs JavaScript: your browser makes the key, encrypts and signs, so that kunai never holds any of it. Opening a share link works without it."))
                     p.terminal #terminal-tip {
-                        (icon("folder", 18)) span { "Pinning a whole repo or folder? Do it from your terminal:" }
-                        code { "kunai publish ." } a href="/cli" { "Set up in a minute" }
+                        "Sharing a whole folder? Use Add files, or drop it here. " a href="/cli" { "Pin from a terminal instead" }
                     }
                     p.facts {
                         span { (icon("lock", 15)) (PROMISE) } span { (icon("hist", 15)) "Every version kept until you unpin it" } span { (icon("branch", 15)) "Open source" }
@@ -334,48 +331,58 @@ pub async fn me(State(s): State<AppState>) -> Response {
         main.pane #main tabindex="-1" {
             div.scroll.accountpage {
                 h1.vh { "Account" }
-                div.me {
-                    span.disc.xl #me-picture { (icon_labelled("mk", 48, "kunai")) }
-                    div.whoami { h2 #me-name hidden {} p #me-bio hidden {} }
-                    button.keycopy.js #copy-key type="button" aria-label="Copy key" hidden { span.mono {} (icon("copy", 16)) }
-                    p #ownership { "Your key lives in this browser." }
-                }
-                section.ways #ways aria-labelledby="ways-title" hidden {
-                    h2 #ways-title {}
-                    p #ways-words {}
-                    ul #ways-list {}
-                }
-                ul.rows {
-                    li { button.js #edit-profile type="button" aria-expanded="false" aria-controls="profile-form" hidden { (icon("pen", 22)) span { "Edit profile" } }
-                        form #profile-form hidden {
-                            div.picker {
-                                span.disc.xl {}
-                                button.ghost.strong #choose-picture type="button" { (icon("img", 16)) "Choose a picture" }
-                                button.ghost #remove-picture type="button" hidden { "Remove" }
-                                input #profile-picture type="file" accept="image/png,image/jpeg,image/gif,image/webp" aria-label="Picture" hidden;
-                            }
-                            label for="profile-name" { "Name" } input #profile-name type="text" maxlength="64" autocomplete="off";
-                            label for="profile-bio" { "Bio" } textarea #profile-bio rows="3" maxlength="280" {}
-                            p.small { (icon("lock", 14)) "Kept encrypted in your account pin. Nobody else can open it unless you make a share link for it." }
-                            div.two { button.solid #save-profile type="submit" { "Save" } button.ghost.strong #cancel-profile type="button" { "Cancel" } }
-                            p.strong #profile-status role="alert" {}
-                        }
+                section aria-label="Profile" {
+                    div.me {
+                        span.disc.xl #me-picture { (icon_labelled("mk", 40, "kunai")) }
+                        div.whoami { h2 #me-name hidden {} p #me-bio hidden {} p #ownership { "Your key lives in this browser." } }
+                        button.keycopy.js #copy-key type="button" aria-label="Copy key" hidden { span.mono {} (icon("copy", 15)) }
+                        button.ghost.strong.js #edit-profile type="button" aria-expanded="false" aria-controls="profile-form" hidden { (icon("pen", 16)) "Edit profile" }
+                        a.ghost.strong #signin-row href="/signin" hidden { (icon("key", 16)) "Sign in" }
                     }
-                    li { a #to-pins href="/pins" { (icon("grid", 22)) span { "Pins" } span.val #pin-count {} (icon("chev", 18)) } }
-                    li { button.js #plan-row type="button" aria-expanded="false" aria-controls="plan" {
-                        (icon("shield", 22)) span { "Plan" } span.val #plan-name {} (icon("chev", 18))
-                        span.wide { span.meter aria-hidden="true" { span {} } span.val #plan-pct {} }
-                    } div #plan hidden {} }
-                    li { button.js #passkey-create type="button" hidden { (icon("key", 22)) span { "Add a passkey" } } }
-                    li { button.js #phrase-row type="button" hidden { (icon("pen", 22)) span { "Recovery phrase" } } div.phrasebox #phrase-box hidden {} }
-                    li { a #signin-row href="/signin" hidden { (icon("key", 22)) span { "Sign in" } (icon("chev", 18)) } }
-                    li { button.js #seed-export type="button" hidden { (icon("down", 22)) span { "Key file" } } }
-                    li { button.js #sign-out type="button" hidden { (icon("out", 22)) span { "Sign out" } } }
-                    li { a href="/cli" { (icon("term", 22)) span { "Get the CLI" } (icon("chev", 18)) } }
-                    li { a href="/about" { (icon("info", 22)) span { "About Kunai" } (icon("chev", 18)) } }
-                    li { button.js type="button" data-do="theme" { span.to-light { (icon("sun", 22)) } span.to-dark { (icon("moon", 22)) } span { "Switch theme" } } }
+                    form #profile-form hidden {
+                        div.picker {
+                            span.disc.xl {}
+                            button.ghost.strong #choose-picture type="button" { (icon("img", 16)) "Choose a picture" }
+                            button.ghost.strong #remove-picture type="button" hidden { "Remove" }
+                            input #profile-picture type="file" accept="image/png,image/jpeg,image/gif,image/webp" aria-label="Picture" hidden;
+                        }
+                        label for="profile-name" { "Name" } input #profile-name type="text" maxlength="64" autocomplete="off";
+                        label for="profile-bio" { "Bio" } textarea #profile-bio rows="3" maxlength="280" {}
+                        p.small { (icon("lock", 14)) "Kept encrypted in your account pin. Nobody else can open it unless you make a share link for it." }
+                        div.two { button.solid #save-profile type="submit" { "Save" } button.ghost.strong #cancel-profile type="button" { "Cancel" } }
+                        p.strong #profile-status role="alert" {}
+                    }
+                }
+                section.ways #ways aria-labelledby="ways-cap" hidden {
+                    h2.cap #ways-cap { "Ways back in" }
+                    div.count #ways-count { (icon("alert", 20)) p { b #ways-title {} " " span #ways-words {} } }
+                    div.group {
+                        ul #ways-list {}
+                        div.way { (icon("doc", 18)) span { "Recovery phrase" } span.state #phrase-state {} button.ghost.strong.js #phrase-row type="button" {} }
+                        div.phrasebox #phrase-box hidden {}
+                        div.way { (icon("down", 18)) span { "Key file" } span.state #file-state {} button.ghost.strong.js #seed-export type="button" aria-label="Download the key file" { "Download" } }
+                        button.way.js #passkey-create type="button" { (icon("plus", 18)) span { "Add a passkey" } }
+                    }
                 }
                 p #key-status role="status" {}
+                section #plan-group aria-labelledby="plan-cap" hidden {
+                    h2.cap #plan-cap { "Plan" }
+                    div.group.plan {
+                        div.line { b #plan-name {} span.mono #plan-pct {} a.ghost.strong href="/plans" { "See plans" } }
+                        span.meter aria-hidden="true" { span {} }
+                        p.mono { span #pin-count {} span #plan-links {} }
+                        p.strong #plan-problem hidden {}
+                        details { summary { "What the plan holds" } div #plan {} }
+                    }
+                }
+                ul.rows.phone-only {
+                    li { a #to-pins href="/pins" { (icon("grid", 20)) span { "Pins" } (icon("chev", 18)) } }
+                    li { a href="/cli" { (icon("term", 20)) span { "Get the CLI" } (icon("chev", 18)) } }
+                    li { a href="/about" { (icon("info", 20)) span { "About Kunai" } (icon("chev", 18)) } }
+                    li { button.js type="button" data-do="theme" { span.to-light { (icon("sun", 20)) } span.to-dark { (icon("moon", 20)) } span { "Switch theme" } } }
+                    li { a href=(SOURCE_URL) { (icon("branch", 20)) span { "Open source on GitHub" } (icon("chev", 18)) } }
+                }
+                button.ghost.strong.js #sign-out type="button" hidden { (icon("out", 16)) "Sign out" }
                 (note_noscript("Your key and your pins are kept in this browser, so this page needs JavaScript."))
             }
         }
@@ -471,10 +478,6 @@ pub fn error_page(s: &AppState, status: StatusCode) -> Response {
     r
 }
 
-fn off_notice() -> Markup {
-    notice("link", 30, "This link was turned off", html! { "It has expired or its owner turned it off. Ask them to send you a new one." }, make_your_own())
-}
-
 /// Versions listed per page on the pin page.
 pub const HISTORY_PAGE: u64 = 50;
 
@@ -524,21 +527,22 @@ pub fn own_page(s: &AppState) -> Response {
             // Blank here; the owner's browser fills it.
             div.view #view hidden {
                 (f.bar())
+                (Frame::share())
                 div.scroll #scroll {
                     (f.byline())
                     section #content {
+                        div.refbar #refbar hidden {}
                         div.clone #clone hidden {
                             div { (icon("term", 18)) span.mono #clone-line { "git clone " span #clone-url data-base=(crate::official::clone_base(&s.cfg.public_url)) {} } button.js #copy-clone type="button" aria-label="Copy the clone command" { span { "Copy" } (icon("link", 18)) } }
                             p { span { "This address opens with your key. Anyone else clones with a share link." } a href="/cli" { "How it works" } }
                         }
-                        div.refbar #refbar hidden {}
                         div.box #files hidden { nav #crumbs aria-label="Path" {} div #at-path {} }
                     }
                 }
             }
         }
         div #pin hidden {}
-        (f.rail())
+        (f.rail(s))
     };
     page(shell(s, "Private pin · kunai", "own", main))
 }
@@ -619,17 +623,36 @@ impl Frame<'_> {
                     span #pin-size { @if let Some(n) = self.size { (size(n)) } }
                 }
                 a.back #newer href={ (self.link) (self.at) } hidden[self.owner || self.fixed || self.n == self.latest] { "Back to latest" }
-                button.mby.js type="button" data-do="verify" { span.disc { (icon("key", 11)) } span.mono #mby-key { (short_key(self.pin)) } (icon("shield", 14)) span.vh.verify-words { "Not checked yet" } }
+                button.mby.js type="button" data-do="verify" { span #mby-key { @if self.official.is_some() { (short_key(self.pin)) } @else { "Shared with you" span.from { ", by " (short_key(self.pin)) } } } (icon("shield", 14)) span.vh.verify-words { "Not checked yet" } }
                 div.acts {
                     @if self.owner {
-                        button.copylink.js #share-link type="button" { (icon("link", 16)) span { "Share" } }
                         a.ib #new-version-link href="/" aria-label="New version" title="New version" hidden { (icon("pen", 18)) }
                         a.ib #raw-link hidden href="#" aria-label="Download" title="Download" { (icon("down", 18)) }
+                        button.ib.js #share-link type="button" data-do="share" aria-haspopup="dialog" aria-expanded="false" aria-controls="share" aria-label="Share" title="Share" { (icon("link", 18)) }
                     } @else {
-                        button.copylink.js #copy-link type="button" { (icon("link", 16)) span { "Copy link" } }
                         @if let Some(d) = &self.download { a.ib #raw-link href=(d) download aria-label="Download" title="Download" { (icon("down", 18)) } }
+                        button.ib.js #copy-link type="button" aria-label="Copy link" title="Copy link" { (icon("link", 18)) }
                     }
-                    button.showdetails.js #details-toggle type="button" data-do="rail" aria-controls="details" aria-expanded="false" title="Versions, link and unpin" { (icon("panel", 18)) span { "Details" } }
+                    button.ib.js #details-toggle type="button" data-do="rail" aria-controls="details" aria-expanded="false" aria-label="Details" title="Details" { (icon("panel", 18)) }
+                }
+            }
+        }
+    }
+
+    /// Everything about sharing, for the owner: under the Share button on a
+    /// wide screen, a sheet from the bottom on a phone.
+    fn share() -> Markup {
+        html! {
+            div.sharepanel #share role="dialog" aria-label="Share links" tabindex="-1" hidden {
+                span.grip aria-hidden="true" {}
+                div.sharehead { h2 #share-title { "Share" } button.ib type="button" data-do="share-close" aria-label="Close" title="Close" { (icon("x", 18)) } }
+                section #link-panel {
+                    p.why { "Only you can open this pin. A link lets whoever has it read it, until it ends or you revoke it." }
+                    h2.cap { "Share links" span #link-count {} }
+                    ul.links #links {}
+                    p.small role="status" #links-note {}
+                    button.ghost.strong #new-link type="button" aria-expanded="false" aria-controls="link-form" { (icon("plus", 16)) "New link" }
+                    form #link-form hidden {}
                 }
             }
         }
@@ -638,18 +661,18 @@ impl Frame<'_> {
     fn byline(&self) -> Markup {
         html! {
             div.by {
-                div.line {
-                    span.disc { @if self.official.is_some() { (icon("mk", 24)) } @else { (icon("key", 19)) } }
+                div.line.mine[self.owner] {
+                    span.disc.other[!self.owner && self.official.is_none()] { @if self.official.is_some() { (icon("mk", 24)) } @else { (icon("key", 19)) } }
                     span.who {
-                        span #author { @match self.official { Some(o) => (o.author), None => (short_key(self.pin)) } }
-                        span.sub #author-sub { @if self.official.is_some() { (badge()) " · " } @if !self.owner { "v" (self.n) " · " (day(self.created)) } }
+                        span #author { @match self.official { Some(o) => (o.author), None => "Shared with you" } }
+                        span.sub #author-sub { @if self.official.is_some() { (badge()) " · " } @else if !self.owner { "by " (short_key(self.pin)) " · " } @if !self.owner { "v" (self.n) " · " (day(self.created)) } }
                     }
-                    button.verify.js #verify-toggle type="button" data-do="verify" aria-expanded="false" aria-controls="verified" { (icon("shield", 17)) span.verify-words #verified-status role="status" { "Signed" } }
+                    span.vh.verify-words #verified-status role="status" {}
                 }
-                div.verified #verified hidden {
+                div.verified #verified tabindex="-1" role="group" aria-label="Signature" hidden {
                     p.ok-line { (icon("check", 18)) span { "This version was signed by " span.mono.strong #signer { (self.pin) } } }
                     p.ok-line { (icon("check", 18)) span { "The content matches its fingerprint " span.mono.strong #fingerprint { (self.content) } ", so it has not been changed since." } }
-                    p.bad-line #verify-problem hidden {}
+                    p.bad-line #verify-problem role="alert" hidden {}
                     div.yourself { span { "Check it yourself" } code #verify-command { span { "$" } " kunai verify " @if self.owner { (self.pin) } @else { "<this link>" } } }
                     p.small { "A signature proves which key published this. It does not prove who holds that key." }
                     details { summary { "What was checked" }
@@ -664,9 +687,9 @@ impl Frame<'_> {
         }
     }
 
-    /// Details: the versions, the links, the owner's actions. A column on a
+    /// Details: the versions, how many links there are, the owner's actions. A column on a
     /// wide screen, a sheet from the bottom on a phone.
-    fn rail(&self) -> Markup {
+    fn rail(&self, s: &AppState) -> Markup {
         let mut history: Vec<&VersionRow> = self.versions.iter().collect();
         history.sort_by_key(|v| std::cmp::Reverse(v.n));
         html! {
@@ -695,14 +718,7 @@ impl Frame<'_> {
                     p.pager #older-page hidden[last.is_none()] { a #older-versions href={ (self.link) "?before=" (last.unwrap_or(0)) } { "Older versions" } }
                 }
                 @if self.owner {
-                    section #link-panel {
-                        h2.cap { "Share links" span #link-count {} }
-                        ul.links #links {}
-                        p.small #links-none hidden { "Nobody else can open this pin. A share link lets whoever has it read what it covers." }
-                        p.small role="status" #links-note {}
-                        button.ghost.strong #new-link type="button" aria-expanded="false" aria-controls="link-form" { (icon("plus", 16)) "New link" }
-                        form #link-form hidden {}
-                    }
+                    button.sharecount #share-count type="button" data-do="share" aria-haspopup="dialog" aria-controls="share" { (icon("link", 17)) span { "Share links" } (icon("chev", 16)) }
                 } @else {
                     section #link-panel {
                         h2.cap { "Link" }
@@ -713,7 +729,13 @@ impl Frame<'_> {
                         p.small { a #report href="/report" { "Report this link" } }
                     }
                 }
-                span.fingerprint #permalink title="This version's signed record" { (icon_labelled("shield", 16, "Signed")) span { (short_key(self.version)) } }
+                button.signed.js #verify-toggle type="button" data-do="verify" aria-expanded="false" aria-controls="verified" { (icon("shield", 18)) span.verify-words { "Not checked yet" } }
+                section.onipfs {
+                    h2.cap { (icon("globe", 15)) @if s.kubo.is_some() { "On IPFS" } @else { "IPFS addresses" } }
+                    p { "Always the latest" (address("latest-address", "Copy the address of the latest version", self.pin)) }
+                    p { "Only v" span #address-n { @if !self.owner { (self.n) } } (address("permalink", "Copy the address of this version", self.version)) }
+                    p.kept { span #kept-until {} "These are addresses, not share links." }
+                }
                 @if self.owner { button.unpin #unpin type="button" { (icon("x", 16)) "Unpin" } }
             }
             nav.mnav.js aria-label="Pin" hidden[self.owner] {
@@ -724,6 +746,11 @@ impl Frame<'_> {
             }
         }
     }
+}
+
+/// An address on IPFS, with a button that copies it whole.
+fn address(id: &str, label: &str, whole: &str) -> Markup {
+    html! { span.mono.address id=(id) title=(whole) { (short_key(whole)) } button.ib.js type="button" data-copies=(id) aria-label=(label) title="Copy" { (icon("link", 16)) } }
 }
 
 /// The page of a share link. All of it is rendered here; the browser then
@@ -783,6 +810,7 @@ pub fn link_page(s: &AppState, c: LinkPage) -> Response {
                 }
             } @else {
                 @if file.is_none() && c.covers.is_none() {
+                    div.refbar.js #refbar { button.ghost.strong #clone-toggle type="button" aria-expanded="false" aria-controls="clone" { (icon("term", 16)) "Clone" } }
                     div.clone #clone {
                         div { (icon("term", 18)) span.mono #clone-line { "git clone " span #clone-url { (crate::official::clone_base(&s.cfg.public_url)) (c.link) } } button.js #copy-clone type="button" aria-label="Copy the clone command" { span { "Copy" } (icon("link", 18)) } }
                         p { span { "First time? Install the Kunai CLI once:" } code { (s.cfg.install_command) } a href="/cli" { "How it works" } }
@@ -828,17 +856,31 @@ pub fn link_page(s: &AppState, c: LinkPage) -> Response {
             data-link=(c.link) data-base=(c.base) data-path=(c.path) data-name=(name) data-lang=(c.lang.unwrap_or_default())
             data-repo=(folder) data-whole=(c.covers.is_none()) data-fixed=(c.fixed) data-official=(f.official.is_some()) {}
         main.pane #main tabindex="-1" { div.view #view { (f.bar()) div.scroll #scroll { (f.byline()) (content) } } }
-        (f.rail())
+        (f.rail(s))
     };
     let mut r = page(shell(s, &format!("{name} · kunai"), "pin", main));
     r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     r
 }
 
-/// The page of every share link that does not work, whatever the reason.
+/// The page of every whole share link that does not work, whatever the reason.
 pub fn dead_link(s: &AppState) -> Response {
-    let main = html! { main.pane #main tabindex="-1" { div.scroll.center #turned-off data-status="404" { (off_notice()) } } };
-    let mut r = page(shell(s, "This link was turned off · kunai", "notice", main));
+    no_link(s, "turned-off", "This link was turned off", "It has expired or its owner turned it off. Ask them to send you a new one.")
+}
+
+/// The page of an address that stops before the link does.
+pub fn cut_link(s: &AppState) -> Response {
+    no_link(
+        s,
+        "not-complete",
+        "This link is not complete",
+        "Part of the address is missing, so the pin cannot be opened. Ask the sender to copy the whole link again.",
+    )
+}
+
+fn no_link(s: &AppState, id: &str, title: &str, words: &str) -> Response {
+    let main = html! { main.pane #main tabindex="-1" { div.scroll.center id=(id) data-status="404" { (notice("link", 30, title, html! { (words) }, make_your_own())) } } };
+    let mut r = page(shell(s, &format!("{title} · kunai"), "notice", main));
     *r.status_mut() = StatusCode::NOT_FOUND;
     r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     r

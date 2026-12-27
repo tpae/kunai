@@ -73,6 +73,13 @@ export function human(n) {
 }
 
 export const day = (ts) => new Date(ts * 1000).toISOString().slice(0, 10);
+/// The first letters of the first two words of a name, where no picture is.
+export function showInitials(disc, name) {
+  $('.ini', disc)?.remove();
+  const words = (name || '').split(/\s+/).filter(Boolean).slice(0, 2);
+  if (words.length) disc.append(el('span', { class: 'ini', 'aria-hidden': 'true' }, words.map((w) => [...w][0]).join('').toUpperCase()));
+}
+
 export const short = (k) => (k.length <= 9 ? k : `${k.slice(0, 4)}…${k.slice(-4)}`);
 export const count = (n, one, many = `${one}s`) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
 
@@ -95,6 +102,56 @@ export function save(bytes, name, type = 'application/octet-stream') {
   const url = URL.createObjectURL(new Blob([bytes], { type }));
   el('a', { href: url, download: name }).click();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+/// A single text holds one block.
+export const TEXT_MAX = 1024 * 1024 - 64;
+export const bytesOf = (text) => new TextEncoder().encode(text).length;
+
+/// What to know before pinning: a title, words or nodes, and buttons.
+export const alertBox = (title, words, buttons = []) => el('div', { class: 'alert', role: 'alert' }, icon('alert', 20),
+  el('span', { class: 'said' }, el('strong', {}, title), ...[words].flat().map((w) => (typeof w === 'string' ? el('span', {}, w) : w))), ...buttons);
+
+/// `n` bytes of text are more than one text holds; `plan` if more than the
+/// plan has room for in one file.
+export function tooLongWords(n, instead = 'Pin it as a file instead, or remove something.') {
+  const file = limits().file_size;
+  const plan = !!file && n > file;
+  const name = planName().toLowerCase();
+  return plan ? { plan, title: `This is over the ${name} limit`, words: `This pin is ${size(n)} and the ${name} plan holds ${human(file)} in one file. Remove something, or get more room.` }
+    : { plan, title: 'This is too long for one text', words: `It is ${size(n)}, and a text holds ${human(1 << 20)}. ${instead}` };
+}
+
+/// Title and words for what the scan found in a text about to be pinned.
+export const secretWords = (hits) => [hits.length === 1 ? `Line ${hits[0].line} looks like a secret key` : `${hits.length} lines look like secret keys`,
+  `${hits.length === 1 ? `It looks like: ${hits[0].kind}.` : `${hits.slice(0, 5).map((h) => `Line ${h.line}: ${h.kind}`).join('. ')}.`} Take it out before you pin: every version is kept until you unpin it, and whoever reads it may keep a copy.`];
+
+/// `+2 −1` of a `K.line_diff`, or nothing.
+export function tally(diff) {
+  const n = (op) => diff.filter((l) => l.op === op).length;
+  return n('+') || n('-') ? `+${n('+')} −${n('-')}` : '';
+}
+
+/// A `K.line_diff` with three lines around each change, like every diff.
+export function drawDiff(box, diff) {
+  const near = new Set();
+  diff.forEach((l, i) => { if (l.op !== ' ') for (let j = i - 3; j <= i + 3; j++) near.add(j); });
+  const rows = [];
+  let a = 0;
+  let b = 0;
+  let skipped = 0;
+  const flush = () => { if (skipped) rows.push(el('div', { class: 'skip-lines' }, `${skipped} unchanged ${skipped === 1 ? 'line' : 'lines'}`)); skipped = 0; };
+  diff.forEach((l, i) => {
+    if (l.op !== '+') a++;
+    if (l.op !== '-') b++;
+    if (!near.has(i)) { skipped++; return; }
+    flush();
+    rows.push(el('div', { class: l.op === '+' ? 'add' : l.op === '-' ? 'del' : null }, el('span', { class: 'no' }, String(l.op === '-' ? a : b)),
+      el('span', { class: 'mark' }, l.op === '-' ? '−' : l.op), el('code', {}, l.text)));
+  });
+  flush();
+  if (diff.length && !near.size) { box.replaceChildren(el('p', { class: 'none' }, 'Only the end of the last line changed.')); return; }
+  box.replaceChildren(rows.length ? el('div', { class: 'diffs' }, ...rows.slice(0, 4000)) : el('p', { class: 'none' }, 'No changes yet.'));
 }
 
 /// The warning before a link is made that reaches what the scans found.
@@ -248,3 +305,17 @@ const rules = {
   },
 };
 export const trusted = window.trustedTypes ? trustedTypes.createPolicy('kunai', rules) : rules;
+
+/// Copy, and say so on a button that is only an icon.
+export async function copyBy(b, text) {
+  const good = await copy(text);
+  if (b.dataset.said) return good;
+  const svg = $('svg', b);
+  const label = b.getAttribute('aria-label');
+  const mark = icon(good ? 'check' : 'x', svg.getAttribute('width'));
+  b.dataset.said = 'true';
+  b.setAttribute('aria-label', good ? 'Copied' : 'Copy failed');
+  svg.replaceWith(mark);
+  setTimeout(() => { mark.replaceWith(svg); b.setAttribute('aria-label', label); delete b.dataset.said; }, 1400);
+  return good;
+}

@@ -12,6 +12,7 @@ pub mod cids;
 pub mod crypto;
 pub mod cut;
 pub mod diff;
+pub mod edit;
 pub mod error;
 pub mod fetch;
 pub mod git;

@@ -33,10 +33,14 @@ run('m7-repo', async (browser, ok) => {
   assert.match(await page.textContent('#verified-steps'), /gives the signed commit/);
   assert.match(await page.textContent('#readme'), /Hello from a repository/);
   ok('a folder at a share link: the server lists it, the browser checks the list against the signed root and commit');
-  await page.click('.clone [data-do="copy-clone"], #copy-clone');
+  assert(!(await page.isVisible('#clone')), 'the clone line is not in the way');
+  await page.click('#clone-toggle');
+  await page.click('#copy-clone');
   const line = await clipboard(page);
   assert.strictEqual(line, `git clone ${link.replace(/^http/, 'kunai')}`);
-  ok('the git clone line is copied whole');
+  await page.click('#clone-toggle');
+  assert(!(await page.isVisible('#clone')));
+  ok('"Clone" opens the git clone line, which is copied whole, and closes it again');
 
   await page.click('#listing a >> text=src');
   await page.waitForURL(`${link}/files/src`);

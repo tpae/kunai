@@ -15,7 +15,7 @@ const png = (page, colour) => page.evaluate(async (c) => {
   return [...new Uint8Array(await b.arrayBuffer())];
 }, colour).then((a) => Buffer.from(a));
 const book = (page) => page.evaluateHandle(() => import(document.querySelector('script[type=module]').src.replace(/app\.js$/, 'book.js')));
-const synced = async (page) => { await (await book(page)).evaluate((b) => b.sync(true)); };
+const synced = async (page) => { await page.waitForSelector('html[data-ready]'); await (await book(page)).evaluate((b) => b.sync(true)); };
 const listed = (page) => page.$$eval('#pinlist .name', (l) => l.map((x) => x.textContent));
 /// Another browser with the same key.
 async function twin(browser, u, opts) {

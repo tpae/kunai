@@ -21,15 +21,17 @@ run('m4-passkey', async (browser, ok) => {
   assert.strictEqual(await r.text().then((t) => t.includes('Signed and sealed')), true);
   ok('the link answers a plain request with the text, and is not cacheable');
 
-  // "Keep this pin yours".
+  // "Add a passkey to keep it".
   const before = await (await kunai(page)).evaluate((k) => k.getSeed().then((s) => [...s]));
+  await page.click('#keep-open');
   await page.click('#keep-passkey');
   await page.waitForFunction(() => /This pin is yours/.test(document.querySelector('#keep-it').textContent));
   const creds = await auth.cdp.send('WebAuthn.getCredentials', { authenticatorId: auth.authenticatorId });
   assert.strictEqual(creds.credentials.length, 1);
   await go(page, '/me');
-  assert.match(await page.textContent('#ownership'), /kept with a passkey/);
-  ok('"Keep this pin yours" adds a passkey; the key is stored encrypted under it');
+  await page.waitForSelector('#ways-list li');
+  assert.match(await page.textContent('#ways-title'), /^1 way back into this account/);
+  ok('"Add a passkey to keep it" adds a passkey; the key is stored encrypted under it');
 
   // A new device: this origin's storage gone, the passkey still there.
   await page.click('#sign-out');

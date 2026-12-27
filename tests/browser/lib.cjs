@@ -164,8 +164,7 @@ async function copyShare(page) {
 
 /// Make a link in the owner's panel, on a pin's page that is open.
 async function newLink(page, { whole = false, ends = '7 days', window = false, label = '' } = {}, wait = true) {
-  await details(page);
-  if (!(await page.isVisible('#link-form'))) await page.click('#new-link');
+  await sharing(page, true);
   if (whole && await page.locator('#link-what').count()) await page.click('#link-what button >> nth=0');
   await page.click(`#link-ends button:has-text("${ends}")`);
   if (window) await page.check('#link-window');
@@ -198,6 +197,20 @@ async function verdict(page) {
 /// Open the panel with versions and link, if it is not open already.
 async function details(page) {
   if (!(await page.isVisible('#unpin'))) await page.click('#details-toggle');
+}
+
+/// Open what was checked, by its button in the details.
+async function signature(page) {
+  if (!(await page.isVisible('#verify-toggle'))) await page.click('#details-toggle');
+  await page.click('#verify-toggle');
+  await page.waitForSelector('#verified:not([hidden])');
+}
+
+/// Open the owner's Share panel, with the form for a new link or without.
+async function sharing(page, form = false) {
+  if (!(await page.isVisible('#share'))) await page.click('#share-link');
+  const open = await page.isVisible('#link-form');
+  if (form !== open) await page.click(form ? '#new-link' : '#link-cancel');
 }
 
 /// The CLI holding the key of a browser profile.
@@ -324,4 +337,4 @@ function run(name, body) {
   });
 }
 
-module.exports = { base, sealed, person, passkeys, ready, go, pin, landed, copyShare, newLink, newVersion, publish, learn, tokens, verdict, details, cli, kunai, text, seen, cliFor, cliIn, folder, accessible, clipboard, run, assert, fs, os, path, execFileSync };
+module.exports = { base, sealed, person, passkeys, ready, go, pin, landed, copyShare, newLink, newVersion, publish, learn, tokens, verdict, details, signature, sharing, cli, kunai, text, seen, cliFor, cliIn, folder, accessible, clipboard, run, assert, fs, os, path, execFileSync };

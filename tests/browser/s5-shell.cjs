@@ -1,7 +1,7 @@
 // The frame around every page: your pins, search, shortcuts, the theme,
 // what works with scripts off, and the whole app from the keyboard alone.
 // Usage: node s5-shell.cjs <base-url>
-const { base, person, go, ready, pin, verdict, publish, folder, text, run, assert, fs, accessible } = require('./lib.cjs');
+const { base, person, go, ready, pin, verdict, publish, folder, text, run, clipboard, assert, fs, accessible } = require('./lib.cjs');
 
 run('s5-shell', async (browser, ok) => {
   const dir = folder('demo', { 'README.md': '# Demo\n', 'src/main.rs': 'fn main() {}\n' });
@@ -123,10 +123,18 @@ run('s5-shell', async (browser, ok) => {
   // --- The details: one button, one panel
   const toggle = () => page.getAttribute('#details-toggle', 'aria-expanded');
   assert.strictEqual(await page.locator('[data-do="rail"]:visible').count(), 1, 'one way in');
-  assert.strictEqual((await page.innerText('#details-toggle')).trim(), 'Details');
+  assert.strictEqual(await page.getAttribute('#details-toggle', 'aria-label'), 'Details');
   await page.click('#details-toggle');
-  assert(await page.isVisible('#history') && await page.isVisible('#link-panel'));
+  assert(await page.isVisible('#history') && !(await page.isVisible('#link-panel')));
+  assert.match(await page.textContent('#share-count'), /share link/);
   assert.strictEqual(await toggle(), 'true');
+  await page.waitForFunction(() => document.querySelector('#kept-until').textContent !== '');
+  assert.strictEqual(await page.textContent('.kept'), 'Kept until you unpin it. These are addresses, not share links.');
+  for (const [id, whole] of [['latest-address', await page.$eval('#pin', (e) => e.dataset.pin)], ['permalink', await page.$eval('#pin', (e) => e.dataset.version)]]) {
+    await page.click(`[data-copies="${id}"]`);
+    assert.strictEqual(await clipboard(page), whole);
+  }
+  await page.waitForFunction(() => !document.querySelector('[data-said]'));
   await accessible(page, 'Details');
   await go(page, note);
   assert(await page.isVisible('#details'), 'it stays as it was left');
@@ -194,7 +202,7 @@ run('s5-shell', async (browser, ok) => {
     await page.setViewportSize({ width: w, height: 900 });
     const edges = {};
     for (const [url, ...sels] of [[note, '.by', '#rendered .doc, .doc'], [csv, '.by', '#content'], [rs, '.by', '#content'], [web, '.by', '#content'], [plain, '.by'], [pub, '.by', '#content'],
-      ['/', '.composer'], ['/pins', '.pinshead', '#pinlist'], ['/me', 'ul.rows'], ['/cli', '.doc'], ['/plans', '.doc']]) {
+      ['/', '.composer'], ['/pins', '.pinshead', '#pinlist'], ['/me', '.me'], ['/cli', '.doc'], ['/plans', '.doc']]) {
       await go(page, url);
       for (const sel of sels) edges[`${url} ${sel}`] = await page.$eval(sel, (e) => { const b = e.getBoundingClientRect(); const s = getComputedStyle(e); return [b.left + parseFloat(s.paddingLeft), b.right - parseFloat(s.paddingRight)].map(Math.round).join('-'); });
     }
@@ -234,7 +242,9 @@ run('s5-shell', async (browser, ok) => {
   await p.keyboard.press('Enter');
   await p.waitForSelector('#share-link');
   assert.strictEqual((await focus()).id, 'copy-landed');
-  await tabTo((f) => f.id === 'keep-passkey');
+  await tabTo((f) => f.id === 'keep-open');
+  await p.keyboard.press('Enter');
+  assert.strictEqual((await focus()).id, 'keep-passkey');
   await p.keyboard.press('Enter');
   await p.waitForFunction(() => /This pin is yours/.test(document.querySelector('#keep-it').textContent));
   await p.focus('#landed h1');
@@ -273,9 +283,12 @@ run('s5-shell', async (browser, ok) => {
   ok('a link is made, copied and revoked from the keyboard alone');
   await go(p, p.url());
   await verdict(p);
+  await tabTo((f) => f.id === 'details-toggle');
+  await p.keyboard.press('Enter');
   await tabTo((f) => f.id === 'verify-toggle');
   await p.keyboard.press('Enter');
   assert(await p.isVisible('#verified'));
+  assert.strictEqual((await focus()).id, 'verified', 'the panel is read out');
   ok(`all ${missed.length} controls of a pin page are reached with Tab, each with a visible focus`);
 
   await go(p, '/me');

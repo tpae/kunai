@@ -371,7 +371,48 @@ pub fn prepare_commit(seed: &Seed, index: u64, n: u64, parents: &[Parent], c: &C
     Ok(Made { n, cid, bytes, id: meta.git.id20()?, findings: note.findings })
 }
 
-/// The same for a commit of a pin that is a single file: its text, and the
+/// One more version on a branch or tag, ready to be published once the blocks
+/// of its tree are staged.
+#[derive(Clone, Debug)]
+pub struct OnBranch {
+    /// For `POST /api/v1/publish/batch`.
+    pub body: Vec<u8>,
+    pub seq: u64,
+    pub version: Cid,
+    pub n: u64,
+    /// Its commit ID.
+    pub id: Oid,
+}
+
+/// The commit that puts `root` on `name`, on top of `rec`, the version that
+/// `names` have it at. The title stays; `findings` are what the scan found
+/// in what the commit changes.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_on_branch(
+    seed: &Seed,
+    index: u64,
+    prev: &PinState,
+    mut names: Names,
+    name: &str,
+    rec: &VersionRecord,
+    root: Child,
+    fields: git::Fields,
+    findings: Vec<Finding>,
+    now: u64,
+) -> Result<OnBranch> {
+    let at = names.refs.get(name).cloned().ok_or_else(|| Error::Invalid("the pin has no such branch".into()))?;
+    let title = crate::verify::open_meta(rec, &seed.root_key(index, rec.enc.epoch))?.title;
+    let before = found_before(seed, index, rec);
+    let parent = Parent { cid: at.at, id: at.peeled()?, epoch: rec.enc.epoch, findings: &before };
+    names.last += 1;
+    let made = prepare_commit(seed, index, names.last, &[parent], &Commit { root, fields, title, findings }, now)?;
+    names.refs.insert(name.into(), Ref::commit(made.cid, made.id));
+    let (_, head, ipns, seq) = prepare_head(seed, index, Some(prev), &names, prev.version, now)?;
+    let versions = vec![BatchVersion { content: None, version: made.bytes }];
+    Ok(OnBranch { body: BatchBody { schema: SCHEMA, versions, head, ipns }.encode(), seq, version: made.cid, n: names.last, id: made.id })
+}
+
+/// [`prepare_commit`] for a pin that is a single file: its text, and the
 /// version's metadata with the commit's fields in `meta.git`. Returns the
 /// content block too.
 #[allow(clippy::too_many_arguments)]

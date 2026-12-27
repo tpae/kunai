@@ -1,7 +1,7 @@
 // A new pin, a new version of one, and the moment after. Keys, sealing and
 // signing happen in this browser; the server gets sealed blocks.
 import * as kunai from './kunai.js';
-import { $, $$, el, icon, copy, size, human, count, day, limits, planName, wireView, secretsIn, KIND_ICON, trusted } from './ui.js';
+import { $, $$, el, icon, copy, phone, count, day, bytesOf, TEXT_MAX, alertBox, secretWords, tooLongWords, tally, drawDiff, wireView, secretsIn, KIND_ICON, trusted } from './ui.js';
 import { addPasskey, saveKeyFile } from './account.js';
 
 const EXT = {
@@ -13,10 +13,6 @@ const TYPE = {
   html: 'HTML', css: 'CSS', sql: 'SQL', cpp: 'C++',
 };
 const typeName = (lang) => TYPE[lang] || lang[0].toUpperCase() + lang.slice(1);
-
-/// A single text holds one block.
-const TEXT_MAX = 1024 * 1024 - 64;
-const bytesOf = (text) => new TextEncoder().encode(text).length;
 
 /// Files and folders the browser is asked about at once.
 const READS = 64;
@@ -112,8 +108,7 @@ export async function editorPage() {
   function say(id, title, words, buttons = [], status) {
     note.hidden = false;
     note.dataset.note = id;
-    note.replaceChildren(el('div', { class: 'alert', role: 'alert' }, icon('alert', 20),
-      el('span', { class: 'said' }, el('strong', {}, title), ...[words].flat().map((w) => (typeof w === 'string' ? el('span', {}, w) : w))), ...buttons));
+    note.replaceChildren(alertBox(title, words, buttons));
     if (status) note.dataset.status = status; else delete note.dataset.status;
   }
   const quiet = (id) => {
@@ -219,6 +214,7 @@ export async function editorPage() {
     if ($('#remove-folder')) $('#remove-folder').hidden = on;
     if (on) { blocked = publish.disabled; publish.disabled = true; } else publish.disabled = blocked;
   }
+  if (phone()) text.placeholder = 'Write or paste anything.'; // nothing to drop
   await kunai.ready;
   const K = kunai.K;
 
@@ -237,19 +233,16 @@ export async function editorPage() {
       name.value = `untitled.${EXT[g === 'text' ? 'markdown' : g] || 'txt'}`;
     }
     const l = lang();
+    // What most people write needs no name for its kind.
     $('#type-label').textContent = typeName(l);
+    $('#type-label').hidden = l === 'markdown' || l === 'text';
     $('#name-icon').replaceChildren(icon(KIND_ICON[K.kind_of(name.value.trim(), l)], 18));
   }
 
   /// `n` bytes of text are more than a text pin holds.
   function tooLong(n, content) {
-    const file = limits().file_size;
-    if (file && n > file) {
-      say('limit', `This is over the ${planName().toLowerCase()} limit`, `This pin is ${size(n)} and the ${planName().toLowerCase()} plan holds ${human(file)} in one file. Remove something, or get more room.`, [plans()]);
-    } else {
-      say('limit', 'This is too long for one text', `It is ${size(n)}, and a text holds ${human(1 << 20)}. Pin it as a file instead, or remove something.`,
-        base ? [] : [button('Pin it as a file', () => asFile(content), 'as-file')]);
-    }
+    const long = tooLongWords(n);
+    say('limit', long.title, long.words, long.plan ? [plans()] : base ? [] : [button('Pin it as a file', () => asFile(content), 'as-file')]);
   }
 
   function check() {
@@ -266,9 +259,7 @@ export async function editorPage() {
     quiet('limit');
     hits = K.scan_secrets(text.value);
     if (hits.length && dismissed !== text.value) {
-      const first = hits[0];
-      say('secret', hits.length === 1 ? `Line ${first.line} looks like a secret key` : `${hits.length} lines look like secret keys`,
-        [`${hits.length === 1 ? `It looks like: ${first.kind}.` : `${hits.slice(0, 5).map((h) => `Line ${h.line}: ${h.kind}`).join('. ')}.`} Take it out before you pin: every version is kept until you unpin it, and whoever reads it may keep a copy.`],
+      say('secret', ...secretWords(hits),
         [button('Dismiss', () => { dismissed = text.value; quiet('secret'); label(pinLabel()); text.focus(); }, 'dismiss')]);
     } else quiet('secret');
     label(pinLabel());
@@ -387,6 +378,7 @@ export async function editorPage() {
     name.value = folder.name;
     $('#name-icon').replaceChildren(icon('folder', 18));
     $('#type-label').textContent = folder.type;
+    $('#type-label').hidden = false;
     $('label[for="fname"]').textContent = 'Name';
     for (const x of [text, $('#preview'), $('#write-preview'), add, $('#terminal-tip')]) x.hidden = true;
     if (!$('#remove-folder')) add.after(el('button', { type: 'button', class: 'ib', id: 'remove-folder', 'aria-label': 'Remove this folder', title: 'Remove this folder', onclick: leaveFolder }, icon('x', 18)));
@@ -413,39 +405,18 @@ export async function editorPage() {
 
   function showDraftDiff() {
     diff = text.value === base.text ? [] : K.line_diff(base.text, text.value);
-    const added = diff.filter((l) => l.op === '+').length;
-    const gone = diff.filter((l) => l.op === '-').length;
+    const words = tally(diff);
     const b = $('#draft-diff');
-    b.textContent = added || gone ? `+${added} −${gone}` : 'No changes yet';
-    b.setAttribute('aria-label', added || gone ? `${added} added, ${gone} removed. Show the changes` : 'No changes yet');
-    if (!$('#diff').hidden) drawDiff();
+    b.textContent = words || 'No changes yet';
+    b.setAttribute('aria-label', words ? `${words.slice(1).replace(' −', ' added, ')} removed. Show the changes` : 'No changes yet');
+    if (!$('#diff').hidden) drawDiff($('#diff'), diff);
   }
 
-  /// The changes with three lines around each, like every diff.
-  function drawDiff() {
-    const near = new Set();
-    diff.forEach((l, i) => { if (l.op !== ' ') for (let j = i - 3; j <= i + 3; j++) near.add(j); });
-    const rows = [];
-    let a = 0;
-    let b = 0;
-    let skipped = 0;
-    const flush = () => { if (skipped) rows.push(el('div', { class: 'skip-lines' }, `${skipped} unchanged ${skipped === 1 ? 'line' : 'lines'}`)); skipped = 0; };
-    diff.forEach((l, i) => {
-      if (l.op !== '+') a++;
-      if (l.op !== '-') b++;
-      if (!near.has(i)) { skipped++; return; }
-      flush();
-      rows.push(el('div', { class: l.op === '+' ? 'add' : l.op === '-' ? 'del' : null }, el('span', { class: 'no' }, String(l.op === '-' ? a : b)),
-        el('span', { class: 'mark' }, l.op === '-' ? '−' : l.op), el('code', {}, l.text)));
-    });
-    flush();
-    $('#diff').replaceChildren(rows.length ? el('div', { class: 'diffs' }, ...rows.slice(0, 4000)) : el('p', { class: 'none' }, 'No changes yet.'));
-  }
   $('#draft-diff').addEventListener('click', (ev) => {
     const d = $('#diff');
     d.hidden = !d.hidden;
     ev.currentTarget.setAttribute('aria-expanded', String(!d.hidden));
-    if (!d.hidden) drawDiff();
+    if (!d.hidden) drawDiff(d, diff);
   });
 
   // --- Pinning ------------------------------------------------------------------------------------
@@ -508,13 +479,11 @@ export async function editorPage() {
     const h = el('h1', { tabindex: '-1' }, title);
     const mark = icon('mk', 92);
     mark.classList.add('mark');
-    $('#landed').replaceChildren(el('div', { class: 'landing', 'data-pin': p.pin, 'data-version': p.version }, mark, h,
-      el('p', { class: 'landed-name' }, p.title || ''),
+    $('#landed').replaceChildren(el('div', { class: 'landing', 'data-pin': p.pin, 'data-version': p.version }, mark,
+      p.title ? el('p', { class: 'landed-name' }, p.title) : null, h,
       shareIt(p),
-      el('div', { class: 'then' }, el('a', { class: 'again', href: '/' }, icon('plus', 20), el('span', {}, 'New pin')),
-        el('a', { id: 'open-pin', href: `/p/${p.pin}` }, el('span', {}, 'Open the pin'), icon('go', 16))),
-      p.unclaimed ? stayIt(p) : null,
-      o.state === 'device' ? keepIt() : null));
+      el('a', { class: 'then', id: 'open-pin', href: `/p/${p.pin}` }, 'Open the pin', icon('go', 16)),
+      p.unclaimed || o.state === 'device' ? keepIt(p, o.state === 'device') : null));
     $('#compose').hidden = true;
     $('#compose-versions').hidden = true;
     $('#landed').hidden = false;
@@ -570,50 +539,78 @@ export async function editorPage() {
     again.focus();
   }
 
-  /// The instance removes a pin without an account that nobody opens.
-  function stayIt(p) {
-    const words = el('span', { role: 'status' }, el('strong', {}, `Here until ${day(p.unclaimed.removed_after)}`),
-      el('span', {}, 'This pin is in no account. The instance removes it then, unless somebody opens it through a link. In your account it stays.'));
-    const b = el('button', { type: 'button', class: 'ghost strong', id: 'claim-pin' }, icon('check', 16), 'Add it to my account');
-    b.addEventListener('click', async () => {
-      b.disabled = true;
+  /// One quiet line, for a pin that is not safe yet. `only`: this browser
+  /// holds the only key. `p.unclaimed`: the pin is in no account, and the
+  /// instance removes it on that day unless somebody opens it.
+  function keepIt(p, only) {
+    const can = kunai.passkeySupported();
+    const until = p.unclaimed && `Kept until ${day(p.unclaimed.removed_after)}`;
+    const words = el('p', { id: 'keep-words', role: 'status' }, only ? `${until ? `${until}, and only` : 'Only'} this browser can edit it.` : `${until}.`);
+    const ways = el('div', { id: 'keep-ways', hidden: true });
+    const link = (id, text, run) => el('span', { class: 'keeplink' }, icon('key', 15), el('button', { type: 'button', class: 'linkish', id, onclick: run }, text));
+    const box = el('div', { class: 'keepit', id: 'keep-it' }, words);
+
+    /// The pin goes into the account, so that the instance keeps it too.
+    async function claimed(said) {
+      if (!p.unclaimed) { words.textContent = said; return; }
       try {
         await kunai.claim(p.index);
-        words.replaceChildren(el('strong', {}, 'It stays'), el('span', {}, 'This pin is in your account on this instance.'));
-        b.remove();
-      } catch (e) { words.lastChild.textContent = `${e.message}.`; b.disabled = false; }
-    });
-    return el('div', { class: 'keepit', id: 'until' }, words, b);
-  }
-
-  /// Until there is a passkey or a key file, this browser holds the only key.
-  function keepIt() {
-    const can = kunai.passkeySupported();
-    const paper = el('div', { class: 'phrasebox', id: 'phrase-box', hidden: true });
-    const words = el('span', { role: 'status' }, el('strong', {}, 'Keep this pin yours'),
-      el('span', {}, `Right now only this browser can edit it. ${can ? 'Add a passkey to reach it from your other devices, or write down a recovery phrase.' : 'Save your key as a file, or write down a recovery phrase, to reach it from elsewhere.'}`));
-    const b = el('button', { type: 'button', class: 'ghost strong', id: can ? 'keep-passkey' : 'keep-file' }, icon('key', 16), can ? 'Add a passkey' : 'Save the key file');
-    b.addEventListener('click', async () => {
+        words.textContent = `${said} It stays: this pin is in your account now.`.trim();
+        $('.keeplink', box)?.remove();
+      } catch (e) {
+        words.textContent = `${said} ${until}: it is not in your account. ${e.message}.`.trim();
+        if (!$('#claim-pin')) words.after(link('claim-pin', 'Add it to my account', claim));
+      }
+    }
+    async function claim(ev) {
+      const b = ev.currentTarget;
       b.disabled = true;
-      const bad = can ? await addPasskey() : await saveKeyFile();
+      await claimed('');
       b.disabled = false;
-      if (bad) { words.lastChild.textContent = bad; return; }
-      words.replaceChildren(el('strong', {}, 'This pin is yours'), el('span', {}, can ? 'Your key is kept with your passkey. Sign in with it on any device.' : 'Your key is in the file. Keep it secret.'));
-      b.remove();
+    }
+    if (!only) { box.append(link('claim-pin', 'Add it to my account', claim)); return box; }
+
+    const kept = async (said) => {
+      ways.remove();
+      $('.keeplink', box)?.remove();
+      document.dispatchEvent(new Event('pins-changed'));
+      await claimed(`This pin is yours. ${said}`);
+    };
+    const problem = el('p', { class: 'strong', role: 'alert' });
+    const paper = el('div', { class: 'phrasebox', id: 'phrase-box', hidden: true });
+    const button = (id, i, text, run) => el('button', { type: 'button', class: 'ghost strong', id, onclick: async (ev) => {
+      const b = ev.currentTarget;
+      b.disabled = true;
+      problem.textContent = '';
+      try { await run(b); } catch (e) { problem.textContent = `${e.message}.`; }
+      b.disabled = false;
+    } }, icon(i, 16), text);
+    // Three ways to keep the same key.
+    const three = el('div', { class: 'three' },
+      can ? button('keep-passkey', 'key', 'Add a passkey', async () => {
+        const bad = await addPasskey();
+        if (bad) problem.textContent = bad; else await kept('Your key is kept with your passkey. Sign in with it on any device.');
+      }) : null,
+      button('keep-phrase', 'pen', 'Recovery phrase', async (b) => {
+        const { phraseIn } = await kunai.part('phrase.js');
+        three.hidden = true;
+        await phraseIn(paper, (done) => {
+          three.hidden = false;
+          if (done) kept('Your key is on paper. With those 24 words you can sign in on any device.'); else b.focus();
+        });
+      }),
+      button('keep-file', 'down', 'Key file', async () => { await saveKeyFile(); await kept('Your key is in the file. Keep it secret.'); }));
+    ways.append(el('p', {}, `The key to your pins is in this browser and nowhere else. ${can ? 'A passkey keeps it for your other devices. So does paper, or a file.' : 'Keep it on paper or in a file to reach your pins from elsewhere.'}${p.unclaimed ? ' The pin then goes into your account. Without one the instance removes it on that day, unless somebody opens it through a link.' : ''}`),
+      three, paper, problem);
+    const open = link('keep-open', can ? 'Add a passkey to keep it' : 'Save your key to keep it', (ev) => {
+      ways.hidden = !ways.hidden;
+      ev.currentTarget.setAttribute('aria-expanded', String(!ways.hidden));
+      if (!ways.hidden) $('button', ways).focus();
     });
-    // The phrase is the same key on paper, with or without a passkey.
-    const p = el('button', { type: 'button', class: 'ghost strong', id: 'keep-phrase' }, icon('pen', 16), 'Recovery phrase');
-    p.addEventListener('click', async () => {
-      const { phraseIn } = await kunai.part('phrase.js');
-      p.hidden = true;
-      await phraseIn(paper, (kept) => {
-        p.hidden = kept;
-        if (!kept) { p.focus(); return; }
-        words.replaceChildren(el('strong', {}, 'This pin is yours'), el('span', {}, 'Your key is on paper. With those 24 words you can sign in on any device.'));
-        document.dispatchEvent(new Event('pins-changed'));
-      });
-    });
-    return el('div', { class: 'keepit', id: 'keep-it' }, words, b, p, paper);
+    $('button', open).setAttribute('aria-expanded', 'false');
+    $('button', open).setAttribute('aria-controls', 'keep-ways');
+    box.append(open, ways);
+    return box;
   }
 
   // --- Ready ---------------------------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 //! Re-keying a path, or a whole pin: from the version made here on, keys
 //! taken before open nothing (SPEC.md, "Re-keying a path").
 
-use crate::build::{Prepared, check_prev, enc, finish};
+use crate::build::{OnBranch, Prepared, check_prev, enc, finish};
 use crate::git;
 use crate::keys::Seed;
 use crate::records::{MAX_REKEYED, Rekeyed};
@@ -13,8 +13,12 @@ use crate::{Error, Result};
 /// its head remembers them.
 pub fn floors(seed: &Seed, index: u64, prev: Option<&PinState>) -> Floors {
     // Names that do not open are found by whoever signs the next head.
-    let names = crate::build::names_of(seed, index, prev).unwrap_or_default();
-    Floors(names.rekeyed.into_iter().map(|r| (r.path, r.epoch)).collect())
+    floors_of(&crate::build::names_of(seed, index, prev).unwrap_or_default())
+}
+
+/// [`floors`] from the owner's names.
+pub fn floors_of(names: &crate::names::Names) -> Floors {
+    Floors(names.rekeyed.iter().map(|r| (r.path.clone(), r.epoch)).collect())
 }
 
 /// A folder pin whose blocks were sealed again, ready to be published once
@@ -179,17 +183,6 @@ fn next(
     finish(seed, index, Some(prev), n, content, cid, is_tree.then_some(cid), enc, &meta, Some(rekeyed), !key.squeezes(), now)
 }
 
-/// A branch brought up to the keys the pin has now, ready to be published once
-/// the blocks of its new tree are staged.
-#[derive(Clone, Debug)]
-pub struct CaughtUp {
-    /// For `POST /api/v1/publish/batch`.
-    pub body: Vec<u8>,
-    pub seq: u64,
-    pub version: crate::cids::Cid,
-    pub n: u64,
-}
-
 /// The version that puts [`raise`]'s tree on the branch or tag `name`: the
 /// same files, on top of `rec`, the version it is at.
 #[allow(clippy::too_many_arguments)]
@@ -197,27 +190,16 @@ pub fn catch_up(
     seed: &Seed,
     index: u64,
     prev: &PinState,
-    mut names: crate::names::Names,
+    names: crate::names::Names,
     name: &str,
     rec: &crate::records::VersionRecord,
     root: Child,
     now: u64,
-) -> Result<CaughtUp> {
-    use crate::build;
-    use crate::wire::{BatchBody, BatchVersion};
-    let at = names.refs.get(name).cloned().ok_or_else(|| Error::Invalid("the pin has no such branch".into()))?;
-    let title = verify::open_meta(rec, &seed.root_key(index, rec.enc.epoch))?.title;
+) -> Result<OnBranch> {
     let fields = git::by_kunai(
         &prev.pin.to_string(),
         now,
         "this branch had not moved since. Its files are sealed once more, so that it can be the\ndefault branch or be shared without the older keys",
     );
-    let before = build::found_before(seed, index, rec);
-    let parent = build::Parent { cid: at.at, id: at.peeled()?, epoch: rec.enc.epoch, findings: &before };
-    names.last += 1;
-    let made = build::prepare_commit(seed, index, names.last, &[parent], &build::Commit { root, fields, title, findings: vec![] }, now)?;
-    names.refs.insert(name.into(), crate::names::Ref::commit(made.cid, made.id));
-    let (_, head, ipns, seq) = build::prepare_head(seed, index, Some(prev), &names, prev.version, now)?;
-    let versions = vec![BatchVersion { content: None, version: made.bytes }];
-    Ok(CaughtUp { body: BatchBody { schema: crate::SCHEMA, versions, head, ipns }.encode(), seq, version: made.cid, n: names.last })
+    crate::build::prepare_on_branch(seed, index, prev, names, name, rec, root, fields, vec![], now)
 }

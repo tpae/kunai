@@ -3647,3 +3647,70 @@ A 304 may unwrap no key, and which branch or tag a link follows is sealed with t
 
 - The key file is written whole under another name and then linked into place, so that of several processes that start at once one makes the key and the others use it. Before, the others failed, or could read half a file.
 - What is said names the file and both ways to back it up. The seed was never printed, and a test holds that now.
+
+## Session 14
+
+### D362: a link need not be an argument
+
+- `-` reads it from standard input and `KUNAI_LINK` holds it. An argument goes first: whoever typed one means it, and a variable set long ago should not win.
+- **Two links** (`compare`) are two lines or two words. No link has a space in it.
+- `kunai mcp` hands links on in the variable and refuses any other argument with a link in it. Standard input was free for this too, but `publish` and `update` take their text there.
+- What kunai starts itself (`wait --exec`, the commands of `kunai mcp`) does not inherit the variable, so a link goes no further than it was given.
+- **git is the exception that stays.** A URL with a link in it is on git's command line and in `.git/config`. `kunai::link` stands for `KUNAI_LINK`, so that there is a way without.
+- The environment of a program is readable by the same user and by root. This is about other users of the machine.
+
+### D363: a call whose client goes away is dropped
+
+- The command is stopped and nothing is answered. The protocol gives a client no way to come back for an answer, so one that is kept would never be read, and a `wait` would run on for nobody.
+- **What was done stays done.** A `publish` that had reached the instance is a version, though nobody was told its address; `kunai pins` lists it. Undoing it would need a second write at the moment when all is being torn down.
+
+### D364: OpenTimestamps, and which part of it
+
+- A format that other tools read, calendars that are free and need no account, and a proof that needs nobody once Bitcoin has it. A signature by a timestamping service would have to be trusted as long as it is used.
+- **The parser is our own,** 400 lines in `kunai-core` that take SHA-256, append and prepend. The Rust library brings a Bitcoin crate and has no limit on size. Every proof of the four public calendars that was looked at uses these three steps only. A proof with RIPEMD-160 or SHA-1 is refused and not skipped: a step that is not understood proves nothing.
+- Attestations of another kind (Litecoin, unknown) are left out when a proof is read, so that nobody can store data of their own on an instance inside one.
+- What is written is always read again within the same limits.
+
+### D365: the digest in the CID goes to the calendar as it is
+
+- The OpenTimestamps client puts a random nonce before a file's hash, so that a calendar cannot tell which file it is. Here the digest is that of a signed record, whose CID is in every answer to a link and names a block that is public on IPFS.
+- **So a calendar that later learns a version's CID can tell that it was stamped, and from which address and when.** It cannot open anything with it. A nonce would hide this, and the proof would no longer be of the version's CID and nothing else, which was the rule. Without it any OpenTimestamps tool checks the proof against the raw record.
+
+### D366: one list of calendars, and never an address from a proof
+
+- The same list says whom to send to, whom to ask again and whose names a proof may hold. A proof that names another calendar is refused, not asked about, by reader and instance alike.
+- A list is replaced whole, and what is asked is the list's entry. No redirect is followed: one would let a listed calendar choose whom kunai speaks to.
+- **A proof made with somebody's own calendar is refused by readers who do not list it,** as long as its pending ends are in it. They are kept after completion, since they are how a proof is completed by the other calendars and the owner may still want them. Whoever runs their own calendar has to tell their readers.
+
+### D367: two sources, and the instance is none
+
+- Two have to give the same header, and any that gives another one fails the check. A majority would hide that something is wrong.
+- The header's double SHA-256 is compared with the hash that the same source named. The work in it is not checked, nor the chain before it: that needs all headers, and is what a node of one's own is for.
+- A list in which the kunai instance itself stands counts without it. Two entries on one host are refused.
+- `kunai verify` asks for headers only when there is a completed proof. Then the explorers learn the block's height and the reader's address. They learn no pin.
+
+### D368: what an instance says of a proof
+
+- It says `complete` only of a proof that it checked itself, with its own two sources. That keeps bad ones out, and it is not evidence: a reader has the instance's word and `kunai proof` to check it.
+- Proofs are in the index, keyed by the version's CID, with an address of their own. The block address serves encrypted blocks and signed records, and a proof is neither.
+- They go with their version and are in backups. `reindex` cannot bring them back, since nothing signed names them. Schema 4 is to change that.
+- **The proof is part of the tag of `/about` and of the page, and not of the text's.** A client that waits for a new version should not be woken when an old one is confirmed.
+
+### D369: when something is stamped
+
+- By `kunai stamp`, by a share of a version that has no proof, and by the owner's button. Not by a publish: an agent may push a version a minute.
+- `share` prints its link first and then has 5 seconds in all for stamping. A calendar that hangs costs that, and never the link.
+- Pending is not a failure: `kunai stamp` and `kunai proof` end with 0 and say `pending` in `state`. No proof, or one that fails, ends with 1.
+- The instance asks again after 30 minutes, then twice as long each time up to a day, 60 times. The calendars answer within hours as a rule; what is not confirmed after two months will not be.
+
+### D370: `compare` says three things
+
+- Which block is earlier, that they tie, or that a completed proof is missing; and whether the content IDs match. Two versions in one block tie, whatever their places in the block say.
+- The content ID is the git ID that the version holds already. For a folder it is what the signer states: checking it means reading every file, which `kunai get -o` does. `read` says which it was.
+- A failed proof is not a missing one: `compare` ends with 1 then.
+- **Words.** "Existed by" and "Author says", and none that suggest who wrote it. A test looks for the others in what is printed.
+
+### D371: trials with a model
+
+- `scripts/agent-trials.mjs` runs Claude Code headless from an empty home against an instance of its own. It writes down every step; what was a wrong turn, a person decides.
+- It is in no gate: it costs money, and the same trial ends differently from one run to the next.

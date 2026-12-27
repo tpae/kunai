@@ -20,17 +20,9 @@ struct Client {
 
 impl Client {
     fn new(m: &Machine) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_kunai"))
-            .arg("mcp")
-            .env("KUNAI_INSTANCE", &m.base)
-            .env("KUNAI_CONFIG_DIR", m.dir.path().join("cfg"))
-            .env("NO_PROXY", "127.0.0.1")
-            .env_remove("KUNAI_SEED")
-            .current_dir(m.dir.path())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let mut c = Command::new(env!("CARGO_BIN_EXE_kunai"));
+        m.surroundings(&mut c);
+        let mut child = c.arg("mcp").env("KUNAI_INSTANCE", &m.base).current_dir(m.dir.path()).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let (tx, lines) = channel();
         let out = BufReader::new(child.stdout.take().unwrap());
         std::thread::spawn(move || {
@@ -105,7 +97,7 @@ fn the_tools_are_listed_and_say_what_leaves_the_machine() {
     let l = c.ask("tools/list", json!({}));
     let tools = l["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["publish", "update", "get", "share", "links", "unshare", "wait", "verify", "history"]);
+    assert_eq!(names, ["publish", "update", "get", "share", "links", "unshare", "wait", "verify", "stamp", "proof", "compare", "history"]);
     let says = |n: &str| tools.iter().find(|t| t["name"] == n).unwrap()["description"].as_str().unwrap().to_string();
     assert!(says("share").contains("The link lets its holder read the pin until it ends"));
     for t in ["publish", "update"] {
@@ -166,6 +158,9 @@ fn publish_share_read_update_and_wait() {
     let short = l["links"][0]["short"].as_str().unwrap().to_string();
     let second = first(&a.ok("share", json!({ "pin": pin, "expires": "1h", "label": "two" })));
     a.ok("unshare", json!({ "pin": pin, "link": short }));
+    let third = first(&a.ok("share", json!({ "pin": pin })))["link"].clone();
+    a.ok("unshare", json!({ "link": third }));
+    assert!(b.tool("get", json!({ "link": third })).1);
     let (t, failed) = b.tool("get", json!({ "link": link }));
     assert!(failed && t.contains("this link does not work"), "{t}");
     b.ok("get", json!({ "link": second["link"] }));
@@ -277,6 +272,72 @@ fn it_stops_what_nobody_waits_for_and_opens_no_port() {
     });
 }
 
+/// Every user of the machine can read the command lines of what runs.
+#[test]
+#[cfg(target_os = "linux")]
+fn no_argument_of_a_running_kunai_holds_a_token() {
+    let s = start();
+    let m = Machine::new(&s);
+    let mut c = Client::new(&m);
+    let link = first(&c.ok("publish", json!({ "text": "one\n", "share": "1h" })))["share"]["link"].as_str().unwrap().to_string();
+    let token = link.rsplit('/').next().unwrap();
+    let pid = c.child.id();
+    let until = |n: usize| {
+        let t = Instant::now();
+        while children(pid).len() != n {
+            assert!(t.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    c.start("tools/call", json!({ "name": "wait", "arguments": { "link": link } }));
+    c.start("tools/call", json!({ "name": "wait", "arguments": { "link": link, "path": "a b" } }));
+    until(2);
+    let read = |p: u32, what: &str| String::from_utf8_lossy(&std::fs::read(format!("/proc/{p}/{what}")).unwrap()).into_owned();
+    // Between the start of a process and its own command line there is a moment.
+    std::thread::sleep(Duration::from_millis(100));
+    let kids = children(pid);
+    for p in kids.iter().chain([&pid]) {
+        assert!(!read(*p, "cmdline").contains(token), "{}", read(*p, "cmdline"));
+    }
+    assert!(kids.iter().all(|p| read(*p, "cmdline").contains("wait") && read(*p, "environ").contains(token)));
+    // The two ways a person has, and the command that --exec runs.
+    for (args, set) in [(&["wait", "-"][..], None), (&["wait"], Some(&link))] {
+        let mut w = m.command(args);
+        if let Some(l) = set {
+            w.env("KUNAI_LINK", l);
+        }
+        let mut w = w.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        writeln!(w.stdin.as_mut().unwrap(), "{link}").unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(w.try_wait().unwrap().is_none(), "it waits");
+        assert!(!read(w.id(), "cmdline").contains(token));
+        w.kill().unwrap();
+        w.wait().unwrap();
+    }
+}
+
+/// A call whose client goes before the answer is dropped: its program is
+/// stopped and nothing is said. What it had already done stays done (D363).
+#[test]
+#[cfg(target_os = "linux")]
+fn a_call_is_dropped_with_its_client() {
+    let s = start();
+    let m = Machine::new(&s);
+    let mut c = Client::new(&m);
+    let link = first(&c.ok("publish", json!({ "text": "one\n", "share": "1h" })))["share"]["link"].clone();
+    let (pid, t) = (c.child.id(), Instant::now());
+    c.start("tools/call", json!({ "name": "wait", "arguments": { "link": link } }));
+    while children(pid).is_empty() {
+        assert!(t.elapsed() < Duration::from_secs(5));
+    }
+    let child = children(pid)[0];
+    c.input = None;
+    assert!(c.child.wait().unwrap().success());
+    assert!(c.lines.recv_timeout(Duration::from_secs(2)).is_err(), "no answer, as nobody reads it");
+    assert!(!std::fs::read(format!("/proc/{child}/cmdline")).is_ok_and(|l| !l.is_empty()), "the program ended");
+    assert!(Client::new(&m).ok("get", json!({ "link": link })).contains("one"), "the next client is served");
+}
+
 /// However early in a tool's start the client goes, nothing is left behind.
 #[test]
 #[cfg(target_os = "linux")]
@@ -298,6 +359,6 @@ fn nothing_is_left_when_the_client_goes_at_once() {
     let left = std::fs::read_dir("/proc")
         .unwrap()
         .flatten()
-        .filter(|e| std::fs::read(e.path().join("cmdline")).is_ok_and(|c| String::from_utf8_lossy(&c).contains(&link)));
+        .filter(|e| std::fs::read(e.path().join("environ")).is_ok_and(|c| String::from_utf8_lossy(&c).contains(&link)));
     assert_eq!(left.count(), 0, "programs that wait for nobody");
 }

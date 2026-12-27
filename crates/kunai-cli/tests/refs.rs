@@ -146,6 +146,7 @@ impl World {
             .env("PATH", format!("{}:{}", bins.display(), std::env::var("PATH").unwrap()))
             .env("HOME", self.t.path())
             .env("KUNAI_INSTANCE", &self.base)
+            .env("KUNAI_CALENDARS", "off")
             .env("KUNAI_CONFIG_DIR", self.t.path().join(if owner { "owner" } else { "reader" }))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")

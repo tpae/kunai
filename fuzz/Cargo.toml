@@ -159,3 +159,11 @@ test = false
 doc = false
 bench = false
 required-features = ["fuzzer"]
+
+[[bin]]
+name = "proofs"
+path = "fuzz_targets/proofs.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzer"]

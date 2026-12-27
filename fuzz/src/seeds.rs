@@ -81,6 +81,20 @@ fn main() {
     put("heads", text.body.head.clone());
     put("ipns", text.body.ipns.clone());
 
+    // Real proofs whole, and without what comes before their steps.
+    let real = concat!(env!("CARGO_MANIFEST_DIR"), "/../crates/kunai-core/tests/fixtures/ots");
+    for f in std::fs::read_dir(real).unwrap() {
+        let p = f.unwrap().path();
+        let b = std::fs::read(&p).unwrap();
+        if p.extension().is_some_and(|e| e == "ots") {
+            put("proofs", b[31 + 34..].to_vec());
+            put("proofs", b);
+        }
+    }
+    let line = std::fs::read_to_string(format!("{real}/headers.txt")).unwrap();
+    let h: Vec<&str> = line.lines().find(|l| !l.starts_with('#') && !l.is_empty()).unwrap().split(' ').collect();
+    put("proofs", format!("{} {}", h[h.len() - 2], h[h.len() - 1]).into_bytes());
+
     // A directory in two blocks: each entry list with its two bytes before it.
     let e = |name: &str, kind| Entry {
         name: name.into(),

@@ -191,6 +191,10 @@ To follow a link: every answer has an `ETag`, and `If-None-Match` answers 304
 while nothing changed. `kunai wait <link>` waits for the next version the way
 `kunai get` reads it, and `--exec '<command>'` runs a command for each.
 
+`kunai stamp <pin>` has a version timestamped, and `kunai proof <link>` checks by when it existed, against Bitcoin
+and without trusting the instance ([SPEC.md](SPEC.md#timestamps)). `kunai share` stamps what it shares.
+A link need not be on the command line: `-` reads it from standard input, and `KUNAI_LINK` holds it.
+
 An agent that publishes can use the command line, or `kunai mcp`, which gives it
 the same commands as tools: [docs/agents.md](docs/agents.md) has the setup for
 Claude Code and Codex, and a skill file.

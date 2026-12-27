@@ -4,6 +4,7 @@
 # exactly the right pins once it is back. What is served meanwhile is checked
 # through share links. Its own container and ports.
 set -euo pipefail
+export KUNAI_CALENDARS=off # no test speaks to the public calendars
 cd "$(dirname "$0")/.."
 cargo build --quiet -p kunai-server -p kunai-cli
 BIN=$PWD/target/debug

@@ -10,7 +10,7 @@ pub mod pack;
 pub mod push;
 pub mod remote;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use kunai_core::git;
 use std::io::{BufRead, Write};
 
@@ -33,7 +33,12 @@ impl Default for Options {
 
 /// Run the helper protocol over `input` and `output` for the remote `url`.
 pub fn run(url: &str, input: &mut dyn BufRead, output: &mut dyn Write) -> Result<()> {
-    let u = remote::parse_url(url)?;
+    // Git gives this program the address as an argument, and writes it into
+    // the clone's configuration: this one has no token in it.
+    let u = match url {
+        "link" | "kunai://link" => remote::parse_url(&crate::given::one(None).context("the remote kunai::link is the share link in KUNAI_LINK")?)?,
+        u => remote::parse_url(u)?,
+    };
     let blocks: std::sync::Arc<dyn remote::Blocks> = match std::env::var("KUNAI_GATEWAY") {
         Ok(g) if !g.is_empty() => std::sync::Arc::new(remote::GatewayBlocks::new(&g)),
         _ => std::sync::Arc::new(remote::InstanceBlocks::new(&u.base)),

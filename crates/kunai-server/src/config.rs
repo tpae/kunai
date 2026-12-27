@@ -254,6 +254,29 @@ pub struct Config {
     pub rate_ip_upload_burst: f64,
     #[arg(long, env = "KUNAI_RATE_IP_UPLOAD_PER_HOUR", default_value_t = 1_073_741_824.0)]
     pub rate_ip_upload_per_hour: f64,
+    /// The OpenTimestamps calendars that stamp versions, with commas between
+    /// them: two or more, or off. This instance asks no others, and takes no
+    /// proof that names another. Unset: the public ones.
+    #[arg(long, env = "KUNAI_CALENDARS", default_value = kunai_core::ots::CALENDARS)]
+    pub calendars: String,
+    /// Where Bitcoin block headers are read, to check a proof: explorers with
+    /// the API of Esplora, with commas between them. Two have to agree.
+    #[arg(long, env = "KUNAI_BITCOIN_SOURCES", default_value = kunai_core::ots::SOURCES)]
+    pub bitcoin_sources: String,
+    /// The RPC address of a Bitcoin node of yours, which is one more source:
+    /// http://user:password@127.0.0.1:8332.
+    #[arg(long, env = "KUNAI_BITCOIN_NODE", hide_env_values = true)]
+    pub bitcoin_node: Option<String>,
+    /// Versions that may be stamped, and proofs uploaded, in an hour: from one
+    /// client address, and for one pin. All of them may come at once.
+    #[arg(long, env = "KUNAI_RATE_IP_STAMPS_PER_HOUR", default_value_t = 60.0)]
+    pub rate_ip_stamps_per_hour: f64,
+    #[arg(long, env = "KUNAI_RATE_PIN_STAMPS_PER_HOUR", default_value_t = 12.0)]
+    pub rate_pin_stamps_per_hour: f64,
+    /// Seconds until the calendars are first asked again about a pending
+    /// proof. Each time after that it is twice as long, up to a day.
+    #[arg(long, env = "KUNAI_STAMP_PAUSE_SECS", default_value_t = 1800)]
+    pub stamp_pause_secs: u64,
     /// Serve counters (requests per route, Kubo calls and their time) at
     /// /api/v1/stats, for benchmarks. Anyone who can reach the instance can
     /// read them, so leave this off on a public one.
@@ -384,6 +407,12 @@ impl Config {
             staged_ttl_secs: 86_400,
             rate_ip_upload_burst: 1e12,
             rate_ip_upload_per_hour: 1e12,
+            calendars: "off".into(),
+            bitcoin_sources: kunai_core::ots::SOURCES.into(),
+            bitcoin_node: None,
+            rate_ip_stamps_per_hour: 1e9,
+            rate_pin_stamps_per_hour: 1e9,
+            stamp_pause_secs: 1800,
             stats: false,
             contact_email: None,
             install_command: INSTALL_COMMAND.into(),

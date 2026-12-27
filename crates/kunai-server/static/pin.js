@@ -125,6 +125,8 @@ export async function ownPage() {
     const shown = view || { full: names.default };
     showHistory({ pin, access: got.access, tip: line, view: shown, names, path, n, rowOf }).catch((e) => { console.warn(e); $('#version-count').textContent = 'not read'; });
   }
+  const stamp = info.versions.find((x) => x.cid === cid) || (await kunai.getJSON(`/api/v1/pins/${pin}?before=${n + 1}&limit=1`)).versions.find((x) => x.cid === cid);
+  stamped(stamp?.proof);
   const more = compare ? () => comparePage({ pin, access: got.access, names, sides: compare, tip: got.target, rowOf }) : null;
   await page({ owner: true, index, names, view, d: box.dataset, href: (p) => `${base}${hash(p)}` || base, open: async () => got, old, instead: names ? more : null, tip });
 }
@@ -204,12 +206,26 @@ function blanks({ pin, n, cid, v, name, old, info, latest, before, hash }) {
         el('span', {}, el('span', {}, el('b', {}, `v${x.n}`), el('span', { class: 'mono diff' })), el('span', { class: 'mono' }, el('time', { datetime: utc(x.created), title: utc(x.created) }, day(x.created)))));
     return el('li', { 'data-n': x.n, 'data-cid': x.cid, 'data-content': x.content_cid }, inner);
   }));
+  $('#author-says time').dateTime = $('#author-says time').title = utc(v.created);
+  $('#author-says time').textContent = day(v.created);
+  $('#proof-command').textContent = `kunai proof ${pin} --version ${n}`;
   $('#newer-page').hidden = !(before && Number(before) <= info.latest);
   $('#newer-versions').href = `/p/${pin}`;
   $('#older-page').hidden = !info.page.next;
   if (info.page.next) $('#older-versions').href = `/p/${pin}?before=${info.versions[info.versions.length - 1].n}`;
   $('#private-pin').remove();
   for (const x of ['#view', '#details', '.mnav']) $(x).hidden = false;
+}
+
+/// The timestamp of the version in view, as the instance reports it.
+function stamped(p) {
+  const known = p && p.state !== 'none';
+  $('#stamped').hidden = !known;
+  $('#stamp').hidden = !!known;
+  if (!known) return;
+  $('#existed').replaceChildren(...(p.state === 'complete'
+    ? ['Existed by ', el('time', { datetime: utc(p.time), title: utc(p.time) }, day(p.time)), el('span', { class: 'mono address' }, `block ${p.block}`)]
+    : ['Timestamp pending']));
 }
 
 async function page({ owner, index, names, view, d, href, open, old, instead, tip }) {
@@ -650,6 +666,20 @@ async function page({ owner, index, names, view, d, href, open, old, instead, ti
       ask(unpin, many
         ? `Every share link of this pin stops working. Or take out only v${d.n}: its record stays in the history and its content is deleted here. Copies on other IPFS nodes are not in kunai's hands; they stay encrypted.`
         : "Every share link of this pin stops working, and its content is deleted here. Copies on other IPFS nodes are not in kunai's hands; they stay encrypted.", many ? [all, one] : [all]);
+    });
+    const stamp = $('#stamp');
+    stamp.addEventListener('click', async () => {
+      stamp.disabled = true;
+      $('span', stamp).textContent = 'Asking the calendars…';
+      try {
+        stamped(await kunai.stamp(index, d.version));
+        $('#existed').tabIndex = -1;
+        $('#existed').focus();
+      } catch (e) {
+        console.warn(e);
+        $('span', stamp).textContent = `Not stamped: ${e.message}`;
+      }
+      stamp.disabled = false;
     });
     if (got) linkPanel({ pin, index, names, view, d, version: got.version, old });
   }

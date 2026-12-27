@@ -12,6 +12,7 @@
 # its own name, as rule 5 of the CDN rule says.
 #   scripts/stranger.sh [<image of the stranger>...]
 set -euo pipefail
+export KUNAI_CALENDARS=off # no test speaks to the public calendars
 cd "$(dirname "$0")/.."
 NODE=${KUNAI_KUBO_IMAGE:-ipfs/kubo:v0.41.0}
 STRANGERS=("$@")

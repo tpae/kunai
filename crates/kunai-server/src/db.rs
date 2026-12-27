@@ -498,6 +498,21 @@ const MIGRATIONS: &[&str] = &[
      CREATE INDEX packs_unfinished ON packs(created) WHERE finished = 0;
      CREATE TABLE packed (cid TEXT PRIMARY KEY, pack TEXT NOT NULL, start INTEGER NOT NULL, size INTEGER NOT NULL) WITHOUT ROWID;
      CREATE INDEX packed_pack ON packed(pack);",
+    // 14: timestamps of versions (see `stamps`). `height` and `time` are of the
+    // block once it has been checked; `next` is when to look again, null when
+    // there is nothing to wait for.
+    "CREATE TABLE proofs (
+        version  TEXT PRIMARY KEY,
+        pin      TEXT NOT NULL,
+        proof    BLOB NOT NULL,
+        height   INTEGER,
+        time     INTEGER,
+        attempts INTEGER NOT NULL,
+        next     INTEGER,
+        created  INTEGER NOT NULL
+     ) WITHOUT ROWID;
+     CREATE INDEX proofs_pin ON proofs(pin);
+     CREATE INDEX proofs_next ON proofs(next) WHERE next IS NOT NULL;",
 ];
 
 pub const SCHEMA_VERSION: i64 = OLDEST + MIGRATIONS.len() as i64;

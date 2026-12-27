@@ -130,6 +130,9 @@ pub struct Limits {
     pub new_accounts: Option<Bucket>,
     /// Reports of share links, per client address.
     pub reports: Bucket,
+    /// Versions stamped and proofs uploaded, per address and per pin.
+    pub stamp_ip: Bucket,
+    pub stamp_pin: Bucket,
 }
 
 impl Limits {
@@ -145,6 +148,8 @@ impl Limits {
             &mut self.ip_bytes,
             &mut self.pin_bytes,
             &mut self.reports,
+            &mut self.stamp_ip,
+            &mut self.stamp_pin,
         ];
         let some = [&mut self.unclaimed_pins, &mut self.unclaimed_bytes, &mut self.new_accounts].into_iter().flatten();
         for b in all.into_iter().chain(some) {

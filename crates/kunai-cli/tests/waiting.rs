@@ -32,6 +32,7 @@ fn kunai(base: &str, wait: &str) -> (bool, String, Duration) {
         .env("KUNAI_CONFIG_DIR", home.path().join("cfg"))
         .env("KUNAI_WAIT", wait)
         .env_remove("KUNAI_SEED")
+        .env("KUNAI_CALENDARS", "off")
         .output()
         .unwrap();
     (o.status.success(), String::from_utf8_lossy(&o.stderr).into(), t.elapsed())

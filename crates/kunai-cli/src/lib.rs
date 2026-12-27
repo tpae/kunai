@@ -23,6 +23,7 @@ pub mod account;
 pub mod blocks;
 pub mod car;
 pub mod dir;
+pub mod given;
 pub mod history;
 pub mod mcp;
 pub mod names;
@@ -37,6 +38,7 @@ pub mod release;
 pub mod remote_helper;
 pub mod repo;
 pub mod share;
+pub mod stamp;
 pub mod wait;
 
 /// Give freed blocks back to the system at once. glibc raises the size from

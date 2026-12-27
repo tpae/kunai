@@ -18,6 +18,7 @@ path = "src/bin/git-remote-kunai.rs"
 [dependencies]
 kunai-core = { workspace = true, features = ["pick"] }
 anyhow.workspace = true
+thiserror.workspace = true
 clap.workspace = true
 reqwest.workspace = true
 serde.workspace = true
@@ -33,6 +34,7 @@ base64.workspace = true
 libc = "0.2"
 
 [dev-dependencies]
+rusqlite.workspace = true
 libc = "0.2"
 kunai-server = { path = "../kunai-server" }
 tokio.workspace = true

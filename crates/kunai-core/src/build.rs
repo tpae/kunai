@@ -506,6 +506,18 @@ pub fn prepare_stage(seed: &Seed, index: u64, instance: &str, blocks: &[crate::t
     Ok(crate::wire::StageBody { schema: SCHEMA, command: cmd.encode(), cids, blocks: blocks.iter().map(|b| serde_bytes::ByteBuf::from(b.1.clone())).collect() })
 }
 
+/// Ask the instance to have a version of this pin stamped.
+pub fn prepare_stamp(seed: &Seed, index: u64, instance: &str, version: &Cid, now: u64) -> Result<crate::wire::CommandBody> {
+    Ok(crate::wire::CommandBody { schema: SCHEMA, command: sign_command(&seed.pin_key(index), instance, "stamp", Some(*version), now)?.encode() })
+}
+
+/// Upload a proof about a version of this pin.
+pub fn prepare_proof(seed: &Seed, index: u64, instance: &str, version: &Cid, proof: Vec<u8>, now: u64) -> Result<crate::wire::ProofBody> {
+    let target = crate::wire::batch_target(&[*version, crate::cids::raw_cid(&proof)]);
+    let cmd = sign_command(&seed.pin_key(index), instance, "proof", Some(target), now)?;
+    Ok(crate::wire::ProofBody { schema: SCHEMA, command: cmd.encode(), version: *version, proof })
+}
+
 /// Ask which of `cids` the instance already holds for this pin.
 pub fn prepare_have(seed: &Seed, index: u64, instance: &str, cids: &[Cid], now: u64) -> Result<crate::wire::HaveBody> {
     let cmd = sign_command(&seed.pin_key(index), instance, "have", Some(crate::wire::batch_target(cids)), now)?;

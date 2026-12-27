@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Milestone gates. Each gate must pass before work on the next milestone
-# starts. Usage: scripts/verify.sh lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|s13|all
+# starts. Usage: scripts/verify.sh lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|s13|s14|all
 # Requires Docker (offline Kubo), the wasm32 target, wasm-bindgen-cli, Node
 # with Playwright, and the Python venv for the reference vectors
 # (KUNAI_VECTOR_PYTHON, see crates/kunai-core/vectors/gen_vectors.py).
 # KUNAI_KUBO_CONTAINER, KUNAI_KUBO_RPC_PORT and KUNAI_KUBO_GW_PORT move the
 # offline Kubo, for a machine where the default ports are taken.
 set -euo pipefail
+export KUNAI_CALENDARS=off # no test speaks to the public calendars
 cd "$(dirname "$0")/.."
 step() { echo; echo "=== $*"; }
 
@@ -529,12 +530,28 @@ s13() {
   step "S13 B7: 10,000 requests held by one server"
   scripts/waits-load.sh
 }
+s14() {
+  step "S14 A and B: the parser of proofs, with real proofs and real headers; stamp, upgrade, proof, compare, verify, and what each refuses"
+  t -p kunai-core --test ots
+  t -p kunai-cli --test stamps
+  step "S14 C: /proof, the header, /about, the guides, the codes, and the tools"
+  t -p kunai-server --test agents
+  t -p kunai-cli --test mcp
+  step "S14 D: the row in Details, and stamping from the app"
+  scripts/browser-test.sh tests/browser/s14-stamp.cjs
+  step "S14 E: a link alone, and no link among the arguments"
+  t -p kunai-cli --lib -- given:: no_argument_holds_a_link
+  t -p kunai-cli --test cli -- a_link_is_revoked_with_the_link_alone a_link_need_not_be_an_argument
+  t -p kunai-cli --test git -- clone_with_the_link_in_the_environment
+  step "S14: the inputs of the fuzz target for proofs"
+  t --manifest-path fuzz/Cargo.toml --no-default-features --test corpus
+}
 
 case "${1:-all}" in
-  i2m0) i2m0 ;; i2b) i2b ;; i2c) i2c ;; s2) s2 ;; s3) s3 ;; s4) s4 ;; s5) s5 ;; s6) s6 ;; s7) s7 ;; s8) s8 ;; s9) s9 ;; s10) s10 ;; s11) s11 ;; s12) s12 ;; s13) s13 ;;
+  i2m0) i2m0 ;; i2b) i2b ;; i2c) i2c ;; s2) s2 ;; s3) s3 ;; s4) s4 ;; s5) s5 ;; s6) s6 ;; s7) s7 ;; s8) s8 ;; s9) s9 ;; s10) s10 ;; s11) s11 ;; s12) s12 ;; s13) s13 ;; s14) s14 ;;
   fuzz) fuzz ;; lint) lint ;; deps) deps ;; debug) debug ;; release) release ;; web) web ;;
   1) m1 ;; 2) m2 ;; 3) m3 ;; 4) m4 ;; 5) m5 ;; 6) m6 ;; 7) m7 ;; fixes) fixes ;;
-  all) all lint deps debug release web fuzz m1 m2 m3 m4 m5 m6 m7 fixes i2m0 i2b i2c s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13 ;;
-  *) echo "usage: $0 lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|s13|all" >&2; exit 2 ;;
+  all) all lint deps debug release web fuzz m1 m2 m3 m4 m5 m6 m7 fixes i2m0 i2b i2c s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13 s14 ;;
+  *) echo "usage: $0 lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|s13|s14|all" >&2; exit 2 ;;
 esac
 echo; echo "verify ${1:-all}: passed"

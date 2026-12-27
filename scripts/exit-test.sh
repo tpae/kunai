@@ -11,6 +11,7 @@
 # its owner, verifies every hash and signature, and decrypts locally.
 # Copy exit-test.json to the machine that runs fetch, and delete it after.
 set -euo pipefail
+export KUNAI_CALENDARS=off # no test speaks to the public calendars
 cd "$(dirname "$0")/.."
 cargo build --release -p kunai-tools --bin kunai-exit-test --quiet
 T=target/release/kunai-exit-test

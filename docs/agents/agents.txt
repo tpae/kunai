@@ -18,7 +18,8 @@ Read, with plain HTTP GET
   curl LINK/about              what the link is and every address under it, as JSON
 Headers of each answer: Kunai-Number (the version's number, then "; latest" or
 "; latest=5"), Kunai-Version (its content ID, which never changes: note it when
-you act on what you read), Kunai-Pin (who signed it).
+you act on what you read), Kunai-Pin (the key that signed it: every version is
+signed), Kunai-Timestamp (below).
 
 Has it changed?
   curl -I LINK                 compare Kunai-Number with the one you have
@@ -36,11 +37,18 @@ Wait for the next version
 Kunai-Changes: never on an answer means that the link shows one fixed version.
 Give your HTTP client a longer timeout than the wait.
 
+When did a version exist?
+Kunai-Timestamp is none, pending, or "complete; block=<height>; time=<unix>":
+the version existed by that Bitcoin block. none says nothing about who signed.
+This is the server's word until you check it with: kunai proof LINK
+  curl -o v.ots LINK/proof     the proof itself, an OpenTimestamps file
+
 Errors are a line of text, `code: sentence`, or JSON {"error","message"} with
 Accept: application/json. The code is in the Kunai-Error header too.
   404 link                the link ended, was turned off or never was: ask
                           whoever gave it to you for a new one
   404 version_not_found   the link works and has no such version
+  404 no_proof            that version has no timestamp
   409 never_changes       there is nothing to wait for
   429                     wait for as many seconds as Retry-After says
 

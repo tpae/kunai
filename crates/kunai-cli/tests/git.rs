@@ -408,6 +408,25 @@ fn clone_with_a_share_link_and_fetch_until_it_is_revoked() {
     assert_eq!(log(&owner), log(&reader));
 }
 
+/// Git starts the helper with the remote's address as an argument and keeps
+/// it in the clone: this address has no token in it.
+#[test]
+fn clone_with_the_link_in_the_environment() {
+    let srv = start(false, |_| {});
+    let seed = Seed::generate();
+    let pin = publish(&Instance::new(&srv.base), &seed, &sample(1, 2, "x"));
+    let link = share_all(&srv, &seed, &pin);
+    let who = Who::reader().with("KUNAI_LINK", &link.link);
+    for address in ["kunai::link", "kunai://link"] {
+        let (_t, d) = clone_url(address, &who);
+        assert_eq!(log(&d).len(), 1);
+        assert!(!std::fs::read_to_string(d.join(".git/config")).unwrap().contains(token(&link)));
+        git(&d, &who, &["fetch"]);
+        let o = git_in(&d, &Who::reader(), &["fetch"]);
+        assert!(!o.ok && o.stderr.contains("KUNAI_LINK"), "{}", o.stderr);
+    }
+}
+
 /// A share link is read-only, even on the owner's machine.
 #[test]
 fn a_push_to_a_share_link_is_refused() {
@@ -480,7 +499,12 @@ fn a_share_link_for_one_version_clones_up_to_it() {
 fn helper(dir: &Path, who: &Who, url: &str, commands: &str) -> Out {
     let mut c = Command::new(env!("CARGO_BIN_EXE_git-remote-kunai"));
     let cfg = tempfile::tempdir().unwrap();
-    c.args(["origin", url]).current_dir(dir).env("GIT_DIR", dir.join(".git")).env("KUNAI_CONFIG_DIR", cfg.path()).env_remove("KUNAI_SEED");
+    c.args(["origin", url])
+        .current_dir(dir)
+        .env("GIT_DIR", dir.join(".git"))
+        .env("KUNAI_CONFIG_DIR", cfg.path())
+        .env_remove("KUNAI_SEED")
+        .env("KUNAI_CALENDARS", "off");
     if let Some(s) = &who.seed {
         c.env("KUNAI_SEED", s);
     }

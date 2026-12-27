@@ -3,6 +3,7 @@
 
 use crate::assets;
 use crate::db::VersionRow;
+use crate::stamps::Shown;
 use crate::state::AppState;
 use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, header};
@@ -560,6 +561,7 @@ pub struct LinkPage<'a> {
     pub version: &'a VersionRow,
     /// The newest version that remains.
     pub latest: u64,
+    pub proof: Shown,
     /// One page of the history, newest first.
     pub versions: &'a [VersionRow],
     /// The `before` this page starts at; None for the newest page.
@@ -592,6 +594,7 @@ struct Frame<'a> {
     n: u64,
     latest: u64,
     created: u64,
+    proof: Shown,
     version: &'a str,
     content: &'a str,
     versions: &'a [VersionRow],
@@ -687,6 +690,20 @@ impl Frame<'_> {
         }
     }
 
+    /// The timestamp, as this instance reports it. The page asks no other host,
+    /// so it cannot check it, and says what does.
+    fn stamped(&self) -> Markup {
+        let e = if let Shown::Complete(e) = self.proof { Some(e) } else { None };
+        html! {
+            section.onipfs.stamped #stamped hidden[self.proof == Shown::None] {
+                h2.cap { "Timestamp" }
+                p #existed { @if let Some(e) = e { "Existed by " time datetime=(utc(e.time)) title=(utc(e.time)) { (day(e.time)) } span.mono.address { "block " (e.block) } } @else { "Timestamp pending" } }
+                p #author-says { "Author says " time datetime=(utc(self.created)) title=(utc(self.created)) { (day(self.created)) } }
+                p.told { "This is what the instance reports. To check it: " code #proof-command { "kunai proof " @if !self.owner { "<this link>" } } }
+            }
+        }
+    }
+
     /// Details: the versions, how many links there are, the owner's actions. A column on a
     /// wide screen, a sheet from the bottom on a phone.
     fn rail(&self, s: &AppState) -> Markup {
@@ -730,6 +747,8 @@ impl Frame<'_> {
                     }
                 }
                 button.signed.js #verify-toggle type="button" data-do="verify" aria-expanded="false" aria-controls="verified" { (icon("shield", 18)) span.verify-words { "Not checked yet" } }
+                (self.stamped())
+                @if self.owner { button.signed #stamp type="button" hidden { (icon("hist", 18)) span { "Stamp this version" } } }
                 section.onipfs {
                     h2.cap { (icon("globe", 15)) @if s.kubo.is_some() { "On IPFS" } @else { "IPFS addresses" } }
                     p { "Always the latest" (address("latest-address", "Copy the address of the latest version", self.pin)) }
@@ -780,6 +799,7 @@ pub fn link_page(s: &AppState, c: LinkPage) -> Response {
         n: v.n,
         latest: c.latest,
         created: v.created,
+        proof: c.proof,
         version: &v.cid,
         content: &v.content_cid,
         versions: c.versions,

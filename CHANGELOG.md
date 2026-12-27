@@ -18,8 +18,14 @@ The first release that is meant to be installed. Protocol 2, and records of sche
 - **Errors have changed form:** under `/s/` and `/api/` they are a line of text, `code: sentence`, and JSON only with `Accept: application/json`. Installed CLIs and git helpers get JSON as before; scripts of your own have to ask. All codes are in SPEC.md.
 - Several `kunai` that start at once on a new machine make one key between them.
 
+- **A link need not be an argument,** where other users of the machine can see it: `-` reads it from standard input, and `KUNAI_LINK` holds it. `kunai mcp` passes links on that way.
+- `kunai mcp` has `stamp`, `proof` and `compare`.
+
 ### For people who publish
 
+- **Timestamps.** `kunai stamp` has a version's hash put into the Bitcoin chain through public OpenTimestamps calendars, and `kunai proof` checks by when the version existed, without trusting the instance. `kunai share` stamps what it shares, and the app shows it under Details. The calendars, which are other parties, get one hash.
+- `kunai compare` says of two links which has the earlier block and whether their content is the same; `kunai verify` prints the content ID and the timestamp too.
+- `kunai unshare <link>` works with the link alone.
 - **A pin is a whole git repository:** any number of branches and tags, merges, submodules, notes and other refs. `git push` of an existing repository sends
   all of its history, and `git clone --depth` works. The names of branches and tags are sealed like everything else.
 - Pins from before are repositories with one branch, `main`. Nothing has to be done, and links go on working.
@@ -56,6 +62,7 @@ The first release that is meant to be installed. Protocol 2, and records of sche
 
 ### For people who run an instance
 
+- **The server now makes requests to other hosts,** to four public OpenTimestamps calendars and two block explorers, when an owner has a version stamped. `KUNAI_CALENDARS=off` turns it off. The settings are in [docs/self-hosting.md](docs/self-hosting.md).
 - **Upgrade the server before the clients.** Once a pin has a head of schema 3, older clients cannot push to it.
 - **Requests may be held for up to 50 seconds.** A proxy in front must not give up on them sooner, or set `KUNAI_WAIT_MAX` lower; 0 turns it off. `KUNAI_WAITS_PER_LINK`, `KUNAI_WAITS_PER_IP` and `KUNAI_WAITS` cap them, and `kunai_waits` counts them.
 - Plans have `names_per_pin` and `versions_per_pin`.

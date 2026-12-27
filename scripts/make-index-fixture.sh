@@ -25,6 +25,7 @@
 #   scripts/make-index-fixture.sh 5d13e9f crates/kunai-server/tests/fixtures/index-v1 (schema 1)
 #   scripts/make-index-fixture.sh f92edb4 crates/kunai-server/tests/fixtures/index-v2 (schema 2)
 set -euo pipefail
+export KUNAI_CALENDARS=off # no test speaks to the public calendars
 cd "$(dirname "$0")/.."
 REV=${1:?usage: $0 <git revision> <output dir>}
 OUT=${2:?usage: $0 <git revision> <output dir>}

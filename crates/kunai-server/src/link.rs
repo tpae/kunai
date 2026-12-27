@@ -7,7 +7,8 @@
 //! * `<link>/bundle`: a tar of all the link covers, streamed;
 //! * `<link>/about`: what the link is and how to read it, as JSON;
 //! * `<link>/after/<n>`: the next version after number `n`, as soon as there
-//!   is one.
+//!   is one;
+//! * `<link>/proof`: the timestamp of the version it shows, as a file.
 //!
 //! Each has a tag, by which a client asks whether it changed, and can wait
 //! until it does (`waits`). Neither that nor a HEAD request opens anything.
@@ -27,6 +28,7 @@
 use crate::db::VersionRow;
 use crate::error::{ApiError, ApiResult};
 use crate::headers::plain;
+use crate::stamps::{self, Shown};
 use crate::state::AppState;
 use crate::stats::Held;
 use crate::waits::{self, Who};
@@ -62,6 +64,8 @@ enum Mode {
     Ls,
     Bundle,
     About,
+    /// The timestamp.
+    Proof,
     /// The next version after this number.
     After(u64),
 }
@@ -138,6 +142,15 @@ struct At {
     v: VersionRow,
     /// The newest version that remains on the branch it is of.
     latest: u64,
+    /// What this instance says of its timestamp.
+    proof: Shown,
+}
+
+impl At {
+    fn new(s: &AppState, v: VersionRow, latest: u64) -> ApiResult<Self> {
+        let proof = stamps::shown(&s.db.read(), &v.cid)?;
+        Ok(At { v, latest, proof })
+    }
 }
 
 /// What a link shows. Of the three only the version is in the open part of
@@ -220,7 +233,7 @@ fn version(s: &AppState, pin: &str, follow: &Follow, n: Option<u64>) -> ApiResul
     if s.db.denied(&[pin, &v.cid, &v.content_cid])? {
         return Err(ApiError::denied());
     }
-    Ok(At { v, latest })
+    At::new(s, v, latest)
 }
 
 /// The first version after number `n` in the history of what the link
@@ -231,7 +244,7 @@ fn after(s: &AppState, pin: &str, follow: &Follow, n: u64) -> ApiResult<Option<A
     while let Some(v) = s.db.next_version(pin, tip, n)? {
         if !s.db.denied(&[pin, &v.cid, &v.content_cid])? {
             let latest = s.db.remaining(pin, tip)?.map_or(v.n, |l| l.n);
-            return Ok(Some(At { v, latest }));
+            return At::new(s, v, latest).map(Some);
         }
         n = v.n;
     }
@@ -312,6 +325,7 @@ fn parse(rest: &str) -> Option<Req<'_>> {
         "ls" => Mode::Ls,
         "bundle" if path.is_empty() => Mode::Bundle,
         "about" if path.is_empty() => Mode::About,
+        "proof" if path.is_empty() => Mode::Proof,
         "after" if n.is_none() => return Some(Req { token, n, mode: Mode::After(number(path)?), path: String::new() }),
         _ => return None,
     };
@@ -407,6 +421,7 @@ fn form(r: &Req<'_>, page: bool) -> &'static str {
         Mode::Ls => "ls",
         Mode::Bundle => "tar",
         Mode::About => "about",
+        Mode::Proof => "proof",
     }
 }
 
@@ -417,7 +432,8 @@ fn form(r: &Req<'_>, page: bool) -> &'static str {
 fn etag(at: &At, form: &str, follow: &Follow) -> String {
     let handle = follow.handle().map_or(String::new(), |h| format!(".{}", b64url(&h)));
     match form {
-        "page" => format!("W/\"{}.page-{}-{}{handle}\"", at.v.cid, crate::assets::build_id(), at.latest),
+        "page" => format!("W/\"{}.page-{}-{}{}{handle}\"", at.v.cid, crate::assets::build_id(), at.latest, at.proof.tag()),
+        "about" => format!("\"{}.about{}{handle}\"", at.v.cid, at.proof.tag()),
         f => format!("\"{}.{f}{handle}\"", at.v.cid),
     }
 }
@@ -471,6 +487,7 @@ fn shown_headers(h: &mut HeaderMap, pin: &str, at: &At, tag: &str, never: bool) 
     h.insert("kunai-version", plain(&at.v.cid));
     h.insert("kunai-number", plain(&numbered(at)));
     h.insert("kunai-labels", HeaderValue::from_static(""));
+    h.insert(stamps::HEADER, plain(&at.proof.header()));
     if never {
         h.insert("kunai-changes", HeaderValue::from_static("never"));
     }
@@ -516,6 +533,18 @@ async fn answer(s: &AppState, ip: &str, req: Option<Req<'_>>, asked: Asked) -> A
         res.headers_mut().insert("preference-applied", HeaderValue::from_static("wait"));
         res
     };
+    if r.mode == Mode::Proof {
+        let f = match known {
+            Some(f) => f,
+            None => Follow::of(&unwrap(s, &g, &token)?),
+        };
+        let at = version(s, &pin, &f, r.n)?;
+        let mut res = stamps::file(s, &at.v.cid)?;
+        shown_headers(res.headers_mut(), &pin, &at, "", false);
+        // It changes while the version does not.
+        res.headers_mut().remove(header::ETAG);
+        return Ok(res);
+    }
     let (mut at, mut waited, mut turn) = (None, false, None);
     let mut follow = known;
 
@@ -652,6 +681,7 @@ async fn content(s: &AppState, ip: &str, r: &Req<'_>, n: Option<u64>, mut asked:
                 pages::LinkPage {
                     version: &at.v,
                     latest: at.latest,
+                    proof: at.proof,
                     versions: &versions,
                     paged_from: before,
                     link: &link,
@@ -700,7 +730,7 @@ fn about(s: &AppState, link: &str, at: &At, follow: &Follow, tag: Option<bool>, 
         (Found::Small(c, b), _) if tree::is_text(c.entry.kind, b) => "text",
         _ => "file",
     };
-    let mut paths = serde_json::json!({ "raw": url("/raw"), "v": url("/v/{number}") });
+    let mut paths = serde_json::json!({ "raw": url("/raw"), "v": url("/v/{number}"), "proof": url("/proof") });
     let mut add = |k: &str, v: String| {
         if let Some(o) = paths.as_object_mut() {
             o.insert(k.into(), v.into());
@@ -734,6 +764,7 @@ fn about(s: &AppState, link: &str, at: &At, follow: &Follow, tag: Option<bool>, 
             _ => "branch",
         },
         "ends": ends,
+        "timestamp": at.proof.json(),
         "paths": paths,
         "wait": wait,
         "fork": false,

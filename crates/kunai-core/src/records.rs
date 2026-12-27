@@ -299,7 +299,8 @@ impl HeadRecord {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Command {
     pub schema: u64,
-    /// `unpin`, `unshare`, `grants`, `stage`, `have`, `usage`, `prune`, and of
+    /// `unpin`, `unshare`, `grants`, `stage`, `have`, `usage`, `prune`,
+    /// `stamp`, `proof`, and of
     /// an account `passkeys`, `passkey-add` and `passkey-remove`.
     pub op: String,
     /// The origin of the instance the command is for, as

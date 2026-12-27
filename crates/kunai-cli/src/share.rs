@@ -13,11 +13,12 @@ use kunai_core::grant::{self, Grant, Terms, Token};
 use kunai_core::keys::Seed;
 use kunai_core::links::{self, Target};
 use kunai_core::pinid::PinId;
-use kunai_core::records::Finding;
+use kunai_core::records::{Finding, Signed as _};
 use kunai_core::tree;
 use kunai_core::util::from_b64url;
 use kunai_core::verify;
 use serde::Serialize;
+use serde_json::Value;
 
 /// What a new link is asked to be.
 #[derive(Clone, Debug, Default)]
@@ -168,20 +169,7 @@ pub fn list(inst: &Instance, seed: &Seed, pin: &PinId) -> Result<(Vec<LinkRow>, 
             bail!("{} listed another pin's link", inst.base);
         }
         let note = g.note(&seed.owner_key(index))?;
-        out.push(LinkRow {
-            id: cids::cbor_cid(&bytes).to_string(),
-            short: g.short_id(),
-            path: note.path,
-            label: note.label,
-            version: g.version.map(|c| c.to_string()),
-            follows: note.follows,
-            created: g.created,
-            expires: g.expires,
-            window: g.window,
-            first_used: r["first_used"].as_u64(),
-            last_used: r["last_used"].as_u64(),
-            ends: r["ends"].as_u64(),
-        });
+        out.push(row(cids::cbor_cid(&bytes).to_string(), &g, note, r));
     }
     out.sort_by_key(|l| std::cmp::Reverse(l.created));
     Ok((out, v["limit"].as_u64()))
@@ -192,6 +180,35 @@ pub fn revoke(inst: &Instance, seed: &Seed, pin: &PinId, id: &Cid) -> Result<()>
     let index = index_of(seed, pin)?;
     inst.post_signed("/api/v1/grants/revoke", &mut || Ok(prepare_unshare(seed, index, &inst.base, id, now())?.encode())).map_err(plain)?;
     Ok(())
+}
+
+/// Revoke a link of one of this seed's pins. Its grant says which pin it is
+/// of: asking for it is a use of the link, which ends now.
+pub fn revoke_link(inst: &Instance, seed: &Seed, link: &links::Link) -> Result<LinkRow> {
+    let Target::Share(token, _) = &link.target else { bail!("this is no share link") };
+    let g = inst.grant(token)?;
+    let pin = g.pin_id()?;
+    let index = index_of(seed, &pin).map_err(|_| anyhow!("this link is for a pin that was not made with this key: only its owner can turn it off"))?;
+    let (id, note) = (cids::cbor_cid(&kunai_core::records::Signed::encode(&g)), g.note(&seed.owner_key(index))?);
+    revoke(inst, seed, &pin, &id)?;
+    Ok(row(id.to_string(), &g, note, &Value::Null))
+}
+
+fn row(id: String, g: &Grant, note: grant::Note, used: &Value) -> LinkRow {
+    LinkRow {
+        id,
+        short: g.short_id(),
+        path: note.path,
+        label: note.label,
+        version: g.version.map(|c| c.to_string()),
+        follows: note.follows,
+        created: g.created,
+        expires: g.expires,
+        window: g.window,
+        first_used: used["first_used"].as_u64(),
+        last_used: used["last_used"].as_u64(),
+        ends: used["ends"].as_u64(),
+    }
 }
 
 /// The live link that `what` names: a share link, a full ID, or the start of

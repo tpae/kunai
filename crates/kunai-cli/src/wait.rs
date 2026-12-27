@@ -248,7 +248,7 @@ impl Shown {
         let mut c = std::process::Command::new("cmd");
         #[cfg(not(unix))]
         c.arg("/C");
-        let status = c
+        let status = crate::given::keep_from(&mut c)
             .arg(command)
             .env("KUNAI_NUMBER", self.n().to_string())
             .env("KUNAI_VERSION", version)

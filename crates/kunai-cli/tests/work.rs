@@ -33,6 +33,7 @@ fn files_folders_versions_and_pushes_go_through() {
             .env("KUNAI_INSTANCE", &s.base)
             .env("NO_PROXY", "127.0.0.1")
             .env_remove("KUNAI_SEED")
+            .env("KUNAI_CALENDARS", "off")
             .output()
             .unwrap();
         assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));

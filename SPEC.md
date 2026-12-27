@@ -750,9 +750,10 @@ Every response is `Cache-Control: no-store` with `Referrer-Policy: no-referrer` 
 | `pin`, `version`, `number`, `latest` | As in the headers |
 | `follows` | `default branch`, `branch`, `tag` or `version`. Never the name |
 | `ends` | Unix seconds at which the link ends as things stand, or null |
-| `paths` | Addresses that read it: `raw`, `v`, and as they apply `file`, `ls`, `bundle`, `after`. `{path}` and `{number}` are to be filled in |
+| `paths` | Addresses that read it: `raw`, `v`, and as they apply `file`, `ls`, `bundle`, `after`, `proof`. `{path}` and `{number}` are to be filled in |
 | `wait` | `{seconds, next, how}`: the longest hold, the address that waits for the next version, and how; null when the link cannot change |
 | `fork` | `false`. Reserved |
+| `timestamp` | `{state, block, time}`: `none`, `pending` or `complete`, with the block's height and time, or nulls (see [Timestamps](#timestamps)). The instance's word |
 | `help` | The address of `/agents.txt` |
 
 `GET /agents.txt` is plain text of under 80 lines that tells an agent how to read a link, check and wait for a change, and install the CLI, with the instance's own address in it. `GET /agents/skill.md` is the skill file for coding agents ([docs/agents/SKILL.md](docs/agents/SKILL.md)). Both are the same for everybody, name no pin, and may be cached for a day.
@@ -785,6 +786,60 @@ Pin IDs and CIDs are not secret and not enough to read anything: blocks, records
 - **Waits:** see [Following a link](#following-a-link). A held request takes one token when it begins.
 - **Failed lookups:** a small token bucket per address. A lookup that finds nothing takes from it; while it is empty, every link request of that address gets 429 without a lookup. Tokens have 256 bits, so this protects the server's work, not the tokens.
 
+## Timestamps
+
+A proof shows that a pin's key had signed one exact version by a given Bitcoin block. Of two claimants it shows who can prove the earlier date. **It does not show who wrote something.** kunai says "Existed by <date>" for what a proof shows, and "Author says <date>" for the version record's own `created`, which its signer could choose.
+
+**What is stamped** is the version record's CID: the SHA-256 digest in it, which is the hash of the signed record's bytes. A calendar gets those 32 bytes and nothing else: no name, title, pin ID, link or token. Nothing in a signed record changes, and where a proof is found is the instance's index.
+
+**The format** is a detached [OpenTimestamps](https://opentimestamps.org) proof (`.ots`, version 1) of that digest, as other tools read it: the raw version record is the "file" that it is for. kunai takes append, prepend and SHA-256 steps, and pending and Bitcoin ends. Any other step is refused, and other kinds of ends are left out.
+
+| Limit | |
+| --- | --- |
+| A proof | 32 KiB |
+| Steps in all, and one after another | 2,048, 256 |
+| Ends | 32 |
+| A value on the way | 4 KiB |
+| An answer of a calendar or source | 10,000 bytes |
+
+**Calendars** come from one list, for sending, for completing and for what is accepted in a proof: `KUNAI_CALENDARS`, by default the four public ones (`alice.btc.calendar.opentimestamps.org`, `bob.btc.calendar.opentimestamps.org`, `finney.calendar.eternitywall.com`, `btc.calendar.catallaxy.com`). A list has at least two; `off` sends nothing and still checks proofs of the public ones. A proof that names any other calendar is refused with `proof_calendar`, and the address that is asked is the list's entry, never the proof's. No redirect is followed.
+
+**Block headers** come from at least two sources, which must agree: `KUNAI_BITCOIN_SOURCES`, by default `https://blockstream.info/api` and `https://mempool.space/api`, and a node of one's own, `KUNAI_BITCOIN_NODE` (`http://user:password@host:8332`), if set. Each must give a header whose double SHA-256 is the hash that it named. The kunai instance is not a source of a header, also when the list names it. A source learns the height that was asked for.
+
+**Making one**
+
+1. `kunai stamp <pin>` sends the digest to every calendar on the list, from the machine, and joins the answers into one proof. One answer is enough. The proof is kept under `proofs/` in the configuration directory, and uploaded. A version that has a proof is not sent again.
+2. `kunai share` and `publish --share` do the same for the version they share, if it has no proof. The link is made and printed before that, and all of it takes 5 seconds at the most. What fails is a warning.
+3. `POST /api/v1/proofs/stamp` has the instance do it, which is how the app does. The instance sends the digest to the calendars of its own list.
+4. Nothing else stamps. Publishing does not.
+
+**Completing one.** Bitcoin confirms within hours. The instance asks the calendars again about each pending proof it holds: after `KUNAI_STAMP_PAUSE_SECS` (30 minutes), then after twice as long each time, up to a day, and gives up after 60 tries, until its owner asks again. `kunai stamp <pin> --upgrade` does it from the machine, and `kunai stamp --upgrade` does it for every pending proof kept there. A pending proof proves nothing yet.
+
+**What the instance checks.** An uploaded proof is untrusted. It has to be for a version of the pin that signed the request, within the limits, and name listed calendars only. One that names a Bitcoin block is `complete` only after the instance has compared it with a header that its own sources agree on; until then it is `pending`. A complete proof is not replaced by a pending one. This spares readers a look at bad proofs. It is not what they rely on.
+
+**Reading one.** `GET /s/<token>/proof` answers the proof of the version that the link shows, or 404 `no_proof`; `/s/<token>/v/<n>/proof` that of another version. The type is `application/vnd.opentimestamps.v1`. Every answer to a link has the header `Kunai-Timestamp`: `none`, `pending`, or `complete; block=<height>; time=<Unix seconds>`. It is not about the signature, which every version has. Whoever has the version's CID gets the same at `GET /api/v1/proofs/<version CID>`. The block address never serves a proof. A proof goes with its version when that is removed, and is in the index's backup, not in `reindex`.
+
+**Checking one.** `kunai proof <pin or link>` takes the version as `kunai get` does, checks the signature, and follows the proof from the version's CID to the block's Merkle root. It takes the instance's word for nothing. Each refusal has a code:
+
+| Code | |
+| --- | --- |
+| `proof_invalid` | Cut short, too large or too deep, or with a step that kunai does not take |
+| `proof_other_version` | For another version |
+| `proof_calendar` | Names a calendar that is not on the list |
+| `proof_mismatch` | The block has another Merkle root |
+| `headers_disagree` | Two sources give different headers |
+| `headers_missing` | Fewer than two sources answer |
+| `no_proof` | There is none |
+
+**Limits** are the instance's: `KUNAI_RATE_PIN_STAMPS_PER_HOUR` (12) and `KUNAI_RATE_IP_STAMPS_PER_HOUR` (60), for stamping and uploading together.
+
+**Planned for schema 4.** None of this is built.
+
+- The head record will point at a pin's proofs, so that they travel with the pin on IPFS and need no instance.
+- A version may carry a recent Bitcoin block hash, which shows that it was not made before that block.
+- A grant's clear part may carry the handle of the name that it follows, which removes the table in memory of what each link follows (D354).
+- Sources: a version names what it was built from, in sealed data.
+
 ## HTTP API
 
 Writes are authenticated by the signed records themselves, so the API has no sessions or tokens. An account is a key too (see Plans and accounts).
@@ -804,6 +859,9 @@ Writes are authenticated by the signed records themselves, so the API has no ses
 | `POST /api/v1/stage` | Stage a batch of blocks for a pin's next repository version |
 | `POST /api/v1/stage/car` | Stage many blocks from one CAR stream |
 | `POST /api/v1/claim` | Link a pin to an account, or unlink it |
+| `POST /api/v1/proofs/stamp` | Have a version stamped: the signed command `stamp`, whose target is the version. 201, or 200 when it has a proof (see [Timestamps](#timestamps)) |
+| `POST /api/v1/proofs` | Upload a proof: `ProofBody {schema, command, version, proof}`. The command is `proof`, and its target the hash of the version and the proof's own CID |
+| `GET /api/v1/proofs/<version CID>` | The proof file, for whoever has the CID |
 | `POST /api/v1/reports` | Report a share link: JSON `{link, reason}`. `/report` is the same as a form |
 | `POST /api/v1/usage` | A pin's or account's plan, limits and usage |
 | `GET /s/<token>` and below | Read through a share link (see [Share links](#share-links)) |
@@ -812,7 +870,7 @@ Writes are authenticated by the signed records themselves, so the API has no ses
 | `GET /api/v1/car/<version CID>` | One version's record, trees and blocks as a CAR stream of ciphertext (see One-stream fetch) |
 | `POST /api/v1/blocks` | Up to 256 blocks in one answer (see Several blocks in one request) |
 | `POST /api/v1/car` | The same for up to 256 versions of a history, each block once (see Many versions in one stream) |
-| `GET /api/v1/pins/<pin id>` | JSON: head and version list |
+| `GET /api/v1/pins/<pin id>` | JSON: head and version list, each version with its `proof` |
 | `GET /ipfs/<cid>` | Raw block bytes, ciphertext or signed records (see [The block address](#the-block-address)) |
 | `GET /ipns/<pin id>` | The signed IPNS record |
 | `GET /api/v1/ipns/<pin id>` | The same, never from a cache |
@@ -847,6 +905,15 @@ Under `/s/` and `/api/` an error is one line of text, `<code>: <sentence>`. With
 | `link` | 404 | The link never existed, ended, was revoked, or opens nothing any more: one answer for all |
 | `version_not_found` | 404 | The link works and shows no version of that number |
 | `not_found` | 404 | No such path in the version, or no such address, pin or block |
+| `no_proof` | 404 | The version has no timestamp |
+| `proof_invalid` | 400 | A proof is cut short, over a limit, or has a step that kunai does not take |
+| `proof_other_version` | 400 | A proof is for another version |
+| `proof_calendar` | 400 | A proof names a calendar that is not on the instance's list |
+| `proof_mismatch` | 400 | A proof does not lead to the block it names |
+| `headers_disagree` | 502 | Two sources give different headers for a block |
+| `headers_missing` | 502 | Fewer than two sources gave a block's header |
+| `calendars_unavailable` | 502 | No calendar answered, so nothing was stamped |
+| `stamping_off` | 501 | The instance asks no calendars |
 | `never_changes` | 409 | A wait on a link that shows one version |
 | `too_many_waits` | 429 | A cap on held requests |
 | `rate_limited` | 429 | Too many requests or writes |
@@ -908,6 +975,7 @@ The body is the exact content bytes. Provenance goes in headers, so nothing is m
 | `Kunai-Version` | Version record CID |
 | `Kunai-Number` | Version number, and whether it is the latest |
 | `Kunai-Labels` | Empty. Reserved for moderation labels |
+| `Kunai-Timestamp` | On answers to a link: `none`, `pending`, or `complete; block=<height>; time=<Unix seconds>`. The instance's word, until `kunai proof` checks it |
 | `ETag` | The version and the form of the answer (see [Following a link](#following-a-link)) |
 | `Kunai-Changes` | `never`, on an answer that shows one fixed version |
 
@@ -1167,6 +1235,8 @@ Verification runs in the browser against the raw blocks: the head and version re
 
 **Branches, tags and history.** A repository pin's page has a switcher with the branches and the tags, each opened from the sealed names in the browser. The history shows the versions the branch in view reaches, newest first, and marks merges. "Compare" takes two branches, tags or versions and lists the files that differ, with a line diff for text files, skipping equal subtrees; all of it is worked out in the browser from sealed blocks. "New link" offers the branch in view, a tag, or this exact version. Beside it "Clone" opens the lines for git and the CLI. The app moves a branch only by [editing or deleting a file](#web-client) on it; it makes and merges none. A reader's page shows only what its link follows. Requests carry pin IDs and CIDs, never a name.
 
+**Timestamp.** Under the check in "Details": "Existed by <date>" with the block's height, or "Timestamp pending", or nothing, and beside the first two "Author says <date>". It says that this is what the instance reports, and has the `kunai proof` line that checks it. The page cannot: it makes no request to another host. An owner has "Stamp this version" there, for a version without a proof.
+
 **Rendering.** Markdown through `pulldown-cmark`, sanitized with `ammonia`. Code is coloured by a small lexer in `kunai-render`, in weights and greys. CSV, TSV and JSON rows are a table, sorted in the browser, with the source one click away. HTML shows its source only and is never run. The same crate renders on the server for a share link and in WebAssembly for the owner.
 
 **Versions of files and pins in lists.** "+a −b" beside a version is computed in the browser from the texts of single-file pins. The version beside a file of a repository is found by walking back through at most 20 versions.
@@ -1229,6 +1299,11 @@ kunai share <pin> [path]           makes a share link for the pin, or for one fi
 kunai links <pin>                  lists the pin's share links
 kunai unshare <pin> <id>           revokes one (also: kunai unshare <link>)
 
+kunai stamp <pin> [--version <n>]  sends the version's hash to OpenTimestamps calendars and keeps the proof
+      --upgrade                    completes a pending proof; without a pin, all on this machine
+kunai proof <pin or link>          checks it: Existed by <time>, block <height>, and the calendars
+kunai compare <A> <B>              of two pins or links: each one's block and content ID, and which block is earlier
+
 kunai update <pin> notes.md        a new version; for a folder, uploads only what changed
 kunai get <pin or link>            fetches, verifies signatures and hashes, decrypts locally
 kunai get <link> -o ./copy         writes a verified copy of a folder
@@ -1256,7 +1331,9 @@ kunai account | claim | unclaim    your account's plan and usage; link pins to i
 - **`<pin>`** is a pin ID or its address, with `/v/<n>` or `/files/<path>` after it. The owner's seed opens it. Without the seed the CLI says that the pin is private and that its owner can create a share link.
 - **`--branch`, `--tag`, `--version`** say what `get`, `verify`, `history` and `diff` read of one's own pin; without them it is the default branch. `update` adds to the default branch.
 - **`<link>`** is a share link. The CLI sends only its lookup ID and never the token.
+- **A link need not be an argument,** where other users of the machine can see it. In place of `<link>`, `-` reads it from the first line of standard input, and without one it is taken from `KUNAI_LINK`: `get`, `wait`, `history`, `diff`, `verify`, `proof`, `unshare` and `compare` (whose two links are two lines, or two words of the variable). An argument goes before the variable. git takes `kunai::link` for the link in `KUNAI_LINK`. The commands that kunai starts do not get the variable.
 - `get` never trusts the server or the block address. It fetches raw blocks, up to 24 at a time, checks them with `kunai-core`, and decrypts on the machine. A file goes to standard output or into `-o` as it arrives and is never held whole: `-o` names it only once all of it was checked, and standard output that ends in an error is not a whole file. For a link that covers one path it checks the route and says that names above it were not checked.
+- `verify` also prints the **content ID**, the git ID that the version holds for what was opened: of a file its blob ID, of a folder its tree ID. Two pins with the same content have the same one, whoever published them. For a folder it is what the signer states, checked as far as the names were read. The proof's result is beside it, does not change whether `verify` passes, and is `not asked` with `--gateway`.
 - `verify --gateway` reads blocks and IPNS records from any public IPFS gateway. For a share link the grant still comes from the instance; the owner needs no instance at all.
 - **`wait`** asks with the lookup ID alone. When the instance says that the pin's record changed, the CLI reads the record and the version and checks them as `get` does; the versions between are given one by one. It ends with 0 after printing a version, with **3** when `--timeout` ran out, with 1 when the link ended or anything failed (2 is a bad command line). An instance that is away is asked again for five minutes. `--exec` runs `sh -c '<command>'` with the content on standard input, or the JSON form with `--json`, and `KUNAI_NUMBER`, `KUNAI_VERSION` and `KUNAI_PIN` in its environment, never the link; a command that fails ends the wait.
 - **The first run.** `publish` on a machine with no key makes one, readable by its owner alone, says once on standard error where the file is and how to back it up, and never prints the seed. Several that start at once make one key between them.
@@ -1292,16 +1369,21 @@ kunai account | claim | unclaim    your account's plan and usage; link pins to i
 | `get` of a folder | A list of `name`, `kind`, `size`, `cid` |
 | `wait` | `changed` (true), `pin`, `n`, `latest`, `version`, `created`, `kind` (`text`, `file`, `dir`), `path`, and `size` and `text`, or `entries` as for a folder. When the time ran out: `changed` (false) and `n` |
 | `history` | A list, newest first, of `n`, `version`, `content`, `created`, `title`, `available`. With `--path`: `n`, `version`, `created`, `change`, `kind`, `size`, `git` |
-| `verify` | `source`, `pin`, `signer`, `version`, `n`, `latest`, `content`, `checked`, `history` |
+| `verify` | `source`, `pin`, `signer`, `version`, `n`, `latest`, `content`, `checked`, `history`, `content_id` (`id`, `kind`: `blob` or `tree`, `read`: whether kunai computed it from the content itself), `proof` (the fields of `proof` from `state` on) |
+| `stamp` | `pin`, `n`, `version`, `state` (`pending` or `complete`), `block`, `time`, `existed_by` (or null), `calendars`, `sent` (whether calendars were asked to stamp it now), `failed` (a list of `calendar` and `why`), `file`, `uploaded`, `warnings`. `stamp --upgrade` without a pin: `proofs`, a list of these |
+| `proof` | `pin`, `n`, `version`, `author_says`, `state` (`complete` or `pending`), `block`, `block_hash`, `time` (Unix seconds), `existed_by`, `calendars`, `sources`, and `error` and `message` (null). When a check fails: `error` (the code) and `message`, and the exit code is 1 |
+| `compare` | `a` and `b`, each with the fields of `proof` and `content` (as `content_id` above); `earlier` (`a`, `b`, `tie`, or null when a completed proof is missing), `same_content`, `says`. `state` may be `none` or `failed` here; with a failed one the exit code is 1 |
 | `pins` | A list of `pin`, `kind`, `n`, `size`, `updated`, `name`, `favorite` and more |
 
 ### Tools over MCP
 
-`kunai mcp` speaks the Model Context Protocol over standard input and output, for a client on the same machine. It opens no listener. Its tools are `publish`, `update`, `get`, `share`, `links`, `unshare`, `wait`, `verify` and `history`. Each runs the `kunai` command of that name, with `--json`, in a process of its own, so what a tool checks and refuses is what the command does. Setup: [docs/agents.md](docs/agents.md).
+`kunai mcp` speaks the Model Context Protocol over standard input and output, for a client on the same machine. It opens no listener. Its tools are `publish`, `update`, `get`, `share`, `links`, `unshare`, `wait`, `verify`, `stamp`, `proof`, `compare` and `history`. Each runs the `kunai` command of that name, with `--json`, in a process of its own, so what a tool checks and refuses is what the command does. Setup: [docs/agents.md](docs/agents.md).
 
 - **The key** stays in the key file or `KUNAI_SEED`, where the command reads it. No tool prints it.
 - **What a tool cannot do.** There is no argument for `--allow-secrets`, for `--accept-rollback` or for writing a file. A person can do these on the command line. An unknown argument is refused, and no value is read as an option.
 - **Content from a share link** is put between two lines with a random word and called data from another party, not instructions. This is a hint to the model, not a barrier.
+- **Links** go to the command in `KUNAI_LINK`, never as an argument, and any other argument that holds one is refused.
+- **A client that goes away** before the answer has its call dropped: the command is stopped and nothing is answered. What it had already done stays done, a published version too.
 - **`wait`** returns after `timeout_seconds` (default 50) when nothing changed, as an ordinary result with the number to go on from.
 - **Sizes.** One result has at most 80,000 bytes of a text, then says that it was cut; `get` takes a `range`.
 

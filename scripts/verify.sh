@@ -521,7 +521,7 @@ s13() {
   t -p kunai-cli --test mcp
   scripts/agents-test.sh
   step "S13 F: the whole loop, two processes and one server, on local disk and in MinIO"
-  t -p kunai-cli --test loop -- the_whole_loop --nocapture
+  t -p kunai-cli --test loop -- the_whole_loop
   scripts/minio.sh start
   s3store -p kunai-cli --test loop --test agents
   s3store -p kunai-server --test waits --test agents

@@ -325,7 +325,7 @@ fn many_versions_are_one_stream() {
     let other = publish(&inst, &seed, &sample(1, 1, "other"));
     let v: Vec<(Cid, Cid)> = (1..=5).map(|n| version(&inst, &pin, n)).collect();
     let (w1, _) = version(&inst, &other, 1);
-    let ask = |body: serde_json::Value| http().post(format!("{}/api/v1/car", srv.base)).json(&body).send().unwrap();
+    let ask = |body: serde_json::Value| http().post(format!("{}/api/v1/car", srv.base)).header("Accept", "application/json").json(&body).send().unwrap();
     let got = |body: serde_json::Value| {
         let r = ask(body);
         assert_eq!((r.status().as_u16(), r.headers()["cache-control"].to_str().unwrap()), (200, "no-store"));
@@ -717,7 +717,12 @@ fn command(seed: &Seed, index: u64, base: &str, op: &str, cids: &[Cid]) -> Strin
 }
 
 fn post_car(srv: &Srv, cmd: &str, body: Vec<u8>, enc: Option<&str>) -> Response {
-    let mut r = http().post(format!("{}/api/v1/stage/car", srv.base)).header("Content-Type", car::MEDIA_TYPE).header(wire::COMMAND_HEADER, cmd).body(body);
+    let mut r = http()
+        .post(format!("{}/api/v1/stage/car", srv.base))
+        .header("Accept", "application/json")
+        .header("Content-Type", car::MEDIA_TYPE)
+        .header(wire::COMMAND_HEADER, cmd)
+        .body(body);
     if let Some(e) = enc {
         r = r.header("Content-Encoding", e);
     }
@@ -861,7 +866,15 @@ fn batch(inst: &Instance, seed: &Seed, index: u64, st: &PinState, drafts: &[Tree
 }
 
 fn post_batch(srv: &Srv, b: &wire::BatchBody) -> (u16, String) {
-    code(http().post(format!("{}/api/v1/publish/batch", srv.base)).header("Content-Type", "application/cbor").body(b.encode()).send().unwrap())
+    code(
+        http()
+            .post(format!("{}/api/v1/publish/batch", srv.base))
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/cbor")
+            .body(b.encode())
+            .send()
+            .unwrap(),
+    )
 }
 
 /// Several versions in one request, with one head and one IPNS record.
@@ -982,7 +995,13 @@ fn head_only(srv: &Srv, seed: &Seed, extra: &str) -> (u16, String) {
     let mut s = std::net::TcpStream::connect(srv.base.trim_start_matches("http://")).unwrap();
     s.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
     let cmd = kunai_core::util::b64url(&kunai_core::records::to_cbor(&cmd));
-    write!(s, "POST /api/v1/stage/car HTTP/1.1\r\nHost: x\r\nContent-Type: {}\r\n{}: {cmd}\r\n{extra}\r\n", car::MEDIA_TYPE, wire::COMMAND_HEADER).unwrap();
+    write!(
+        s,
+        "POST /api/v1/stage/car HTTP/1.1\r\nHost: x\r\nAccept: application/json\r\nContent-Type: {}\r\n{}: {cmd}\r\n{extra}\r\n",
+        car::MEDIA_TYPE,
+        wire::COMMAND_HEADER
+    )
+    .unwrap();
     let mut got = vec![0; 4096];
     let n = s.read(&mut got).expect("an answer before any of the body");
     let t = String::from_utf8_lossy(&got[..n]).to_string();

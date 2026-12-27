@@ -22,7 +22,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-const DEAD: &str = "this link does not work: it may have expired or been turned off\n";
+const DEAD: &str = "link: this link does not work: it may have expired or been turned off\n";
+const NO_VERSION: &str = "version_not_found: this link has no version with that number\n";
 const PRIVATE: &str = "this pin is private. Its owner can create a share link for it.\n";
 
 // ---------------------------------------------------------------- a server
@@ -150,7 +151,7 @@ fn h<'a>(r: &'a Response, k: &str) -> &'a str {
     r.headers().get(k).map(|v| v.to_str().unwrap()).unwrap_or("")
 }
 fn post(s: &Server, path: &str, body: Vec<u8>) -> (u16, serde_json::Value) {
-    let r = http().post(format!("{}{path}", s.base)).body(body).send().unwrap();
+    let r = http().post(format!("{}{path}", s.base)).header("Accept", "application/json").body(body).send().unwrap();
     (r.status().as_u16(), r.json().unwrap_or_default())
 }
 
@@ -385,7 +386,8 @@ fn a_link_follows_the_latest_or_names_a_version() {
     assert_eq!(h(&get(&fixed), "kunai-number"), "1; latest=2");
     // It shows that version only, on the page too.
     assert_eq!(text(&format!("{fixed}/v/1")).1, "one\n");
-    assert_eq!(text(&format!("{fixed}/v/2")), (404, DEAD.into()));
+    assert_eq!(text(&format!("{fixed}/v/2")), (404, NO_VERSION.into()));
+    assert_eq!(text(&format!("{fixed}/v/3")), (404, NO_VERSION.into()), "there is no such version: the same");
     assert!(!page(&fixed).text().unwrap().contains("/v/2"));
     assert!(page(&follows).text().unwrap().contains("/v/1"));
     // Removing a version ends the links that name it, and only those. A

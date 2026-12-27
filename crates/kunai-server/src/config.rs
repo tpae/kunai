@@ -201,6 +201,22 @@ pub struct Config {
     /// for since. (A request for an ended link deletes it at once.)
     #[arg(long, env = "KUNAI_GRANT_SWEEP_SECS", default_value_t = 60)]
     pub grant_sweep_secs: u64,
+    /// Seconds a request may wait for the next version of what a share link
+    /// shows; one that asks for more gets this. Shorter than the time after
+    /// which a proxy in front gives up (60 with nginx, 100 with Cloudflare).
+    /// 0: none waits.
+    #[arg(long, env = "KUNAI_WAIT_MAX", default_value_t = 50, value_parser = clap::value_parser!(u64).range(0..=3600))]
+    pub wait_max: u64,
+    /// Requests that may wait at once for one link, and from one address.
+    /// More are answered with 429.
+    #[arg(long, env = "KUNAI_WAITS_PER_LINK", default_value_t = 64)]
+    pub waits_per_link: usize,
+    #[arg(long, env = "KUNAI_WAITS_PER_IP", default_value_t = 64)]
+    pub waits_per_ip: usize,
+    /// The same for all together: half of KUNAI_MAX_CONNECTIONS if unset, as
+    /// each keeps a connection.
+    #[arg(long, env = "KUNAI_WAITS")]
+    pub waits: Option<usize>,
     /// Bytes per client address: burst, and refill per minute. Counted on
     /// every publish body, next to the write counts.
     #[arg(long, env = "KUNAI_RATE_IP_BYTES_BURST", default_value_t = 16_777_216.0)]
@@ -351,6 +367,10 @@ impl Config {
             rate_link_miss_burst: 1e9,
             rate_link_miss_per_min: 1e9,
             grant_sweep_secs: 60,
+            wait_max: 50,
+            waits_per_link: 64,
+            waits_per_ip: 64,
+            waits: None,
             rate_ip_bytes_burst: 16_777_216.0,
             rate_ip_bytes_per_min: 4_194_304.0,
             rate_pin_bytes_burst: 8_388_608.0,

@@ -96,6 +96,7 @@ pub async fn pin(s: &AppState, r: &PinRow, by: By, reason: &str) -> Result<Optio
     };
     let purge = s.db.write(write).await?;
     if purge.is_some() {
+        s.waits.wake(&r.id);
         crate::grants::erase(&s.db);
     }
     Ok(purge)
@@ -110,7 +111,7 @@ pub async fn version(s: &AppState, v: &VersionRow, by: By, reason: &str) -> Resu
     let mut purge = latest_urls(s, &v.pin);
     purge.extend(version_urls(s, v));
     s.store.put_tombstone(&Tombstone { pin: v.pin.clone(), n: Some(v.n), by_instance: by != By::Owner }).await?;
-    let (st, v, reason) = (s.clone(), v.clone(), reason.to_string());
+    let (st, of, v, reason) = (s.clone(), v.pin.clone(), v.clone(), reason.to_string());
     let write = move |tx: &Transaction| -> Result<Option<Vec<String>>> {
         let s = &st;
         if tx.execute("UPDATE versions SET removed = ?2 WHERE cid = ?1 AND removed = 0", params![v.cid, by.mark()])? == 0 {
@@ -128,6 +129,7 @@ pub async fn version(s: &AppState, v: &VersionRow, by: By, reason: &str) -> Resu
     };
     let purge = s.db.write(write).await?;
     if purge.is_some() {
+        s.waits.wake(&of);
         crate::grants::erase(&s.db);
     }
     Ok(purge)
@@ -172,6 +174,7 @@ pub fn prune(s: &AppState, r: &PinRow, gone: &[VersionRow]) -> Result<Option<Vec
     tx.commit()?;
     crate::grants::step("prune.committed");
     drop(c);
+    s.waits.wake(id);
     crate::grants::erase(&s.db);
     Ok(Some(purge))
 }
@@ -193,7 +196,7 @@ pub async fn finish(s: &AppState, pin: Option<&str>, purge: &[String]) -> Result
 }
 
 /// Watch for what another process wrote to the index (an operator's command
-/// beside the running server), and do the work it queued.
+/// beside the running server), do the work it queued, and tell whoever waits.
 pub fn spawn_watch(s: &AppState) {
     let s = s.clone();
     tokio::spawn(async move {
@@ -207,6 +210,7 @@ pub fn spawn_watch(s: &AppState) {
                 s.gc_wake.notify_one();
                 s.kubo_wake.notify_one();
                 s.purge_wake.notify_one();
+                s.waits.wake_all();
             }
         }
     });

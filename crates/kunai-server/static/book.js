@@ -269,7 +269,7 @@ async function newest(seed, generation) {
   } catch (e) {
     if (e.status !== 404 && e.status !== 410) throw e;
   }
-  const r = await fetch(`/api/v1/pins/${pin}`, { cache: 'no-store' });
+  const r = await fetch(`/api/v1/pins/${pin}`, { cache: 'no-store', headers: { Accept: 'application/json' } });
   if (r.status === 404) return null;
   if (r.status === 410 || (r.ok && (await r.json()).removed)) return 'removed';
   throw new Error(`your list of pins could not be read (${r.status})`);
@@ -389,7 +389,7 @@ async function scan(seed, progress) {
 /// null when it was never used.
 export async function found(seed, index) {
   const pin = kunai.K.pin_id(seed, index);
-  const r = await fetch(`/api/v1/pins/${pin}`, { cache: 'no-store' });
+  const r = await fetch(`/api/v1/pins/${pin}`, { cache: 'no-store', headers: { Accept: 'application/json' } });
   if (r.status === 404) return null;
   if (r.status === 410) return { op: 'gone', i: index };
   const row = { i: index, name: '', kind: 'text', size: 0, n: 1, created: 0, updated: 0 };

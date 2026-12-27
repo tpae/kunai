@@ -1135,7 +1135,7 @@ fn claim_body(pin_seed: &Seed, index: u64, account_seed: &Seed, base: &str, op: 
 }
 
 fn post_claim(base: &str, body: Vec<u8>) -> (u16, serde_json::Value) {
-    let r = reqwest::blocking::Client::new().post(format!("{base}/api/v1/claim")).body(body).send().unwrap();
+    let r = reqwest::blocking::Client::new().post(format!("{base}/api/v1/claim")).header("Accept", "application/json").body(body).send().unwrap();
     (r.status().as_u16(), r.json().unwrap_or_default())
 }
 

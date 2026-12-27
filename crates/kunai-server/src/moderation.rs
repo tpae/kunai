@@ -169,7 +169,7 @@ pub async fn open_report(cfg: Config, id: i64, to: Option<&Path>) -> Result<()> 
     let pin = g.pin_id()?;
     let v = match &g.version {
         Some(c) => s.db.version_by_cid(&c.to_string())?,
-        None => match crate::link::followed(&s, &pin.to_string(), &access)? {
+        None => match crate::link::followed(&s, &pin.to_string(), &crate::link::Follow::of(&access))? {
             Some(tip) => s.db.remaining(&pin.to_string(), tip)?,
             None => None,
         },

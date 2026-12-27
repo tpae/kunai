@@ -92,6 +92,9 @@ export async function kvUpdate(key, change) {
 
 // --- Network ------------------------------------------------------------------
 
+/// `fetch` that asks for errors as JSON: they are a line of text otherwise.
+const ask = (path, init = {}) => fetch(path, { ...init, headers: { Accept: 'application/json, */*', ...init.headers } });
+
 async function ok(r) {
   if (r.ok) return r;
   let msg = `${r.status}`;
@@ -106,12 +109,12 @@ async function ok(r) {
 const blocksAt = document.documentElement.dataset.blocks || '';
 
 export async function getBytes(path) {
-  const r = await ok(await fetch(path, { cache: 'no-store' }));
+  const r = await ok(await ask(path, { cache: 'no-store' }));
   return new Uint8Array(await r.arrayBuffer());
 }
 
 export async function getJSON(path) {
-  return (await ok(await fetch(path, { cache: 'no-store' }))).json();
+  return (await ok(await ask(path, { cache: 'no-store' }))).json();
 }
 
 /// The last answer to an instance that asks for proof of work before it
@@ -142,7 +145,7 @@ async function work({ challenge, bits }) {
 export async function send(path, init) {
   for (let tries = 0; ; tries++) {
     const had = worked;
-    const r = await fetch(path, had ? { ...init, headers: { ...init.headers, 'Kunai-Work': had } } : init);
+    const r = await ask(path, had ? { ...init, headers: { ...init.headers, 'Kunai-Work': had } } : init);
     if (r.status !== 428 || tries >= 3) return r;
     const asked = (await r.json()).work;
     // Several streams of one folder are asked at once; one works for all.
@@ -954,7 +957,7 @@ async function getTogether(cids, took) {
     while (want.length > 1) {
       const got = new Map();
       try {
-        const r = await inSix(() => fetch('/api/v1/blocks', { method: 'POST', credentials: 'omit', cache: 'no-store', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cids: want }) })
+        const r = await inSix(() => ask('/api/v1/blocks', { method: 'POST', credentials: 'omit', cache: 'no-store', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cids: want }) })
           .then(async (r) => (r.ok ? new Uint8Array(await r.arrayBuffer()) : null)));
         if (!r) return;
         for (const [cid, b, hash] of carBlocks(r)) if (want.includes(cid) && await matches(b, hash)) got.set(cid, b);
@@ -1099,7 +1102,7 @@ export async function passkeyCreate() {
   // Some browsers return the PRF output at creation; others only on use.
   const prf = ext.prf.results && ext.prf.results.first ? new Uint8Array(ext.prf.results.first) : (await prfFor(id)).prf;
   const body = K.keychain_put(prf, id, seed, 0, now());
-  const r = await ok(await fetch('/api/v1/keychain', { method: 'PUT', body }));
+  const r = await ok(await ask('/api/v1/keychain', { method: 'PUT', body }));
   const { version } = await r.json();
   if (!(await getSeed())) {
     await keepSeed(seed);
@@ -1114,7 +1117,7 @@ export async function passkeyCreate() {
 /// On a new device: pick a passkey, fetch the keychain, unwrap the seed.
 export async function passkeyRestore() {
   const { id, prf } = await prfFor(null);
-  const r = await fetch('/api/v1/keychain', { cache: 'no-store', headers: passkeyProof(id, prf) });
+  const r = await ask('/api/v1/keychain', { cache: 'no-store', headers: passkeyProof(id, prf) });
   if (r.status === 401) throw new Error('No kunai key is stored with this passkey on this instance.');
   await ok(r);
   const { data, version } = await r.json();
@@ -1137,7 +1140,7 @@ function passkeyProof(id, prf) {
 async function passkeyTell(id, prf, seed) {
   try {
     const body = K.prepare_passkey(seed, 'passkey-add', id, location.origin, now());
-    await ok(await fetch('/api/v1/passkeys/add', { method: 'POST', headers: passkeyProof(id, prf), body }));
+    await ok(await ask('/api/v1/passkeys/add', { method: 'POST', headers: passkeyProof(id, prf), body }));
     return true;
   } catch (e) {
     console.warn(e);
@@ -1174,7 +1177,7 @@ export async function waysBack() {
 export async function passkeyRemove(credential) {
   await ready;
   const body = K.prepare_passkey(await getSeed(), 'passkey-remove', K.b64url_decode(credential), location.origin, now());
-  await ok(await fetch('/api/v1/passkeys/remove', { method: 'POST', body }));
+  await ok(await ask('/api/v1/passkeys/remove', { method: 'POST', body }));
   if ((await kvGet('passkey'))?.credential === credential) await kvSet('passkey', null);
 }
 

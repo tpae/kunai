@@ -19,7 +19,7 @@ use reqwest::blocking::Client;
 use std::io::Write;
 use std::sync::{Arc, Mutex, OnceLock};
 
-const DEAD: &str = "this link does not work: it may have expired or been turned off\n";
+const DEAD: &str = "link: this link does not work: it may have expired or been turned off\n";
 const PRIVATE: &str = "this pin is private. Its owner can create a share link for it.\n";
 
 static LOGS: OnceLock<Arc<Mutex<Vec<u8>>>> = OnceLock::new();
@@ -168,6 +168,12 @@ fn assert_removed(link: &str) {
 fn assert_dead(link: &str) {
     assert_eq!(text(link), (404, DEAD.to_string()));
 }
+
+/// The link works, and has no such version (session 13).
+fn assert_no_version(link: &str) {
+    assert_eq!(text(link), (404, "version_not_found: this link has no version with that number\n".to_string()));
+}
+
 #[test]
 fn end_to_end() {
     let logs = capture_logs();
@@ -331,7 +337,7 @@ fn end_to_end() {
     // --- Unpin -----------------------------------------------------------------------
     let r = kunai_cli::unpin(&inst, &seed, &pin, Some(1)).unwrap();
     assert_eq!(r["removed"], p.version);
-    assert_dead(&format!("{l}/v/1/raw"));
+    assert_no_version(&format!("{l}/v/1/raw"));
     assert_eq!(code(&format!("{}/api/v1/car/{}", srv.base, p.version)), 410);
     assert_eq!(code(&format!("{}/ipfs/{}", srv.base, p.content)), 404);
     assert_eq!(code(&format!("{}/ipfs/{}", srv.base, p.version)), 200, "the version record stays");
@@ -487,7 +493,7 @@ fn reindex_rebuilds_the_index() {
     assert_eq!(after_a["versions"][2]["removed"], true, "version 1 stays removed");
     // The links, which only the index holds, open the rebuilt pins.
     assert_eq!(text(&format!("{la}/v/3/raw")).1, "a1");
-    assert_dead(&format!("{la}/v/1"));
+    assert_no_version(&format!("{la}/v/1"));
     assert_eq!(text(&lb).1, "b1");
 }
 
@@ -501,7 +507,7 @@ fn keychain_endpoints() {
     let keys = KeychainKeys::from_prf(&prf).unwrap();
     let cred = b"credential-123".to_vec();
     let seed = Seed::generate();
-    let put = |p: &KeychainPut| c.put(format!("{}/api/v1/keychain", srv.base)).body(p.encode()).send().unwrap();
+    let put = |p: &KeychainPut| c.put(format!("{}/api/v1/keychain", srv.base)).header("Accept", "application/json").body(p.encode()).send().unwrap();
     let get = |k: &KeychainKeys, ts: u64| {
         c.get(format!("{}/api/v1/keychain", srv.base))
             .header("Kunai-Credential", b64url(&cred))
@@ -845,8 +851,9 @@ fn slow_clients_are_cut_off() {
     s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     s.write_all(b"POST /api/v1/publish HTTP/1.1\r\nHost: x\r\nContent-Length: 100000\r\n\r\npartial").unwrap();
     let t = Instant::now();
-    let mut buf = [0u8; 64];
+    let mut buf = [0u8; 4096];
     let n = s.read(&mut buf).unwrap();
+    assert!(String::from_utf8_lossy(&buf[..n]).contains("kunai-error: timeout"), "{}", String::from_utf8_lossy(&buf[..n]));
     assert!(String::from_utf8_lossy(&buf[..n]).starts_with("HTTP/1.1 408"), "{}", String::from_utf8_lossy(&buf[..n]));
     assert!(t.elapsed() < Duration::from_secs(5));
 }
@@ -1190,7 +1197,7 @@ fn repeated_text_in_one_pin_survives_unpinning_one_version() {
     assert_eq!(p1.content, p3.content, "sealed the same, so stored once");
     let l = link(&inst, &seed, &p1.pin);
     kunai_cli::unpin(&inst, &seed, &pin, Some(1)).unwrap();
-    assert_dead(&format!("{l}/v/1/raw"));
+    assert_no_version(&format!("{l}/v/1/raw"));
     assert_eq!(code(&format!("{}/api/v1/car/{}", srv.base, p1.version)), 410);
     assert_eq!(text(&format!("{l}/v/3/raw")), (200, "A\n".into()), "version 3 lost its content");
     assert_eq!(text(&format!("{l}/raw")).1, "A\n");
@@ -1318,7 +1325,7 @@ fn shared_blocks_survive_backup_restore_and_resync() {
     let srv2 = start(move |c| *c = c.clone().at(&c2.data));
     let b2 = srv2.base.clone();
     let l2 = l.replace(&b, &b2);
-    assert_dead(&format!("{l2}/v/1/raw"));
+    assert_no_version(&format!("{l2}/v/1/raw"));
     assert_eq!(code(&format!("{b2}/api/v1/car/{}", a.version)), 410);
     assert_eq!(text(&format!("{l2}/v/3/raw")).1, "A\n");
 
@@ -1464,7 +1471,7 @@ fn protocol_1_records_are_refused() {
         ("an old head in a new body", body(2, block(&version), block(&head), ipns.clone())),
         ("an old version under a new head", body(2, block(&version), new.head.clone(), new.ipns.clone())),
     ] {
-        let r = http().post(format!("{}/api/v1/publish", srv.base)).body(b).send().unwrap();
+        let r = http().post(format!("{}/api/v1/publish", srv.base)).header("Accept", "application/json").body(b).send().unwrap();
         assert_eq!(r.status(), 400, "{what}");
         let m = r.json::<serde_json::Value>().unwrap()["message"].as_str().unwrap().to_string();
         assert!(m.contains("unsupported schema 1") && m.contains("older kunai"), "{what}: {m}");
@@ -1774,7 +1781,7 @@ fn rusqlite_params(p: &str, t: Option<i64>) -> (String, Option<i64>) {
 // --- Storage budgets -------------------------------------------------------------------------
 
 fn publish_raw(base: &str, p: &kunai_core::build::Prepared) -> (u16, serde_json::Value) {
-    let r = http().post(format!("{base}/api/v1/publish")).body(p.body.encode()).send().unwrap();
+    let r = http().post(format!("{base}/api/v1/publish")).header("Accept", "application/json").body(p.body.encode()).send().unwrap();
     let st = r.status().as_u16();
     (st, r.json().unwrap_or(serde_json::Value::Null))
 }
@@ -2037,7 +2044,7 @@ fn an_oversized_head_record_is_refused_clearly() {
         ("head", big_head, vec!["head record".to_string(), format!("{len} bytes"), "1048576-byte cap".into()]),
         ("version", big_version, vec!["too large".to_string(), "record".into()]),
     ] {
-        let r = http().post(format!("{b}/api/v1/publish")).body(body.encode()).send().unwrap();
+        let r = http().post(format!("{b}/api/v1/publish")).header("Accept", "application/json").body(body.encode()).send().unwrap();
         assert_eq!(r.status(), 413, "{what}");
         let j: serde_json::Value = r.json().unwrap();
         let msg = j["message"].as_str().unwrap();
@@ -2084,7 +2091,7 @@ fn a_removed_latest_version_shows_the_newest_remaining() {
         assert_eq!(r.text().unwrap(), "two\n");
     }
     // The version that was removed is gone, on every route.
-    assert_dead(&format!("{l}/v/3"));
+    assert_no_version(&format!("{l}/v/3"));
     assert_eq!(code(&format!("{b}/api/v1/car/{}", p3.version)), 410);
     assert_eq!(code(&format!("{b}/ipfs/{}", p3.content)), 404);
 
@@ -2125,7 +2132,7 @@ fn an_unpin_signed_for_another_origin_is_refused() {
     let cmd = kunai_core::build::prepare_unpin(&seed, 0, &a.base, None, kunai_cli::now()).unwrap().encode();
     let r = http().post(format!("{}/api/v1/unpin", a.base)).body(cmd.clone()).send().unwrap();
     assert_eq!(r.status(), 200);
-    let r = http().post(format!("{}/api/v1/unpin", b.base)).body(cmd).send().unwrap();
+    let r = http().post(format!("{}/api/v1/unpin", b.base)).header("Accept", "application/json").body(cmd).send().unwrap();
     assert_eq!(r.status(), 400, "a replay at another instance is refused");
     let msg = r.json::<serde_json::Value>().unwrap()["message"].as_str().unwrap().to_string();
     assert!(msg.contains(&a.base) && msg.contains(&b.base), "{msg}");
@@ -2151,7 +2158,7 @@ fn an_unpin_signed_for_another_origin_is_refused() {
     }
     .sign_with(&key);
     let body = kunai_core::wire::CommandBody { schema: 2, command: raw.encode() }.encode();
-    assert_eq!(http().post(format!("{}/api/v1/unpin", b.base)).body(body).send().unwrap().status(), 400);
+    assert_eq!(http().post(format!("{}/api/v1/unpin", b.base)).header("Accept", "application/json").body(body).send().unwrap().status(), 400);
 
     // A command from an older client (protocol 1, with no origin) gets a clear error.
     #[derive(serde::Serialize, serde::Deserialize, Clone)]
@@ -2170,7 +2177,7 @@ fn an_unpin_signed_for_another_origin_is_refused() {
     msg.extend(kunai_core::records::to_cbor(&legacy));
     legacy.sig = key.sign(&msg).to_vec();
     let body = kunai_core::wire::CommandBody { schema: 1, command: kunai_core::records::to_cbor(&legacy) }.encode();
-    let r = http().post(format!("{}/api/v1/unpin", b.base)).body(body).send().unwrap();
+    let r = http().post(format!("{}/api/v1/unpin", b.base)).header("Accept", "application/json").body(body).send().unwrap();
     assert_eq!(r.status(), 400);
     let m = r.json::<serde_json::Value>().unwrap()["message"].as_str().unwrap().to_string();
     assert!(m.contains("older kunai"), "{m}");
@@ -2178,7 +2185,7 @@ fn an_unpin_signed_for_another_origin_is_refused() {
 
     // B's owner, signing for B, can unpin there.
     let cmd = kunai_core::build::prepare_unpin(&seed, 0, &b.base, None, kunai_cli::now()).unwrap().encode();
-    assert_eq!(http().post(format!("{}/api/v1/unpin", b.base)).body(cmd).send().unwrap().status(), 200);
+    assert_eq!(http().post(format!("{}/api/v1/unpin", b.base)).header("Accept", "application/json").body(cmd).send().unwrap().status(), 200);
     assert_dead(&lb);
 }
 

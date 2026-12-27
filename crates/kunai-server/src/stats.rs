@@ -162,6 +162,16 @@ pub fn method(m: &axum::http::Method) -> &'static str {
     }
 }
 
+/// How long a request was held (`waits`), which is not time it took.
+#[derive(Clone, Default)]
+pub struct Held(Arc<AtomicU64>);
+
+impl Held {
+    pub fn add(&self, d: Duration) {
+        self.0.fetch_add(d.as_micros() as u64, Relaxed);
+    }
+}
+
 /// Counts the request when it is dropped, however it ended.
 struct Under<'a> {
     s: &'a AppState,
@@ -169,11 +179,12 @@ struct Under<'a> {
     route: String,
     since: Instant,
     status: u16,
+    held: Held,
 }
 
 impl Drop for Under<'_> {
     fn drop(&mut self) {
-        self.s.requests.add(self.method, &self.route, self.status, self.since.elapsed());
+        self.s.requests.add(self.method, &self.route, self.status, self.since.elapsed().saturating_sub(Duration::from_micros(self.held.0.load(Relaxed))));
     }
 }
 
@@ -184,8 +195,10 @@ pub async fn count(State(s): State<AppState>, req: Request, next: Next) -> Respo
     if route == "/api/v1/stats" || route == "/healthz" {
         return next.run(req).await;
     }
-    let mut under = Under { s: &s, method: method(req.method()), route, since: Instant::now(), status: 0 };
+    let mut under = Under { s: &s, method: method(req.method()), route, since: Instant::now(), status: 0, held: Held::default() };
     let received = s.traffic.received.clone();
+    let mut req = req;
+    req.extensions_mut().insert(under.held.clone());
     let r = next.run(req.map(|b| Body::new(Counted(b, received)))).await;
     under.status = r.status().as_u16();
     if let Some(crate::error::Code(code)) = r.extensions().get()
@@ -212,6 +225,7 @@ pub async fn get(State(s): State<AppState>) -> ApiResult<Json<Value>> {
     Ok(Json(json!({
         "requests": requests, "handler_secs": handler_secs, "routes": routes,
         "kubo_calls": kubo_calls, "kubo_secs": kubo_secs, "kubo": kubo,
+        "link_keys": s.link_keys.load(Relaxed),
         "bytes_in": s.traffic.received(), "bytes_out": s.traffic.sent(),
         "store_reads": reads, "store_writes": writes, "store_deletes": deletes,
     })))

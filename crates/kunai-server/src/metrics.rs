@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering::Relaxed;
 
 /// The errors of a limit, all shown from the start: a counter that appears
 /// with its first hit shows no increase.
-const LIMITS: [&str; 7] = ["rate_limited", "byte_budget", "upload_budget", "too_large", "unclaimed_limit", "unclaimed_full", "instance_full"];
+const LIMITS: [&str; 8] = ["rate_limited", "too_many_waits", "byte_budget", "upload_budget", "too_large", "unclaimed_limit", "unclaimed_full", "instance_full"];
 
 struct Page(String);
 
@@ -97,6 +97,14 @@ pub async fn get(State(s): State<AppState>) -> Response {
     for (l, n) in hits {
         p.line("kunai_limit_hits_total", &[("limit", l)], n);
     }
+
+    p.one("kunai_waits", "gauge", "Requests held now until what a share link shows has changed.", s.waits.now());
+    let ended = s.waits.ended.all();
+    p.family("kunai_waits_total", "counter", "Held requests that ended, by how. Refused: there were too many, and it was not held.");
+    for r in crate::waits::RESULTS {
+        p.line("kunai_waits_total", &[("result", r)], ended.get(r).copied().unwrap_or(0));
+    }
+    p.one("kunai_link_keys_total", "counter", "Keys unwrapped to answer a request for a share link.", s.link_keys.load(Relaxed));
 
     let (reads, writes, deletes) = s.store.counters.get();
     p.family("kunai_store_operations_total", "counter", "Blocks read from the store, written and deleted.");

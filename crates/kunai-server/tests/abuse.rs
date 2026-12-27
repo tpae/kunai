@@ -72,7 +72,7 @@ fn unpin(s: &Server, seed: &Seed, pin: &PinId) {
 
 /// Post what a client would, once, without its patience.
 fn post(s: &Server, path: &str, body: Vec<u8>) -> (u16, Value, Option<u64>) {
-    let r = http().post(s.url(path)).header("content-type", "application/cbor").body(body).send().unwrap();
+    let r = http().post(s.url(path)).header("content-type", "application/cbor").header("Accept", "application/json").body(body).send().unwrap();
     let wait = r.headers().get("retry-after").and_then(|v| v.to_str().ok()?.parse().ok());
     (r.status().as_u16(), r.json().unwrap_or(Value::Null), wait)
 }
@@ -291,7 +291,7 @@ fn an_instance_can_take_only_accounts_it_knows() {
 // ----------------------------------------------------------------- reports
 
 fn report(s: &Server, link: &str, reason: &str) -> (u16, Value) {
-    let r = http().post(s.url("/api/v1/reports")).json(&json!({ "link": link, "reason": reason })).send().unwrap();
+    let r = http().post(s.url("/api/v1/reports")).header("Accept", "application/json").json(&json!({ "link": link, "reason": reason })).send().unwrap();
     (r.status().as_u16(), r.json().unwrap_or(Value::Null))
 }
 

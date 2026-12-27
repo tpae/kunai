@@ -66,6 +66,7 @@ pub mod stats;
 pub mod steady;
 pub mod store;
 pub mod together;
+pub mod waits;
 pub mod work;
 
 use std::sync::atomic::Ordering::Relaxed;
@@ -172,14 +173,22 @@ pub async fn serve_until(listener: tokio::net::TcpListener, state: AppState, mut
     policy::spawn(&state);
     removal::spawn_watch(&state);
     let total = Duration::from_secs(cfg.request_timeout_secs);
+    // A request for a link may be held for so long before it is answered.
+    let held = Duration::from_secs(cfg.wait_max);
     let app = router(state.clone()).layer(axum::middleware::from_fn(move |req: axum::extract::Request, next: axum::middleware::Next| async move {
         // An uploaded stream may take longer; it has limits of its own.
         if req.uri().path() == repo::STAGE_CAR {
             return next.run(req).await;
         }
-        match tokio::time::timeout(total, next.run(req)).await {
+        let link = ["/s/", "/api/v1/grants/"].iter().any(|p| req.uri().path().starts_with(p));
+        let ours = ["/s/", "/api/"].iter().any(|p| req.uri().path().starts_with(p));
+        let json = error::wants_json(req.headers());
+        match tokio::time::timeout(if link { total + held } else { total }, next.run(req)).await {
             Ok(r) => r,
-            Err(_) => axum::response::IntoResponse::into_response(axum::http::StatusCode::REQUEST_TIMEOUT),
+            Err(_) => {
+                let r = axum::response::IntoResponse::into_response(axum::http::StatusCode::REQUEST_TIMEOUT);
+                if ours { error::told(r, json) } else { r }
+            }
         }
     }));
     let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(cfg.max_connections));
@@ -236,6 +245,7 @@ pub async fn serve_until(listener: tokio::net::TcpListener, state: AppState, mut
         });
     }
     drop(listener);
+    state.waits.stop();
     let all = u32::try_from(cfg.max_connections).unwrap_or(u32::MAX);
     if tokio::time::timeout(Duration::from_secs(cfg.shutdown_secs), slots.acquire_many(all)).await.is_err() {
         tracing::warn!("{} connection(s) cut off after {} s", cfg.max_connections - slots.available_permits(), cfg.shutdown_secs);

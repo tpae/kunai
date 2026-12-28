@@ -2,6 +2,9 @@
 //! git-remote-kunai binary: clone, fetch and push, with every object
 //! checked against objects git makes itself. With KUNAI_TEST_KUBO and
 //! KUNAI_TEST_GATEWAY set, clones from Kubo's gateway are compared too.
+//!
+//! Longer than 1,000 lines on purpose: each file of tests is a program of its own
+//! to link and has its helpers here, and the gates name tests by their file.
 
 use kunai_cli::Instance;
 use kunai_cli::open::{DEAD_LINK, PRIVATE, Reader};

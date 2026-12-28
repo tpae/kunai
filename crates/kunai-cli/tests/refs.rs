@@ -3,6 +3,9 @@
 //! pin is pushed to a plain bare repository as well, and the two must hold
 //! the same names and the same objects. All traffic passes a relay that
 //! keeps what clients send, and no name may be in it.
+//!
+//! Longer than 1,000 lines on purpose: each file of tests is a program of its own
+//! to link and has its helpers here, and the gates name tests by their file.
 
 use kunai_cli::share::{self, Ask};
 use kunai_cli::{Instance, names, repo};

@@ -2,6 +2,9 @@
 //! plain HTTP. With KUNAI_TEST_KUBO set (an offline Kubo RPC URL) the test
 //! also checks pinning and IPNS in Kubo, and KUNAI_TEST_GATEWAY (that Kubo's
 //! gateway) is used to verify pins with no kunai server involved.
+//!
+//! Longer than 1,000 lines on purpose: each file of tests is a program of its own
+//! to link and has its helpers here, and the gates name tests by their file.
 
 use kunai_cli::open::Reader;
 use kunai_cli::share::{self, Ask};

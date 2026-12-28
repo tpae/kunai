@@ -1,6 +1,9 @@
 //! Test vectors for every encoding rule. The expected values in
 //! `vectors/v2.json` come from an independent Python implementation
 //! (`vectors/gen_vectors.py`: PyNaCl, hmac, cbor2), not from this crate.
+//!
+//! Longer than 1,000 lines on purpose: each file of tests is a program of its own
+//! to link and has its helpers here, and the gates name tests by their file.
 
 use kunai_core::Error;
 use kunai_core::access::Access;

@@ -2,6 +2,9 @@
 //! CLI library, the `kunai` and `git` binaries and plain HTTP. The process is
 //! separate so that it can be killed, and so that its log and its files can
 //! be searched for what must not be there.
+//!
+//! Longer than 1,000 lines on purpose: each file of tests is a program of its own
+//! to link and has its helpers here, and the gates name tests by their file.
 
 use kunai_cli::repo::{FileNode, build_files, publish_tree_new, update_tree};
 use kunai_cli::share::{self, Ask, NewLink};

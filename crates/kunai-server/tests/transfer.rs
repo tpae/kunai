@@ -2,6 +2,9 @@
 //! stream, staging from a CAR stream, and publishing several versions in
 //! one request. With KUNAI_TEST_KUBO and KUNAI_TEST_GATEWAY set, streams
 //! from Kubo's gateway are read too.
+//!
+//! Longer than 1,000 lines on purpose: each file of tests is a program of its own
+//! to link and has its helpers here, and the gates name tests by their file.
 
 use kunai_cli::Instance;
 use kunai_cli::car::{self as ccar, CarSource, Job, Spool};

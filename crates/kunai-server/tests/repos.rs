@@ -1,6 +1,9 @@
 //! Repositories on a real kunai-server in-process: staged uploads, tree
 //! publishes, reference counting that follows links, unpinning, plans and
 //! accounts. With KUNAI_TEST_KUBO set, Kubo pins are checked too.
+//!
+//! Longer than 1,000 lines on purpose: each file of tests is a program of its own
+//! to link and has its helpers here, and the gates name tests by their file.
 
 use kunai_cli::Instance;
 use kunai_cli::repo::{self, FileNode, TreeDraft};

@@ -50,4 +50,4 @@ ok = len(s["targets"]) == 2 and all(t["resolved_pct"] == 100.0 and t["updates"] 
 print(("ok  " if ok else "FAIL") + " ipns-measure.sh setup, run and summary work:", [(t["target"], t["resolved_pct"], t["updates"]) for t in s["targets"]])
 sys.exit(0 if ok else 1)
 PY
-echo "milestone 2: the measurement tool agrees with the fake gateway's own log"
+echo "the measurement tool agrees with the fake gateway's own log"

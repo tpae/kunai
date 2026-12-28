@@ -3888,3 +3888,9 @@ A 304 may unwrap no key, and which branch or tag a link follows is sealed with t
 
 - A client may show a model the names of the tools and the words that `kunai mcp` opens with, and a tool's description only once it is asked for. A small model asked for `publish` by its name and so never read, in the description of `fork`, that a changed version is a fork. It published a copy in 9 of 10 trials.
 - The rule stands in `INSTRUCTIONS` now, and, in the skill file, before the commands. The same model did it right in 10 of 10.
+
+### D399: the fuzz corpus keeps an input for an edge, not for a count
+
+- 21,084 of 22,023 tracked files were fuzz inputs. Most were there because they passed a known edge 8 times and another 4 times. An input stays now if it reaches an edge that no other does. That is what a new run needs to begin from; it finds the counts again by itself.
+- **The aim of 1,000 files in all is not met: it is 4,681.** The smallest set that a greedy search finds has 4,569. A thousand would lose 8% of the edges, and "the coverage stays the same" was the rule and the number the aim. Packing the files into one archive for each target would meet the number and nothing else.
+- Seeds made by hand have no right of their own to stay any more. They were numbered and not named for what they hold, and most reach nothing that a found input does not.

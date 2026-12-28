@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fuzz every parser of data that can come from a stranger (docs/fuzzing.md).
 #   scripts/fuzz.sh [seconds per target, 600] [target...]
-#   scripts/fuzz.sh --minimize [target...]   keep the smallest set of inputs
+#   scripts/fuzz.sh --minimize [target...]   keep a small set that reaches every edge
 # Needs a nightly compiler and cargo-fuzz. New inputs go to fuzz/corpus; a
 # crash is kept in fuzz/artifacts and fails the run. KUNAI_FUZZ_JOBS targets
 # run side by side. KUNAI_FUZZ_LOGS keeps the logs. KUNAI_FUZZ_NEW is another
@@ -18,10 +18,12 @@ BIN=$(ls -d fuzz/target/*-unknown-linux-gnu/release | head -1)
 if [ -n "$MIN" ]; then
   for t in "$@"; do
     NEW=$(mktemp -d)
-    ASAN_OPTIONS=detect_leaks=0 "$BIN/$t" -set_cover_merge=1 -max_len=8192 "$NEW" "fuzz/corpus/$t" >"$LOGS/min-$t" 2>&1 || { tail -5 "$LOGS/min-$t"; exit 1; }
+    # Edges count, not how often each was passed: that made it four times as
+    # many. The second round brings back what a run on its own had missed.
+    for how in set_cover_merge merge; do
+      ASAN_OPTIONS=detect_leaks=0 "$BIN/$t" -$how=1 -use_counters=0 -max_len=1000000 -rss_limit_mb=4096 "$NEW" "fuzz/corpus/$t" >"$LOGS/min-$t" 2>&1 || { tail -5 "$LOGS/min-$t"; exit 1; }
+    done
     echo "$t: $(find "fuzz/corpus/$t" -type f | wc -l) inputs, now $(find "$NEW" -type f | wc -l)"
-    # Seeds made by hand have names of their own, and stay.
-    find "fuzz/corpus/$t" -type f -regextype posix-extended ! -regex '.*/[0-9a-f]{40}' -exec cp {} "$NEW/" \;
     rm -rf "fuzz/corpus/$t"; mv "$NEW" "fuzz/corpus/$t"; chmod 755 "fuzz/corpus/$t"
   done
   exit

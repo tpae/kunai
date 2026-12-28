@@ -1,6 +1,6 @@
 //! A server with a relay in front that counts its bytes, and a block address
 //! that is a web server of its own over the same store.
-#![allow(dead_code)]
+#![allow(dead_code, reason = "every test file has this module, and each uses a part of it")]
 
 use kunai_server::{AppState, Config};
 use std::collections::HashSet;

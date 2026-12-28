@@ -89,7 +89,7 @@ pub fn build_file_with(name: &str, data: &[u8], exec: bool, key: &NodeKey, chunk
     (c, blocks)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "what one step down the tree needs, each used once")]
 pub(super) fn over_pieces(
     name: &str,
     leaves: &[Cid],

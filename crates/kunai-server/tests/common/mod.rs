@@ -1,6 +1,6 @@
 //! A `kunai-server` process of its own, with its operator address, so that
 //! a test can stop, kill and start it again and read all it wrote.
-#![allow(dead_code)]
+#![allow(dead_code, reason = "every test file has this module, and each uses a part of it")]
 
 use kunai_cli::Instance;
 use kunai_core::keys::Seed;

@@ -155,7 +155,7 @@ fn state_from(s: &Seed, index: u32, ipns: &[u8], head: &[u8], version: &[u8], no
 /// head record and latest version record: they are verified here before
 /// anything is signed on top of them. For a new pin pass empty arrays.
 #[wasm_bindgen]
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "JavaScript passes them one by one")]
 pub fn prepare_publish(s: &[u8], index: u32, text: &str, lang: &str, title: Option<String>, ipns: &[u8], head: &[u8], version: &[u8], now: f64) -> R<JsValue> {
     let sd = seed(s)?;
     let prev = if ipns.is_empty() { None } else { Some(state_from(&sd, index, ipns, head, version, now)?) };

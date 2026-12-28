@@ -153,7 +153,6 @@ pub fn wait_cmd(json: bool, instance: &str, link: &str, after: Option<u64>, time
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn diff_cmd(json: bool, inst: &Instance, r: &Reader, from: Option<u64>, to: Option<u64>, path: &str, name_only: bool) -> Result<()> {
     let new = dir::open_version(inst, &to.map_or(r.clone(), |n| r.at(Which::Number(n))))?;
     // The version it was built on: the first parent of a merge.

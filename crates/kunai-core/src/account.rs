@@ -300,7 +300,7 @@ fn cut(s: &str, max: usize) -> String {
 
 impl Row {
     /// A row for a pin of this seed.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "the columns of one row")]
     pub fn new(seed: &Seed, i: u64, name: &str, kind: &str, size: u64, n: u64, created: u64, updated: u64) -> Row {
         Row { i, pin: seed.pin_key(i).public().to_vec(), name: cut(name.trim(), MAX_NAME), kind: kind.into(), size, n, created, updated, ..Default::default() }
     }

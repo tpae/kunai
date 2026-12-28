@@ -38,7 +38,7 @@ fn config_dir() {
 /// and one server's garbage collection there deletes blocks another has put
 /// but not pinned yet. An instance has its node to itself, so tests that use
 /// Kubo take turns; without it they run side by side.
-struct Turn(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+struct Turn(#[expect(dead_code, reason = "held until it is dropped")] std::sync::MutexGuard<'static, ()>);
 
 thread_local!(static MY_TURN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
 

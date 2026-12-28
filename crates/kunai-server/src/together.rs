@@ -220,7 +220,7 @@ fn start_writing(f: &File) {
 fn start_writing(_: &File) {}
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used, reason = "a test fails by it")]
 mod tests {
     use super::*;
 

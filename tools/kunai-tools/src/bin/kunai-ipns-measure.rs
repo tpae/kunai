@@ -245,7 +245,7 @@ fn now_ms() -> u64 {
 
 /// One CSV row. `kind` is `probe` (regular round), `followup` (shortly after
 /// an update, to time propagation), `publish` or `republish`.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one row, or the options of one run")]
 fn row(out: &mut impl Write, ts: u64, pin: &str, target: &str, kind: &str, ok: bool, ms: u64, seen: Option<u64>, expected: u64, err: &str) -> Result<()> {
     writeln!(
         out,
@@ -309,7 +309,7 @@ fn sleep_until_ms(t: u64) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one row, or the options of one run")]
 fn run(
     kubo: &str,
     state_path: &str,

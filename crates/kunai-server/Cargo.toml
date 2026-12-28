@@ -17,7 +17,6 @@ object_store.workspace = true
 thiserror.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "multipart", "json", "query"] }
 serde.workspace = true
-serde_bytes.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
@@ -38,6 +37,7 @@ libc = "0.2"
 toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
 
 [dev-dependencies]
+serde_bytes.workspace = true
 axum.workspace = true
 tokio.workspace = true
 tempfile.workspace = true

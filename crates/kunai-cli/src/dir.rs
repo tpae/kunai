@@ -241,7 +241,7 @@ pub fn build_update(
     Ok(TreeDraft { root, blocks: out.0, pieces: out.1, summary, least: out.2, findings: vec![] })
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "what one step of the walk needs, each used once")]
 fn build_against(
     path: &str,
     name: &str,

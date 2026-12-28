@@ -1,7 +1,7 @@
 //! Two OpenTimestamps calendars and two sources of Bitcoin block headers, as
 //! far as kunai asks them, on ports of this machine. A block here has a header
 //! with a Merkle root and a time, and no work in it.
-#![allow(dead_code)]
+#![allow(dead_code, reason = "every test file has this module, and each uses a part of it")]
 
 use kunai_core::cids::sha256;
 use kunai_core::util::put_varint;

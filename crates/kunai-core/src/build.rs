@@ -207,7 +207,7 @@ pub fn prepare_publish_tree(
 /// `fields` are the commit's author, committer, extra headers and message,
 /// stored as raw bytes in `meta.git`, so the version's commit ID is the
 /// commit's. `None` synthesizes them, as for any other version.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "the parts of one version")]
 pub fn prepare_publish_commit(
     seed: &Seed,
     index: u64,
@@ -304,7 +304,7 @@ pub fn prepare_head(seed: &Seed, index: u64, prev: Option<&PinState>, names: &Na
 /// A version on the default branch, and the head that moves the branch to it.
 /// `rekeyed` is the pin's new list of re-keyed paths, if it changes; the
 /// epoch of new versions is this version's.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "the parts of one version")]
 pub(crate) fn finish(
     seed: &Seed,
     index: u64,
@@ -433,7 +433,7 @@ pub struct OnBranch {
 /// The commit that puts `root` on `name`, on top of `rec`, the version that
 /// `names` have it at. The title stays; `findings` are what the scan found
 /// in what the commit changes.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "the parts of one version")]
 pub fn prepare_on_branch(
     seed: &Seed,
     index: u64,
@@ -461,7 +461,7 @@ pub fn prepare_on_branch(
 /// [`prepare_commit`] for a pin that is a single file: its text, and the
 /// version's metadata with the commit's fields in `meta.git`. Returns the
 /// content block too.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "the parts of one version")]
 pub fn prepare_commit_text(
     seed: &Seed,
     index: u64,

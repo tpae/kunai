@@ -93,14 +93,14 @@ pub struct Writing<'a> {
 
 impl std::ops::Deref for Writing<'_> {
     type Target = Connection;
-    #[allow(clippy::expect_used)]
+    #[expect(clippy::expect_used, reason = "only `drop` takes the connection out")]
     fn deref(&self) -> &Connection {
         self.c.as_ref().expect("held until the drop")
     }
 }
 
 impl std::ops::DerefMut for Writing<'_> {
-    #[allow(clippy::expect_used)]
+    #[expect(clippy::expect_used, reason = "only `drop` takes the connection out")]
     fn deref_mut(&mut self) -> &mut Connection {
         self.c.as_mut().expect("held until the drop")
     }

@@ -142,7 +142,7 @@ pub(super) struct Edit {
     pub(super) mode: Option<String>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "what one step down the tree needs, each used once")]
 pub(super) fn rebuild(
     src: &mut Fetch,
     old: Option<&Child>,

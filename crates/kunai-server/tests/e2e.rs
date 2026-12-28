@@ -102,7 +102,6 @@ fn kubo() -> Option<kunai_server::kubo::Kubo> {
 /// Give a node every block an instance has: some other IPFS node that has
 /// fetched the pins, and whose gateway a reader may use. (The instance's own
 /// node holds no content.)
-#[allow(dead_code)]
 fn fetched_by(kubo: &str, cfg: &Config) {
     let db = kunai_server::db::Db::open(&format!("{}/kunai.db", cfg.data)).unwrap();
     let store = kunai_server::store::Store::open_for_tests(cfg).unwrap();

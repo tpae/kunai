@@ -1,7 +1,7 @@
 //! An instance that writes down all it is sent and all it logs, and a check that
 //! nothing of that, nor of what it stores, ties one pin to another.
 
-#![allow(dead_code)]
+#![allow(dead_code, reason = "every test file has this module, and each uses a part of it")]
 
 use crate::common::{Srv, start_with};
 use kunai_core::cids;

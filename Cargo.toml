@@ -35,11 +35,11 @@ subtle = { version = "2", default-features = false }
 regex-lite = "0.1"
 similar = "3"
 anyhow = "1"
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "blocking", "multipart", "json", "query"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "blocking", "json"] }
 clap = { version = "4.6", features = ["derive", "env"] }
 kunai-cli = { path = "crates/kunai-cli" }
 axum = "0.8"
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
 object_store = { version = "0.14", features = ["aws"] }
 tracing = "0.1"

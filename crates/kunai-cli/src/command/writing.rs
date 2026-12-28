@@ -3,7 +3,7 @@
 use super::*;
 
 /// Publish one text as a pin of its own.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "the options of one command")]
 pub fn publish_text(
     instance: &str,
     json: bool,
@@ -32,7 +32,7 @@ pub fn publish_text(
 }
 
 /// Publish one text as the next version of a pin.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "the options of one command")]
 pub fn update_text(
     instance: &str,
     json: bool,

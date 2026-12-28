@@ -376,7 +376,7 @@ pub(super) fn spans_cut(src: &mut Fetch, c: &Child, start: u64, end: u64) -> Res
 
 /// What one list says of the bytes `held` (from, to) of a file, as far as
 /// `want` needs it.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "what one step down the tree needs, each used once")]
 pub(super) fn piece_spans(
     src: &mut Fetch,
     key: &NodeKey,

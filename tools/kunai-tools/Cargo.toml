@@ -11,7 +11,7 @@ kunai-core.workspace = true
 kunai-cli.workspace = true
 anyhow.workspace = true
 clap.workspace = true
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["multipart", "query"] }
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true

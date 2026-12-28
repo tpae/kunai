@@ -155,7 +155,6 @@ impl Job {
 
     /// One file's new text on the branch `name`, which is at `record`, in one
     /// version: also when that has to bring the branch up to the keys of now.
-    #[allow(clippy::too_many_arguments)]
     fn edit(seed: Seed, index: u64, state: PinState, name: &str, cid: &Cid, record: VersionRecord, commit: Commit) -> Result<Job> {
         if !name.starts_with(kunai_core::names::BRANCHES) {
             return Err(Error::Invalid("a tag stays as it is".into()));
@@ -403,7 +402,7 @@ impl Rekey {
 
     /// To bring the branch or tag `name` up to the keys the pin has now.
     /// `at` is the version it is at, and `record` that version's record.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "JavaScript passes them one by one")]
     pub fn catch_up(seed: &[u8], index: u32, ipns: &[u8], head: &[u8], version: &[u8], name: &str, at: &str, record: &[u8], now: f64) -> crate::R<Rekey> {
         let sd = crate::seed(seed)?;
         let p = sd.pin_key(index as u64).pin_id();
@@ -416,7 +415,7 @@ impl Rekey {
     /// To put `text` in the file at `path` of the branch `name`, or with no
     /// `text` to take the file out. The branch is at the version `at`, whose record is `record`. `author` and `message` go
     /// into the commit; an empty message says which file changed.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "JavaScript passes them one by one")]
     pub fn edit(
         seed: &[u8],
         index: u32,

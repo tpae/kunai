@@ -94,7 +94,7 @@ fn a_measured_child() {
     if std::env::var_os(TWO_CORES).is_some() {
         two_cores();
     }
-    #[allow(clippy::zombie_processes)] // wait4 below waits for it
+    #[expect(clippy::zombie_processes, reason = "wait4 below waits for it")]
     let child = c.spawn().unwrap();
     let mut status = 0;
     // SAFETY: a plain system call on a child of ours that nobody else waits for.

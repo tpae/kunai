@@ -617,6 +617,7 @@ Every key a user needs derives from one 32-byte seed. The seed lives in the brow
 - **To the agent it is a seed like any other.** It has pins, an account pin and an account key of its own, and could have agents of its own. HKDF is one-way: it does not lead to its owner's seed, nor to that of another agent, and opens none of their pins.
 - **The owner derives it again from the name.** `kunai pins --agent <name>` lists the agent's pins, and `--agent <name>` before or after any command uses the agent's seed for it. `KUNAI_AGENT` does the same, for git too. The names are kept in the owner's account pin, sealed, in [`index/agents`](#what-is-in-it), so every device of the owner knows them. A name that is not there is refused, so that a typing error does not open an empty account.
 - **The file** is one that is not there yet, with mode 0600. The seed is not printed unless `--print` asks for it.
+- **The text says that it is an agent's:** `kunai-seed-v1:…#agent`. The mark is no part of the key, and every reader of a seed takes the text with it or without. A machine that uses such a seed, and an owner who uses `--agent`, links each new pin to the account of that seed before anything of the pin is sent, so that it is kept (see [Plans and accounts](#plans-and-accounts)). `--account=false` does not. If the instance starts no more accounts for that address today (`new_accounts`), the pin is published without one, and the command says so (D391). The instance learns that the agent's pins belong together, as with any account.
 - **Nothing the instance is sent or stores ties the agent to its owner:** no name, no common key, no claim. What it can see is what it sees of anybody: from which address requests come, and when. An owner who opens an agent's pins does it from their own address.
 - **This cannot be taken back for pins the agent already made.** Whoever has the seed can read, change and remove them. The owner can re-key them, which shuts out who had their links and not who has the seed, and can stop handing the seed out. An owner who has to be sure publishes the content again as a pin of their own.
 
@@ -1419,7 +1420,8 @@ kunai publish notes.md             prints the pin's address; nobody else can ope
 cat context.md | kunai publish -
 kunai publish ./project            a folder
 kunai publish --share 7d notes.md  publishes, then makes a share link
-kunai publish --source <pin or link> notes.md   names what it was made with; again for more
+kunai publish --source <pin> notes.md   names what it was made with; again for more; - for the links in KUNAI_LINK
+kunai publish --account notes.md   links the pin to your account, so that it is kept
 kunai publish --after notes.md     names a recent Bitcoin block: not made before it
 kunai publish --no-compress ./logs a pin whose content is never compressed
 kunai compression <pin> [on|off]   says or changes that for blocks made from now on
@@ -1432,21 +1434,21 @@ kunai share <pin> [path]           makes a share link for the pin, or for one fi
       --label <text>               a note only you can read
       --allow-fork                 whoever has the link may make a fork
 kunai links <pin>                  lists the pin's share links
-kunai unshare <pin> <id>           revokes one (also: kunai unshare <link>)
+kunai unshare <pin> <id>           revokes one (also: kunai unshare - < link.txt)
 
 kunai stamp <pin> [--version <n>]  sends the version's hash to OpenTimestamps calendars and keeps the proof
       --upgrade                    completes a pending proof; without a pin, all on this machine
 kunai proof <pin or link>          checks it: Existed by <time>, block <height>, and the calendars
 kunai compare <A> <B>              of two pins or links: each one's block and content ID, and which block is earlier
 
-kunai fork <link> [--no-history]   a pin of your own with what the link shows, which says where it is from
+kunai fork - < link.txt            a pin of your own with what the link shows, which says where it is from
 
 kunai update <pin> notes.md        a new version; for a folder, uploads only what changed
-kunai get <pin or link>            fetches, verifies signatures and hashes, decrypts locally
-kunai get <link> -o ./copy         writes a verified copy of a folder
-kunai get <link>/files/src/a.rs    prints one file; a directory prints its listing
-kunai get <link>/files/model.bin --range 0-1023   these bytes, fetching only the blocks that hold them
-kunai wait <link>                  waits for the next version and prints it, checked as get does
+kunai get - < link.txt             fetches, verifies signatures and hashes, decrypts locally
+kunai get - -o ./copy < link.txt   writes a verified copy of a folder
+kunai get <pin>/files/src/a.rs     prints one file; a directory prints its listing
+kunai get <pin>/files/model.bin --range 0-1023   these bytes, fetching only the blocks that hold them
+kunai wait - < link.txt            waits for the next version and prints it, checked as get does
       --after <n>                  the first version after that number; default: what the link shows now
       --timeout 30s|10m|2h         gives up after this long; default: never
       --exec '<command>'           goes on, and runs the command for each new version
@@ -1475,6 +1477,9 @@ kunai account | claim | unclaim    your account's plan and usage; link pins to i
 - `verify` also prints the **content ID**, the git ID that the version holds for what was opened: of a file its blob ID, of a folder its tree ID. Two pins with the same content have the same one, whoever published them. For a folder it is what the signer states, checked as far as the names were read. The proof's result is beside it, does not change whether `verify` passes, and is `not asked` with `--gateway`.
 - `verify --gateway` reads blocks and IPNS records from any public IPFS gateway. For a share link the grant still comes from the instance; the owner needs no instance at all.
 - **`wait`** asks with the lookup ID alone. When the instance says that the pin's record changed, the CLI reads the record and the version and checks them as `get` does; the versions between are given one by one. It ends with 0 after printing a version, with **3** when `--timeout` ran out, with 1 when the link ended or anything failed (2 is a bad command line). An instance that is away is asked again for five minutes. `--exec` runs `sh -c '<command>'` with the content on standard input, or the JSON form with `--json`, and `KUNAI_NUMBER`, `KUNAI_VERSION` and `KUNAI_PIN` in its environment, never the link; a command that fails ends the wait.
+- **A link that is an argument** works all the same. The command says once, on standard error, how to do without (D393).
+- **Whether the pin is kept.** `publish`, `update`, `fork` and `git push` say on one line of standard error whether the instance keeps the pin, and if not, on which day it goes and how to keep it: `kunai claim`. `--account` links a new pin to the account of the key; `--account=false` does not, where an agent's seed would (see [Agent seeds](#agent-seeds)).
+- **A new link** is to be passed on, and the last line on standard error says so: a model takes what a command printed for something that its reader saw (D392).
 - **The first run.** `publish` on a machine with no key makes one, readable by its owner alone, says once on standard error where the file is and how to back it up, and never prints the seed. Several that start at once make one key between them.
 - **Directories.** `publish` and `update` take a directory. `.git` is always skipped. Left out by default, with a line that says what and how many: what `.gitignore` files name (in any directory, with git's rules; global excludes and `.git/info/exclude` are not read), system files, files that may hold secrets such as `.env`, dependencies and build output. The list is `kunai-core::pick`, the same as the browser's folder chooser. `--include-all` keeps all of them; `--no-ignore` keeps only what `.gitignore` names. `update` uses the same rules, so a pin made with `--include-all` is updated with it. Names are normalized to NFC and must be valid names; non-UTF-8 names are refused. Symlinks are stored as symlinks, never followed; other special files are skipped with a note. Empty directories are left out, as in git.
 - **Files over 256 KiB** stay on the disk until they are sent (see [Big files](#big-files)).
@@ -1522,6 +1527,7 @@ kunai account | claim | unclaim    your account's plan and usage; link pins to i
 - **The key** stays in the key file or `KUNAI_SEED`, where the command reads it. No tool prints it.
 - **What a tool cannot do.** There is no argument for `--allow-secrets`, for `--accept-rollback` or for writing a file. A person can do these on the command line. An unknown argument is refused, and no value is read as an option.
 - **Content from a share link** is put between two lines with a random word and called data from another party, not instructions. This is a hint to the model, not a barrier.
+- **`account`** of `publish` and `fork` is `--account` or `--account=false`. Left out, the machine's seed decides, as on the command line.
 - **Links** go to the command in `KUNAI_LINK`, never as an argument, and any other argument that holds one is refused.
 - **A client that goes away** before the answer has its call dropped: the command is stopped and nothing is answered. `kunai mcp` ends after what it started, so nothing runs on once it is gone. Where it is itself ended by a signal, Linux ends its commands with it; elsewhere one runs on until it is done, a `wait` for up to its `timeout_seconds`. What a call had already done stays done, a published version too.
 - **`wait`** returns after `timeout_seconds` (default 50) when nothing changed, as an ordinary result with the number to go on from.

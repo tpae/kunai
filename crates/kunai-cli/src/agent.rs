@@ -46,7 +46,7 @@ pub fn make(base: &str, name: &str, file: Option<PathBuf>, print: bool) -> Resul
         bail!("{} exists, and a key never goes over a file", f.display());
     }
     account::add_agent(&at(base), &seed, name).context("no seed was made, because its agent's name could not be kept in your account")?;
-    let theirs = seed.agent(name)?.to_text();
+    let theirs = seed.agent(name)?.to_agent_text();
     if let Some(f) = &file {
         write_secret(f, &theirs)?;
     }
@@ -63,7 +63,8 @@ pub fn say(a: &Agent) {
         );
     }
     eprintln!(
-        "It opens and changes the pins that this agent makes, and none of yours. You open them with `--agent {0}`; `kunai pins --agent {0}` lists them.\n\
+        "Its pins are linked to an account of its own, so that the instance keeps them; `--account=false` publishes one without.\n\
+         It opens and changes the pins that this agent makes, and none of yours. You open them with `--agent {0}`; `kunai pins --agent {0}` lists them.\n\
          This cannot be taken back for pins the agent already made: whoever has the seed keeps it. You can re-key those pins\n\
          (`kunai --agent {0} rekey <pin>`), which shuts out who has their links but not who has the seed, and stop handing the seed out.",
         a.agent

@@ -504,10 +504,11 @@ pub fn publish_tree_new(
     inst: &Instance,
     seed: &Seed,
     title: Option<String>,
-    account: bool,
+    account: impl Into<crate::Linking>,
     build: &dyn Fn(&NodeKey) -> Result<TreeDraft>,
     progress: Progress,
 ) -> Result<TreePublished> {
+    let account = account.into();
     let mut st = local_state();
     for _ in 0..64 {
         let index = st.next_index;
@@ -518,14 +519,12 @@ pub fn publish_tree_new(
             continue;
         }
         let draft = build(&build::root_key(seed, index, None).squeezing(!inst.plain))?;
-        if account {
-            inst.claim(seed, index, "claim")?;
-        }
+        let linked = account.link(inst, seed, index)?;
         match send(inst, seed, index, None, &draft, title.clone(), progress) {
             Ok((p, sent, answer)) => {
                 save_local_state(&st)?;
                 inst.record_seq(&p.pin, p.seq);
-                return Ok(TreePublished { published: published(inst, &p, &answer), sent, summary: draft.summary });
+                return Ok(TreePublished { published: published(inst, &p, &answer, linked), sent, summary: draft.summary });
             }
             Err(PublishError::Conflict(_)) => continue,
             Err(PublishError::Other(e)) => return Err(e),
@@ -556,7 +555,7 @@ pub fn update_tree(
         match send(inst, seed, index, Some(&state), &draft, title, progress) {
             Ok((p, sent, answer)) => {
                 inst.record_seq(pin, p.seq);
-                return Ok(TreePublished { published: published(inst, &p, &answer), sent, summary: draft.summary });
+                return Ok(TreePublished { published: published(inst, &p, &answer, false), sent, summary: draft.summary });
             }
             Err(PublishError::Conflict(_)) => continue,
             Err(PublishError::Other(e)) => return Err(e),

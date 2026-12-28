@@ -105,7 +105,7 @@ kunai links <pin>                         # the pin's links: what each covers, w
 kunai unshare <pin> <link or its ID>      # turn one off
 kunai publish --share 7d notes.md         # publish and share at once
 kunai share <pin> --allow-fork            # whoever has the link may make a pin of their own from it
-kunai fork <link>                         # does that; the fork says where it is from
+kunai fork - < link.txt                   # does that; the fork says where it is from
 kunai publish --no-compress ./logs        # see below; kunai compression <pin> on|off for one that exists
 ```
 
@@ -194,14 +194,14 @@ curl https://<instance>/agents.txt                # all of this, for an agent th
 The response headers name the pin (`Kunai-Pin`), the version (`Kunai-Version`)
 and its number (`Kunai-Number`). A request like this shows the server the
 token, and it decrypts what was asked for in memory to answer.
-`kunai get <link>` keeps the token on your machine: it fetches ciphertext,
+`kunai get - < link.txt` keeps the token on your machine: it fetches ciphertext,
 checks every hash and signature, and decrypts there.
 
 To follow a link: every answer has an `ETag`, and `If-None-Match` answers 304
-while nothing changed. `kunai wait <link>` waits for the next version the way
+while nothing changed. `kunai wait` waits for the next version the way
 `kunai get` reads it, and `--exec '<command>'` runs a command for each.
 
-`kunai stamp <pin>` has a version timestamped, and `kunai proof <link>` checks by when it existed, against Bitcoin
+`kunai stamp <pin>` has a version timestamped, and `kunai proof` checks by when it existed, against Bitcoin
 and without trusting the instance ([SPEC.md](SPEC.md#timestamps)). `kunai share` stamps what it shares.
 `kunai publish --source <link>` names what a text was made with, and `--after` a recent Bitcoin block, before which it was not made.
 A link need not be on the command line: `-` reads it from standard input, and `KUNAI_LINK` holds it.

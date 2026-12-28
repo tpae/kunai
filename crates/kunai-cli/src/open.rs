@@ -24,7 +24,7 @@ pub struct Reader {
 }
 
 pub const PRIVATE: &str = "this pin is private. Its owner can create a share link for it.";
-pub const DEAD_LINK: &str = "this link does not work: it may have expired or been turned off";
+pub const DEAD_LINK: &str = "this link does not work: it may have expired or been turned off, or it was not copied letter for letter";
 
 impl Reader {
     /// A pin this seed made.

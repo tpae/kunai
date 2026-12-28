@@ -172,6 +172,27 @@ fn an_address_starts_so_many_accounts_a_day() {
     assert_eq!((status, e["error"].as_str()), (429, Some("new_accounts")), "{e}");
 }
 
+/// An agent's key links its pins unasked. An instance that starts no more
+/// accounts today is no reason not to publish, and is one when it was asked for.
+#[test]
+fn an_agent_publishes_also_when_no_account_can_be_started() {
+    let s = with("", "accounts_per_address_per_day = 1");
+    s.inst().claim(&Seed::generate(), 0, "claim").unwrap();
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("a.txt"), "hello").unwrap();
+    let publish = |more: &[&str]| {
+        let mut c = std::process::Command::new(common::bins().join("kunai"));
+        c.arg("publish").args(more).arg("a.txt").current_dir(home.path());
+        c.env("KUNAI_INSTANCE", &s.base).env("KUNAI_CONFIG_DIR", home.path().join("cfg")).env("KUNAI_SEED", Seed::generate().to_agent_text());
+        let o = c.output().unwrap();
+        (o.status.success(), String::from_utf8(o.stderr).unwrap())
+    };
+    let (ok, err) = publish(&[]);
+    assert!(ok && err.contains("no more new accounts") && err.contains("will not be kept"), "{err}");
+    let (ok, err) = publish(&["--account"]);
+    assert!(!ok && err.contains("too many new accounts"), "{err}");
+}
+
 /// Days ago, for a pin and for the day the instance got this limit.
 fn age(s: &Server, pin: &PinId, days: u64) {
     sql(

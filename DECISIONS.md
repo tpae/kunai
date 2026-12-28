@@ -3842,3 +3842,32 @@ A 304 may unwrap no key, and which branch or tag a link follows is sealed with t
 - It waits now. A killed program cannot delay that: the system clears it away.
 - Two more ways were found while looking. Ended by a signal, `kunai mcp` stopped nothing, and a `wait` ran on for up to its `timeout_seconds`, 50 when left out. Linux has a way to end a program with the thread that started it (`PR_SET_PDEATHSIG`), and that is used. And `kunai fork` started itself again when git's variables were set, so the kill hit the wrong one of two. It takes its own place now (`exec`).
 - On macOS and Windows the second still holds for a `kunai mcp` that is ended by a signal. A client that closes the input, as the protocol says, is served right on all of them.
+
+### D391: an agent's seed says that it is one, and its pins are kept
+
+- What an agent's first publish did, and does: with `--account` the pin is linked and kept; without, a key that the machine made itself makes a pin that is removed after 90 days unless somebody opens it through a link. A pin made with an agent's seed was in the owner's `kunai pins --agent <name>` in both cases. All of it is in `tests/seeds.rs`.
+- The date was printed, to an agent, which works on and is gone when the day comes. So a machine with an agent's seed links its pins unasked. The default of a person's own key stays: linking tells the instance which pins belong together, and that is theirs to choose.
+- A machine has to know what its seed is. HKDF gives 32 bytes like any others, so `kunai key agent` writes `#agent` after the text. It is no part of the key, travels with a copy into a CI secret, and needs no second file that would be left behind. A kunai from before refuses such a text; seeds without the mark work as they did.
+- `--account=false` and not a new flag. Only `new_accounts` lets the publish go on without: it is the one refusal that the agent did not cause and cannot cure today. With `--account` it is an error, as it was asked for.
+- Every publish says whether the pin is kept, also when it is. A fork made by git said nothing before, and gave `removed_after: null` for a pin that was going to be removed.
+
+### D392: the last thing said of a new link is to pass it on
+
+- In five runs of the plan that changes, the writer said its link within two steps of having it three times out of ten, and seven to ten steps later the other seven. Each time it had written "the link is above": it took a command's output for something its reader sees.
+- So the command that made the link ends with a line that says otherwise, the skill file has it as its first rule, and the tools' descriptions say "in your next message, before you call anything else". "Write it in your answer" was read as the last answer.
+
+### D393: a link as an argument works, and is spoken of once
+
+- Models put links on the command line because every example did. The examples show `- < link.txt` first now. The command says it once in a run and goes on: a refusal would break scripts, and a person alone on their machine loses nothing.
+- Plain `curl <link>` stays as it is in `agents.txt`. It is the way that needs nothing installed.
+
+### D394: a refused fork names what is no way round it
+
+- An agent that was refused published the text it had read as a pin of its own, with `source`. The refusal says now that this is not what the link allows, and whom to ask. It is a request, as the permission is: whoever can read can copy.
+- The link is checked before a key is made. A refusal used to leave a new key file on the machine, with four lines about backing it up in front of the reason.
+- "This link does not work" says in the CLI that a letter may be wrong. A model had copied one of 43 wrong, twice, and then published a copy.
+
+### D395: a real timestamp takes a person two days, so a script holds the thread
+
+- Every test of a proof so far used a calendar and headers of its own, or the reference client's old examples. None saw one of ours complete. `scripts/real-timestamp.sh` begins one, writes down what to check, and finishes it a day later. It is in no gate: it speaks to the outside and takes a day.
+- The second opinion is the official client, without a node: it says which block has to have which merkle root, and the script looks that up at two sources. The check was tried on the client's own completed example, and on the pending proof, which the client takes for the file that it is.

@@ -60,15 +60,27 @@ publish, you need it.
 or, where no release is signed yet, with Rust:
   cargo install --git https://github.com/tpae/kunai kunai-cli --locked
   export KUNAI_INSTANCE={{URL}}
-  kunai get LINK                         read, checked
-  kunai wait LINK --after 3 --timeout 10m  the next version; ends with 3 if none
-  kunai publish notes.md --share 7d      publish, and print a link for others
+  kunai get - < link.txt                 read, checked, with LINK in that file:
+                                         an argument can be read by every user of
+                                         the machine. KUNAI_LINK=LINK works too
+  kunai wait - --after 3 --timeout 10m < link.txt
+                                         the next version; ends with 3 if none
+  kunai publish notes.md --share 7d      publish, and print a link for others.
+                                         Pass it on in your next message: whoever
+                                         you work for does not see what a command
+                                         printed, and it is not shown again
   kunai update <pin ID> -                a new version, from standard input
   kunai mcp                              all of it as tools, over MCP
 Somebody else's link cannot be written to. To change what it shows and send
 that back, make a pin of your own from it. It says where it is from:
-  kunai fork LINK --share 7d             if /about says "fork": true
+  kunai fork - --share 7d < link.txt     if /about says "fork": true. If not, ask
+                                         who gave you LINK for one that allows it,
+                                         and do not publish a copy instead
   kunai update <the new pin ID> -        your version; the new link shows it
+Each publish says on one line whether the pin is kept. One that is linked to no
+account is removed on the day named there, unless somebody opens it through a
+link: kunai publish --account, or kunai claim <pin ID> afterwards, keeps it. A
+key made by kunai key agent does so by itself.
 The first publish makes a key on your machine and says where it is. Never
 print it or send it to anybody.
 

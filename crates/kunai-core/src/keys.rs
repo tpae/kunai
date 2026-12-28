@@ -70,6 +70,9 @@ impl Eq for Secret {}
 
 /// Prefix of a seed written as text (key files, exports).
 pub const SEED_TEXT_PREFIX: &str = "kunai-seed-v1:";
+/// After the text of a seed that `kunai key agent` made. It is no part of the
+/// key: it tells the program that reads it whose it is.
+pub const AGENT_MARK: &str = "#agent";
 
 /// The 32-byte root secret. Never leaves the device except as an export
 /// file or wrapped under a passkey.
@@ -101,10 +104,19 @@ impl Seed {
     pub fn to_text(&self) -> String {
         format!("{SEED_TEXT_PREFIX}{}", b64url(&self.0.0))
     }
-    /// Accepts the prefixed form and, for key files written before it, the
-    /// bare base64url form.
+    /// [`Seed::to_text`] of an agent's seed, which says that it is one.
+    pub fn to_agent_text(&self) -> String {
+        format!("{}{AGENT_MARK}", self.to_text())
+    }
+    /// Whether this text says that its seed is an agent's.
+    pub fn is_agent_text(s: &str) -> bool {
+        s.trim().ends_with(AGENT_MARK)
+    }
+    /// Accepts the prefixed form, with the mark of an agent's seed or without,
+    /// and, for key files written before it, the bare base64url form.
     pub fn from_text(s: &str) -> Result<Self> {
         let s = s.trim();
+        let s = s.strip_suffix(AGENT_MARK).unwrap_or(s);
         Ok(Seed(Secret(key_from_b64url(s.strip_prefix(SEED_TEXT_PREFIX).unwrap_or(s))?)))
     }
     pub fn pin_key(&self, index: u64) -> PinKey {
@@ -252,6 +264,11 @@ mod seed_text_tests {
         assert_eq!(Seed::from_text(bare).unwrap().as_bytes(), s.as_bytes());
         assert_eq!(Seed::from_text(&format!("{t}\n")).unwrap().as_bytes(), s.as_bytes());
         assert!(Seed::from_text("kunai-seed-v2:abc").is_err());
+        // An agent's says so, and is the same key.
+        let a = s.to_agent_text();
+        assert_eq!(Seed::from_text(&format!("{a}\n")).unwrap().as_bytes(), s.as_bytes());
+        assert!(Seed::is_agent_text(&format!("{a}\n")) && !Seed::is_agent_text(&t));
+        assert!(Seed::from_text(&format!("{t}#other")).is_err() && Seed::from_text(&format!("{a}{AGENT_MARK}")).is_err());
         // A key file is something the scanner recognizes.
         assert_eq!(crate::scan::scan(&t).iter().map(|f| f.kind).collect::<Vec<_>>(), vec!["Kunai key"]);
     }

@@ -151,6 +151,53 @@ pub fn owner_seed(create: bool) -> Result<Seed> {
     }
 }
 
+/// Whether the seed in use says that it is an agent's (D391).
+pub fn agents_seed() -> bool {
+    acting().is_some() || std::env::var("KUNAI_SEED").or_else(|_| std::fs::read_to_string(key_dir().join("seed"))).is_ok_and(|s| Seed::is_agent_text(&s))
+}
+
+/// Whether a new pin is linked to the account of the key that makes it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Linking {
+    #[default]
+    No,
+    Asked,
+    /// What an agent's seed does unasked: a pin that nobody opens in time is
+    /// removed, and no person reads what an agent is told about that.
+    Usual,
+}
+
+impl From<bool> for Linking {
+    fn from(asked: bool) -> Self {
+        if asked { Linking::Asked } else { Linking::No }
+    }
+}
+
+impl Linking {
+    /// `--account`, `--account=false` or neither.
+    pub fn of(asked: Option<bool>) -> Self {
+        asked.map_or_else(|| if agents_seed() { Linking::Usual } else { Linking::No }, Into::into)
+    }
+    pub fn yes(self) -> bool {
+        self != Linking::No
+    }
+    /// Link pin `index`, before anything of it is sent. Unasked, an instance
+    /// that takes no more new accounts today is no reason not to publish.
+    /// Whether it is linked now.
+    pub(crate) fn link(self, inst: &Instance, seed: &Seed, index: u64) -> Result<bool> {
+        if !self.yes() {
+            return Ok(false);
+        }
+        match inst.claim(seed, index, "claim") {
+            Err(e) if self == Linking::Usual && e.downcast_ref::<pace::Refused>().is_some_and(|r| r.code.as_deref() == Some("new_accounts")) => {
+                eprintln!("{} takes no more new accounts from this address today: publishing without one", inst.base);
+                Ok(false)
+            }
+            r => r.map(|_| true),
+        }
+    }
+}
+
 /// Write a file that is not there yet, for its owner alone, and on the disk
 /// when this returns: a key must not be lost to a power cut a moment later.
 /// Whoever sees the file sees all of it.
@@ -644,24 +691,35 @@ pub struct Published {
     /// When the instance removes the pin if nobody opens it through a link:
     /// it is linked to no account. Unix seconds.
     pub removed_after: Option<u64>,
+    /// This command linked the pin to an account.
+    #[serde(skip)]
+    pub linked: bool,
 }
 
-/// What the owner of a pin without an account is told when it is published.
-pub fn say_unclaimed(answer: &Value, address: &str) {
-    say_kept(answer["unclaimed"]["removed_after"].as_u64(), address);
-}
-
-pub fn say_kept(removed_after: Option<u64>, address: &str) {
-    if let Some(t) = removed_after {
-        let day = kunai_core::util::rfc3339(t);
-        eprintln!(
-            "This pin is linked to no account: the instance removes it after {} unless somebody opens it through a share link. To keep it: kunai claim {address}",
-            day.get(..10).unwrap_or(&day)
-        );
+impl Published {
+    pub fn say_kept(&self) {
+        say_kept(self.removed_after, self.linked, &self.address);
     }
 }
 
-pub(crate) fn published(inst: &Instance, p: &Prepared, answer: &Value) -> Published {
+/// What is said, on one line, with everything that is published: whether the
+/// instance keeps the pin, and what to do when it does not. `linked`: this
+/// command linked it.
+pub fn say_kept(removed_after: Option<u64>, linked: bool, address: &str) {
+    match removed_after {
+        Some(t) => {
+            let day = kunai_core::util::rfc3339(t);
+            eprintln!(
+                "This pin will not be kept: it is linked to no account, and the instance removes it after {} unless somebody opens it through a share link. To keep it: kunai claim {address}",
+                day.get(..10).unwrap_or(&day)
+            );
+        }
+        None if linked => eprintln!("This pin will be kept: it is linked to the account of this key."),
+        None => eprintln!("This pin will be kept: the instance does not remove it for being old or unopened."),
+    }
+}
+
+pub(crate) fn published(inst: &Instance, p: &Prepared, answer: &Value, linked: bool) -> Published {
     Published {
         pin: p.pin.to_string(),
         n: p.n,
@@ -670,6 +728,7 @@ pub(crate) fn published(inst: &Instance, p: &Prepared, answer: &Value) -> Publis
         address: links::format(&inst.base, &Target::Latest(p.pin)),
         permanent: links::format(&inst.base, &Target::Version(p.version_cid)),
         removed_after: answer["unclaimed"]["removed_after"].as_u64(),
+        linked,
     }
 }
 
@@ -696,12 +755,12 @@ pub fn plain_wanted() -> bool {
 
 /// Publish a new pin under the next free index of this seed.
 pub fn publish_new(inst: &Instance, seed: &Seed, text: &[u8], meta: Meta, findings: &[Finding]) -> Result<Published> {
-    publish_new_in(inst, seed, text, meta, findings, false)
+    publish_new_in(inst, seed, text, meta, findings, Linking::No)
 }
 
 /// The same; with `account`, the pin is linked to the seed's account first,
 /// so that it is never a pin without one.
-pub fn publish_new_in(inst: &Instance, seed: &Seed, text: &[u8], meta: Meta, findings: &[Finding], account: bool) -> Result<Published> {
+pub fn publish_new_in(inst: &Instance, seed: &Seed, text: &[u8], meta: Meta, findings: &[Finding], account: Linking) -> Result<Published> {
     let mut st = local_state();
     for _ in 0..64 {
         let index = st.next_index;
@@ -721,14 +780,12 @@ pub fn publish_new_in(inst: &Instance, seed: &Seed, text: &[u8], meta: Meta, fin
             &inst.with,
             now(),
         )?;
-        if account {
-            inst.claim(seed, index, "claim")?;
-        }
+        let linked = account.link(inst, seed, index)?;
         match inst.publish(&p) {
             Ok(a) => {
                 save_local_state(&st)?;
                 inst.record_seq(&p.pin, p.seq);
-                return Ok(published(inst, &p, &a));
+                return Ok(published(inst, &p, &a, linked));
             }
             // Another device took this index between the probe and the publish.
             Err(PublishError::Conflict(_)) => continue,
@@ -759,7 +816,7 @@ pub fn update(inst: &Instance, seed: &Seed, pin: &PinId, text: &[u8], meta: Opti
         match inst.publish(&p) {
             Ok(a) => {
                 inst.record_seq(pin, p.seq);
-                return Ok(published(inst, &p, &a));
+                return Ok(published(inst, &p, &a, false));
             }
             // Someone published in between: fetch the new head and rebase.
             Err(PublishError::Conflict(_)) => continue,

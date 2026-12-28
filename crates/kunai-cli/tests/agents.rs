@@ -84,7 +84,7 @@ fn the_end_of_the_time_is_not_a_failure_and_has_a_code_of_its_own() {
     let (_, link) = shared(&m, "one\n");
     let t = Instant::now();
     let (code, out, err) = ended(spawn(&other, &["wait", &link, "--timeout", "1s"]), 5);
-    assert_eq!((code, out.as_str(), err.trim()), (Some(3), "", "no newer version than 1 yet"));
+    assert_eq!((code, out.as_str(), err.lines().last()), (Some(3), "", Some("no newer version than 1 yet")));
     assert!((900..2500).contains(&t.elapsed().as_millis()), "{:?}", t.elapsed());
     let (code, out, _) = ended(spawn(&other, &["--json", "wait", &link, "--timeout", "0"]), 5);
     let j: serde_json::Value = serde_json::from_str(&out).unwrap();

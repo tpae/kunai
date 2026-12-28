@@ -19,11 +19,25 @@ pub fn all<const N: usize>(args: [Option<&str>; N]) -> Result<[String; N]> {
     for (to, arg) in out.iter_mut().zip(args) {
         *to = match arg {
             Some("-") => line()?,
-            Some(l) => l.to_string(),
+            Some(l) => argument(l),
             None => set.next().context(NONE)?.to_string(),
         };
     }
     Ok(out)
+}
+
+/// A link, or a pin, that was an argument. A link is taken all the same, and
+/// the first one of a run brings a word about the ways without (D393).
+pub fn argument(l: &str) -> String {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    if is_share_link(l) {
+        SAID.call_once(|| {
+            eprintln!(
+                "kunai: every user of this machine can read a link that is an argument. Next time, with the link in a file of yours: kunai get - < link.txt; or set {ENV}."
+            )
+        });
+    }
+    l.to_string()
 }
 
 /// The links in `KUNAI_LINK`.

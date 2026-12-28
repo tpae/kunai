@@ -102,7 +102,7 @@ impl Patience {
                     let v = json(r).unwrap_or_default();
                     let why = kunai_core::util::shown(v["message"].as_str().unwrap_or("too many requests"));
                     if start.elapsed() + wait > self.max_wait {
-                        bail!(
+                        let text = format!(
                             "429 Too Many Requests: {url}: {why}; gave up after waiting {} s: it asks for {} s more, and {} allows {} s; {}",
                             start.elapsed().as_secs(),
                             wait.as_secs_f64().ceil(),
@@ -110,6 +110,7 @@ impl Patience {
                             self.max_wait.as_secs(),
                             self.advice
                         );
+                        return Err(Refused { status: 429, code: v["error"].as_str().map(str::to_string), text }.into());
                     }
                     (asked, Some(why))
                 }

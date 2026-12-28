@@ -42,10 +42,12 @@ enum Cmd {
         /// Language: markdown, text, rust, python, ... Guessed when omitted.
         #[arg(long)]
         lang: Option<String>,
-        /// Link the new pin to your account on this instance, so your
-        /// account's plan applies to it (see `kunai account`). Off by default.
-        #[arg(long)]
-        account: bool,
+        /// Link the new pin to your account on this instance: it is kept, and
+        /// your account's plan applies to it (see `kunai account`). Without
+        /// this a pin that nobody opens is removed after some time. An agent's
+        /// key does it unasked; `--account=false` does not.
+        #[arg(long, value_name = "true|false", num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        account: Option<bool>,
         /// Do not compress what this pin holds, now or in later versions (see
         /// `kunai compression`).
         #[arg(long)]
@@ -220,9 +222,10 @@ enum Cmd {
         /// Take only the version that the link shows, also of a repository.
         #[arg(long)]
         no_history: bool,
-        /// Link the new pin to your account on this instance.
-        #[arg(long)]
-        account: bool,
+        /// Link the new pin to your account on this instance, as `kunai
+        /// publish` does.
+        #[arg(long, value_name = "true|false", num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        account: Option<bool>,
         /// Make a share link for the fork too, which ends after 1h, 7d, ... or
         /// never.
         #[arg(long, value_name = "EXPIRES")]
@@ -453,7 +456,7 @@ impl Made {
         let mut sources: Vec<kunai_core::records::Cited> = vec![];
         let mut set = vec![];
         for s in &self.sources {
-            if s == "-" { set.extend(given::set()?) } else { set.push(s.clone()) }
+            if s == "-" { set.extend(given::set()?) } else { set.push(given::argument(s)) }
         }
         for (i, s) in set.iter().enumerate() {
             // The link itself is not repeated: an error may be logged.
@@ -557,7 +560,7 @@ fn publish_text(
     file: &str,
     title: Option<String>,
     lang: Option<String>,
-    account: bool,
+    account: Option<bool>,
     no_compress: bool,
     life: Option<Option<u64>>,
     allow_secrets: bool,
@@ -570,6 +573,7 @@ fn publish_text(
     let mut inst = Instance::new(instance).with_fresh(fresh(false));
     inst.plain |= no_compress;
     inst.with = made.with(&inst)?;
+    let account = Linking::of(account);
     let p = publish_new_in(&inst, &seed, &text, meta_for(&lang, title), &found, account)?;
     let pin = kunai_core::pinid::PinId::parse(&p.pin)?;
     account::pin_changed(&inst.base, &seed, &pin);
@@ -601,7 +605,7 @@ fn update_text(
     let p = update(&inst, &seed, &pin, &text, meta, &found)?;
     account::pin_changed(&inst.base, &seed, &pin);
     print(json, &p, |p| println!("{}", p.permanent))?;
-    kunai_cli::say_kept(p.removed_after, &p.address);
+    p.say_kept();
     Ok(())
 }
 
@@ -721,7 +725,7 @@ fn compare_cmd(json: bool, instance: &str, a: Option<&str>, b: Option<&str>) -> 
 
 /// By the link alone, or by the pin and what names the link in its list.
 fn unshare_cmd(json: bool, instance: &str, pin: Option<&str>, link: Option<&str>) -> Result<()> {
-    let first = pin.map(|p| if p == "-" { given::one(Some(p)) } else { Ok(p.to_string()) }).transpose()?;
+    let first = pin.map(|p| if p == "-" { given::one(Some(p)) } else { Ok(given::argument(p)) }).transpose()?;
     let (pin, link) = match (first, link) {
         (Some(p), None) if given::is_share_link(&p) => (None, p),
         (Some(p), None) => (Some(p), given::one(None).context("give the link itself, or the pin and the link's ID")?),
@@ -805,8 +809,14 @@ fn share_cmd(inst: &Instance, seed: &kunai_core::keys::Seed, pin: &kunai_core::p
         None => "has no end".into(),
     };
     let window = l.window.map(|w| format!(", or {} after it is first used", human_span(w))).unwrap_or_default();
-    eprintln!("this link shows {} and {ends}{window}. Keep it: it cannot be shown again. ID {}", covers(&l.path), l.short);
+    eprintln!("this link shows {} and {ends}{window}. ID {}", covers(&l.path), l.short);
     Ok(l)
+}
+
+/// The last thing that is said of a new link. A model takes what a command
+/// printed for something that its reader saw (D392).
+fn pass_on() {
+    eprintln!("Pass the link on now, before anything else: it cannot be shown again, and whoever you work for does not see what this command printed.");
 }
 
 /// A link for a pin just published. The pin is there whatever happens now.
@@ -831,9 +841,9 @@ fn print_published<T: serde::Serialize>(
         j["share"] = serde_json::to_value(l)?;
     }
     print(json, &j, |_| println!("{}", link.as_ref().map_or(address, |l| &l.link)))?;
-    let after = j["removed_after"].as_u64().or_else(|| j["published"]["removed_after"].as_u64());
-    kunai_cli::say_kept(after, address);
+    p.say_kept();
     if link.is_some() {
+        pass_on();
         let (me, version, pin) = (seed.clone(), kunai_core::cids::parse(&p.version)?, kunai_core::pinid::PinId::parse(&p.pin)?);
         stamp::after_share(inst, seed, move |_| Reader::owner(&me, &pin, Which::Version(version)));
     }
@@ -1241,6 +1251,7 @@ fn run() -> Result<()> {
             let seed = load_seed(true)?;
             let mut inst = Instance::new(&cli.instance).with_fresh(fresh(false));
             inst.plain |= no_compress;
+            let account = Linking::of(account);
             inst.with = made.with(&inst)?;
             let p = repo::publish_tree_new(
                 &inst,
@@ -1316,7 +1327,9 @@ fn run() -> Result<()> {
             )?;
             account::pin_changed(&inst.base, &seed, &pin);
             report_upload(&p);
-            print(json, &p, |p| println!("{}", p.published.permanent))
+            print(json, &p, |p| println!("{}", p.published.permanent))?;
+            p.published.say_kept();
+            Ok(())
         }
         Cmd::Get { link, output, range, of, accept_rollback } => {
             let (l, inst) = parse_link(&given::one(link.as_deref())?, &cli.instance)?;
@@ -1408,6 +1421,7 @@ fn run() -> Result<()> {
             };
             let made = share_cmd(&inst, &seed, &pin, &ask, allow_secrets)?;
             print(json, &made, |m| println!("{}", m.link))?;
+            pass_on();
             let me = seed.clone();
             stamp::after_share(&inst, &seed, move |inst| of.of(inst, Reader::owner(&me, &pin, Which::Latest)?));
             Ok(())
@@ -1420,8 +1434,9 @@ fn run() -> Result<()> {
             let (l, from) = parse_link(&given::one(link.as_deref())?, &cli.instance)?;
             let from = from.with_fresh(fresh(false));
             let to = Instance::new(&cli.instance).with_fresh(fresh(false));
-            let seed = load_seed(true)?;
-            let f = fork::fork(&from, &to, &seed, &l, fork::How { account, no_history }, &repo::show_progress)?;
+            let account = Linking::of(account);
+            let f = fork::fork(&from, &to, || load_seed(true), &l, fork::How { account, no_history }, &repo::show_progress)?;
+            let seed = load_seed(false)?;
             warn(&f.found, "line");
             eprintln!("forked from {}, version {}: the fork says so to everybody who can read it", f.forked_from.pin, f.forked_from.version);
             let link = life.map(|l| share_new(&to, &seed, &f.published, l, allow_secrets)).transpose()?;

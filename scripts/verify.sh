@@ -581,6 +581,10 @@ s16() {
   t -p kunai-cli --test stores
   step "S16 B: nothing outlives kunai mcp, ten times over"
   for _ in $(seq 10); do t -p kunai-cli --test mcp; done
+  step "S16 C: which pins are kept, a new link, a link as an argument, a fork that is not allowed"
+  t -p kunai-core --lib -- seed_text
+  t -p kunai-cli --test seeds --test cli --test forks
+  t -p kunai-server --test abuse -- account keep_it
 }
 
 case "${1:-all}" in

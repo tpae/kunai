@@ -171,6 +171,11 @@ fn target(db: &mut GitDb, src: &str, name: &str) -> Result<Target> {
     Ok(Target { id, tags, end, what: (kind != "commit").then_some(kind) })
 }
 
+/// The plan and what the pin stores.
+fn usage(poster: &Poster, seed: &Seed, index: u64, base: &str) -> Result<Value> {
+    poster.ask("/api/v1/usage", &mut || Ok(build::prepare_usage(&seed.pin_key(index), base, crate::now())?.encode()))
+}
+
 /// How far back a push looks for what is there before it asks git to.
 const NEAR: usize = 64;
 
@@ -350,7 +355,7 @@ impl<'a> Pusher<'a> {
         // Pushes go to the instance even when reads come from a gateway.
         let blocks = Arc::new(Once::new(Arc::new(InstanceBlocks::new(&s.base))));
         let poster = Poster::new(&s.base);
-        let usage = poster.ask("/api/v1/usage", &mut || Ok(build::prepare_usage(&seed.pin_key(index), &s.base, crate::now())?.encode()))?;
+        let usage = usage(&poster, seed, index, &s.base)?;
         let mut p = Pusher {
             s,
             dry_run: opts.dry_run,
@@ -441,7 +446,13 @@ impl<'a> Pusher<'a> {
             );
         }
         let new = self.new_commits()?;
+        let mut linked = false;
         if self.state.is_none() {
+            if let Some(l) = self.s.linking.filter(|l| l.yes() && !self.dry_run) {
+                linked = l.link(&crate::Instance::new(&self.s.base), &self.seed, self.index)?;
+                // The account's plan is the one that counts from here on.
+                self.usage = usage(&self.poster, &self.seed, self.index, &self.s.base)?;
+            }
             self.s.note(&format!("new pin {}: nobody else can open it until `kunai share {}/p/{}` makes a link", self.s.pin, self.s.base, self.s.pin));
         }
         let extra: Vec<(Oid, String)> =
@@ -495,7 +506,9 @@ impl<'a> Pusher<'a> {
             }
             self.s.note(&format!("{at} of {} commits published", new.len()));
         }
-        crate::say_unclaimed(&self.answer, &format!("{}/p/{}", self.s.base, self.s.pin));
+        if self.s.linking.is_some() {
+            crate::say_kept(self.answer["unclaimed"]["removed_after"].as_u64(), linked, &format!("{}/p/{}", self.s.base, self.s.pin));
+        }
         Ok(())
     }
 

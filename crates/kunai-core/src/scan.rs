@@ -121,6 +121,14 @@ fn candidates(text: &[u8]) -> Vec<(usize, u32)> {
     out
 }
 
+/// [`scan`] of a file's bytes: nothing if it is not text.
+pub fn scan_bytes(data: &[u8]) -> Vec<Finding> {
+    if data.contains(&0) {
+        return vec![];
+    }
+    std::str::from_utf8(data).map(scan).unwrap_or_default()
+}
+
 pub fn scan(text: &str) -> Vec<Finding> {
     let found = candidates(text.as_bytes());
     if found.is_empty() {

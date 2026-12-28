@@ -484,17 +484,8 @@ pub const HISTORY_PAGE: u64 = 50;
 
 /// `2026-12-21 14:03 UTC`, without a date library.
 pub fn utc(ts: u64) -> String {
-    let (days, secs) = ((ts / 86_400) as i64, ts % 86_400);
-    // Howard Hinnant's civil_from_days.
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    let secs = ts % 86_400;
+    let (y, m, d) = kunai_core::util::civil_from_days((ts / 86_400) as i64);
     format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", secs / 3600, secs / 60 % 60)
 }
 

@@ -627,16 +627,8 @@ struct EntryOut {
     cid: String,
 }
 
-fn kind_name(c: &Child) -> &'static str {
-    match c.entry.kind {
-        Kind::File | Kind::Chunked if c.entry.exec => "exec",
-        Kind::File | Kind::Chunked => "file",
-        k => k.as_str(),
-    }
-}
-
 fn entry_out(c: &Child) -> EntryOut {
-    EntryOut { name: c.entry.name.clone(), kind: kind_name(c), size: c.entry.size, cid: c.cid.to_string() }
+    EntryOut { name: c.entry.name.clone(), kind: tree::kind_name(c), size: c.entry.size, cid: c.cid.to_string() }
 }
 
 #[derive(Serialize)]
@@ -822,7 +814,7 @@ impl Version {
             let entries = f.dir.as_ref().map(|d| tree::list_dir(src, d)).transpose()?;
             Ok(Some(ResolvedOut {
                 path: segs.join("/"),
-                kind: kind_name(&f.child),
+                kind: tree::kind_name(&f.child),
                 entries: entries.map(|e| e.iter().map(entry_out).collect()),
                 entry: entry_out(&f.child),
                 top: entry_out(&f.top),

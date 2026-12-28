@@ -624,7 +624,7 @@ impl<'a> Pusher<'a> {
                 key = key.child(part, floors.at(&at));
             }
             let (child, blocks) = tree::build_file(path.rsplit('/').next()?, data, mode == "100755", &key).ok()?;
-            Some(Sealed { child, blocks, found: build::findings(path, &crate::dir::scan_file(data)) })
+            Some(Sealed { child, blocks, found: build::findings(path, &kunai_core::scan::scan_bytes(data)) })
         });
         self.ready = files.into_iter().zip(sealed).filter_map(|(f, s)| Some((f, s?))).collect();
         Ok(())

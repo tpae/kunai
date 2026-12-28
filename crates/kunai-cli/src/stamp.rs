@@ -122,15 +122,8 @@ impl Servers {
             let ask = self.http.post(format!("{c}/digest")).body(asked.value().to_vec());
             self.answer(ask, asked.value()).and_then(|a| Proof::begin(&asked, a).map_err(|e| e.to_string()))
         });
-        let (mut proof, mut failed): (Option<Proof>, _) = (None, vec![]);
-        for (c, r) in self.calendars.list().iter().zip(said) {
-            match (r, &mut proof) {
-                (Ok(p), None) => proof = Some(p),
-                (Ok(p), Some(all)) => all.join(p).map_err(refused)?,
-                (Err(why), _) => failed.push(Failed { calendar: c.clone(), why }),
-            }
-        }
-        Ok((proof, failed))
+        let (proof, failed) = Proof::gather(self.calendars.list().iter().zip(said)).map_err(refused)?;
+        Ok((proof, failed.into_iter().map(|(c, why)| Failed { calendar: c.clone(), why }).collect()))
     }
 
     /// Ask the calendars that a pending proof names what they have now.

@@ -100,6 +100,25 @@ pub struct Entry {
     pub mode: Option<String>,
 }
 
+/// What a list calls the kind of an entry: a program is `exec`, and how a
+/// file is stored does not matter.
+pub fn kind_name(c: &Child) -> &'static str {
+    match c.entry.kind {
+        Kind::File | Kind::Chunked if c.entry.exec => "exec",
+        Kind::File | Kind::Chunked => "file",
+        k => k.as_str(),
+    }
+}
+
+/// The CIDs a repository block links to, with repeats (a directory can
+/// hold two files with the same bytes). Raw blocks link to nothing.
+pub fn links_of(cid: &Cid, bytes: &[u8]) -> Vec<Cid> {
+    if cid.codec() != crate::cids::DAG_CBOR {
+        return vec![];
+    }
+    Linking::decode(bytes).map(Linking::links).unwrap_or_default()
+}
+
 impl Entry {
     pub fn oid(&self) -> Oid {
         self.git.as_slice().try_into().unwrap_or([0; 20])

@@ -120,7 +120,7 @@ pub fn get_repo(json: bool, inst: &Instance, rv: &dir::RepoVersion, path: &str, 
     let at = dir::resolve(inst, rv, path)?;
     let v = match &at {
         _ if !json => return wait::write_plain(inst, &at, &mut std::io::stdout()),
-        dir::At::File(c) => serde_json::json!({ "path": path, "kind": dir::kind_name(c), "size": c.entry.size, "text": wait::text_of(inst, c)? }),
+        dir::At::File(c) => serde_json::json!({ "path": path, "kind": kunai_core::tree::kind_name(c), "size": c.entry.size, "text": wait::text_of(inst, c)? }),
         dir::At::Dir(node) => wait::entries(&dir::list(inst, node)?).into(),
     };
     print(true, &v, |_| {})

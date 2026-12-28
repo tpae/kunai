@@ -42,7 +42,7 @@ impl Secrets {
         let files = std::mem::take(&mut self.waiting);
         self.bytes = 0;
         for f in crate::par::map(&files, |(path, data)| match data {
-            Ok(data) => build::findings(path, &crate::dir::scan_file(data)),
+            Ok(data) => build::findings(path, &kunai_core::scan::scan_bytes(data)),
             Err(found) => found.clone(),
         }) {
             self.found.extend(f);

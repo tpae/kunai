@@ -282,8 +282,7 @@ impl Job {
 }
 
 fn secrets(path: &str, data: &[u8]) -> Vec<Finding> {
-    let hits = if data.contains(&0) { vec![] } else { std::str::from_utf8(data).map(scan::scan).unwrap_or_default() };
-    build::findings(path, &hits)
+    build::findings(path, &scan::scan_bytes(data))
 }
 
 // --- For the page ---------------------------------------------------------------

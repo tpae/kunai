@@ -146,21 +146,13 @@ pub fn scan_files(files: &BTreeMap<String, FileNode>) -> Result<Vec<(String, usi
     Ok(found.into_iter().collect::<Result<Vec<Vec<_>>>>()?.into_iter().flatten().collect())
 }
 
-/// [`scan_file`] of a file, wherever its bytes are.
+/// [`kunai_core::scan::scan_bytes`] of a file, wherever its bytes are.
 pub fn scan_node(f: &FileNode) -> Result<Vec<kunai_core::scan::Finding>> {
     match f {
-        FileNode::File { data, .. } => Ok(scan_file(data)),
+        FileNode::File { data, .. } => Ok(kunai_core::scan::scan_bytes(data)),
         FileNode::Disk { path, .. } => std::fs::File::open(path).and_then(pieces::scan).with_context(|| format!("reading {}", path.display())),
         FileNode::Symlink(_) => Ok(vec![]),
     }
-}
-
-/// Possible secrets in one file of a repository: none if it is not text.
-pub fn scan_file(data: &[u8]) -> Vec<kunai_core::scan::Finding> {
-    if data.contains(&0) {
-        return vec![];
-    }
-    std::str::from_utf8(data).map(kunai_core::scan::scan).unwrap_or_default()
 }
 
 // ---------------------------------------------------------------- building an update
@@ -507,17 +499,6 @@ pub fn list(src: &dyn Source, node: &Node) -> Result<Vec<Child>> {
     Ok(tree::list_dir(&mut |x: &Cid| src.block(x), node)?)
 }
 
-pub fn kind_name(c: &Child) -> &'static str {
-    match c.entry.kind {
-        Kind::File | Kind::Chunked if c.entry.exec => "exec",
-        Kind::File | Kind::Chunked => "file",
-        Kind::Dir => "dir",
-        Kind::Symlink => "symlink",
-        Kind::Gitlink => "gitlink",
-        Kind::Part => "part",
-    }
-}
-
 // ---------------------------------------------------------------- history of a path
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -553,7 +534,7 @@ pub fn path_history(src: &dyn Source, r: &Reader, path: &str) -> Result<Vec<Path
             version: cid.to_string(),
             created: rv.record.created,
             change,
-            kind: c.map(kind_name),
+            kind: c.map(tree::kind_name),
             size: c.map(|c| c.entry.size),
             git: c.map(|c| git::hex(&c.entry.git)),
         };

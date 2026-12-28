@@ -70,7 +70,7 @@ pub fn records(b: &[u8]) {
     let c = cbor_cid(b);
     let _ = verify::verify_version_any(&c, b);
     let _ = verify::verify_head(&pin(), &c, b);
-    let _ = kunai_server::gc::links(&c, b);
+    let _ = kunai_core::tree::links_of(&c, b);
 }
 
 /// A version record that its owner signed, whatever is in it.
@@ -381,7 +381,7 @@ pub fn car(b: &[u8]) {
             while let Some((c, block)) = d.next_block()? {
                 cids::check(&c, &block)?;
                 let _ = car::links(&c, &block);
-                let _ = kunai_server::gc::links(&c, &block);
+                let _ = kunai_core::tree::links_of(&c, &block);
             }
         }
         d.finish()

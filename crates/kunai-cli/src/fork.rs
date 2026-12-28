@@ -211,7 +211,7 @@ fn look(src: &mut tree::Fetch, top: &Child) -> Result<(Summary, Vec<Finding>)> {
                 }
                 // One of several blocks is too long to be read here for this.
                 Kind::File => {
-                    let hits = dir::scan_file(&tree::read_file(src, &c)?);
+                    let hits = kunai_core::scan::scan_bytes(&tree::read_file(src, &c)?);
                     found.extend(hits.into_iter().map(|h| Finding { n: 0, path: path.clone(), line: h.line as u64, kind: h.kind.to_string() }));
                 }
                 _ => {}

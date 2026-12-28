@@ -67,17 +67,6 @@ pub(super) async fn readme(s: &AppState, children: &[Child]) -> Option<(String, 
 
 // ---------------------------------------------------------------- listings
 
-pub(super) fn kind_name(c: &Child) -> &'static str {
-    match c.entry.kind {
-        Kind::File | Kind::Chunked if c.entry.exec => "exec",
-        Kind::File | Kind::Chunked => "file",
-        Kind::Dir => "dir",
-        Kind::Symlink => "symlink",
-        Kind::Gitlink => "gitlink",
-        Kind::Part => "part",
-    }
-}
-
 /// A name for a line of the plain-text index: quoted, with C escapes, when
 /// it holds a control character, a quote or a backslash (as git does).
 pub fn quote_name(n: &str) -> String {
@@ -105,7 +94,7 @@ pub(super) fn index_text(children: &[Child]) -> String {
     let mut out = String::new();
     for c in children {
         let slash = if c.entry.kind == Kind::Dir { "/" } else { "" };
-        out.push_str(&format!("{}\t{}\t{}{slash}\n", kind_name(c), c.entry.size, quote_name(&c.entry.name)));
+        out.push_str(&format!("{}\t{}\t{}{slash}\n", kunai_core::tree::kind_name(c), c.entry.size, quote_name(&c.entry.name)));
     }
     out
 }
@@ -113,7 +102,7 @@ pub(super) fn index_text(children: &[Child]) -> String {
 pub(super) fn entry_json(c: &Child) -> serde_json::Value {
     serde_json::json!({
         "name": c.entry.name,
-        "kind": kind_name(c),
+        "kind": kunai_core::tree::kind_name(c),
         "size": c.entry.size,
         "cid": c.cid.to_string(),
         "git": kunai_core::git::hex(&c.entry.git),
@@ -130,7 +119,7 @@ pub(super) fn listing_json(s: &AppState, v: &VersionRow, base: &str, path: &str,
             j["entries"] = children.iter().map(entry_json).collect();
         }
         Found::Small(c, _) | Found::Large(c) | Found::Gitlink(c) => {
-            j["kind"] = kind_name(c).into();
+            j["kind"] = kunai_core::tree::kind_name(c).into();
             j["entry"] = entry_json(c);
             j["raw"] = s.url(&format!("{base}/raw/{}", encode_path(path))).into();
         }

@@ -208,7 +208,7 @@ Not merged:
 
 | | Result |
 | --- | --- |
-| Every test, debug, on each commit of F that changes code (two were checked with the commit after them) | 574 passed, 0 failed, 7 ignored, four times |
+| Every test, debug, at four commits of F: after items 1 to 3, after each half of 7, and after 4 and 8. The commits between them were checked with the next of these, and items 5 and 6 at the end | 574 passed, 0 failed, 7 ignored, each time |
 | The same at the end | **575 passed,** 0 failed, 7 ignored |
 | Every test, release | **566 passed,** 0 failed, 16 ignored by name, 9 of them for want of kill points. No warning in the build |
 | Browser | 31 of 31 runs passed |
@@ -216,11 +216,16 @@ Not merged:
 | The vectors, made again by the second implementation | the same bytes |
 | Stores of sessions 9 to 13, each written by that session's own programs (`scripts/older-stores.sh`), at the end of A to E | read, verified, given a new version; `fsck` finds nothing |
 | The IPNS measurement tool against a fake gateway | passes |
-| Docker: the image, Compose, the replica, the alerts, and `scripts/agents-test.sh` | not finished when this was written |
+| The server's tests with a real, offline Kubo | 244 passed, 0 failed, 2 ignored |
+| The server's and the CLI's tests with their blocks in MinIO | 244 and 176 passed, 0 failed |
+| Docker: the image, the Compose stack, its replica, the alerts in a real Prometheus | pass |
+| `scripts/agents-test.sh`: 13 tools, the commands of docs/agents.md, Claude Code and Codex | passes |
+
+Compose and `agents-test.sh` failed at first: the image's build had filled the sandbox's disk to over 90%, where kunai refuses new pins by design. They passed once space was free. The IPNS check failed once, beside the browser tests, which had its port.
 
 **Not run, and why**
 
-- **`scripts/verify.sh all` in one go.** The parts above were run one by one; the older gates s2 to s15 run mostly the same tests. The server's suite against a real Kubo and against MinIO, the scale tests and the load tests were not run.
+- **`scripts/verify.sh all` in one go.** The parts above were run one by one; the older gates s2 to s15 run mostly the same tests. The scale tests, the load tests and the conformance tests of IPFS's gateways were not run.
 - **No new fuzzing.** The kept inputs were run after the files were split, without a failure.
 - **Real power cuts, a real CDN, the public IPFS network:** need a server.
 - **macOS and Windows:** nothing was run there. `kunai mcp` changed on them too.

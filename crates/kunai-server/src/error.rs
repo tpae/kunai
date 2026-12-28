@@ -187,8 +187,8 @@ impl IntoResponse for ApiError {
     }
 }
 
-/// Whether a client asks for errors as JSON. Releases of the CLI and the git
-/// helper from before there was a choice do not say so and need it.
+/// Whether a client asks for errors as JSON. The CLI and the git helper do not
+/// say so in `Accept` and need it: they are told by their name.
 pub fn wants_json(h: &HeaderMap) -> bool {
     let is = |k, f: fn(&str) -> bool| h.get(k).and_then(|v| v.to_str().ok()).is_some_and(f);
     is(header::ACCEPT, |a| a.contains("application/json")) || is(header::USER_AGENT, |u| ["kunai-cli/", "git-remote-kunai/"].iter().any(|k| u.starts_with(k)))

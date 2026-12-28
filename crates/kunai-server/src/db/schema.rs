@@ -319,7 +319,7 @@ pub fn version_of(path: &std::path::Path) -> Result<i64> {
 /// to 4 (and 0, which only the first milestones wrote) index protocol 1
 /// pins, some of them public plaintext: they are never migrated or guessed at.
 /// Version 5 belongs to a store with blocks under `blocks/` and a Kubo that
-/// holds content (before session 8).
+/// holds content (until layout 1).
 pub(super) fn check_version(c: &Connection) -> Result<()> {
     let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     let pins: bool = c.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pins'")?.exists([])?;

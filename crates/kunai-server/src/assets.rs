@@ -106,7 +106,7 @@ pub fn manifest() -> &'static str {
 /// The first 16 digits of the manifest's SHA-256. Assets are served at
 /// `/static/<build>/<name>`, so a page and every module it imports (relative
 /// imports stay inside the same build directory) always come from the same
-/// build, and all of them can be cached forever.
+/// build, and all of them can be cached for good.
 pub fn build_id() -> &'static str {
     &APP.build
 }

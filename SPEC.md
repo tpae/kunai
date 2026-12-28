@@ -77,19 +77,18 @@ One `kunai-core` is used by the server, the CLI, and the browser. Hash and signa
 - **Kubo is Go.** Replacing it with a Rust libp2p node is possible later and is not worth the risk in v1.
 - **No Rust frontend framework.** Pages are server-rendered HTML. That is lighter than shipping a WASM app.
 
-**Likely crates** (pin versions at build time)
+**Crates**
 
 | Need | Crate |
 | --- | --- |
 | HTTP server | `axum`, `tokio`, `tower` |
-| Index database | SQLite through `sqlx` |
+| Index database | SQLite through `rusqlite` |
 | Block store (R2 or local disk) | `object_store` |
 | Kubo RPC | `reqwest` |
 | Signatures | `ed25519-dalek` |
 | Encryption and key derivation | `chacha20poly1305`, `hkdf`, `sha2` |
 | CIDs and records | `cid`, `multihash`, `serde_ipld_dagcbor` |
-| IPNS records | `rust-ipns`, or a small in-house encoder if it does not build for wasm32 |
-| Passkeys, server side | `webauthn-rs` |
+| IPNS records | An encoder of our own |
 | Markdown, sanitizing, highlighting | `pulldown-cmark`, `ammonia`, a lexer of our own |
 | HTML templates | `maud` |
 | CLI | `clap` |
@@ -122,7 +121,7 @@ Every pin is encrypted. No record, block, request or answer says whether a pin i
 
 **Version record**
 
-A small DAG-CBOR block, deterministically encoded and signed by the pin key. Its CID is the permanent ID of that version.
+A small DAG-CBOR block, deterministically encoded and signed by the pin key. Its CID is the ID of that version and never changes.
 
 | Field | Meaning |
 | --- | --- |
@@ -377,7 +376,7 @@ A repository pin's version names a root **tree block**. Every directory is one D
 | `exec` | The executable bit; only files may set it |
 | `git` | The git object ID of the child (blob, tree or commit), 20 bytes. 20 zero bytes for a `part` and for nothing else |
 | `epoch` | The epoch of the child's key: 0 unless the path was re-keyed. For a `part`, 0 |
-| `mode` | Left out, except where an old tool wrote another git mode than the one in the table below: `040000` for a `dir`, `100664` for a file without `exec`. Clients from before session 10 do not open a tree with such an entry |
+| `mode` | Left out, except where an old tool wrote another git mode than the one in the table below: `040000` for a `dir`, `100664` for a file without `exec`. Clients older than this field do not open a tree with such an entry |
 
 **Kinds** and the block a link names:
 
@@ -1295,8 +1294,8 @@ The server adds what a plain store cannot: 410 for a removed block and 451 for a
 **IPNS**
 
 - **Signed by the user, published by kunai.** The client signs the record and the server puts it to the DHT through Kubo’s routing API. The server never holds a pin key.
-- **Long validity, frequent republish.** DHT nodes drop any record after 48 hours, whatever its validity says. Records are therefore signed with a validity of one year and re-put by a background task every 12 hours. Sources: [IPNS concepts](https://docs.ipfs.tech/concepts/ipns), [IPNS record spec](https://specs.ipfs.tech/ipns/ipns-record/).
-- **Renewal.** A record’s validity is refreshed whenever the author publishes or opens “your pins”, which re-signs quietly.
+- **Long validity, frequent republish.** DHT nodes drop any record after 48 hours, whatever its validity says. Records are therefore signed with a validity of 100 years and re-put by a background task every 12 hours. Sources: [IPNS concepts](https://docs.ipfs.tech/concepts/ipns), [IPNS record spec](https://specs.ipfs.tech/ipns/ipns-record/).
+- **No renewal.** Every publish signs a new record. Nothing is signed again without one, so a pin whose author is gone still resolves.
 - **Not needed for reads.** The instance answers share links from its index, not from a DHT lookup, so reads are fast.
 
 **Fallback if IPNS disappoints**

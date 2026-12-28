@@ -536,7 +536,7 @@ pub fn own_page(s: &AppState) -> Response {
         div #pin hidden {}
         (f.rail(s))
     };
-    page(shell(s, "Private pin · kunai", "own", main))
+    page(shell(s, "Pin · kunai", "own", main))
 }
 
 /// What a page shows at its path.

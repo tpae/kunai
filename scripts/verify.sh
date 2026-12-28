@@ -168,7 +168,7 @@ m7() {
   scripts/compose-test.sh
 }
 
-# Review fixes after milestone 7 (REPORT.md, "Review fixes"). Each test
+# Review fixes after milestone 7 (docs/history/reports/iteration-1.md, "Review fixes"). Each test
 # below failed on the code before its fix.
 fixes() {
   step "Fixes: must 1, shared blocks: reference counts, deny, codecs in Kubo, direct pins, reindex, backup; two pins share none"

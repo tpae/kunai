@@ -311,7 +311,7 @@ fn version_out(cid: &Cid, v: &VersionRecord) -> R<VersionOut> {
     })
 }
 
-/// Verify a version record. `pin_id` may be empty for a permanent link,
+/// Verify a version record. `pin_id` may be empty for the address of a version,
 /// where the record itself names its pin.
 #[wasm_bindgen]
 pub fn verify_version(pin_id: &str, cid_s: &str, bytes: &[u8]) -> R<JsValue> {

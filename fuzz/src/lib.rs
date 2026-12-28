@@ -301,7 +301,7 @@ pub fn pieces(b: &[u8]) {
         let said: Vec<u64> = links.chunks(3).map(|l| u64::from(l[1]) << (l[2] % 64)).collect();
         size = said.iter().fold(0, |a: u64, b| a.wrapping_add(*b));
         let sizes: Vec<u8> = said.iter().flat_map(|s| s.to_be_bytes()).collect();
-        let inner = to_cbor(&Inner { cut: if n % 2 == 0 { "keyed" } else { "fixed" }, sizes: &sizes });
+        let inner = to_cbor(&Inner { cut: if n.is_multiple_of(2) { "keyed" } else { "fixed" }, sizes: &sizes });
         let pieces = links.chunks(3).map(|l| made[l[0] as usize % made.len()]).collect();
         let l = to_cbor(&tree::PieceList { pieces, sealed: seal_det(&key.seal_key(), &kunai_core::crypto::ad_pieces(&key.pin), &inner) });
         made.push(cbor_cid(&l));

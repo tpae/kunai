@@ -3,7 +3,7 @@
 //! short at any point and run again: it writes nothing that a second run would
 //! not write the same, and the store's version number changes last.
 //!
-//! From session 9 on stored data is migrated, never refused. What is older
+//! Stored data is migrated, never refused. What is older
 //! than index schema 6 and store layout 1 is refused by name, as before.
 
 use crate::db::{BY_INSTANCE, Db};

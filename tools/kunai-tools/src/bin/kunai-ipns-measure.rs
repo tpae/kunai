@@ -1,4 +1,4 @@
-//! Milestone 2: measure IPNS from outside, as kunai would use it.
+//! Measure IPNS from outside, as kunai would use it.
 //!
 //! `setup` creates throwaway pins and publishes them through a local
 //! Kubo node. `run` keeps them alive exactly as kunai-server does (re-put

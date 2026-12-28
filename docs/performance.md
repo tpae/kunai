@@ -20,7 +20,7 @@ scan in every publish; only rate and plan limits were raised. What was measured 
 
 Every number in this section was measured with a network put in: 0, 20 or 80 ms of round trip between client and server and, where blocks are in MinIO, as much between server and store. A relay holds each byte back by half of that;
 it loses nothing and does not limit bandwidth, so a real network of that distance is slower. All of it ran on one machine with 4 cores. The baseline is the code before the session.
-**The whole table, every measurement in every profile, is in [REPORT.md](../REPORT.md#every-measurement);** the samples are in [bench/session-12](bench/session-12).
+**The whole table, every measurement in every profile, is in [the report of that session](history/reports/session-12.md#every-measurement);** the samples are in [bench/session-12](bench/session-12).
 
 | Target | Baseline | Now | |
 | --- | ---: | ---: | --- |

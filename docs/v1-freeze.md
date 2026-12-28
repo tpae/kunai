@@ -24,7 +24,7 @@ What has to be true first. After the freeze nothing in the format changes except
 | **Stores of earlier sessions open**, sessions 8, 14 and 15 | **Done:** in every run of the tests (`crates/kunai-server/tests/fixtures/layout-1`, `crates/kunai-cli/tests/fixtures`) | |
 | The same, sessions 9 to 13 | **Done:** read, verified, given a new version and passed by `fsck --read`, once, with `scripts/older-stores.sh` | |
 | Stores of sessions 1 to 7 | Refused by name and left as they are: another protocol until session 5, another block store until session 7. None was ever deployed | The owner, if one is to be kept |
-| Which older schemas, layouts and migrations v1 goes on reading | Open. The list with what each costs is in the [report of session 16](../REPORT.md) | The owner |
+| Which older schemas, layouts and migrations v1 goes on reading | Open. The list with what each costs is in the [report of session 16](../REPORT.md#f9-what-kunai-still-reads-and-no-longer-writes) | The owner |
 | An instance that strangers have used | Not done. Not a matter of the format, but what is found there may be | The owner |
 
 A line is done when a test or a run shows it, not when it is written down.

@@ -86,27 +86,27 @@ here. *Deferred*: known and left. `scripts/docs-test.sh` checks that each test n
 
 | Gap | How bad | Status | Evidence |
 | --- | --- | --- | --- |
-| **One writer** | medium | Better, and tested: publishes that arrive together are one transaction. Short of what was aimed at: a publish still waits for four flushes in a row | `each_job_stands_and_falls_alone`, `nobody_is_told_of_what_was_lost`; [scaling.md](scaling.md) |
+| **One writer** | medium | Better, and tested: publishes that arrive together are one transaction. Short of what was aimed at: a publish still waits for four flushes in a row | `each_job_stands_and_falls_alone`, `nobody_is_told_of_what_was_lost`; [performance.md](performance.md#what-one-server-carries) |
 | Readers waited for writers | medium | Fixed, measured | [bench/one-server](bench/one-server): links at 16 clients from 2,558 to 5,428 a second |
 | A small unpin waited for everybody's removals | medium | Fixed and tested | `an_unpin_waits_for_its_own_blocks_alone`, `unpins_at_once_each_wait_for_their_blocks` |
-| An unpin was slow on a saturated server: half took over 1.7 s with 256 clients at once | low | Better: about a third of that. It answers only when the blocks are gone | [scaling.md](scaling.md) |
-| Kubo falls behind a long burst | medium | Deferred: it catches up at 300 versions a second | [scaling.md](scaling.md) |
+| An unpin was slow on a saturated server: half took over 1.7 s with 256 clients at once | low | Better: about a third of that. It answers only when the blocks are gone | [performance.md](performance.md#what-one-server-carries) |
+| Kubo falls behind a long burst | medium | Deferred: it catches up at 300 versions a second | [performance.md](performance.md#what-one-server-carries) |
 | **Nobody knows how long IPNS puts take on the public network.** If 30 s, 92,000 pins are the limit | high | Needs a server | `scripts/ipns-measure.sh` |
 | Long histories cloned slowly over a real distance | medium | Fixed and tested | `a_long_history_is_read_ahead`, `a_large_fetch_that_breaks_off_leaves_nothing_half_done` |
 | A first publish into an object store made one object for each small file | medium | Fixed and tested, with MinIO: small blocks share objects (`KUNAI_PACKS`). R2 was never used | `small_blocks_share_an_object_and_nobody_can_tell`, `a_kill_at_any_step_loses_nothing` |
-| A history took 16 times git's space | medium | Better: about 6 times, by compression. Differences between versions are not stored | [performance.md](performance.md#session-12-smaller-and-farther-away) |
+| A history took 16 times git's space | medium | Better: about 6 times, by compression. Differences between versions are not stored | [performance.md](performance.md#smaller-and-farther-away) |
 | Requests held for a new version take connections and memory | medium | Fixed and tested: caps for a link, an address and in all, and half of the connections stay free. 10,000 holds took 28 KiB each on one machine, and the last answer came 2 s after the publish | `holds_are_capped_and_counted`, `a_server_that_stops_answers_its_holds`; `scripts/waits-load.sh` |
 | **A proxy in front may cut held requests off**, or hold on to them itself | medium | Needs a server: allow a little more than `KUNAI_WAIT_MAX` | [self-hosting.md](self-hosting.md) |
 | A fork copies everything, and counts in full | low | Fixed and tested: a plan's `fork_size`, checked before anything is sent | `a_fork_over_the_plans_size_is_refused_before_it_is_sent` |
 | The app's page takes 120 MB | low | 7 MB less on the pages that seal nothing; the rest is Chromium | `tests/browser/s9-memory.cjs` |
-| All speeds were loopback speeds of a shared machine | medium | Better: measured with 20 and 80 ms of delay put in. Loss, small bandwidth and a second machine still need a server | [performance.md](performance.md#session-12-smaller-and-farther-away) |
+| All speeds were loopback speeds of a shared machine | medium | Better: measured with 20 and 80 ms of delay put in. Loss, small bandwidth and a second machine still need a server | [performance.md](performance.md#smaller-and-farther-away) |
 
 ## Operations
 
 | Gap | How bad | Status | Evidence |
 | --- | --- | --- | --- |
 | A failed purge was forgotten | high | Fixed, offline only: a stand-in for Cloudflare | `a_failed_purge_is_kept_and_sent_later`, `a_refused_url_does_not_hold_up_the_rest` |
-| **Cloudflare's rules (cache, purge, `/s/`) were never tried on Cloudflare** | high | Needs a server | [the CDN rule](self-hosting.md#the-cdn-rule); [runbook-deploy.md](runbook-deploy.md), step 5 |
+| **Cloudflare's rules (cache, purge, `/s/`) were never tried on Cloudflare** | high | Needs a server | [the CDN rule](self-hosting.md#the-cdn-rule); [self-hosting.md](self-hosting.md#put-it-on-the-internet-step-by-step), step 5 |
 | Health told strangers everything | low | Fixed and tested | `healthz_tells_the_public_two_things`, `the_operators_address_is_not_read_by_a_web_page` |
 | No metrics | medium | Fixed and tested. The alert rules run in a real Prometheus, and each has a test of when it fires | `metrics_count_what_happens`, `scripts/alerts-test.sh` |
 | Nothing said whether publishing and reading *work* | high | Fixed and tested: a canary inside the server, off by default. DNS, TLS and the proxy need a monitor outside | `the_canary_runs_each_step_and_leaves_nothing`, `a_canary_that_fails_says_which_step` |
@@ -136,7 +136,7 @@ here. *Deferred*: known and left. `scripts/docs-test.sh` checks that each test n
 ## What was not to be started, and what was learned about it
 
 - **Deployment.** One command, and `check` before it. The first hour should go to steps 5 and 6 of
-  [runbook-deploy.md](runbook-deploy.md): the cache rules and the client addresses are what cannot be tested here.
+  [self-hosting.md](self-hosting.md#put-it-on-the-internet-step-by-step): the cache rules and the client addresses are what cannot be tested here.
 - **Rotation and delegation.** Agent seeds (session 15) give each agent a key of its own and take none back. The rest of the design is in [design-rotation.md](design-rotation.md). A pin's ID is a key made from the seed,
   so a new seed is a new ID: rotation needs a signed statement that one ID follows another, in a new record. Schema 4 keeps names for it
   (`moves`, `writers`, `rc`), so it needs no new schema; it is the reviewer's question 7.
@@ -147,7 +147,7 @@ here. *Deferred*: known and left. `scripts/docs-test.sh` checks that each test n
 - **Uploads straight to the store.** Uploading was limited by the server's memory and is bounded; it was not what gave out. It would
   move the check of each hash to the store, which also has to refuse a block over its size.
 - **A second server.** The writer was the limit, and it is less of one now: a publish mostly waits for four flushes of the disk. A second server
-  would wait for the same ones. Limits, locks and counts live in memory ([scaling.md](scaling.md)).
+  would wait for the same ones. Limits, locks and counts live in memory ([performance.md](performance.md#what-one-server-carries)).
 - **Publishing a key openly.** Then the operator could be told what is in a pin, and would have to act on it. Lifetimes, reports and
   the CDN's cache were all built on the server not knowing.
 - **Public profiles.** `owned` works because an account is private to the operator. A public one ties a person's pins together for everybody.

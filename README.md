@@ -25,6 +25,7 @@ are not read: see "Schema versions" in the spec.
 | `crates/kunai-render` | Markdown and code rendering, sanitized |
 | `crates/kunai-wasm`, `crates/kunai-render-wasm`, `crates/kunai-pick-wasm` | The browser builds of core, render and the `.gitignore` matcher |
 | `crates/kunai-server/static` | The app's scripts (plain ES modules), styles, fonts and the committed WASM builds |
+| `docs` | Everything else that is written down: [docs/README.md](docs/README.md) says what each file is for |
 | `docs/design`, `docs/screens` | The artboards the app was built from, and a picture of each built screen |
 | `docs/official` | The guides an instance can publish as its official pins |
 | `tools/kunai-tools` | The exit test and the IPNS measurement tool |
@@ -233,43 +234,26 @@ Ports, TLS, limits, the denylist, backups and recovery are covered in
 
 ## Tests
 
-Each milestone has a gate. A milestone is done only when its gate passes.
-
 ```bash
 scripts/verify.sh all
 ```
 
+Or one gate of it, such as `scripts/verify.sh lint`, `docs` or `s15`. A gate ends with 0 only when all of it passed.
+[scripts/README.md](scripts/README.md) says what every script does, what it needs and which gate runs it, and has the measurements
+that no gate runs.
+
 The gates need Docker (Kubo runs offline), the `wasm32-unknown-unknown`
 target, `wasm-bindgen-cli` 0.2.130, Node with Playwright and Chromium, and a
 Python venv for the reference vectors. That venv is described in
-`crates/kunai-core/vectors/gen_vectors.py`; point `KUNAI_VECTOR_PYTHON` at it.
-To run one milestone, use `scripts/verify.sh 3`.
-`scripts/verify.sh fixes` runs the tests for the fixes from the review
-(REPORT.md, "Review fixes"). `all` runs it after milestone 7.
-
-`scripts/verify.sh i2b` and `i2c` are the gates of iteration 2's
-milestones B and C. The scale test (milestone D) is not part of `all`: it
-moves a few GiB and takes minutes. Run `scripts/scale-test.sh`; it writes
-`target/scale-report.json`.
-
-`scripts/verify.sh s3` is the gate of session 3 (bulk transfer).
-`scripts/verify.sh s5` is the gate of session 5 (the web app).
-`scripts/verify.sh s6` is the gate of session 6 (every pin encrypted, share
-links).
-`scripts/verify.sh s13` is the gate of session 13 (following a link, tools for agents); it needs the npm registry the first time.
-`scripts/verify.sh s15` is the gate of session 15 (schema 4, forks, agent seeds).
-`scripts/verify.sh s8` is the gate of session 8 (one block store, big files); it needs
-Go for IPFS's conformance tests.
-`scripts/browser-test.sh` runs every browser test in about two minutes.
-`scripts/bench.sh <label> [small|medium|large]` measures kunai beside git on
-real repositories; the results are in [docs/performance.md](docs/performance.md).
+`crates/kunai-core/vectors/gen_vectors.py`; point `KUNAI_VECTOR_PYTHON` at it. `s8` needs Go for IPFS's conformance tests, and
+`s13` the npm registry the first time. `scripts/browser-test.sh` runs every browser test in about two minutes.
 
 ### Sandbox notes
 
 `scripts/setup.sh` installs what a fresh sandbox needs (wasm32 target,
 `wasm-bindgen-cli`, the vector venv, Node packages, Playwright, the Kubo
 image) and prints the variables to export. Quirks of the cloud sandbox
-these sessions run in:
+that kunai is written in:
 
 - **Docker has no init system.** Start the daemon by hand:
   `nohup dockerd >/tmp/dockerd.log 2>&1 &` (setup.sh does it). If the

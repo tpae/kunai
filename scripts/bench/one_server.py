@@ -1,4 +1,4 @@
-"""Tables of docs/scaling.md from the samples in docs/bench/one-server."""
+"""Tables of docs/performance.md from the samples in docs/bench/one-server."""
 import json, os, sys
 
 def load(name):

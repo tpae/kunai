@@ -19,7 +19,8 @@ def anchors(p):
     text = re.sub(r"```.*?```", "", open(p).read(), flags=re.S)
     return {slug(h) for h in re.findall(r"^#+ (.*)$", text, re.M)}
 links = 0
-for d in docs:
+every = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "*.md"], capture_output=True, text=True, check=True).stdout.split()
+for d in sorted({d for d in every if os.path.exists(d)}):
     text = re.sub(r"```.*?```", "", open(d).read(), flags=re.S)
     for to in re.findall(r"\]\(([^)\s]+)\)", text):
         if re.match(r"[a-z]+:", to): continue

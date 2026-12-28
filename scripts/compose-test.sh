@@ -51,7 +51,7 @@ fail() { echo "FAIL $*"; "${DC[@]}" logs --tail 30 >&2 || true; exit 1; }
 kubo_done() { for _ in $(seq 300); do curl -s "http://$OPERATOR/healthz" | grep -q '"kubo_queue":{"depth":0' && return; sleep 0.2; done; echo "FAIL Kubo's queue did not empty"; exit 1; }
 up() { "${DC[@]}" up -d --no-build --wait --wait-timeout 120 >/dev/null 2>&1 || fail "stack did not become healthy"; }
 
-# Before it serves: the configuration, the volume and Kubo, as docs/runbook-deploy.md does it.
+# Before it serves: the configuration, the volume and Kubo, as docs/self-hosting.md does it.
 "${DC[@]}" up -d --no-build --wait --wait-timeout 120 kubo >/dev/null 2>&1 || fail "Kubo did not start"
 SAID=$("${DC[@]}" run --rm -T kunai check 2>&1) || fail "check: $SAID"
 grep -q 'is Kubo 0\.' <<<"$SAID" && pass "kunai-server check passes before the start, and reaches Kubo" || fail "check: $SAID"

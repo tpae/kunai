@@ -949,7 +949,7 @@ passed on Linux here and not in CI.
 
 ## What the numbers say
 
-One server with 4 cores, which also ran the clients, on loopback, local blocks, offline Kubo. All tables: [docs/scaling.md](docs/scaling.md).
+One server with 4 cores, which also ran the clients, on loopback, local blocks, offline Kubo. All tables: [docs/scaling.md](docs/performance.md).
 
 - **The first thing to give out is the one writer of the database:** about 780 publishes a second (620 before). Link reads reach 5,400 a second (2,600 before).
 - **50 million held blocks** make a 24 GiB index. Reads do not feel it, writes halve.
@@ -983,7 +983,7 @@ One server with 4 cores, which also ran the clients, on loopback, local blocks, 
 | Backup, restore, the drill | `data`: `a_restore_drill_with_everything_lost`, `…_with_the_store_left`, `a_backup_in_a_bucket`; `m7-compose.sh`. What is lost and what a client is told: [self-hosting](docs/self-hosting.md#restoring) |
 | fsck | `data`: `fsck_finds_damage_and_repairs_what_it_can` |
 | Shutdown | `data`: `a_server_that_is_stopped_leaves_nothing_half_written`, `a_slow_client_does_not_hold_up_a_stop` |
-| **E** Load tool, ceilings, scaling | `tools/kunai-tools` (`kunai-load`, `kunai-synth`), [docs/scaling.md](docs/scaling.md), samples in `docs/bench/one-server` |
+| **E** Load tool, ceilings, scaling | `tools/kunai-tools` (`kunai-load`, `kunai-synth`), [docs/scaling.md](docs/performance.md), samples in `docs/bench/one-server` |
 | Cheap fixes | `repos`: `an_unpin_waits_for_its_own_blocks_alone`, `unpins_at_once_each_wait_for_their_blocks`; `git`: `a_long_history_is_read_ahead` |
 | The page's memory | `tests/browser/s9-memory.cjs` |
 | **F** Metrics | `operator`: `metrics_count_what_happens` |
@@ -1052,7 +1052,7 @@ One server with 4 cores, which also ran the clients, on loopback, local blocks, 
 4. Get the cryptography reviewed. The brief is ready; its eight questions are the ones I could not answer.
 5. Ask a lawyer what your country asks of a host, before the first report comes.
 6. Set the numbers in the plans file. The defaults are guesses.
-7. On the first real server do steps 5 and 6 of [the deploy runbook](docs/runbook-deploy.md): the cache rules and the client addresses.
+7. On the first real server do steps 5 and 6 of [the deploy runbook](docs/self-hosting.md): the cache rules and the client addresses.
 
 # Kunai iteration 2, session 8: one block store
 
@@ -1139,7 +1139,7 @@ gets nothing. All it ever gets is ciphertext and signatures. The table of routes
 ## Measured
 
 On a 14-core Mac with other work running, client and server on one machine. Everything is in
-[docs/performance.md](docs/performance.md#one-block-store).
+[docs/performance.md](docs/history/performance-sessions-3-to-8.md#one-block-store).
 
 | Target | Result | |
 | --- | --- | --- |
@@ -1509,7 +1509,7 @@ Rust tests are in `crates/*/tests`: `links` means
 ## What a key per folder costs
 
 The Go repository at one commit: 16,818 files, 161.8 MB. Medians of five; ranges and samples in
-[docs/performance.md](docs/performance.md#a-key-per-folder). "Start" is the code this session began
+[docs/performance.md](docs/history/performance-sessions-3-to-8.md#a-key-per-folder). "Start" is the code this session began
 from, measured again on the same machine just before the new code.
 
 | Operation | git | Session 4, public | Session 4, private | Start of session 6, public | private | A key per folder | through a share link |

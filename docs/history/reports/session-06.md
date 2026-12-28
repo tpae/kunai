@@ -89,7 +89,7 @@ Rust tests are in `crates/*/tests`: `links` means
 ## What a key per folder costs
 
 The Go repository at one commit: 16,818 files, 161.8 MB. Medians of five; ranges and samples in
-[docs/performance.md](../../../docs/performance.md#a-key-per-folder). "Start" is the code this session began
+[docs/performance.md](../../../docs/history/performance-sessions-3-to-8.md#a-key-per-folder). "Start" is the code this session began
 from, measured again on the same machine just before the new code.
 
 | Operation | git | Session 4, public | Session 4, private | Start of session 6, public | private | A key per folder | through a share link |

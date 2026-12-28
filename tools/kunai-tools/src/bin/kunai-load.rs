@@ -2,7 +2,7 @@
 //! through a link, read a block by its address, look up a pin, share, unpin
 //! and upload. Each client sends its next request when the last is answered.
 //! Prints latencies, errors and what the server used
-//! (docs/scaling.md, scripts/load-test.sh).
+//! (docs/performance.md, scripts/load-test.sh).
 //!
 //! Requests are built and signed before the clock starts. Clients speak
 //! HTTP/1.1 over one kept connection each, written here by hand so that they

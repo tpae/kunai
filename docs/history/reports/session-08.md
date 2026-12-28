@@ -83,7 +83,7 @@ gets nothing. All it ever gets is ciphertext and signatures. The table of routes
 ## Measured
 
 On a 14-core Mac with other work running, client and server on one machine. Everything is in
-[docs/performance.md](../../../docs/performance.md#one-block-store).
+[docs/performance.md](../../../docs/history/performance-sessions-3-to-8.md#one-block-store).
 
 | Target | Result | |
 | --- | --- | --- |

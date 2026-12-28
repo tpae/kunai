@@ -1,5 +1,5 @@
 //! Fill the index of a stopped kunai-server with rows as a large instance
-//! has them, to measure what grows with them (docs/scaling.md).
+//! has them, to measure what grows with them (docs/performance.md).
 //!
 //!   kunai-synth held <data dir> <blocks>            made-up pins of 500 blocks
 //!   kunai-synth pins <data dir> <pins> <versions>   real, signed pins with

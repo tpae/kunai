@@ -5,6 +5,7 @@
 import * as kunai from './kunai.js';
 import { $, $$, el, icon, copy, copyBy, flash, size, count, day, short, span, phone, save, fileIcon, secretsIn, TEXT_MAX, KIND_ICON, wireView, wireLines, trusted } from './ui.js';
 import * as book from './book.js';
+import { forkedFrom, offer } from './fork.js';
 import { showStar, star } from './panel.js';
 import { openSheet, openShare, openRail } from './shell.js';
 import { where, hashOf, pick, refBar, showHistory, comparePage, kindly, said } from './repo.js';
@@ -125,8 +126,7 @@ export async function ownPage() {
     const shown = view || { full: names.default };
     showHistory({ pin, access: got.access, tip: line, view: shown, names, path, n, rowOf }).catch((e) => { console.warn(e); $('#version-count').textContent = 'not read'; });
   }
-  const stamp = info.versions.find((x) => x.cid === cid) || (await kunai.getJSON(`/api/v1/pins/${pin}?before=${n + 1}&limit=1`)).versions.find((x) => x.cid === cid);
-  stamped(stamp?.proof);
+  stamped((await kunai.proofs(index))[cid]);
   const more = compare ? () => comparePage({ pin, access: got.access, names, sides: compare, tip: got.target, rowOf }) : null;
   await page({ owner: true, index, names, view, d: box.dataset, href: (p) => `${base}${hash(p)}` || base, open: async () => got, old, instead: names ? more : null, tip });
 }
@@ -302,6 +302,10 @@ async function page({ owner, index, names, view, d, href, open, old, instead, ti
     if (got.note) step(got.note);
     const walk = el('button', { type: 'button', class: 'linkish', id: 'verify-history', onclick: () => walkAll(walk, t) }, 'Check the full history');
     steps.replaceChildren(list, walk);
+    if (got.version) {
+      forkedFrom(got.version);
+      if (!owner) offer(got, d).catch((e) => console.warn(e));
+    }
     if (instead) await instead(); else await openPath();
     setVerdict('ok', 'Signed and unchanged');
   } catch (e) { failed(e); }
@@ -861,13 +865,14 @@ function linkPanel({ index, names, view, d, version, old }) {
     const t = kunai.now();
     const what = l.path || 'The whole pin';
     const li0 = l.version ? $$('#history li').find((li) => li.dataset.cid === l.version) : null;
+    const forks = l.fork ? 'may be forked' : null;
     const only = l.version ? `${li0 ? `v${li0.dataset.n}` : 'one version'} only` : l.follows ? kindly(l.follows) : null;
     const ends = l.ends ? `Ends in ${span(l.ends - t)}` : 'No end';
     const opened = l.window && !l.first_used ? `, or ${span(l.window)} after it is first opened` : '';
     const used = l.last_used ? `Last used ${t - l.last_used < 60 ? 'just now' : `${span(t - l.last_used)} ago`}` : 'Not used yet';
     const li = el('li', { 'data-id': l.id, 'data-short': l.short },
       el('div', { class: 'l' }, el('strong', { class: 'label' }, l.label || `Link ${l.short}`), el('button', { type: 'button', class: 'linkish revoke', 'aria-label': `Revoke ${l.label || `link ${l.short}`}` }, 'Revoke')),
-      el('span', { class: 'covers' }, [what, only].filter(Boolean).join(', ')),
+      el('span', { class: 'covers' }, [what, only, forks].filter(Boolean).join(', ')),
       el('span', { class: 'ends', title: l.ends ? utc(l.ends) : null }, ends + opened),
       el('div', { class: 'l' }, el('span', { class: 'used' }, used), el('button', { type: 'button', class: 'linkish lockout', 'aria-label': `Lock out past readers of ${what}` }, 'Lock out past readers')));
     $('.lockout', li).addEventListener('click', () => lockOut(l, li));
@@ -941,6 +946,8 @@ function linkPanel({ index, names, view, d, version, old }) {
       ...(view ? follows() : []),
       el('p', { class: 'ask' }, 'When it ends'), seg('When it ends', 'link-ends', ENDS, 2),
       el('label', { class: 'tickline' }, el('input', { type: 'checkbox', id: 'link-window' }), el('span', {}, 'Ends 10 minutes after it is first opened')),
+      el('label', { class: 'tickline' }, el('input', { type: 'checkbox', id: 'link-fork' }), el('span', {}, 'Allow a fork')),
+      el('p', { class: 'small', id: 'link-fork-says' }, 'Whoever has the link may then make a pin of their own from it, which says that it is from yours. This is a permission, not a barrier: whoever can read can copy.'),
       el('label', { class: 'ask', for: 'link-label' }, 'Label, which only you can read'),
       el('input', { type: 'text', id: 'link-label', maxlength: 100, autocomplete: 'off', placeholder: 'Who is it for?' }),
       ...(old && !view ? [el('p', { class: 'small', id: 'link-old' }, `This link will show v${d.n} only. To share the latest version, go back to it first.`)] : []),
@@ -982,7 +989,7 @@ function linkPanel({ index, names, view, d, version, old }) {
         make.disabled = true;
         const ends = chosen('link-ends');
         const l = kunai.share(to.version, covers, {
-          label: $('#link-label').value.trim(), expires: ends ? Number(ends) : null, window: $('#link-window').checked ? 600 : null, ...to.terms,
+          label: $('#link-label').value.trim(), expires: ends ? Number(ends) : null, window: $('#link-window').checked ? 600 : null, fork: $('#link-fork').checked, ...to.terms,
         });
         const copied = copy(l.link);
         await l.made;

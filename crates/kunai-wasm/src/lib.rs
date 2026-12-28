@@ -8,6 +8,7 @@
 pub mod account;
 pub mod compare;
 mod folder;
+mod fork;
 pub mod outbox;
 pub mod rekey;
 
@@ -481,6 +482,12 @@ pub fn prepare_stamp(s: &[u8], index: u32, origin: &str, version_cid: &str, now:
     Ok(build::prepare_stamp(&seed(s)?, index as u64, origin, &cid(version_cid)?, now as u64).map_err(err)?.encode())
 }
 
+/// Ask what the instance holds of the timestamps of a pin.
+#[wasm_bindgen]
+pub fn prepare_proof_read(s: &[u8], index: u32, origin: &str, now: f64) -> R<Vec<u8>> {
+    Ok(build::prepare_proof_read(&seed(s)?, index as u64, origin, None, now as u64).map_err(err)?.encode())
+}
+
 #[derive(Serialize)]
 struct GrantOut {
     id: String,
@@ -494,6 +501,8 @@ struct GrantOut {
     expires: Option<u64>,
     window: Option<u64>,
     created: u64,
+    /// Its reader may make a fork.
+    fork: bool,
 }
 
 /// One grant of a pin this seed owns, with the note only its owner reads.
@@ -515,6 +524,7 @@ pub fn read_grant(s: &[u8], index: u32, record: &[u8]) -> R<JsValue> {
         expires: g.expires,
         window: g.window,
         created: g.created,
+        fork: note.fork,
     })
 }
 
@@ -576,6 +586,11 @@ impl Access {
             _ => h.default_version(),
         }
         .map(|c| c.to_string()))
+    }
+
+    /// Whether the link allows its reader a fork.
+    pub fn forks(&self) -> bool {
+        matches!(&self.access, CoreAccess::Shared(s) if s.fork)
     }
 
     /// The last name of the one path this opens; nothing for a whole pin.
@@ -668,6 +683,12 @@ struct SharedOut {
 }
 
 #[derive(Serialize)]
+struct OriginOut {
+    pin: String,
+    version: String,
+}
+
+#[derive(Serialize)]
 struct FindingOut {
     n: u64,
     path: String,
@@ -686,6 +707,7 @@ pub struct Ask {
     follow: Option<String>,
     /// The epoch of the pin's root key now, which gives the name its handle.
     epoch: Option<u64>,
+    fork: bool,
 }
 
 /// Try `count` numbers from `from` on for an instance that asks for proof of
@@ -701,9 +723,18 @@ impl Ask {
     /// `fixed` the link shows this version only, with `follow` what that
     /// branch or tag (its full name) leads to, else the default branch.
     /// `epoch` is that of `names_of`.
+    /// With `fork` its reader may make a fork.
     #[wasm_bindgen(constructor)]
-    pub fn new(label: Option<String>, expires: Option<f64>, window: Option<u32>, fixed: bool, follow: Option<String>, epoch: Option<u32>) -> Ask {
-        Ask { label, expires: expires.map(|e| e as u64), window: window.map(u64::from), fixed, follow, epoch: epoch.map(u64::from) }
+    pub fn new(
+        label: Option<String>,
+        expires: Option<f64>,
+        window: Option<u32>,
+        fixed: bool,
+        follow: Option<String>,
+        epoch: Option<u32>,
+        fork: Option<bool>,
+    ) -> Ask {
+        Ask { label, expires: expires.map(|e| e as u64), window: window.map(u64::from), fixed, follow, epoch: epoch.map(u64::from), fork: fork == Some(true) }
     }
 }
 
@@ -762,6 +793,12 @@ impl Version {
     /// which cannot open them.
     pub fn meta(&self) -> R<JsValue> {
         js(&self.access.meta(&self.record).map_err(err)?.as_ref().map(meta_out))
+    }
+
+    /// What the pin is a fork of, `{pin, version}`, or nothing.
+    pub fn forked(&self) -> R<JsValue> {
+        let o = self.access.forked(&self.record).map_err(err)?;
+        js(&o.map(|o| Ok::<_, JsError>(OriginOut { pin: o.pin_id().map_err(err)?.to_string(), version: o.version.to_string() })).transpose()?)
     }
 
     /// Possible secrets that the scans up to this version have found under
@@ -852,6 +889,8 @@ impl Version {
                 expires: ask.expires,
                 window: ask.window,
                 follow,
+                fork: ask.fork,
+                forked: self.access.forked(&self.record)?,
             };
             let g = grant::prepare_grant(seed, *index, origin, &token, &terms, now as u64)?;
             Ok(SharedOut { body: grant::grant_body(&g).encode(), token: token.text(), id: cids::cbor_cid(&g.encode()).to_string(), short: g.short_id() })
@@ -860,6 +899,10 @@ impl Version {
 }
 
 impl Version {
+    fn parts(&self) -> (CoreAccess, Cid, VersionRecord) {
+        (self.access.clone(), self.cid, self.record.clone())
+    }
+
     /// The same version, without the blocks fetched for it.
     fn again(&self) -> Version {
         let (access, record, parents) = (self.access.clone(), self.record.clone(), self.parents.clone());

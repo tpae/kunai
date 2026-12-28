@@ -44,11 +44,16 @@ kunai share <pin> --expires 1d              # another link; --label to tell them
 kunai links <pin>                           # what is shared
 kunai unshare <link>                        # turn a link off
 kunai stamp <pin>                           # for a version whose date matters
+kunai --json fork <link> --share 7d         # your own pin of what a link shows: update that
 ```
 
 The person you work for does not see what a command prints: when they asked for
 a link, write it in your answer. Keep the pin ID for the next version. Give a
 link the shortest life that does the job. Every command takes `--json`.
+
+To send back a better version of what somebody's link shows, fork it: the fork
+says where it is from. If the link does not allow it, ask for one that does.
+To name a pin you only used: `publish --source <link>`.
 
 A timestamp shows that a version existed by a time, not who wrote it. It takes
 hours, and says "pending" until then. `share` stamps the version by itself.

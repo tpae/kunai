@@ -97,7 +97,7 @@ fn the_tools_are_listed_and_say_what_leaves_the_machine() {
     let l = c.ask("tools/list", json!({}));
     let tools = l["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["publish", "update", "get", "share", "links", "unshare", "wait", "verify", "stamp", "proof", "compare", "history"]);
+    assert_eq!(names, ["publish", "update", "get", "share", "fork", "links", "unshare", "wait", "verify", "stamp", "proof", "compare", "history"]);
     let says = |n: &str| tools.iter().find(|t| t["name"] == n).unwrap()["description"].as_str().unwrap().to_string();
     assert!(says("share").contains("The link lets its holder read the pin until it ends"));
     for t in ["publish", "update"] {
@@ -186,6 +186,27 @@ fn a_folder_a_part_of_it_and_a_long_file() {
     assert!(o.ok("wait", json!({ "link": link, "path": "a b/c.md", "after": 0 })).contains("in a folder"));
 }
 
+/// The way that an agent hands back its own version of somebody's text.
+#[test]
+fn a_fork_is_improved_and_shared() {
+    let s = start();
+    let (m, other) = (Machine::new(&s), Machine::new(&s));
+    let (mut a, mut b) = (Client::new(&m), Client::new(&other));
+    let pin = first(&a.ok("publish", json!({ "text": "a draught\n" })))["pin"].clone();
+    let closed = first(&a.ok("share", json!({ "pin": pin })))["link"].clone();
+    let (t, failed) = b.tool("fork", json!({ "link": closed }));
+    assert!(failed && t.contains("does not allow") && !t.contains(closed.as_str().unwrap()), "{t}");
+    let open = first(&a.ok("share", json!({ "pin": pin, "allow_fork": true })))["link"].clone();
+    let f = first(&b.ok("fork", json!({ "link": open })));
+    assert_eq!(f["forked_from"]["pin"], pin);
+    b.ok("update", json!({ "pin": f["pin"], "text": "a draft\n", "source": open }));
+    let back = first(&b.ok("share", json!({ "pin": f["pin"], "expires": "1h" })))["link"].clone();
+    assert!(a.ok("get", json!({ "link": back })).contains("a draft"));
+    let v = a.ok("verify", json!({ "link": back }));
+    let v = first(&v[v.find('{').unwrap()..]);
+    assert_eq!((&v["forked_from"]["pin"], &v["named_sources"][0]["pin"]), (&pin, &pin), "{v}");
+}
+
 /// What a person would have to allow, an agent is not offered.
 #[test]
 fn what_a_tool_refuses() {
@@ -205,7 +226,7 @@ fn what_a_tool_refuses() {
         let (t, failed) = c.tool(name, args.clone());
         assert!(failed, "{name} {args}: {t}");
     }
-    let id = c.start("tools/call", json!({ "name": "fork", "arguments": {} }));
+    let id = c.start("tools/call", json!({ "name": "remove", "arguments": {} }));
     let r = c.answer();
     assert_eq!((&r["id"], &r["error"]["code"]), (&json!(id), &json!(-32602)));
     c.start("resources/list", json!({}));

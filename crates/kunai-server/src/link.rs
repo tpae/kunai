@@ -46,7 +46,7 @@ use kunai_core::grant::{Grant, Token};
 use kunai_core::links::encode_path;
 use kunai_core::names::Handle as NameHandle;
 use kunai_core::pinid::PinId;
-use kunai_core::records::{Meta, Signed};
+use kunai_core::records::{Meta, Signed, V4};
 use kunai_core::tree::{self, Child, Kind};
 use kunai_core::util::b64url;
 use kunai_core::{Error, Result as CoreResult, verify};
@@ -153,8 +153,7 @@ impl At {
     }
 }
 
-/// What a link shows. Of the three only the version is in the open part of
-/// its grant: `Waits` remembers the rest.
+/// What a link shows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Follow {
     Version(Cid),
@@ -175,8 +174,14 @@ impl Follow {
             Access::Owner { .. } => Follow::Latest,
         }
     }
-    fn named(h: Option<NameHandle>) -> Self {
-        h.map_or(Follow::Latest, Follow::Name)
+    /// What the open part of a grant says. `None` for one of schema 3, which
+    /// says a version only: the name it follows is sealed with the link's key.
+    pub fn said(g: &Grant) -> Option<Self> {
+        match (g.version, g.followed()) {
+            (Some(v), _) => Some(Follow::Version(v)),
+            (None, Some(h)) => Some(Follow::Name(h)),
+            (None, None) => (g.schema >= V4).then_some(Follow::Latest),
+        }
     }
     fn handle(&self) -> Option<NameHandle> {
         match self {
@@ -268,6 +273,10 @@ struct Opened {
     /// What the link covers.
     top: Child,
     found: Found,
+    /// Whether the link allows a fork, and what the pin is one of. Only ever in
+    /// an answer to who has the link.
+    fork: bool,
+    forked: Option<(String, String)>,
 }
 
 /// Open what the link covers, down to `path`. `None` when this version does
@@ -291,7 +300,9 @@ async fn open(s: &AppState, access: Access, v: &VersionRow, path: String) -> Api
             (None, Kind::Chunked) => Found::Large(f.child),
             _ => Found::Gitlink(f.child),
         };
-        Ok(Some(Opened { meta, top: f.top, found }))
+        let fork = matches!(&access, Access::Shared(s) if s.fork);
+        let forked = access.forked(&record)?.map(|o| Ok::<_, kunai_core::Error>((o.pin_id()?.to_string(), o.version.to_string()))).transpose()?;
+        Ok(Some(Opened { meta, top: f.top, found, fork, forked }))
     })
     .await
 }
@@ -426,9 +437,8 @@ fn form(r: &Req<'_>, page: bool) -> &'static str {
 }
 
 /// The tag of an answer: the version, the form, and the handle of the branch
-/// the link follows if that is not the default one. With the last, a server
-/// that has not opened the link since it started knows what to compare. A
-/// page also shows which version is the newest, and changes with the app.
+/// the link follows if that is not the default one. From the last a server
+/// knows what an older link follows without opening it. A page also shows which version is the newest, and changes with the app.
 fn etag(at: &At, form: &str, follow: &Follow) -> String {
     let handle = follow.handle().map_or(String::new(), |h| format!(".{}", b64url(&h)));
     match form {
@@ -465,15 +475,10 @@ fn claimed(tags: &str, form: &str) -> Option<Follow> {
     })
 }
 
-/// Unwrap the key of a link, for this request, and remember which branch it
-/// is for.
+/// Unwrap the key of a link, for this request.
 fn unwrap(s: &AppState, g: &Grant, token: &Token) -> ApiResult<Access> {
     s.link_keys.fetch_add(1, Relaxed);
-    let access = g.open(&token.wrap()).map_err(|_| grants::dead())?;
-    if g.version.is_none() {
-        s.waits.learn(token.lookup(), Follow::of(&access).handle());
-    }
-    Ok(access)
+    g.open(&token.wrap()).map_err(|_| grants::dead())
 }
 
 fn numbered(at: &At) -> String {
@@ -522,11 +527,10 @@ async fn answer(s: &AppState, ip: &str, req: Option<Req<'_>>, asked: Asked) -> A
     let lookup = token.lookup();
     let Some(g) = grants::find(s, &lookup)? else {
         grants::missed(s, ip);
-        s.waits.forget(&lookup);
         return Err(grants::gone(s, &lookup));
     };
     let pin = g.pin_id()?.to_string();
-    let known = g.version.map(Follow::Version).or_else(|| s.waits.follows(&lookup).map(Follow::named));
+    let known = Follow::said(&g);
     let form = form(&r, asked.page);
     let who = || Who { pin: &pin, lookup: &lookup, ip, held: asked.held.clone() };
     let applied = |mut res: Response| {
@@ -549,18 +553,20 @@ async fn answer(s: &AppState, ip: &str, req: Option<Req<'_>>, asked: Asked) -> A
     let mut follow = known;
 
     if let Mode::After(n) = r.mode {
-        // Nothing tells which branch the link is of but the link itself. A
-        // request that had to open it is not held: what waits has had no key.
+        // An older link has to be opened to know what it follows. Its key is
+        // let go before the request is held.
         let f = match known {
-            Some(Follow::Version(_)) => return Err(waits::never()),
             Some(f) => f,
             None => Follow::of(&unwrap(s, &g, &token)?),
         };
+        if let Follow::Version(_) = f {
+            return Err(waits::never());
+        }
         follow = Some(f);
         waited = asked.wait.is_some();
         let look = || after(s, &pin, &f, n);
         at = look()?;
-        if at.is_none() && known.is_some() {
+        if at.is_none() {
             at = waits::hold(s, who(), asked.wait.unwrap_or(Duration::from_secs(s.cfg.wait_max)), look).await?;
             turn = s.waits.turn().await;
         }
@@ -767,7 +773,8 @@ fn about(s: &AppState, link: &str, at: &At, follow: &Follow, tag: Option<bool>, 
         "timestamp": at.proof.json(),
         "paths": paths,
         "wait": wait,
-        "fork": false,
+        "fork": o.fork,
+        "forked_from": o.forked.as_ref().map(|(pin, version)| serde_json::json!({ "pin": pin, "version": version })),
         "help": s.url("/agents.txt"),
     }))
     .into_response()

@@ -10,10 +10,12 @@ is.
 | | Where it is | Who can open it |
 | --- | --- | --- |
 | **The seed** | The browser's IndexedDB, sealed under a key that the browser holds and does not hand out, or a key file (mode 0600), or `KUNAI_SEED`; sealed under a passkey on the instance if the user added one | Whoever holds it owns every pin made with it, for ever. There is no rotation. The recovery phrase is the same seed as 24 words: whoever reads the paper has it |
+| **An agent's seed** | A file that its owner made for it, and whatever the agent's machine does with it. Derived from the owner's seed | Whoever holds it owns every pin made with it. The owner can always derive it again |
 | **A path's key** | Derived from the seed; wrapped in a grant for each share link | Whoever has a link's token and can ask the instance for the grant |
 | **A link's token** | In the link. Nowhere else but in the visitor's history, and in `.git/config` of a clone by link | Whoever sees the link |
 | **Contents, names, titles, commits** | Sealed blocks, readable by anyone, on the instance, its CDN and any IPFS node that fetched them | Holders of a key for that path |
 | **Names of branches and tags** | Sealed in the signed head record, which anyone can read; beside it, in the clear, a handle for each name with the version it points at | Holders of the key of the whole pin. A link shows the one name it follows. Anyone sees how many names there are and which versions they point at |
+| **What a pin was forked from, its sources, where its proofs are** | Sealed in the version's metadata and the head record; the origin of a fork also in links to one path | Holders of the key of the whole pin; the origin also whoever has such a link |
 
 ## In one table
 
@@ -21,6 +23,9 @@ is.
 | --- | --- | --- | --- |
 | A stranger | Ciphertext and its shape | Nothing | Their own address's share of the instance |
 | A reader with a link | What the link covers, in later versions too | Nothing | Nothing |
+| An agent with an agent seed | Its own pins | Its own pins, for ever | Its own pins |
+| A calendar | A hash that opens nothing | Nothing | Its own proofs |
+| A header source | A block height | Nothing | A check, until another source is asked |
 | A former reader | What they kept, and later versions until the owner re-keys | Nothing | Nothing |
 | Another user | As a stranger | Their own pins | As a stranger |
 | A compromised CDN | Everything that passes through it: see below | Pages and scripts, **so the seed of whoever uses the app through it** | Everything it carries |
@@ -133,6 +138,10 @@ there is no newer version, only that a client never goes back behind one it has 
 A link opened in a browser or with plain HTTP sends its token to the instance, which decrypts in memory
 to answer. `kunai get`, `kunai wait` and `git clone` send only a lookup ID made from it.
 
+**A fork** ([SPEC.md](../SPEC.md#forks)). A link says whether its reader may make one. That is a permission and no barrier: whoever can read can copy, and somebody who writes their own
+tool can leave out where the copy is from. What kunai's tools do is ask for the permission and write the origin down where every reader of the fork finds it. "Forked from" is the word of whoever made the
+fork: a pin can name an origin it was never made from. The same holds for sources.
+
 **Following a link** ([SPEC.md](../SPEC.md#following-a-link)) shows the instance more than reading it once: that somebody waits, from which address and for how
 long, and which version they had. By plain HTTP the token is in the server's memory for as long as the request is held, up to
 `KUNAI_WAIT_MAX`; nothing that it opens is, until there is a new version. The tag of an answer names the version and, for a link to a
@@ -157,13 +166,22 @@ program of the user can. The command line of a running program is visible to oth
 
 Other parties that kunai speaks to for [timestamps](../SPEC.md#timestamps), when an owner stamps or shares, and when somebody checks a completed proof.
 
-**A calendar learns** the hash of a signed version record, when it was sent, and the address it came from: the owner's machine, or the instance when the app asks for it. The hash opens nothing.
-It is the digest in the version's CID and carries no nonce (D365), so a calendar that also has the CID, from IPFS or from an answer to a link, can tell that this version was stamped, and by which address.
+**A calendar learns** a hash that is different for every stamp, when it was sent, and the address it came from: the owner's machine, or the instance when the app asks for it. The hash opens nothing.
+It is the version's digest hashed with 16 random bytes (D372), so a calendar that also has the version's CID cannot tell that this version was stamped. It can once it has the proof, which holds those bytes: who can read the link can read the proof. What was stamped by session 14 was the digest itself, and a calendar may have kept it.
 It never gets a name, a title, a pin ID, a link or a token. **It can** refuse, answer late, or promise and never deliver. **It cannot** make a proof that checks for something that did not exist by then.
 
-**A block explorer learns** a block height and the address of whoever checks. One that lies is found by the second one. **Two that lie together** can make up a header, and with it a date: the work in a header is not checked. Whoever needs more than that sets a node of their own.
+**A block explorer learns** a block height and the address of whoever checks; and with `publish --after`, that somebody at this address wants the newest block. That is off unless asked for. One that lies is found by the second one. **Two that lie together** can make up a header, and with it a date: the work in a header is not checked. Whoever needs more than that sets a node of their own.
 
 **What a completed proof shows** is that the pin's key had signed this exact version by then. It does not show who wrote the content, nor that nobody had it before: anybody can sign and stamp what they copied. `created` in a version is what its signer says.
+
+**A stranger** who knows a pin's ID or a version's CID is not told whether it has a proof, which would say that it was shared (D373). What they can see: a version that
+names a block it was made after, which is in the clear, and that a pin's signed head grew by a step of its padding, which a name or a proof can each cause.
+
+**A link holder** can have the proof of the version that their link shows, and with a link to the whole pin those of every version that the head names. So they learn when each was stamped,
+and by which calendars.
+
+**Asking about a source or an origin.** `kunai verify` and `kunai proof` ask the instance for the version records that a pin names as its sources or its origin. The instance sees one address
+ask for two pins, one after the other, and may think that they have to do with each other. The app asks only when the reader presses for it. Nothing about it is stored.
 
 **The instance** can withhold a proof or call a pending one completed in a header, on a page or in `/about`. `kunai proof` takes neither for an answer. A proof that somebody uploads is parsed within limits and refused if it names a calendar that is not on the list; no address in it is ever asked.
 
@@ -178,6 +196,24 @@ re-keys the path. After that, still open the versions from before.
 **Kunai promises** that a link that ended answers as if it never existed, and that
 re-keying locks a kept key out of everything sealed after it. Both the app and the CLI
 say what re-keying does not do. Revoking alone does not lock out a kept key.
+
+## An agent with a seed of its own
+
+Has a file made by `kunai key agent`, or its content ([SPEC.md](../SPEC.md#agent-seeds)).
+
+**Can:** everything with the pins made with that seed: read, change, share, remove them, sign as them for ever. Derive seeds for agents of its own. Pass the seed on.
+Fill the plan of its own account, or of its address if it has none.
+
+**Cannot:** find its owner's seed, or the seed or pins of another agent of that owner; read a pin of its owner without a link; learn from the seed that it is an agent's at all.
+
+**This cannot be taken back.** The owner can open those pins too, re-key them, which shuts out who has links and *not* who has the seed, and stop handing the
+seed out. To be rid of an agent for good, publish the content again as a pin of one's own and unpin the old one.
+
+**The instance** is told nothing that ties the agent to its owner, and stores nothing that does. **It can guess** from traffic: an owner who runs `kunai pins --agent` asks for the
+agent's account pin from their own address, close to asking for their own. The instance could always see so which pins one address asks about.
+
+**On the owner's machine** the agent is only as far away as the system keeps it. One that runs as the same user can read the owner's key file, and an agent's seed is then no limit. Give the agent
+its own user, container or machine, and its seed alone.
 
 ## Another user
 
@@ -251,6 +287,16 @@ store's or Cloudflare's credentials, are the operator's powers in part or whole:
 
 **Kunai promises** a visitor that the server as published logs no token, path, seed or
 client address. It cannot promise that an operator runs that server.
+
+## Two pins that belong together
+
+Nothing the instance stores, logs or is sent says that one pin is a fork of another, or that one person or agent made both. The tests look for it in every table, log line and request
+(`crates/kunai-cli/tests/forks.rs`, `seeds.rs`). What an instance that watches its traffic can still guess from:
+
+- **Time and address.** A fork reads one pin and writes another within minutes, from one address.
+- **Sizes.** The same files sealed under another key have the same sizes, or nearly so when large files are cut elsewhere. A folder of many files is recognizable by them.
+- **A page for a fork.** When a browser or curl opens a share link of a fork, the server unseals the metadata to answer, and then holds "forked from" in memory with the title, for that answer.
+- **An account.** Claiming two pins to one account ties them, as before. That is what a claim is.
 
 ## Limits that hold for everyone
 

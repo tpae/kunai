@@ -81,7 +81,7 @@ impl Pin {
         self.put(b);
         let ps: Vec<Parent> = parents.iter().map(|p| Parent { cid: p.cid, id: p.id, epoch: 0, findings: &p.findings }).collect();
         let c = Commit { root, title: Some(text.into()), fields: fields(text), findings: vec![] };
-        let m = build::prepare_commit(&self.seed, 0, n, &ps, &c, NOW).unwrap();
+        let m = build::prepare_commit(&self.seed, 0, &self.names(), n, &ps, &c, NOW).unwrap();
         self.put(vec![(m.cid, m.bytes.clone())]);
         m
     }
@@ -112,7 +112,7 @@ fn a_merge_is_a_version_with_the_commit_id_git_gives_it() {
     let m = p.commit(5, &[&b, &c, &d], "m", "octopus");
     p.point(5, &[("refs/heads/main", &m), ("refs/heads/dev", &c)]);
     let rec = verify::verify_version(&p.id(), &m.cid, &m.bytes).unwrap();
-    assert_eq!((rec.schema, rec.n, rec.prev), (3, 5, Some(b.cid)));
+    assert_eq!((rec.schema, rec.n, rec.prev), (4, 5, Some(b.cid)));
     assert_eq!(rec.parents, Some(vec![c.cid, d.cid]));
     // Recomputed by git's own rule from the parents' commit IDs.
     let access = kunai_core::access::Access::Owner { seed: p.seed.clone(), index: 0 };
@@ -181,15 +181,22 @@ fn a_pin_from_before_has_one_branch() {
     let key = p.seed.pin_key(0);
     let draft = |t: &'static str| Draft {
         text: t.as_bytes(),
-        meta: Meta { title: None, mime: "text/plain".into(), lang: None, git: git::unstamped() },
+        meta: Meta { title: None, mime: "text/plain".into(), lang: None, git: git::unstamped(), ..Meta::default() },
         findings: vec![],
     };
     // Version 1 as an older kunai signed it.
     let one = build::prepare_publish(&p.seed, 0, None, &draft("one"), NOW).unwrap();
     let mut v: VersionRecord = VersionRecord::decode_verified(&one.version_cid, &one.body.version).unwrap();
     v.schema = 2;
+    let (root, own, id) = (p.seed.root_key(0, 0), p.seed.owner_key(0), key.public());
+    let (ad, ad_own) = (kunai_core::crypto::ad_meta(&id, 1), kunai_core::crypto::ad_own(&id, 1));
+    let meta = kunai_core::crypto::open_as(4, &root.meta_key(), &ad, &v.enc.meta, "x").unwrap();
+    let note = kunai_core::crypto::open_as(4, &own, &ad_own, &v.enc.own, "x").unwrap();
+    v.enc.meta = kunai_core::crypto::seal_as(2, &root.meta_key(), &ad, &meta);
+    v.enc.own = kunai_core::crypto::seal_as(2, &own, &ad_own, &note);
     let v = v.sign_with(&key);
-    let h = HeadRecord { schema: 2, pin: key.public().to_vec(), seq: 1, head: v.to_block().0, names: None, sig: vec![] }.sign_with(&key);
+    let h = HeadRecord { schema: 2, pin: key.public().to_vec(), seq: 1, head: v.to_block().0, names: None, ext: None, crit: None, sig: vec![], sigs: vec![] }
+        .sign_with(&key);
     p.put(vec![v.to_block(), h.to_block(), (one.content_cid, one.body.content.clone().unwrap())]);
     p.ipns = kunai_core::ipns::IpnsRecord::sign(&key, &h.to_block().0, 1, NOW + 1000, 1).encode();
     let st = fetch::latest(&p, &p.id(), NOW).unwrap().0;
@@ -251,7 +258,7 @@ fn a_rekey_holds_on_every_branch() {
             },
         );
         let r = rekey::reseal(&p.seed, 0, &st, &root, path, &mut src, &mut sink).unwrap();
-        let k = rekey::prepare(&p.seed, 0, &st, &r, NOW).unwrap();
+        let k = rekey::prepare(&p.seed, 0, &st, &r, &Default::default(), NOW).unwrap();
         p.put(vec![(k.version_cid, k.body.version.clone()), (k.head_cid, k.body.head.clone())]);
         p.ipns = k.body.ipns.clone();
         p.state = Some(fetch::latest(&p, &p.id(), NOW).unwrap().0);
@@ -304,4 +311,17 @@ fn too_many_names_are_refused_by_name() {
     for bad in ["refs/heads/a b", "refs/heads/..", "main", "refs/heads/x.lock", "refs/heads//x", "refs/heads/"] {
         assert!(names::check_ref(bad).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn a_pin_with_a_thousand_names_is_read_again() {
+    let mut p = Pin::new();
+    let a = p.commit(1, &[], "f", "a");
+    p.point(1, &[("refs/heads/main", &a)]);
+    let mut n = p.names();
+    for i in 0..3_000 {
+        n.refs.insert(format!("refs/tags/{i}"), Ref::commit(a.cid, a.id));
+    }
+    p.publish(&n, a.cid);
+    assert_eq!(p.names().refs.len(), 3_001);
 }

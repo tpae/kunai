@@ -41,6 +41,10 @@ pub struct Plan {
     /// Most branches, tags and other names per pin.
     #[serde(default)]
     pub names_per_pin: Option<u64>,
+    /// Most content a fork may hold, each file once. The instance is not told
+    /// which pins are forks: the client that makes one keeps to this.
+    #[serde(default, deserialize_with = "size")]
+    pub fork_size: Option<u64>,
     /// Most versions one pin keeps, on all branches and on none.
     #[serde(default)]
     pub versions_per_pin: Option<u64>,
@@ -188,6 +192,7 @@ impl Default for Plans {
             grants_per_pin: Some(25),
             names_per_pin: Some(1_000),
             versions_per_pin: Some(10_000),
+            fork_size: None,
         };
         let pro = Plan {
             file_size: Some(100 * MIB),
@@ -200,6 +205,7 @@ impl Default for Plans {
             grants_per_pin: Some(500),
             names_per_pin: Some(5_000),
             versions_per_pin: Some(200_000),
+            fork_size: None,
         };
         Plans {
             default: "free".into(),

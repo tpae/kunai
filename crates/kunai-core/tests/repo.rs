@@ -284,7 +284,15 @@ fn a_subtree_is_proved_from_the_signed_version_without_other_keys() {
     for (path, kind) in [("src/a", Kind::Dir), ("src/main.rs", Kind::File), ("docs/link-to-readme", Kind::Symlink), ("assets/big.bin", Kind::Chunked)] {
         let r = tree::resolve(&mut get(&blocks), &root.cid, &rk, path).unwrap();
         let c = r.child.unwrap();
-        let access = Access::Shared(Shared { key: c.key.clone(), name: Some(c.entry.name.clone()), route: r.route.clone(), version: None, follow: None });
+        let access = Access::Shared(Shared {
+            key: c.key.clone(),
+            name: Some(c.entry.name.clone()),
+            route: r.route.clone(),
+            version: None,
+            follow: None,
+            fork: false,
+            forked: None,
+        });
         // Only blocks on the way are read, and the record's signature is
         // the only other thing used.
         let mut read = 0;
@@ -352,7 +360,15 @@ fn an_access_finds_paths_below_what_it_covers() {
     assert!(main.dir.is_none() && src.dir.is_some());
 
     let shared = |f: &kunai_core::access::Found| {
-        Access::Shared(Shared { key: f.child.key.clone(), name: Some(f.child.entry.name.clone()), route: f.route.clone(), version: None, follow: None })
+        Access::Shared(Shared {
+            key: f.child.key.clone(),
+            name: Some(f.child.entry.name.clone()),
+            route: f.route.clone(),
+            version: None,
+            follow: None,
+            fork: false,
+            forked: None,
+        })
     };
     let link = shared(&src);
     let below = link.find(&mut get(&blocks), &v, "main.rs").unwrap().unwrap();
@@ -549,7 +565,7 @@ impl Pin {
             Ok(())
         })
         .unwrap();
-        let p = kunai_core::rekey::prepare(&self.seed, 0, &self.state, &r, T).unwrap();
+        let p = kunai_core::rekey::prepare(&self.seed, 0, &self.state, &r, &Default::default(), T).unwrap();
         let cids = new.iter().map(|b| b.0).collect();
         self.blocks.extend(new);
         self.next(p, r.root);
@@ -577,10 +593,26 @@ impl Pin {
     fn reader(&self, path: &str) -> Access {
         let owner = Access::Owner { seed: self.seed.clone(), index: 0 };
         if path.is_empty() {
-            return Access::Shared(Shared { key: owner.root_key(&self.v).unwrap(), name: None, route: vec![], version: None, follow: None });
+            return Access::Shared(Shared {
+                key: owner.root_key(&self.v).unwrap(),
+                name: None,
+                route: vec![],
+                version: None,
+                follow: None,
+                fork: false,
+                forked: None,
+            });
         }
         let f = owner.find(&mut get(&self.blocks), &self.v, path).unwrap().unwrap();
-        Access::Shared(Shared { name: Some(f.child.entry.name.clone()), key: f.child.key, route: f.route, version: None, follow: None })
+        Access::Shared(Shared {
+            name: Some(f.child.entry.name.clone()),
+            key: f.child.key,
+            route: f.route,
+            version: None,
+            follow: None,
+            fork: false,
+            forked: None,
+        })
     }
     fn opens(&self, a: &Access, v: &VersionRecord) -> bool {
         matches!(a.top(&mut get(&self.blocks), v), Ok(Some(_)))
@@ -693,8 +725,8 @@ fn a_single_file_pin_is_rekeyed_whole() {
     let p = kunai_core::build::prepare_publish(&seed, 0, None, &d, T).unwrap();
     let (s1, _, v1) = verify::verify_state(&p.pin, &p.body.ipns, &p.body.head, &p.body.version, T).unwrap();
     let old = p.body.content.clone().unwrap();
-    assert!(kunai_core::rekey::prepare_text(&seed, 0, &s1, &old, T).is_ok());
-    let p2 = kunai_core::rekey::prepare_text(&seed, 0, &s1, &old, T).unwrap();
+    assert!(kunai_core::rekey::prepare_text(&seed, 0, &s1, &old, &Default::default(), T).is_ok());
+    let p2 = kunai_core::rekey::prepare_text(&seed, 0, &s1, &old, &Default::default(), T).unwrap();
     let (s2, _, v2) = verify::verify_state(&p2.pin, &p2.body.ipns, &p2.body.head, &p2.body.version, T).unwrap();
     let new = p2.body.content.unwrap();
     assert_eq!((v2.n, v2.enc.epoch), (2, 1));

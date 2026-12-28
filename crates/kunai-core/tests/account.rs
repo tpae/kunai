@@ -214,6 +214,24 @@ fn saved_links_keep_a_name_an_end_and_no_link_once_removed() {
     }
 }
 
+#[test]
+fn agents_are_kept_by_name_and_outlive_a_rebuild() {
+    let (s, mut w) = (seed(), World::default());
+    let agent = |name: &str, at| Op::Agent { name: name.into(), at };
+    w.write(&s, &[agent("reviewer", T + 5), put(1, "a", 1, T)]);
+    w.write(&s, &[agent("ci", T + 6), agent("reviewer", T + 9)]);
+    let names = |w: &World| w.open(&s).agents(&mut w.src()).unwrap().into_iter().map(|a| (a.name, a.at)).collect::<Vec<_>>();
+    assert_eq!(names(&w), [("ci".to_string(), T + 6), ("reviewer".to_string(), T + 5)], "the first time counts");
+    assert_eq!(w.write(&s, &[agent("ci", T + 7)]), 0);
+    let mut a = w.open(&s);
+    let made = a.rebuild(&mut w.src(), &[put(1, "a", 1, T)]).unwrap();
+    w.publish(&a, made);
+    assert_eq!(names(&w).len(), 2);
+    for bad in ["", "-x", "Up", "a b", &"x".repeat(65)] {
+        assert!(account::check(&agent(bad, T)).is_err(), "{bad}");
+    }
+}
+
 /// A share link to the profile opens the profile and nothing else, and no
 /// link can be made to anything else.
 #[test]
@@ -234,7 +252,18 @@ fn only_the_profile_can_be_shared() {
     let token = Token::generate();
     let mut grant = |path: &str| {
         let f = owner.find(&mut src, &v, path).unwrap().unwrap();
-        let t = Terms { key: &f.child.key, path, route: &f.route, version: None, label: None, expires: None, window: None, follow: None };
+        let t = Terms {
+            key: &f.child.key,
+            path,
+            route: &f.route,
+            version: None,
+            label: None,
+            expires: None,
+            window: None,
+            follow: None,
+            fork: false,
+            forked: None,
+        };
         prepare_grant(&s, i, "https://kunai.example", &token, &t, T)
     };
     for path in ["", "index", "index/pins", "index/favorites"] {
@@ -259,7 +288,7 @@ fn only_the_profile_can_be_shared() {
     assert_eq!(opened.count(), 3);
     // Other pins share what they like.
     let k = s.root_key(5, 0);
-    let t = Terms { key: &k, path: "", route: &[], version: None, label: None, expires: None, window: None, follow: None };
+    let t = Terms { key: &k, path: "", route: &[], version: None, label: None, expires: None, window: None, follow: None, fork: false, forked: None };
     prepare_grant(&s, 5, "https://kunai.example", &token, &t, T).unwrap();
 }
 

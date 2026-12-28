@@ -7,7 +7,7 @@
 
 use kunai_core::build::{Draft, prepare_publish};
 use kunai_core::cids::{self, Cid, cbor_cid};
-use kunai_core::crypto::{AD_GRANT_BODY, AD_GRANT_OWN, ad_grant, ad_names, ad_names_own, ad_tree, seal_det, seal_padded};
+use kunai_core::crypto::{AD_GRANT_BODY, AD_GRANT_OWN, ad_grant, ad_meta, ad_names, ad_names_own, ad_own, ad_tree, seal_as, seal_det, seal_padded_as};
 use kunai_core::grant::{Grant, Terms, Token, prepare_grant};
 use kunai_core::keychain::{self, KeychainKeys, KeychainPut};
 use kunai_core::keys::{NodeKey, Seed};
@@ -96,6 +96,15 @@ pub fn signed(b: &[u8]) {
     }
     let _ = from_cbor_strict::<Note>(&v.enc.own);
     let _ = kunai_core::util::rfc3339(v.created);
+    // And sealed again, as the schema does it, so that it opens.
+    let (p, mut v) = (*k.pin_id().public(), v);
+    v.enc.meta = seal_as(v.schema, &root().meta_key(), &ad_meta(&p, v.n), &v.enc.meta);
+    v.enc.own = seal_padded_as(v.schema, &[9; 32], &ad_own(&p, v.n), &v.enc.own);
+    let _ = verify::open_note(&v, &[9; 32]);
+    if let Ok(m) = verify::open_meta(&v, &root()) {
+        assert!(m.sources.len() <= kunai_core::records::MAX_SOURCES);
+        let _ = m.sources.iter().map(|c| c.pin_id()).chain(m.forked.iter().map(|o| o.pin_id())).all(|p| p.is_ok());
+    }
 }
 
 /// A head record, an IPNS record and a version as one state.
@@ -143,11 +152,16 @@ pub fn names(b: &[u8]) {
     let listed = from_cbor_strict::<Sealed>(b).map(|l| l.refs).unwrap_or_default();
     let mut refs: Vec<_> = listed.iter().map(|r| (serde_bytes::ByteBuf::from(names::handle(&key, &r.name).to_vec()), first.version)).collect();
     refs.sort_by(|a, b| a.0.cmp(&b.0));
-    let sealed = seal_padded(&names::names_key(&key), &ad_names(&k.public()), b);
-    let own = seal_padded(&s.owner_key(0), &ad_names_own(&k.public()), b);
-    let head = HeadNames { replaces: Some(first.head_record), last: 1, epoch: 0, refs, kept: vec![], sealed, own };
-    let state = PinState { names: Some(head), ..first.clone() };
-    let _ = Names::of_owner(&s, 0, &state);
+    // Sealed as each schema does it; what comes out may be read differently.
+    let mut state = first.clone();
+    for schema in [3, 4] {
+        let sealed = seal_padded_as(schema, &names::names_key(&key), &ad_names(&k.public()), b);
+        let own = seal_padded_as(schema, &s.owner_key(0), &ad_names_own(&k.public()), b);
+        let head = HeadNames { replaces: Some(first.head_record), last: 1, epoch: 0, refs: refs.clone(), kept: vec![], sealed, own };
+        state = PinState { names: Some(head), schema, ..first.clone() };
+        let _ = Names::of_owner(&s, 0, &state);
+        let _ = Names::open(&state, &key);
+    }
     let Ok(n) = Names::open(&state, &key) else { return };
     let h = n.head_record(&s, 0, 2, None, first.version).expect("names that were read can be written");
     let (c, b) = h.to_block();
@@ -318,13 +332,17 @@ pub fn grants(b: &[u8]) {
     let _ = Grant::decode(b);
     let token = Token::from_bytes([7; 32]);
     let (s, key) = (seed(), root());
-    let t = Terms { key: &key, path: "", route: &[], version: None, follow: None, label: None, expires: None, window: None };
+    let t = Terms { key: &key, path: "", route: &[], version: None, follow: None, label: None, expires: None, window: None, fork: false, forked: None };
     let mut g = prepare_grant(&s, 0, "https://kunai.example", &token, &t, NOW).expect("a grant");
     let (p, l) = (*pin().public(), token.lookup());
-    g.body = seal_padded(&token.wrap(), &ad_grant(AD_GRANT_BODY, &p, &l), b);
-    g.own = seal_padded(&[9; 32], &ad_grant(AD_GRANT_OWN, &p, &l), b);
-    let _ = g.open(&token.wrap());
-    let _ = g.note(&[9; 32]);
+    for schema in [3, 4] {
+        g.schema = schema;
+        g.body = seal_padded_as(schema, &token.wrap(), &ad_grant(AD_GRANT_BODY, &p, &l), b);
+        g.own = seal_padded_as(schema, &[9; 32], &ad_grant(AD_GRANT_OWN, &p, &l), b);
+        let _ = g.open(&token.wrap());
+        let _ = g.note(&[9; 32]);
+        let _ = g.followed();
+    }
     if let Ok(mut g) = from_cbor_strict::<Grant>(b) {
         g.pin = p.to_vec();
         let g = g.sign_with(&s.pin_key(0));
@@ -424,6 +442,10 @@ pub fn ipns(b: &[u8]) {
 /// a proof and as a calendar's answer; and a source's header.
 pub fn proofs(b: &[u8]) {
     let _ = ProofBody::decode(b);
+    // The block that a head names: what was sealed, and anything else.
+    let (c, sealed) = kunai_core::build::seal_proof(&root(), b);
+    assert!(kunai_core::build::open_proof(&root(), &c, &sealed).expect("what was sealed") == b);
+    let _ = kunai_core::build::open_proof(&root(), &cids::raw_cid(b), b);
     let of = |digest: &[u8]| Cid::try_from([&[1, 0x71, 0x12, 0x20][..], digest].concat()).expect("a CID");
     let on = ots::Calendars::parse(ots::CALENDARS).expect("the public ones");
     let begin = b"\x00OpenTimestamps\x00\x00Proof\x00\xbf\x89\xe2\xe8\x84\xe8\x92\x94\x01\x08";

@@ -43,18 +43,19 @@ pub fn rekey(inst: &Instance, seed: &Seed, pin: &PinId, path: &str, progress: Pr
     let mut ended = vec![];
     for _ in 0..3 {
         let (state, _, _) = fetch::latest(inst, pin, now())?;
+        let with = kunai_core::build::With { sources: vec![], after: None, ..inst.with_proofs(seed, index, &state)? };
         let (p, sent, path) = match state.record.tree {
             None => {
                 if !tree::segments(path)?.is_empty() {
                     bail!("this pin is a single file: re-key it whole");
                 }
                 let content = inst.block(&state.record.content_cid()?)?;
-                (core::prepare_text(seed, index, &state, &content, now())?, Sent::default(), String::new())
+                (core::prepare_text(seed, index, &state, &content, &with, now())?, Sent::default(), String::new())
             }
             Some(root) => {
                 let (r, draft) = reseal(inst, seed, index, &state, &root, path)?;
                 let sent = upload(inst, seed, index, &draft, progress)?;
-                (core::prepare(seed, index, &state, &r, now())?, sent, r.path)
+                (core::prepare(seed, index, &state, &r, &with, now())?, sent, r.path)
             }
         };
         let (live, _) = share::list(inst, seed, pin)?;

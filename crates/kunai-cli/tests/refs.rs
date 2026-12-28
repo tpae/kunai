@@ -850,10 +850,28 @@ fn a_default_branch_from_before_a_rekey() {
         let v = at(&inst, &w.pin, Which::Latest, 0).unwrap().version;
         let owner = Access::Owner { seed: w.seed.clone(), index: 3 };
         let key = match name {
-            None => return Access::Shared(Shared { key: owner.root_key(&v).unwrap(), name: None, route: vec![], version: None, follow: None }),
+            None => {
+                return Access::Shared(Shared {
+                    key: owner.root_key(&v).unwrap(),
+                    name: None,
+                    route: vec![],
+                    version: None,
+                    follow: None,
+                    fork: false,
+                    forked: None,
+                });
+            }
             Some(p) => owner.find(&mut |c| inst.block(c), &v, p).unwrap().unwrap(),
         };
-        Access::Shared(Shared { name: Some(key.child.entry.name.clone()), key: key.child.key, route: key.route, version: None, follow: None })
+        Access::Shared(Shared {
+            name: Some(key.child.entry.name.clone()),
+            key: key.child.key,
+            route: key.route,
+            version: None,
+            follow: None,
+            fork: false,
+            forked: None,
+        })
     };
     let opens = |x: &Access| {
         let v = at(&inst, &w.pin, Which::Latest, 0).unwrap().version;

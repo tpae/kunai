@@ -357,6 +357,11 @@ async fn counts(s: &AppState, f: &mut Found, o: Options) -> Result<()> {
             for (cid, (n, size)) in w.held {
                 want.insert(cid, (n, true, size));
             }
+            let aside = crate::db::aside(&s.db.conn(), &id)?;
+            for cid in aside {
+                let size = s.store.block_size(&cid).await?.unwrap_or(0);
+                want.entry(cid).or_insert((0, true, size)).0 += 1;
+            }
             for cid in records {
                 let size = s.store.block_size(&cid).await?.unwrap_or(0);
                 want.entry(cid).or_insert((0, false, size)).0 += 1;

@@ -123,6 +123,7 @@ pub fn change(inst: &Instance, seed: &Seed, pin: &PinId, edit: &mut dyn FnMut(&P
         if !edit(&state, &mut names)? {
             return Ok(None);
         }
+        names.add_proofs(&crate::stamp::gather(inst, seed, index, &names));
         let (_, head, ipns, seq) = build::prepare_head(seed, index, Some(&state), &names, state.version, now())?;
         let body = BatchBody { schema: kunai_core::SCHEMA, versions: vec![], head, ipns }.encode();
         match inst.post_signed("/api/v1/publish/batch", &mut || Ok(body.clone())) {

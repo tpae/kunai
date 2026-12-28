@@ -7,7 +7,7 @@ use kunai_core::cids::raw_cid;
 use kunai_core::grant::{Terms, Token, grant_body, prepare_grant};
 use kunai_core::keychain::{Keychain, KeychainKeys, KeychainPut};
 use kunai_core::keys::Seed;
-use kunai_core::records::{Finding, Git, Meta, Note, Signed, VersionRecord, from_cbor_strict, to_cbor};
+use kunai_core::records::{After, Cited, Finding, Git, Meta, Note, Origin, Signed, VersionRecord, from_cbor_strict, to_cbor};
 use kunai_core::tree::{Entry, Kind};
 use kunai_core::{git, tree};
 use serde::Serialize;
@@ -39,7 +39,18 @@ fn main() {
     let root = tree::build_root(vec![("a.txt".into(), file), ("b".into(), link)], &key, &mut |b| blocks.push(b)).unwrap();
     let repo = prepare_publish_tree(&seed, 0, None, &root, None, &[], NOW).unwrap();
     let token = Token::from_bytes([7; 32]);
-    let t = Terms { key: &key, path: "", route: &[], version: None, follow: None, label: Some("for a friend"), expires: Some(NOW + 60), window: Some(60) };
+    let t = Terms {
+        key: &key,
+        path: "",
+        route: &[],
+        version: None,
+        follow: None,
+        label: Some("for a friend"),
+        expires: Some(NOW + 60),
+        window: Some(60),
+        fork: false,
+        forked: None,
+    };
     let g = prepare_grant(&seed, 0, at, &token, &t, NOW).unwrap();
     let cids = [text.content_cid, text.version_cid];
     let stage = prepare_stage(&seed, 0, at, &blocks, NOW).unwrap();
@@ -139,7 +150,7 @@ fn main() {
     }
     put("grants", to_cbor(&Wrapped { key: vec![1; 32], epoch: 0, name: None, route: vec![] }));
     put("grants", to_cbor(&Wrapped { key: vec![1; 32], epoch: 1, name: Some("a".into()), route: vec![serde_bytes::ByteBuf::from(vec![2; 8])] }));
-    put("grants", to_cbor(&kunai_core::grant::Note { path: "a/b".into(), label: Some("l".into()), follows: None }));
+    put("grants", to_cbor(&kunai_core::grant::Note { path: "a/b".into(), label: Some("l".into()), follows: None, fork: true }));
     put("grants", to_cbor(&g));
 
     let keys = KeychainKeys::from_prf(&[5; 32]).unwrap();
@@ -247,4 +258,37 @@ fn main() {
     put("grants", to_cbor(&Follows { key: vec![1; 32], epoch: 0, name: None, route: vec![], follow: serde_bytes::ByteBuf::from(follow.to_vec()) }));
     put("http", [&[34][..], format!("{{\"versions\":[[\"{}\"]],\"send\":\"records\"}}", text.version_cid).as_bytes()].concat());
     put("http", [vec![35], prune].concat());
+
+    // Schema 4: a version, a head and a grant that hold all they may.
+    let (d, other) =
+        (Draft { text: b"hello\n", meta: kunai_core::lang::meta_for("markdown", None), findings: vec![] }, Seed::from_bytes([4; 32]).pin_key(0).pin_id());
+    let from = Origin::new(&other, text.version_cid);
+    let with = With {
+        after: Some(After { height: 900_123, hash: serde_bytes::ByteBuf::from(vec![7; 32]) }),
+        sources: vec![Cited { pin: from.pin.clone(), version: from.version, content: Some(serde_bytes::ByteBuf::from(vec![1; 20])) }],
+        forked: Some(from.clone()),
+        proofs: vec![(text.version_cid, raw_cid(b"proof"))],
+    };
+    let p = prepare_publish_with(&seed, 0, None, &d, &key, &with, NOW).unwrap();
+    for t in ["records", "signed"] {
+        put(t, p.body.version.clone());
+    }
+    for t in ["records", "heads"] {
+        put(t, p.body.head.clone());
+    }
+    let mut v: VersionRecord = from_cbor_strict(&p.body.version).unwrap();
+    let meta = Meta { sources: with.sources.clone(), forked: with.forked.clone(), ..kunai_core::lang::meta_for("rust", Some("a".into())) };
+    v.enc.meta = to_cbor(&meta);
+    put("signed", to_cbor(&v));
+    v.ext = from_cbor_strict(&to_cbor(&std::collections::BTreeMap::from([("new", 1)]))).unwrap();
+    put("signed", to_cbor(&v));
+    v.crit = Some(vec!["new".into()]);
+    put("signed", to_cbor(&v));
+    put("records", to_cbor(&v));
+    let t = Terms { fork: true, forked: Some(from), version: None, follow: None, label: None, ..t };
+    put("grants", to_cbor(&prepare_grant(&seed, 0, at, &token, &t, NOW).unwrap()));
+    put("keychain", to_cbor(&Op::Agent { name: "reviewer".into(), at: NOW }));
+    let aside = prepare_aside(&seed, 0, at, &[seal_proof(&key, b"proof")], NOW).unwrap().encode();
+    put("records", aside.clone());
+    put("http", [vec![254], aside].concat());
 }

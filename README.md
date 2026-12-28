@@ -4,6 +4,8 @@ kunai publishes text and folders as immutable, signed, encrypted pins on IPFS.
 Every version is a signed record linked to the one before it, so whoever can
 open a pin can check that it is exactly what its author published.
 
+The format is a candidate for v1. Nobody outside the project has reviewed its cryptography yet: [docs/crypto-review-brief.md](docs/crypto-review-brief.md).
+
 **Your pins are encrypted with a key only you hold. We can read one only while
 a share link for it exists, and only when that link is used.**
 
@@ -102,6 +104,8 @@ kunai pins --search notes                 # your pins, from the encrypted list i
 kunai links <pin>                         # the pin's links: what each covers, when it ends, last use
 kunai unshare <pin> <link or its ID>      # turn one off
 kunai publish --share 7d notes.md         # publish and share at once
+kunai share <pin> --allow-fork            # whoever has the link may make a pin of their own from it
+kunai fork <link>                         # does that; the fork says where it is from
 kunai publish --no-compress ./logs        # see below; kunai compression <pin> on|off for one that exists
 ```
 
@@ -127,6 +131,10 @@ Other commands: `kunai get <pin or link>`, `kunai update <pin> <file or folder>`
 
 The key file is `~/.config/kunai/seed`. Back it up: it is the only way to
 open, share, update or remove your pins.
+
+`kunai key agent <name> <file>` makes a seed for an agent of yours, from your own.
+The agent has its own pins with it and cannot open yours; you can open its pins with
+`--agent <name>`. A seed that you gave cannot be taken back for pins the agent already made.
 
 ## With git
 
@@ -156,7 +164,9 @@ is the way to take a repository with large files. `kunai branches <pin>` and
 `kunai tags <pin>` list the names.
 
 Nobody else can open a new pin until you make a share link with `kunai share`;
-a clone by share link has the one branch the link follows. A push says which
+a clone by share link has the one branch the link follows. `kunai fork` of a
+repository's link gives a pin of your own with the same commit IDs, to push to; fetch
+from the link and merge to keep up. A push says which
 new or changed files look like they hold a secret, and goes on, as
 `kunai publish` does.
 
@@ -193,6 +203,7 @@ while nothing changed. `kunai wait <link>` waits for the next version the way
 
 `kunai stamp <pin>` has a version timestamped, and `kunai proof <link>` checks by when it existed, against Bitcoin
 and without trusting the instance ([SPEC.md](SPEC.md#timestamps)). `kunai share` stamps what it shares.
+`kunai publish --source <link>` names what a text was made with, and `--after` a recent Bitcoin block, before which it was not made.
 A link need not be on the command line: `-` reads it from standard input, and `KUNAI_LINK` holds it.
 
 An agent that publishes can use the command line, or `kunai mcp`, which gives it
@@ -250,6 +261,7 @@ moves a few GiB and takes minutes. Run `scripts/scale-test.sh`; it writes
 `scripts/verify.sh s6` is the gate of session 6 (every pin encrypted, share
 links).
 `scripts/verify.sh s13` is the gate of session 13 (following a link, tools for agents); it needs the npm registry the first time.
+`scripts/verify.sh s15` is the gate of session 15 (schema 4, forks, agent seeds).
 `scripts/verify.sh s8` is the gate of session 8 (one block store, big files); it needs
 Go for IPFS's conformance tests.
 `scripts/browser-test.sh` runs every browser test in about two minutes.

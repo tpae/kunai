@@ -5,7 +5,7 @@ Every parser of data that can come from a stranger has a target in `fuzz/`:
 | Target | What it reads |
 | --- | --- |
 | `records` | Every request body and signed record, as bytes from the network |
-| `signed` | A version record its owner signed, whatever is in it, with its sealed metadata |
+| `signed` | A version record its owner signed, of schema 3 or 4, whatever is in it, with its sealed metadata |
 | `heads` | A signed head record, its IPNS record and state |
 | `names` | The sealed list of branches and tags in a head record; tag objects; ref names |
 | `tree` | Directories whose sealed entries, links and nesting are the input |
@@ -17,7 +17,7 @@ Every parser of data that can come from a stranger has a target in `fuzz/`:
 | `git` | Commit and tree objects, names and paths of a repository |
 | `links` | Addresses, share-link paths, tokens, IDs, ranges, remote URLs |
 | `ipns` | IPNS records |
-| `proofs` | An OpenTimestamps proof, a calendar's answer, a block header, and the request that uploads a proof |
+| `proofs` | An OpenTimestamps proof, one sealed as a block of its pin, a calendar's answer, a block header, and the request that uploads a proof |
 | `render` | A file's name and text, as the server draws it |
 | `http` | Whole requests to every route, on a server with a pin and a link |
 
@@ -41,6 +41,22 @@ target. An input that ever failed is kept in `fuzz/regressions/<target>` and run
 them. After a long run, `scripts/fuzz.sh --minimize` makes the corpus small again.
 
 ## What was run
+
+Session 15 changed what a record, a head, a grant and the account's list may hold, and ran every target whose parser changed for ten minutes with AddressSanitizer, three side by side on four cores that also built and ran tests.
+**No crash, no hang, nothing over the memory limit.** The targets sign and seal under schema 4 and under schema 3 now, and the inputs of schema 3 were kept.
+
+| Target | Minutes | Inputs run | Edges at the start | Edges reached | Peak memory, MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `records` | 10 | 748,060 | 5,605 | 6,017 | 400 |
+| `signed` | 10 | 1,395,643 | 6,186 | 7,077 | 388 |
+| `heads` | 10 | 1,405,264 | 3,725 | 4,207 | 526 |
+| `names` | 10 | 251,115 | 5,002 | 5,192 | 227 |
+| `grants` | 10 | 218,936 | 4,625 | 5,257 | 284 |
+| `proofs` | 10 | 783,435 | 2,717 | 2,801 | 510 |
+| `keychain` | 10 | 1,618,038 | 5,728 | 5,927 | 306 |
+| `http` | 10 | 420,285 | 33,971 | 34,430 | 509 |
+
+All of them were still reaching new code when the time was up. The other eight targets read nothing that this session changed, and were not run.
 
 Session 14 added `proofs`, and ran it for one minute with AddressSanitizer: 879,961 inputs, 1,821 edges, 499 MiB at the most, **no crash and no hang**.
 That is a short run. Its corpus begins with the real proofs of `crates/kunai-core/tests/fixtures/ots`. The other targets were not run again.

@@ -189,11 +189,15 @@ fn answer(w: &mut World, path: &str, body: &[u8], me: &str, mood: Mood) -> Optio
     if path == "/" {
         let v: serde_json::Value = serde_json::from_slice(body).ok()?;
         let result = match v["method"].as_str()? {
+            "getblockcount" => return Some(serde_json::json!({ "result": w.blocks.keys().last()?, "error": null, "id": v["id"] }).to_string().into_bytes()),
             "getblockhash" => hash_of(&of(w.blocks.get(&v["params"][0].as_u64()?)?)),
             "getblockheader" if v["params"][1] == false => hex(&w.blocks.values().map(of).find(|h| hash_of(h) == v["params"][0])?),
             _ => return None,
         };
         return Some(serde_json::json!({ "result": result, "error": null, "id": v["id"] }).to_string().into_bytes());
+    }
+    if path == "/blocks/tip/height" {
+        return Some(w.blocks.keys().last()?.to_string().into_bytes());
     }
     if let Some(n) = path.strip_prefix("/block-height/") {
         return w.blocks.get(&n.parse().ok()?).map(|b| hash_of(&of(b)).into_bytes());

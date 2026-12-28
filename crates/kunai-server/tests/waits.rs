@@ -132,8 +132,8 @@ fn a_tag_answers_304_and_opens_nothing() {
     }
 }
 
-/// After a restart the server knows nothing of the links it has: the tag
-/// itself says which branch it was made for, so a 304 opens nothing then either.
+/// A grant says in the clear which branch it follows, by the handle that the
+/// head has too: a 304 opens nothing, also after a restart.
 #[test]
 fn a_tag_outlives_a_restart() {
     let mut s = server(&[]);
@@ -148,9 +148,9 @@ fn a_tag_outlives_a_restart() {
     let (r, took, _) = hold(&l, &[("If-None-Match", &tag), ("Prefer", "wait=1")]).join().unwrap();
     assert!(r.status() == 304 && took >= Duration::from_millis(900), "{took:?}");
     assert_eq!(work(&s).0, 0.0);
-    // One written by hand does not say it: the answer is the content.
-    assert_eq!(ask(&l, &[("If-None-Match", &format!("\"{version}\""))]).status(), 200);
+    // One written by hand does as well.
     assert_eq!(ask(&l, &[("If-None-Match", &format!("\"{version}\""))]).status(), 304);
+    assert_eq!(work(&s).0, 0.0);
 }
 
 /// `If-Range` with the tag of another version gets the whole file.
@@ -294,21 +294,17 @@ fn after_a_number_comes_the_next_version() {
     }
 }
 
-/// The first request to a link that this server sees may not know which
-/// branch the link follows. It opens the link to learn it, and is not held
-/// then: a request that waits has never had a key.
+/// Which branch a link follows is said by its grant: a request that waits has
+/// never had a key, and neither has the first one to a link.
 #[test]
-fn a_request_that_had_to_open_the_link_is_not_held() {
+fn the_first_request_to_a_link_is_held_without_its_key() {
     let s = server(&[("KUNAI_WAIT_MAX", "5")]);
     let seed = Seed::generate();
     let (pin, _) = s.publish(&seed, "one\n");
     let l = link(&s, &seed, &pin, Ask::default()).link;
     let (r, took, _) = hold(&format!("{l}/after/1"), &[]).join().unwrap();
-    assert!(r.status() == 204 && h(&r, "kunai-number") == "1; latest" && took < Duration::from_secs(2), "{took:?}");
-    let keys = work(&s).0;
-    let (r, took, _) = hold(&format!("{l}/after/1"), &[]).join().unwrap();
-    assert!(r.status() == 204 && took >= Duration::from_millis(4900), "{took:?}");
-    assert_eq!(work(&s).0, keys);
+    assert!(r.status() == 204 && h(&r, "kunai-number") == "1; latest" && took >= Duration::from_millis(4900), "{took:?}");
+    assert_eq!(work(&s).0, 0.0);
 }
 
 #[test]

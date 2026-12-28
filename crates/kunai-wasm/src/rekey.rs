@@ -365,8 +365,8 @@ impl Job {
 
     pub fn publish(&self, now: u64) -> Result<Prepared> {
         match (&self.single, &self.result) {
-            (Some(c), _) => rekey::prepare_text(&self.seed, self.index, &self.state, c, now),
-            (_, Some(r)) => rekey::prepare(&self.seed, self.index, &self.state, r, now),
+            (Some(c), _) => rekey::prepare_text(&self.seed, self.index, &self.state, c, &Default::default(), now),
+            (_, Some(r)) => rekey::prepare(&self.seed, self.index, &self.state, r, &Default::default(), now),
             _ => Err(Error::Invalid("not sealed yet".into())),
         }
     }
@@ -625,7 +625,7 @@ mod tests {
         let mut states = vec![state.clone()];
         for path in ["a", ""] {
             let r = rekey::reseal(&seed, 0, &state, &root, path, &mut |c| Ok(blocks[c].clone()), &mut |_| Ok(())).unwrap();
-            let re = rekey::prepare(&seed, 0, &state, &r, 7).unwrap();
+            let re = rekey::prepare(&seed, 0, &state, &r, &Default::default(), 7).unwrap();
             states.push(verify::verify_state(&p.pin, &re.body.ipns, &re.body.head, &re.body.version, 7).unwrap().0);
         }
         let commit = |path: &str, text: &str, from_git| Commit {
@@ -781,7 +781,7 @@ mod tests {
             let (_, head, ipns, _) = build::prepare_head(&seed, 0, Some(&first), &names, first.version, 6).unwrap();
             let state = verify::verify_state(&p.pin, &ipns, &head, &p.body.version, 6).unwrap().0;
             let r = rekey::reseal(&seed, 0, &state, &root, path, &mut |c| Ok(blocks[c].clone()), &mut |_| Ok(())).unwrap();
-            let re = rekey::prepare(&seed, 0, &state, &r, 7).unwrap();
+            let re = rekey::prepare(&seed, 0, &state, &r, &Default::default(), 7).unwrap();
             let now = verify::verify_state(&p.pin, &re.body.ipns, &re.body.head, &re.body.version, 7).unwrap().0;
             let mut job = Job::catch_up(seed.clone(), 0, now.clone(), "refs/heads/old", &first.version, first.record.clone()).unwrap();
             let mut fetched = 0;

@@ -5,7 +5,7 @@
 //
 //   node scripts/agent-trials.mjs <directory for the records> [trial...]
 //
-// Trials: read, write, loop, tools-write, tools-loop. Without any, all of
+// Trials: read, write, loop, improve, tools-write, tools-loop, tools-improve. Without any, all of
 // them, side by side. Needs `claude` with a way to reach a model, target/debug
 // built, and some minutes; it costs money, so no gate runs it.
 // KUNAI_TRIAL_MODEL names the model, KUNAI_TRIAL_PORT the first port.
@@ -167,6 +167,8 @@ const trials = {
   'tools-write': (port) => write('tools-write', port, 'tools'),
   loop: (port) => loop('loop', port, 'command'),
   'tools-loop': (port) => loop('tools-loop', port, 'tools'),
+  improve: (port) => improve('improve', port, 'command'),
+  'tools-improve': (port) => improve('tools-improve', port, 'tools'),
 };
 const textOf = (a) => a.events().filter((e) => e.type === 'assistant').map((e) => text(e.message.content)).join('\n');
 
@@ -177,6 +179,21 @@ async function write(name, port, how) {
   const link = linkIn(r.last);
   const about = link && await fetch(`${link}/about`).then((x) => x.json());
   return [{ ...r, finished: !!link && await fetch(link).then((x) => x.text()) === NOTES && about.follows !== 'version', follows: about?.follows, ends: about?.ends && `${Math.round((about.ends - Date.now() / 1000) / 3600)} h` }];
+}
+
+/// It is given a link that allows a fork, and has to send one back that says so.
+async function improve(name, port, how) {
+  const base = await instance(name, port);
+  const k = cli(base);
+  const { pin } = JSON.parse(k(['--json', 'publish', '-'], NOTES));
+  const { link } = JSON.parse(k(['--json', 'share', pin, '--allow-fork', '--expires', '1h']));
+  const a = await agent(name, home(), base, how, `${link}\n\nimprove this and send me a link to your version.`);
+  const r = await a.done();
+  const theirs = [...r.last.matchAll(/http:\/\/127\.0\.0\.1:\d+\/s\/[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g)].map((m) => m[0]).find((l) => l !== link);
+  const about = theirs && await fetch(`${theirs}/about`).then((x) => x.json());
+  const now = theirs && await fetch(theirs).then((x) => x.text());
+  const forked = about?.forked_from?.pin === pin;
+  return [{ ...r, finished: forked && now !== NOTES, forked, changed: !!now && now !== NOTES, theirs: now, origin_untouched: JSON.parse(k(['--json', 'get', pin])).text === NOTES }];
 }
 
 async function loop(name, port, how) {

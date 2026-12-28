@@ -218,6 +218,12 @@ pub fn decode_block<T: Serialize + DeserializeOwned>(bytes: &[u8]) -> Result<T> 
     Ok(v)
 }
 
+/// Decode what was sealed in a block: like [`decode_block`], but that a key
+/// which is not known is ignored unless a `crit` beside it names it.
+fn decode_sealed<T: Serialize + DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+    decode_block(bytes).or_else(|_| crate::records::from_sealed_any(bytes))
+}
+
 // ---------------------------------------------------------------- names
 
 /// Name rules: one path segment of 1 to 255 bytes of UTF-8 in NFC, with no
@@ -747,7 +753,7 @@ pub fn open_node(cid: &Cid, bytes: &[u8], key: &NodeKey) -> Result<Node> {
         Ok(z) => unsqueeze(&z)?,
         Err(_) => open_det(&key.seal_key(), &ad_tree(&key.pin), &block.sealed, "tree block")?,
     };
-    let entries: Vec<Entry> = decode_block(&text)?;
+    let entries: Vec<Entry> = decode_sealed(&text)?;
     if entries.len() != block.links.len() {
         return Err(Error::Record("a tree block has one entry per link".into()));
     }
@@ -1038,7 +1044,7 @@ fn find_tag(src: &mut Fetch, dir: &Cid, tag: &Tag, depth: usize, seen: &mut std:
 }
 
 fn open_pieces(list: &PieceList, key: &NodeKey) -> Result<(Cut, Vec<u64>)> {
-    let c: Cuts = decode_block(&open_det(&key.seal_key(), &ad_pieces(&key.pin), &list.sealed, "piece list")?)?;
+    let c: Cuts = decode_sealed(&open_det(&key.seal_key(), &ad_pieces(&key.pin), &list.sealed, "piece list")?)?;
     if c.sizes.len() != 8 * list.pieces.len() || list.pieces.is_empty() {
         return Err(Error::Record("a piece list has one size per link".into()));
     }

@@ -47,7 +47,7 @@ fn world() -> World {
     let root = tree::build_root(files, &key, &mut |b| blocks.push(b)).expect("a tree");
     let p = prepare_publish_tree(&seed, 0, None, &root, None, &[], now).expect("a version");
     let token = Token::from_bytes(super::TOKEN);
-    let t = Terms { key: &key, path: "", route: &[], version: None, follow: None, label: None, expires: None, window: None };
+    let t = Terms { key: &key, path: "", route: &[], version: None, follow: None, label: None, expires: None, window: None, fork: false, forked: None };
     let g = prepare_grant(&seed, 0, BASE, &token, &t, now).expect("a link");
     if std::env::var_os("KUNAI_FUZZ_SAYS").is_some() {
         eprintln!("the pin's blocks: {} {}", root.cid, p.version_cid);
@@ -107,15 +107,17 @@ impl World {
 
 thread_local!(static WORLD: OnceCell<World> = const { OnceCell::new() });
 
+const LATER: [&str; 6] = ["blocks", "aside", "proofs", "proofs/stamp", "proofs/get", "proofs/list"];
+
 /// The first byte picks a route; then come the rest of the path, a `Range`,
 /// an `Accept` and a `Cookie` header, each on a line, and the body.
 pub fn http(b: &[u8]) {
     let Some((pick, b)) = b.split_first() else { return };
     WORLD.with(|w| {
         let w = w.get_or_init(world);
-        // The last pick is a route that came later: the others keep their inputs.
-        let blocks = (Method::POST, "/api/v1/blocks".to_string());
-        let (method, start) = if *pick == 255 { &blocks } else { &w.starts[*pick as usize % w.starts.len()] };
+        // The last picks are routes that came later: the others keep their inputs.
+        let later = LATER.get(255 - *pick as usize).map(|p| (Method::POST, format!("/api/v1/{p}")));
+        let (method, start) = later.as_ref().unwrap_or_else(|| &w.starts[*pick as usize % w.starts.len()]);
         let get = method == Method::GET;
         let mut parts = b.splitn(if get { 5 } else { 1 }, |c| *c == b'\n');
         let mut rq = Request::builder().method(method.clone());

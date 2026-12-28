@@ -2,20 +2,25 @@
 //! that a version existed by a Bitcoin block (D364; the format is
 //! `kunai_core::ots`).
 //!
-//! What goes to a calendar is the digest in the version's CID and nothing
-//! else, straight from this machine. A proof is checked here, from the
+//! What goes to a calendar is a value that hides the version (`ots::Asked`) and
+//! nothing else, straight from this machine. A proof is checked here, from the
 //! version's CID, whose record is checked first, to a block header that two
 //! sources agree on. The instance is where proofs are kept, and never whom to
 //! ask whether one is right.
 
 use crate::open::Reader;
-use crate::{Instance, config_dir, dir, index_of, now, pace, repo};
+use crate::{Instance, config_dir, dir, index_of, now, open, pace, repo};
 use anyhow::{Context, Result, anyhow, bail};
+use kunai_core::access::Access;
 use kunai_core::cids::{self, Cid};
-use kunai_core::fetch::Source;
+use kunai_core::fetch::{self, Source};
 use kunai_core::keys::Seed;
-use kunai_core::ots::{self, Answer, Calendars, Existed, Header, Proof, ProofError};
+use kunai_core::links::{Link, Target};
+use kunai_core::names::Names;
+use kunai_core::ots::{self, Answer, Asked, Calendars, Existed, Header, Proof, ProofError};
 use kunai_core::pinid::PinId;
+use kunai_core::records::{After, Cited};
+use kunai_core::{build, verify};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::io::Read;
@@ -110,12 +115,12 @@ impl Servers {
         Ok(a)
     }
 
-    /// Send a version's digest to every calendar. Which failed, and why.
+    /// Ask every calendar to stamp a version. Which failed, and why.
     fn begin(&self, version: &Cid) -> Result<(Option<Proof>, Vec<Failed>)> {
-        let digest = ots::digest_of(version).map_err(refused)?;
+        let asked = Asked::new(version).map_err(refused)?;
         let said = at_once(self.calendars.list(), |c| {
-            let ask = self.http.post(format!("{c}/digest")).body(digest.to_vec());
-            self.answer(ask, &digest).and_then(|a| Proof::begin(version, a).map_err(|e| e.to_string()))
+            let ask = self.http.post(format!("{c}/digest")).body(asked.value().to_vec());
+            self.answer(ask, asked.value()).and_then(|a| Proof::begin(&asked, a).map_err(|e| e.to_string()))
         });
         let (mut proof, mut failed): (Option<Proof>, _) = (None, vec![]);
         for (c, r) in self.calendars.list().iter().zip(said) {
@@ -146,6 +151,14 @@ impl Servers {
         failed
     }
 
+    /// Ask the node of one's own.
+    fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+        let rq = self.http.post(self.node.as_deref().unwrap_or_default());
+        let b = self.read(rq.json(&json!({ "jsonrpc": "1.0", "id": "kunai", "method": method, "params": params })))?;
+        let v: Value = serde_json::from_slice(&b).map_err(|_| "it gave no JSON".to_string())?;
+        Ok(v["result"].clone())
+    }
+
     fn header_from(&self, at: Option<&str>, height: u64) -> Result<Header, String> {
         let (hash, raw) = match at {
             Some(at) => {
@@ -159,10 +172,8 @@ impl Servers {
             }
             None => {
                 let call = |method: &str, params: Value| {
-                    let rq = self.http.post(self.node.as_deref().unwrap_or_default());
-                    let b = self.read(rq.json(&json!({ "jsonrpc": "1.0", "id": "kunai", "method": method, "params": params })))?;
-                    let v: Value = serde_json::from_slice(&b).map_err(|_| "it gave no JSON".to_string())?;
-                    v["result"].as_str().map(String::from).ok_or_else(|| "it does not have the block".to_string())
+                    let v = self.call(method, params)?;
+                    v.as_str().map(String::from).ok_or_else(|| "it does not have the block".to_string())
                 };
                 let hash = call("getblockhash", json!([height]))?;
                 let raw = call("getblockheader", json!([hash, false]))?;
@@ -172,14 +183,48 @@ impl Servers {
         Header::parse(&hash, &raw).map_err(|e| format!("it gave {e}"))
     }
 
+    /// The sources of block headers; `None` is the node of one's own.
+    fn all(&self) -> Vec<Option<&str>> {
+        self.sources.iter().map(|s| Some(s.as_str())).chain(self.node.iter().map(|_| None)).collect()
+    }
+
+    /// The highest block that a source knows of.
+    fn tip_from(&self, at: Option<&str>) -> Result<u64, String> {
+        let tip = match at {
+            Some(at) => std::str::from_utf8(&self.read(self.http.get(format!("{at}/blocks/tip/height")))?).ok().and_then(|t| t.trim().parse().ok()),
+            None => self.call("getblockcount", json!([]))?.as_u64(),
+        };
+        tip.ok_or_else(|| "it gave no block height".into())
+    }
+
+    /// A block that is there now and will stay: two under the lowest tip that a
+    /// source gives, as the last blocks are replaced at times. Two sources have
+    /// to have it.
+    pub fn recent(&self) -> Result<After> {
+        let tips: Vec<u64> = at_once(&self.all(), |s| self.tip_from(*s)).into_iter().flatten().collect();
+        let tip = tips.iter().min().ok_or_else(|| anyhow!("no source of block headers answered"))?;
+        let height = tip.saturating_sub(BELOW_TIP);
+        let (h, _) = self.header(height).map_err(refused)?;
+        Ok(After { height, hash: h.hash.iter().rev().copied().collect::<Vec<u8>>().into() })
+    }
+
     /// The header that the sources agree on, and which these are.
     fn header(&self, height: u64) -> Result<(Header, Vec<String>), ProofError> {
-        let all: Vec<Option<&str>> = self.sources.iter().map(|s| Some(s.as_str())).chain(self.node.iter().map(|_| None)).collect();
+        let all = self.all();
         let name = |s: &Option<&str>| s.map_or("your node".to_string(), |s| ots::host_of(s).to_string());
         let said: Vec<_> = all.iter().map(name).zip(at_once(&all, |s| self.header_from(*s, height))).collect();
         let h = ots::agreed(height, &said)?;
         Ok((h, said.into_iter().filter(|(_, r)| r.is_ok()).map(|(n, _)| n).collect()))
     }
+}
+
+/// How far below the last block the one is that `kunai publish --after` names.
+const BELOW_TIP: u64 = 2;
+
+/// The block that `kunai publish --after` puts into a version. The sources of
+/// headers learn this machine's address and nothing of the version.
+pub fn after(inst: &Instance) -> Result<After> {
+    Servers::new(&inst.base, PATIENCE)?.recent().context("--after needs two sources that agree on a block")
 }
 
 /// The same for each, side by side, in order.
@@ -227,9 +272,32 @@ fn keep(version: &Cid, p: &Proof) -> Result<()> {
     std::fs::write(&new, p.encode()).and_then(|()| std::fs::rename(&new, &to)).with_context(|| format!("writing {}", to.display()))
 }
 
+/// As whom the instance is asked for a proof: it gives none to anyone else.
+#[derive(Clone, Copy)]
+enum As<'a> {
+    Owner(&'a Seed, u64),
+    /// Who has a share link, by its lookup ID.
+    Link(&'a [u8; 32]),
+}
+
+impl<'a> As<'a> {
+    fn of(r: &'a Reader) -> Result<Self> {
+        match (&r.access, &r.link) {
+            (Access::Owner { seed, index }, _) => Ok(As::Owner(seed, *index)),
+            (_, Some(l)) => Ok(As::Link(l)),
+            _ => bail!("the instance gives a timestamp to who has a link, and to the pin's owner"),
+        }
+    }
+}
+
 /// The proof that the instance has, as it gives it.
-fn held(inst: &Instance, version: &Cid) -> Result<Option<Vec<u8>>> {
-    let r = inst.get_paced(&format!("/api/v1/proofs/{version}"))?;
+fn held(inst: &Instance, by: As, version: &Cid) -> Result<Option<Vec<u8>>> {
+    let r = match by {
+        As::Link(l) => inst.get_paced(&format!("/api/v1/grants/{}/proof/{version}", kunai_core::util::b64url(l)))?,
+        As::Owner(seed, index) => {
+            inst.post_paced("/api/v1/proofs/get", &mut || Ok(kunai_core::build::prepare_proof_read(seed, index, &inst.base, Some(version), now())?.encode()))?
+        }
+    };
     match r.status().as_u16() {
         200 => capped(r, ots::MAX_PROOF).map(Some).map_err(|_| refused(ProofError::Invalid("it is too large"))),
         // Also from an instance that knows of no proofs.
@@ -246,6 +314,75 @@ fn upload(inst: &Instance, seed: &Seed, pin: &PinId, version: &Cid, p: &Proof) -
     inst.post_signed("/api/v1/proofs", &mut || Ok(kunai_core::build::prepare_proof(seed, index, &inst.base, version, bytes.clone(), now())?.encode()))
         .map(|_| ())
         .map_err(repo::err)
+}
+
+// ----------------------------------------------- proofs that travel with a pin
+
+/// Most proofs that one head takes on. The next takes more.
+const AT_ONCE: usize = 64;
+
+/// Before a head is signed: the complete proofs that the instance has and the
+/// pin's head does not name yet are sealed and given to the instance as blocks
+/// of the pin. What goes wrong is a warning: the next head tries again.
+pub(crate) fn gather(inst: &Instance, seed: &Seed, index: u64, names: &Names) -> Vec<(Cid, Cid)> {
+    if kunai_core::account::is_account(index) {
+        return vec![];
+    }
+    let mut blocks = vec![];
+    match gather_into(inst, seed, index, names, &mut blocks) {
+        Ok(named) => named,
+        Err(e) => {
+            eprintln!("warning: the pin does not carry its new timestamps yet: {e:#}");
+            vec![]
+        }
+    }
+}
+
+fn gather_into(inst: &Instance, seed: &Seed, index: u64, names: &Names, blocks: &mut Vec<(Cid, Vec<u8>)>) -> Result<Vec<(Cid, Cid)>> {
+    let r = inst.post_paced("/api/v1/proofs/list", &mut || Ok(build::prepare_proof_read(seed, index, &inst.base, None, now())?.encode()))?;
+    if !r.status().is_success() {
+        // It keeps no proofs, or the pin is not there yet.
+        return Ok(vec![]);
+    }
+    let v: Value = pace::json(r)?;
+    let mut named = vec![];
+    for (version, p) in v["proofs"].as_object().into_iter().flatten() {
+        let version = cids::parse(version)?;
+        if p["state"] != "complete" || names.proofs.contains_key(&version) || names.proofs.len() + named.len() >= kunai_core::names::MAX_PROOFS {
+            continue;
+        }
+        let Some(bytes) = held(inst, As::Owner(seed, index), &version)? else { continue };
+        // Only what is a proof of this version. Whoever reads it checks the rest.
+        let p = Proof::decode(&version, &bytes).map_err(refused)?;
+        let rec = verify::verify_version(&seed.pin_key(index).pin_id(), &version, &inst.block(&version)?)?;
+        let (cid, block) = build::seal_proof(&seed.root_key(index, rec.enc.epoch), &p.encode());
+        blocks.push((cid, block));
+        named.push((version, cid));
+        if named.len() == AT_ONCE {
+            break;
+        }
+    }
+    if !named.is_empty() {
+        inst.post_signed("/api/v1/aside", &mut || Ok(build::prepare_aside(seed, index, &inst.base, blocks, now())?.encode())).map_err(repo::err)?;
+    }
+    Ok(named)
+}
+
+/// The proof that the pin itself holds for a version, for its owner and for
+/// who has a link to the whole pin.
+fn carried(src: &dyn Source, r: &Reader, rv: &dir::RepoVersion) -> Result<Option<Vec<u8>>> {
+    if !r.access.whole_pin() {
+        return Ok(None);
+    }
+    let (state, _, _) = fetch::latest(src, &r.pin, now())?;
+    let names = match &r.access {
+        Access::Owner { seed, index } => Names::of_owner(seed, *index, &state)?,
+        // After a re-key the head has a key that an older link does not.
+        Access::Shared(s) if s.key.epoch != state.epoch() => return Ok(None),
+        Access::Shared(s) => Names::open(&state, &s.key)?,
+    };
+    let Some(cid) = names.proofs.get(&rv.cid) else { return Ok(None) };
+    Ok(Some(build::open_proof(&r.access.root_key(&rv.record)?, cid, &src.block(cid)?)?))
 }
 
 // ----------------------------------------------------------------------- stamp
@@ -282,8 +419,8 @@ fn stamp_one(inst: &Instance, at: &Servers, version: &Cid, of: Of, upgrade: bool
     let mut warnings = vec![];
     let mut proof = kept(version)?;
     let mut there = None;
-    if of.is_some()
-        && let Some(b) = held(inst, version)?
+    if let Some((seed, pin, _)) = &of
+        && let Some(b) = held(inst, As::Owner(seed, index_of(seed, pin)?), version)?
     {
         match Proof::decode(version, &b).and_then(|p| p.check_calendars(&at.calendars).map(|()| p)) {
             Ok(p) => {
@@ -455,19 +592,25 @@ impl Shown {
     }
 }
 
-/// Fetch and check the proof of a version whose record has been checked.
-fn check(inst: &Instance, version: &Cid) -> Result<Shown> {
-    let at = Servers::new(&inst.base, PATIENCE)?;
-    let theirs = held(inst, version)?.map(|b| Proof::decode(version, &b).map_err(refused)).transpose()?;
-    // One that was made here and did not reach the instance, or was completed here.
-    let mine = kept(version).unwrap_or_default();
-    let p = match (theirs, mine) {
-        (Some(p), Some(m)) if p.blocks().is_empty() && !m.blocks().is_empty() => m,
-        (Some(p), _) | (None, Some(p)) => p,
-        (None, None) => return Ok(Shown { state: "none", ..Default::default() }),
-    };
+/// Where a version is read from, and its timestamp asked for.
+#[derive(Clone, Copy)]
+pub struct Where<'a> {
+    /// The pin's instance.
+    pub inst: &'a Instance,
+    pub src: &'a dyn Source,
+    /// `src` is a gateway: no instance is asked for a proof.
+    pub gateway: bool,
+}
+
+impl<'a> Where<'a> {
+    pub fn instance(inst: &'a Instance) -> Self {
+        Where { inst, src: inst, gateway: false }
+    }
+}
+
+/// Check one proof, up to a header that two sources agree on.
+fn shown(at: &Servers, p: &Proof) -> Result<Shown> {
     p.check_calendars(&at.calendars).map_err(refused)?;
-    let calendars = p.calendars();
     let mut from = vec![];
     let mut hash = None;
     let e: Option<Existed> = p
@@ -483,15 +626,184 @@ fn check(inst: &Instance, version: &Cid) -> Result<Shown> {
         block_hash: hash,
         time: e.map(|e| e.time),
         existed_by: e.map(|e| when(e.time)),
-        calendars,
+        calendars: p.calendars(),
         sources: from,
         ..Default::default()
     })
 }
 
+/// Fetch and check the proof of a version whose record has been checked: the
+/// instance's, the one that this machine kept, the one that the pin holds. The
+/// first that is complete and right counts.
+fn check(at: &Servers, from: Where, r: &Reader, rv: &dir::RepoVersion) -> Result<Shown> {
+    type Ask<'a> = &'a dyn Fn() -> Result<Option<Vec<u8>>>;
+    let theirs = || if from.gateway { Ok(None) } else { held(from.inst, As::of(r)?, &rv.cid) };
+    // One that was made here and did not reach the instance, or was completed here.
+    let mine = || Ok(kept(&rv.cid).unwrap_or_default().map(|p| p.encode()));
+    let pins = || carried(from.src, r, rv);
+    let (mut pending, mut wrong) = (None, None);
+    for ask in [&theirs as Ask, &mine, &pins] {
+        let one = || -> Result<Option<Shown>> {
+            let Some(b) = ask()? else { return Ok(None) };
+            shown(at, &Proof::decode(&rv.cid, &b).map_err(refused)?).map(Some)
+        };
+        match one() {
+            Ok(Some(s)) if s.state == "complete" => return Ok(s),
+            Ok(s) => pending = pending.or(s),
+            Err(e) => wrong = wrong.or(Some(e)),
+        }
+    }
+    match (wrong, pending) {
+        (Some(e), _) => Err(e),
+        (_, Some(s)) => Ok(s),
+        _ if from.gateway => Ok(Shown::not_asked()),
+        _ => Ok(Shown { state: "none", ..Default::default() }),
+    }
+}
+
+/// The block that a version names as one that its maker saw.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct NotBefore {
+    pub block: u64,
+    /// As the version says it.
+    pub block_hash: String,
+    /// Null when it was not checked: see `error`.
+    pub time: Option<u64>,
+    pub not_before: Option<String>,
+    pub sources: Vec<String>,
+    pub error: Option<String>,
+    pub message: Option<String>,
+}
+
+impl NotBefore {
+    pub fn line(&self) -> String {
+        match (&self.not_before, &self.error, &self.message) {
+            (Some(t), ..) => format!("Not before {t}, block {}", self.block),
+            (_, Some(code), Some(why)) => format!("says it was made after block {}, which was not confirmed: {code}: {why}", self.block),
+            _ => format!("says it was made after block {}, which was not checked", self.block),
+        }
+    }
+}
+
+/// Check `after` with the sources of headers.
+fn not_before(at: &Servers, a: &After) -> Result<NotBefore> {
+    let said: String = a.hash.iter().map(|b| format!("{b:02x}")).collect();
+    let (h, sources) = at.header(a.height).map_err(refused)?;
+    if h.hash_text() != said {
+        let message = format!("the version names block {} as {said}, and it is {}: it does not show when it was made", a.height, h.hash_text());
+        return Err(Refused { code: "after_mismatch".into(), message }.into());
+    }
+    Ok(NotBefore { block: a.height, block_hash: said, time: Some(h.time.into()), not_before: Some(when(h.time.into())), sources, ..Default::default() })
+}
+
+/// What is known of a source without a link to it.
+#[derive(Clone, Debug, Serialize)]
+pub struct Origin {
+    pub pin: String,
+    pub version: String,
+    /// The git ID of what was used of it, as this version's author says.
+    pub content: Option<String>,
+    /// Whether its version record is there and that pin signed it. Null: it is
+    /// not where this was read from.
+    pub signed: Option<bool>,
+    /// The time in that record, which its author set.
+    pub author_says: Option<String>,
+    /// By when it existed; `not asked` where only its owner, or who has a link
+    /// to it, can have its proof.
+    pub proof: Shown,
+}
+
+impl Origin {
+    /// Never what it holds, and never that this one was made from it.
+    pub fn line(&self) -> String {
+        let signed = match self.signed {
+            Some(true) => "its record is there and signed by that pin",
+            Some(false) => "its record is NOT one of that pin",
+            None => "its record was not found here",
+        };
+        let by = if self.proof.existed_by.is_some() { format!("; {}", self.proof.line()) } else { String::new() };
+        format!("{}, version {}: {signed}{by}", self.pin, self.version)
+    }
+}
+
+/// Look at what a version names, from outside.
+fn origin(from: Where, r: &Reader, pin: &PinId, version: &Cid, content: Option<&[u8]>) -> Origin {
+    let known = from.src.block(version).ok().map(|b| verify::verify_version_any(version, &b));
+    let signed = known.as_ref().map(|k| k.as_ref().is_ok_and(|(p, _)| p == pin));
+    let rec = known.and_then(|k| k.ok()).filter(|_| signed == Some(true)).map(|k| k.1);
+    let mut proof = Shown::not_asked();
+    // Of a pin of one's own the proof is there to be had.
+    if let (Access::Owner { seed, .. }, Some(rec)) = (&r.access, &rec)
+        && let Ok(own) = Reader::owner(seed, pin, fetch::Which::Version(*version))
+    {
+        let rv = dir::RepoVersion { pin: *pin, cid: *version, record: rec.clone(), latest_n: rec.n, access: own.access.clone() };
+        proof = look(from, &own, &rv);
+    }
+    Origin {
+        pin: pin.to_string(),
+        version: version.to_string(),
+        content: content.map(|c| c.iter().map(|b| format!("{b:02x}")).collect()),
+        signed,
+        author_says: rec.map(|r| when(r.created)),
+        proof,
+    }
+}
+
+/// What a version says of where it comes from, each looked at from outside.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Whence {
+    /// What the pin is a fork of.
+    pub forked_from: Option<Origin>,
+    /// What it was made with. (`sources` of a proof are those of the header.)
+    #[serde(rename = "named_sources")]
+    pub sources: Vec<Origin>,
+}
+
+pub fn whence(from: Where, r: &Reader, rv: &dir::RepoVersion) -> Result<Whence> {
+    let forked = r.access.forked(&rv.record)?;
+    let sources = r.access.meta(&rv.record)?.map(|m| m.sources).unwrap_or_default();
+    Ok(Whence {
+        forked_from: forked.map(|f| Ok::<_, anyhow::Error>(origin(from, r, &f.pin_id()?, &f.version, None))).transpose()?,
+        sources: sources.iter().map(|c| Ok(origin(from, r, &c.pin_id()?, &c.version, c.content.as_deref().map(|c| &**c)))).collect::<Result<_>>()?,
+    })
+}
+
+/// What `--source` names, as a version holds it: pin, version and the git ID
+/// of what was opened. A link is used here and kept nowhere.
+pub fn cite(link: &str, instance: &str) -> Result<Cited> {
+    let (l, inst) = crate::parse_link(link, instance)?;
+    let cited =
+        |rv: &dir::RepoVersion, content: Option<Vec<u8>>| Cited { pin: rv.pin.public().to_vec().into(), version: rv.cid, content: content.map(Into::into) };
+    match open::open(&inst, &l) {
+        Ok(r) => {
+            let rv = dir::open_version(&inst, &r)?;
+            let id = content(&inst, &rv, l.path.as_deref().unwrap_or(""))?.id;
+            Ok(cited(&rv, kunai_core::git::parse_oid(&id).map(|o| o.to_vec())))
+        }
+        Err(e) if matches!(l.target, Target::Share(..)) => Err(e),
+        // Somebody else's pin by its ID: what it holds is not known.
+        Err(_) => outside(&inst, &l),
+    }
+}
+
+fn outside(inst: &Instance, l: &Link) -> Result<Cited> {
+    let pin = crate::pin_of(&l.target, inst)?;
+    let at = fetch::at(inst, &pin, open::which_of(&l.target), now())?;
+    Ok(Cited { pin: pin.public().to_vec().into(), version: at.cid, content: None })
+}
+
 /// `check` for `kunai verify`, which a proof does not fail.
-pub fn look(inst: &Instance, version: &Cid) -> Shown {
-    check(inst, version).unwrap_or_else(|e| Shown::failed(&e))
+pub fn look(from: Where, r: &Reader, rv: &dir::RepoVersion) -> Shown {
+    Servers::new(&from.inst.base, PATIENCE).and_then(|at| check(&at, from, r, rv)).unwrap_or_else(|e| Shown::failed(&e))
+}
+
+/// The block that a version says it was made after, for `kunai verify`.
+pub fn look_after(from: Where, rv: &dir::RepoVersion) -> Option<NotBefore> {
+    let a = rv.record.after.as_ref()?;
+    Some(Servers::new(&from.inst.base, PATIENCE).and_then(|at| not_before(&at, a)).unwrap_or_else(|e| {
+        let f = Shown::failed(&e);
+        NotBefore { block: a.height, block_hash: a.hash.iter().map(|b| format!("{b:02x}")).collect(), error: f.error, message: f.message, ..Default::default() }
+    }))
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -501,21 +813,56 @@ pub struct Report {
     pub version: String,
     /// The version record's own time, which its author set.
     pub author_says: String,
+    /// The block is from well before that.
+    pub warning: Option<String>,
     #[serde(flatten)]
     pub proof: Shown,
+    /// The block that it says it was made after.
+    pub after: Option<NotBefore>,
+    #[serde(flatten)]
+    pub whence: Whence,
 }
 
-/// `kunai proof`. A proof that is not right, or that is not there, is an
-/// error.
+/// `kunai proof`. A proof that is not right is an error.
 pub fn proof(inst: &Instance, r: &Reader) -> Result<Report> {
-    let rv = dir::open_version(inst, r)?;
-    let proof = check(inst, &rv.cid)?;
-    if proof.state == "none" {
-        return Err(
-            Refused { code: "no_proof".into(), message: format!("version {} has no timestamp. Its owner can make one with kunai stamp", rv.record.n) }.into()
-        );
+    let (rv, from) = (dir::open_version(inst, r)?, Where::instance(inst));
+    let at = Servers::new(&inst.base, PATIENCE)?;
+    let proof = check(&at, from, r, &rv)?;
+    let after = rv.record.after.as_ref().map(|a| not_before(&at, a)).transpose()?;
+    Ok(Report { after, whence: whence(from, r, &rv)?, ..report(&rv, proof) })
+}
+
+impl Report {
+    /// Of a version that nothing shows the time of: an error, whatever else is
+    /// known of it.
+    pub fn missing(&self) -> Option<Refused> {
+        (self.proof.state == "none" && self.after.is_none())
+            .then(|| Refused { code: "no_proof".into(), message: format!("version {} has no timestamp. Its owner can make one with kunai stamp", self.n) })
     }
-    Ok(Report { pin: rv.pin.to_string(), n: rv.record.n, version: rv.cid.to_string(), author_says: when(rv.record.created), proof })
+}
+
+/// How far a block's time may be behind the time it was mined at. A header has
+/// to be later than the median of the eleven before it, about an hour, and may
+/// be two hours ahead of others' clocks.
+const CLOCKS: u64 = 3 * 3600;
+
+fn report(rv: &dir::RepoVersion, proof: Shown) -> Report {
+    let made = rv.record.created;
+    let warning = proof
+        .existed_by
+        .as_ref()
+        .filter(|_| proof.time.is_some_and(|t| t + CLOCKS < made))
+        .map(|by| format!("it existed by {by} and its author says it was made at {}, which is later: both cannot be true", when(made)));
+    Report {
+        pin: rv.pin.to_string(),
+        n: rv.record.n,
+        version: rv.cid.to_string(),
+        author_says: when(made),
+        warning,
+        proof,
+        after: None,
+        whence: Whence::default(),
+    }
 }
 
 // --------------------------------------------------------------------- compare
@@ -574,8 +921,7 @@ pub struct Compared {
 /// the answer.
 pub fn side(inst: &Instance, r: &Reader, path: &str) -> Result<Side> {
     let rv = dir::open_version(inst, r)?;
-    let report =
-        Report { pin: rv.pin.to_string(), n: rv.record.n, version: rv.cid.to_string(), author_says: when(rv.record.created), proof: look(inst, &rv.cid) };
+    let report = report(&rv, look(Where::instance(inst), r, &rv));
     Ok(Side { report, content: content(inst, &rv, path)? })
 }
 

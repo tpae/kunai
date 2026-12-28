@@ -1,15 +1,31 @@
 # Design: changing a seed, and a key that writes one pin
 
 A design and no code. It says what the two features need from the formats, what the outside
-reviewer should check, and what they cost. Nothing here is built or decided: the review of the
-present cryptography ([crypto-review-brief.md](crypto-review-brief.md)) comes first, and the
-formats of protocol 2 (schema 3) do not change until then.
+reviewer should check, and what they cost. Neither feature is built: the review of the
+cryptography ([crypto-review-brief.md](crypto-review-brief.md)) comes first. Schema 4, the v1 candidate,
+keeps room for both, so that they need no other format change.
 
 **In short.** A pin's ID *is* a key derived from the seed. So a new seed means new pins, joined to
 the old ones by a statement that both keys sign. To make that statement worth something against a
 thief who has the seed, a second key that the thief does not have must be fixed *beforehand*. A key for an
 agent that writes one pin needs no new format in its simplest form, and cannot be taken back
 in that form; one that can be taken back needs a signed list of writers in the head record.
+
+## What is reserved, and what is left to build
+
+Schema 4 ([SPEC.md](../SPEC.md#rules-for-additions)) gives every signed record a map `ext` and a list `crit`. Three names are reserved. Nobody writes them, and today's kunai
+refuses a pin that has one, with `needs_newer_kunai`.
+
+| Name | Where it will be | For | After the review |
+| --- | --- | --- | --- |
+| `rc` | `ext` of version 1 and of each head, and in `crit` | The commitment to a recovery key (part 1) | The recovery secret, setup, the check that it never changes |
+| `moves` | `ext` of a head, and in `crit` | A pin that has moved to another key (part 1), and the changes of writers since the last owner-signed head (part 2) | The move record, the claim by two account keys, following a move in every client |
+| `writers` | `ext` of a head, and in `crit` | Who else may write (part 2, step 2) | The list, its rules in every reader, sealing the root key to a writer |
+
+Each has to be in `crit`: a reader that did not know of it would show a pin as current that has moved, or take a writer's version for a forged one. That also means that such a pin cannot be read by
+a kunai from before, which is right for these three.
+
+**What is built is the agent's seed** (`kunai key agent`, [SPEC.md](../SPEC.md#agent-seeds)). It is for an agent that makes pins of its own. It is not part 2: it gives no access to a pin of the owner's, and it cannot be taken back.
 
 ## What a seed gives
 
@@ -48,7 +64,7 @@ pin's version 1 and each head carry its *commitment* `rc = SHA-256("kunai/v4/rec
   secret by key blinding, as Tor's onion services do. The first is dull and is what this design takes.
 - A head may never change `rc`, and every reader who has seen one checks that. A pin from before has none.
 
-**The move.** A record in the old pin's place, `{schema: 4, from, to, at, epoch, why, recover, sig_from, sig_to, sig_r}`:
+**The move.** A record in the old pin's place, `{from, to, at, epoch, why, recover, sig_from, sig_to, sig_r}`:
 
 | Field | Meaning |
 | --- | --- |
@@ -92,7 +108,7 @@ From [performance.md](performance.md), on one 4-core machine:
 - *Work.* Re-sealing is an import: about 3 to 4 ms a commit (flask, 5,607 commits: 20 s), and about 17 s for a file of 1 GiB. Reading it first costs a clone, 5 s and 40 s.
 - *Storage.* The same bytes again (flask: 198 MiB) until the old pin is removed. The plan must allow both for a while.
 - *Bandwidth.* All of it down and up, once. Nothing can be reused, by fact 2.
-- *Format.* One new record, one new field in version 1 and in heads, one new claim. Schema 4 for all three. Old clients refuse a pin that has moved with "made by a newer
+- *Format.* One new record, one new claim, and `rc` and `moves` in `ext`, named in `crit`. No new schema. A kunai that does not know them refuses the pin with "made by a newer
   kunai", which is the right thing.
 - *Product.* A second secret that people have to print and not lose. Many will not. The honest default is to offer it with the recovery phrase and to
   accept "no", which leaves them where everybody is today.
@@ -129,7 +145,7 @@ and is a rule of one instance and no more.
 
 Session 10's report names three things tied to one key today: signing, order and reading. Each needs an answer.
 
-**Signing.** The head gets `writers`, a list the pin's own key signs: `[{key, may, handles, until}]`.
+**Signing.** The head gets `writers` in `ext`, a list the pin's own key signs: `[{key, may, handles, until}]`.
 
 - `key`: the writer's Ed25519 public key, made by the writer and for this pin alone.
 - `may`: `push` (new versions, fast-forward moves), `force`, `create`, `delete`. Never `rekey`, `prune`, `unpin`, links or `writers` itself.
@@ -161,7 +177,7 @@ before that head and that it does not contain are refused from then on. What it 
 ### What it costs
 
 - *Step 1*: no format, a key file, one signed command for the instance. A few days with tests.
-- *Step 2*: schema 4 of the head, a new record, a new field in versions, new checks in every reader (core, browser, CLI, server), `reindex` and `fsck` that replay moves, and a second key type (X25519) and
+- *Step 2*: `writers` and `moves` in the head's `ext`, a new record, a new field in versions' `ext`, new checks in every reader (core, browser, CLI, server), `reindex` and `fsck` that replay moves, and a second key type (X25519) and
   construction (sealing to a public key) which kunai does not have today. Reading costs one record and one signature check per move since the last head; the owner's
   next push makes that zero again. Moves have to be capped (say 1,000) so that an agent cannot make a pin slow to open.
 - The threat model changes. "Every version is signed by the pin's key" becomes "by a key the pin's key named at that time". Every sentence of the product that says *only you* has to be read again.
@@ -181,6 +197,5 @@ before that head and that it does not contain are refused from then on. What it 
 ## Order of work
 
 1. Step 1 of part 2: useful at once, and no format.
-2. The review of protocol 2 as it is, with these questions.
-3. One format change, schema 4, that carries `rc`, the move and `writers` together. Two would mean two migrations.
-4. Seed rotation, then writers.
+2. The review of protocol 2 with schema 4, with these questions. Then the freeze as v1.
+3. Seed rotation, then writers, each as an addition by the names reserved above.

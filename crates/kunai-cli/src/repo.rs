@@ -10,7 +10,7 @@ use crate::pace::{Body, Payload, Refused};
 use crate::pieces::{self, Both, Content, Pieces, Stock, Stream};
 use crate::{Instance, PublishError, Published, local_state, now, published, save_local_state};
 use anyhow::{Result, anyhow, bail};
-use kunai_core::build::{self, prepare_publish_tree};
+use kunai_core::build;
 use kunai_core::cids::Cid;
 use kunai_core::fetch::{self, Source};
 use kunai_core::keys::{NodeKey, Seed};
@@ -490,7 +490,8 @@ fn send(
 ) -> std::result::Result<(build::Prepared, Sent, Value), PublishError> {
     let o = |e: anyhow::Error| PublishError::Other(e);
     let sent = upload(inst, seed, index, draft, progress).map_err(o)?;
-    let p = prepare_publish_tree(seed, index, prev, &draft.root, title, &draft.findings, now()).map_err(|e| o(e.into()))?;
+    let with = prev.map_or_else(|| Ok(inst.with.clone()), |s| inst.with_proofs(seed, index, s)).map_err(o)?;
+    let p = build::prepare_publish_commit(seed, index, prev, &draft.root, title, &draft.findings, None, &with, now()).map_err(|e| o(e.into()))?;
     let answer = inst.publish(&p)?;
     Ok((p, sent, answer))
 }

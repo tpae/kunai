@@ -518,8 +518,8 @@ export async function usage() {
 /// tip of (see `caughtUp`), the link goes where that goes. Returns the link at once, to copy while the press still counts, and
 /// `made`, which settles when the server has the grant. The token is in
 /// this answer only; the request carries the wrapped key.
-export function share(version, path, { label, expires, window, fixed, follow, epoch } = {}) {
-  const ask = new K.Ask(label || undefined, expires === undefined || expires === null ? undefined : now() + expires, window || undefined, !!fixed, follow || undefined, epoch);
+export function share(version, path, { label, expires, window, fixed, follow, epoch, fork } = {}) {
+  const ask = new K.Ask(label || undefined, expires === undefined || expires === null ? undefined : now() + expires, window || undefined, !!fixed, follow || undefined, epoch, !!fork);
   const g = version.share(path, ask, location.origin, now());
   if (g.need) throw new Error('This part of the pin has not been opened yet.');
   const send = async () => {
@@ -550,6 +550,11 @@ export async function shareLinks(index) {
 /// about the version then: a promise by the calendars, or more.
 export async function stamp(index, versionCid) {
   return postCBOR('/api/v1/proofs/stamp', K.prepare_stamp(await getSeed(), index, location.origin, versionCid, now()));
+}
+
+/// What the instance says of each version of an own pin that has a timestamp.
+export async function proofs(index) {
+  return (await postCBOR('/api/v1/proofs/list', K.prepare_proof_read(await getSeed(), index, location.origin, now()))).proofs;
 }
 
 export async function unshare(index, id) {
@@ -693,6 +698,29 @@ export async function editFile({ index, full, base, path, text, author, message,
     recordSeq(pin, p.seq);
     await kvSet('usage', null);
     return p;
+  }
+}
+
+/// Make a new pin of this key's with what `version`, opened by a share link,
+/// shows: sealed again here, block by block. `bytes` is what it holds. The pin
+/// says in sealed data where it is from.
+export async function fork(version, bytes, progress) {
+  const at = await takeIndex();
+  let job = null;
+  try {
+    const { limits, plan } = await usageOf(at.seed, at.index);
+    // The instance is not told that this is a fork, so its limit is kept here.
+    if (limits.fork_size !== null && bytes > limits.fork_size) throw new Error(`it holds ${bytes} bytes, and the ${plan} plan allows forks of ${limits.fork_size}. Nothing was sent`);
+    job = new K.Fork(at.seed, at.index, version);
+    await sealAgain(job, progress);
+    await stage(job);
+    const kind = job.folder() ? 'folder' : K.kind_of(job.title() || '', job.lang());
+    return await retryNew({ ...job.publish(now()), index: at.index, title: job.title() || null, kind, size: bytes });
+  } catch (e) {
+    await returnIndex(at.index);
+    throw e;
+  } finally {
+    job?.free();
   }
 }
 

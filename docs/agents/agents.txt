@@ -65,6 +65,10 @@ or, where no release is signed yet, with Rust:
   kunai publish notes.md --share 7d      publish, and print a link for others
   kunai update <pin ID> -                a new version, from standard input
   kunai mcp                              all of it as tools, over MCP
+Somebody else's link cannot be written to. To change what it shows and send
+that back, make a pin of your own from it. It says where it is from:
+  kunai fork LINK --share 7d             if /about says "fork": true
+  kunai update <the new pin ID> -        your version; the new link shows it
 The first publish makes a key on your machine and says where it is. Never
 print it or send it to anybody.
 

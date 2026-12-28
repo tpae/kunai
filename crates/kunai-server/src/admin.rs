@@ -197,8 +197,8 @@ pub async fn list_denied(cfg: Config) -> Result<()> {
 /// or root tree is missing or a tombstone records its unpinning. A
 /// repository's blocks are found by walking the trees of its live
 /// versions; each block's count is the number of live versions naming it
-/// plus the number of links to it from the pin's other blocks. Grants,
-/// keychains, claims, account plans and the denylist are not in the block
+/// plus the number of links to it from the pin's other blocks. Grants, proofs
+/// and which blocks hold them, keychains, claims, account plans and the denylist are not in the block
 /// store and come from backups.
 pub async fn reindex(cfg: Config) -> Result<()> {
     // One that is refused is left as it is, without even a lock in it.
@@ -310,6 +310,14 @@ pub async fn index_pin(s: &AppState, pin: &PinId, rec: &[u8], tombstones: &std::
     for b in &w.missing {
         eprintln!("{pin}: block {b} is missing from the store");
     }
+    // Known to the index alone; one that lost them has none.
+    let mut aside = vec![];
+    let known = crate::db::aside(&s.db.conn(), &ps)?;
+    for cid in known {
+        if let Some(n) = s.store.block_size(&cid).await? {
+            aside.push((cid, n));
+        }
+    }
     let created = chain.last().map_or(0, |(_, v, _)| v.created);
     let n = rows.len();
     let mut c = s.db.conn();
@@ -351,6 +359,9 @@ pub async fn index_pin(s: &AppState, pin: &PinId, rec: &[u8], tombstones: &std::
     crate::db::set_tips(&tx, &ps, &Default::default(), &tips)?;
     for (cid, (count, size)) in &w.held {
         crate::db::hold(&tx, &ps, cid, Some(*size), true, *count)?;
+    }
+    for (cid, size) in aside {
+        crate::db::hold(&tx, &ps, &cid, Some(size), true, 1)?;
     }
     tx.commit()?;
     Ok(Some(n))
@@ -474,7 +485,7 @@ pub async fn plan_list(cfg: Config) -> Result<()> {
             Some(n) => n.to_string(),
         };
         println!(
-            "{name}{}: file {}, {} files and {} per version, {} per pin, {} per account, upload {} burst + {}/h, {} share links, {} names and {} versions per pin",
+            "{name}{}: file {}, {} files and {} per version, {} per pin, {} per account, upload {} burst + {}/h, {} share links, {} names and {} versions per pin, forks up to {}",
             if *name == s.plans.default { " (default)" } else { "" },
             lim(p.file_size, true),
             lim(p.files_per_version, false),
@@ -486,6 +497,7 @@ pub async fn plan_list(cfg: Config) -> Result<()> {
             lim(p.grants_per_pin, false),
             lim(p.names_per_pin, false),
             lim(p.versions_per_pin, false),
+            lim(p.fork_size, true),
         );
     }
     let c = s.db.conn();

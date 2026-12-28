@@ -19,6 +19,14 @@ pub fn info_enc(index: u64, epoch: u64) -> String {
 pub fn info_own(index: u64) -> String {
     format!("kunai/v2/own/{index}")
 }
+/// One spelling for each agent, and a name that is no option of a command.
+pub fn agent_name(name: &str) -> Result<()> {
+    let ok = (1..=64).contains(&name.len()) && !name.starts_with('-') && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if ok { Ok(()) } else { Err(Error::Invalid("an agent's name is 1 to 64 lowercase letters, digits and -, and does not begin with -".into())) }
+}
+pub fn info_agent(name: &str) -> String {
+    format!("kunai/v4/agent/{name}")
+}
 pub fn info_node(epoch: u64, name: &str) -> String {
     format!("kunai/v2/node/{epoch}/{name}")
 }
@@ -110,6 +118,12 @@ impl Seed {
     /// The key of notes only the pin's owner reads.
     pub fn owner_key(&self, index: u64) -> [u8; 32] {
         hkdf32(&self.0.0, &info_own(index))
+    }
+    /// The seed of one agent of this seed's owner, by the name they gave it. It
+    /// is a seed like any other, and does not lead back here.
+    pub fn agent(&self, name: &str) -> Result<Seed> {
+        agent_name(name)?;
+        Ok(Seed(Secret(hkdf32(&self.0.0, &info_agent(name)))))
     }
     /// The account key. Also reserved for author signatures.
     pub fn profile_key(&self) -> PinKey {

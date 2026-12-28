@@ -287,6 +287,9 @@ struct Pusher<'a> {
     db: GitDb,
     state: Option<PinState>,
     names: Names,
+    /// Proofs that this push's heads name, and whether they were asked for.
+    proofs: Vec<(Cid, Cid)>,
+    proofs_named: bool,
     /// What the names were when git was told of them.
     then: Rc<HashMap<String, Oid>>,
     moves: Vec<Move>,
@@ -359,7 +362,9 @@ impl<'a> Pusher<'a> {
             usage,
             db,
             state: None,
-            names: Names { plain: crate::plain_wanted(), ..Names::default() },
+            names: Names { plain: crate::plain_wanted(), forked: s.forked.clone(), ..Names::default() },
+            proofs: vec![],
+            proofs_named: false,
             then,
             moves,
             refused: HashMap::new(),
@@ -388,6 +393,12 @@ impl<'a> Pusher<'a> {
         let state = kunai_core::fetch::latest(&self.src(), &self.s.pin, crate::now()).map_err(|e| anyhow!("{e}"))?.0;
         self.names = Names::of_owner(&self.seed, self.index, &state)?;
         self.state = Some(state);
+        if !self.dry_run && !self.proofs_named {
+            self.proofs_named = true;
+            let new = crate::stamp::gather(&crate::Instance::new(&self.s.base), &self.seed, self.index, &self.names);
+            self.proofs = new;
+        }
+        self.names.add_proofs(&self.proofs);
         Ok(())
     }
 
@@ -459,9 +470,9 @@ impl<'a> Pusher<'a> {
             stats = TreeStats::default();
             // Catch what the builder refuses (a version record over the
             // record cap) before anything of this piece is sent.
-            let (seed, index, now) = (&self.seed, self.index, crate::now());
+            let (seed, index, names, now) = (&self.seed, self.index, &self.names, crate::now());
             for refused in crate::par::map(&piece, |b| match &b.data {
-                Data::Tree(c) => build::prepare_commit(seed, index, 1, &[], c, now).err().map(|e| anyhow!("commit {}: {e:#}", short(&b.id))),
+                Data::Tree(c) => build::prepare_commit(seed, index, names, 1, &[], c, now).err().map(|e| anyhow!("commit {}: {e:#}", short(&b.id))),
                 Data::Text(..) => None,
             }) {
                 refused.map_or(Ok(()), Err)?;
@@ -849,7 +860,7 @@ impl<'a> Pusher<'a> {
         }
         let found = build::findings("", &kunai_core::scan::scan(&String::from_utf8_lossy(&text)));
         warn(&found, &name, id);
-        let (_, content) = build::prepare_commit_text(&self.seed, self.index, &self.root_key(), 1, &[], &text, &meta, &found, crate::now())
+        let (_, content) = build::prepare_commit_text(&self.seed, self.index, &self.root_key(), &self.names, 1, &[], &text, &meta, &found, crate::now())
             .map_err(|e| anyhow!("commit {}: {e}", short(id)))?;
         let n = text.len() as u64;
         let mut least = Least::default();
@@ -943,12 +954,13 @@ impl<'a> Pusher<'a> {
                 let parents: Vec<Parent> = ps.iter().map(|(id, p)| Parent { cid: p.cid, id: *id, epoch: p.epoch, findings: &p.findings }).collect();
                 names.last += 1;
                 let (m, content) = match &b.data {
-                    Data::Tree(c) => (build::prepare_commit(&self.seed, self.index, names.last, &parents, c, now)?, None),
+                    Data::Tree(c) => (build::prepare_commit(&self.seed, self.index, &names, names.last, &parents, c, now)?, None),
                     Data::Text(text, meta, found) => {
                         let (m, content) = build::prepare_commit_text(
                             &self.seed,
                             self.index,
                             &self.seed.root_key(self.index, names.epoch).squeezing(!names.plain),
+                            &names,
                             names.last,
                             &parents,
                             text,
@@ -1005,7 +1017,8 @@ impl<'a> Pusher<'a> {
                         Some(m) => (m.cid, kunai_core::verify::verify_version(&self.s.pin, &m.cid, &m.bytes)?),
                         None => (hd.head, kunai_core::verify::verify_version(&self.s.pin, &hd.head, &self.src().block(&hd.head)?)?),
                     };
-                    self.state = Some(PinState { pin: self.s.pin, seq, head_record: hcid, version, latest_n: record.n, record, names: hd.names });
+                    self.state =
+                        Some(PinState { pin: self.s.pin, seq, head_record: hcid, version, latest_n: record.n, record, schema: hd.schema, names: hd.names });
                     self.answer = v;
                     return Ok(());
                 }

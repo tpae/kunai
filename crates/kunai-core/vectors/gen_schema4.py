@@ -2,7 +2,8 @@
 """Make schema4.json (SPEC.md, "Schema 4"), written from the specification and
 without kunai's code: sealing that commits to its key, an agent's seed, the
 block of a proof, and one signed version, head and grant with every field that
-schema 4 added. Nonces are fixed here; real ones are random.
+schema 4 added. Under "refused" are the same three with another number of
+signatures than one. Nonces are fixed here; real ones are random.
 
     venv/bin/pip install pynacl cbor2
     venv/bin/python gen_schema4.py > schema4.json
@@ -11,7 +12,8 @@ import base64, hashlib, hmac, json
 
 import cbor2
 from nacl.bindings import crypto_aead_xchacha20poly1305_ietf_encrypt as xseal
-from nacl.signing import SigningKey
+from nacl.exceptions import BadSignatureError
+from nacl.signing import SigningKey, VerifyKey
 
 H = lambda b: b.hex()
 CREATED = 1798761600
@@ -67,6 +69,27 @@ def seal_det(key, ad, pt):
 def signed(sk, domain, rec):
     sig = sk.sign(domain + cbor(rec)).signature
     return cbor({**rec, "sigs": [{"alg": "ed25519", "sig": sig}]})
+
+
+class Refused(Exception):
+    pass
+
+
+def read(domain, block):
+    """A record as a reader takes it: `sigs` is one Ed25519 entry by its pin."""
+    rec = cbor2.loads(block)
+    if cbor(rec) != block:
+        raise Refused("not canonical")
+    sigs = rec.pop("sigs", [])
+    if len(sigs) != 1 or set(sigs[0]) != {"alg", "sig"} or sigs[0]["alg"] != "ed25519":
+        raise Refused("needs_newer_kunai" if rec.get("crit") else "not_one_signature")
+    try:
+        VerifyKey(rec["pin"]).verify(domain + cbor(rec), sigs[0]["sig"])
+    except BadSignatureError:
+        raise Refused("signature")
+    if rec.get("crit"):
+        raise Refused("needs_newer_kunai")
+    return rec
 
 
 def nonce(n):
@@ -143,4 +166,33 @@ grant = signed(sk, b"kunai/v2/grant\0", {
                      pad(cbor({"path": "", "label": "for a friend", "follows": "refs/heads/dev", "fork": True}))),
 })
 v["grant"] = {"record": H(grant), "cid": cid_str(cid(0x71, grant))}
+
+# Anybody can add an entry to `sigs`, which is not signed, and so give a signed
+# record a second address. No reader takes one that has not exactly one entry.
+DOMAINS = {"version": b"kunai/v2/version-record\0", "head": b"kunai/v2/head-record\0", "grant": b"kunai/v2/grant\0"}
+more = {"alg": "ml-dsa-65", "sig": bytes(3309)}
+v["refused"] = []
+
+
+def refuse(what, why, rec, code):
+    block = cbor(rec)
+    try:
+        read(DOMAINS[what], block)
+    except Refused as e:
+        assert str(e) == code, (what, why, e)
+    else:
+        raise AssertionError(f"{what} with {why} was read")
+    v["refused"].append({"what": what, "why": why, "code": code, "record": H(block), "cid": cid_str(cid(0x71, block))})
+
+
+for what, block in [("version", version), ("head", head), ("grant", grant)]:
+    rec = read(DOMAINS[what], block)
+    ours = cbor2.loads(block)["sigs"][0]
+    for why, sigs in [("an entry after it", [ours, more]), ("an entry before it", [more, ours]), ("the same twice", [ours, ours]),
+                      ("another entry alone", [more])]:
+        refuse(what, why, {**rec, "sigs": sigs}, "not_one_signature")
+    refuse(what, "none", rec, "not_one_signature")
+    # How a second signature arrives: signed, and named in `crit`.
+    new = cbor2.loads(signed(sk, DOMAINS[what], {**rec, "ext": {"pq": more}, "crit": ["pq"]}))
+    refuse(what, "a name in crit", new, "needs_newer_kunai")
 print(json.dumps(v, indent=1, sort_keys=True))

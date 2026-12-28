@@ -126,7 +126,7 @@ pub struct Ext(pub std::collections::BTreeMap<String, ipld_core::ipld::Ipld>);
 // DAG-CBOR has no NaN, the one value that is not equal to itself.
 impl Eq for Ext {}
 
-/// One signature of a record of schema 4.
+/// The signature of a record of schema 4: the one entry of its list.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct SigEntry {
     pub alg: String,
@@ -524,7 +524,9 @@ pub trait Signed: Serialize + DeserializeOwned + Clone {
         self
     }
 
-    /// The Ed25519 signature, where records of this schema have it.
+    /// The Ed25519 signature, where records of this schema have it. From
+    /// schema 4 on it is the one entry of `sigs`: what else is there nobody
+    /// signed, so it is refused and not skipped (D389).
     fn the_sig(&self) -> Result<&[u8]> {
         if self.schema() < V4 {
             return if self.sigs().is_empty() { Ok(self.sig()) } else { Err(Error::Record("sigs is of schema 4".into())) };
@@ -532,10 +534,13 @@ pub trait Signed: Serialize + DeserializeOwned + Clone {
         if !self.sig().is_empty() {
             return Err(Error::Record("schema 4 has sigs and no sig".into()));
         }
-        let mut ours = self.sigs().iter().filter(|s| s.alg == ED25519);
-        match (ours.next(), ours.next()) {
-            (Some(s), None) => Ok(&s.sig),
-            _ => Err(Error::Signature(Self::WHAT)),
+        match self.sigs() {
+            [s] if s.alg == ED25519 => Ok(&s.sig),
+            _ => {
+                // One that says what it needs is from a newer kunai.
+                check_crit(self.additions().1)?;
+                Err(Error::NotOneSignature(Self::WHAT))
+            }
         }
     }
 
@@ -578,13 +583,6 @@ pub trait Signed: Serialize + DeserializeOwned + Clone {
     fn to_block(&self) -> (Cid, Vec<u8>) {
         let b = self.encode();
         (cbor_cid(&b), b)
-    }
-
-    /// Whether it has no signature beside the one that is asked for. Readers
-    /// ignore others. An instance refuses them: nobody can check them, and
-    /// anybody could add one and have the same record under another CID.
-    fn signed_once(&self) -> bool {
-        self.sigs().len() <= 1
     }
 
     /// Decode strictly and check the signature.

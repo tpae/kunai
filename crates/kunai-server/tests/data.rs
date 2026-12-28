@@ -560,6 +560,30 @@ fn fsck_finds_damage_and_repairs_what_it_can() {
     assert_eq!(read(&s, &seed, &pin).unwrap(), "a text, again", "the rest goes on");
 }
 
+/// No instance ever took such a record. One that got into a store some other
+/// way is reported, and nothing is taken away for it.
+#[test]
+fn fsck_reports_a_record_that_does_not_check_out() {
+    use kunai_core::records::{HeadRecord, SigEntry, Signed, from_cbor_strict};
+    let (s, _, pin, _) = varied();
+    let store = s.data().join("store/ipfs");
+    let db = || rusqlite::Connection::open(s.data().join("kunai.db")).unwrap();
+    let was: String = db().query_row("SELECT head_cid FROM pins WHERE id = ?1", [pin.to_string()], |r| r.get(0)).unwrap();
+    let mut h: HeadRecord = from_cbor_strict(&std::fs::read(store.join(&was)).unwrap()).unwrap();
+    h.sigs.push(SigEntry { alg: "x".into(), sig: vec![1].into() });
+    let (cid, bytes) = h.to_block();
+    std::fs::write(store.join(cid.to_string()), &bytes).unwrap();
+    let c = db();
+    c.execute("UPDATE pins SET head_cid = ?2 WHERE id = ?1", rusqlite::params![pin.to_string(), cid.to_string()]).unwrap();
+    c.execute("UPDATE held SET cid = ?2, size = ?3 WHERE cid = ?1", rusqlite::params![was, cid.to_string(), bytes.len() as i64]).unwrap();
+    drop(c);
+    let o = s.output(&["fsck", "--read"]);
+    let out = said(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(out.contains(&format!("records that do not check out: {cid}")) && out.contains("exactly one signature"), "{out}");
+    assert!(store.join(cid.to_string()).exists());
+}
+
 #[test]
 fn fsck_repairs_only_a_server_that_is_stopped() {
     let s = Server::start(&[]);

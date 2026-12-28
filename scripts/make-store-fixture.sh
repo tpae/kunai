@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Write a store as the kunai of session 14 made it (records of schema 3, store
-# layout 2, index schema 14), for tests/schema3.rs of kunai-cli, which opens it
-# with this kunai.
+# Write a store as an older revision's own binaries make it, for the tests of
+# kunai-cli (tests/stores.rs) that open it with this kunai.
 #
-#   scripts/make-schema3-fixture.sh 5a2ef11b crates/kunai-cli/tests/fixtures/schema-3
+#   scripts/make-store-fixture.sh 5a2ef11b crates/kunai-cli/tests/fixtures/schema-3
+#   scripts/make-store-fixture.sh a6457572 crates/kunai-cli/tests/fixtures/schema-4
 #
 # KUNAI_FIXTURE_BIN names a directory with that revision's binaries, if they
 # are built already. The seed and the links are of this throwaway key.
@@ -67,6 +67,15 @@ KEYED=$(printf 'before\n' | k publish -)                   # re-keyed: a second 
 k rekey "$KEYED" >/dev/null
 LEFT=$(printf 'kept\n' | k publish -); printf 'cut\n' | k update "$LEFT" - >/dev/null
 k unpin "$LEFT" --version 1 >/dev/null                     # its first version removed
+MORE=
+if k fork --help >/dev/null; then                          # an agent's fork, and a version that names a source
+  OPEN=$(k share "$TEXT" --allow-fork --expires never)
+  k key agent bot "$WORK/bot" >/dev/null
+  FORK=$(k --agent bot fork "$OPEN" --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["pin"])')
+  printf 'forked\n' | k --agent bot update "$FORK" - --source "$OPEN" >/dev/null
+  FORK_LINK=$(k --agent bot share "$FORK" --expires never)
+  MORE=$(printf ',\n  "open_link": "%s", "fork": "%s", "fork_link": "%s"' "$(basename "$OPEN")" "$FORK" "$(basename "$FORK_LINK")")
+fi
 sleep 1
 kill "$SERVER"; wait "$SERVER" 2>/dev/null || true; SERVER=
 
@@ -83,7 +92,7 @@ cat > "$OUT/manifest.json" <<EOF
   "folder": "$(last "$FOLDER")", "folder_link": "$(last "$FOLDER_LINK")",
   "repo": "$(last "$REPO")", "repo_link": "$(last "$REPO_LINK")", "dev_link": "$(last "$DEV_LINK")",
   "keyed": "$(last "$KEYED")", "left": "$(last "$LEFT")",
-  "main": "$(git -C "$R" rev-parse main)", "dev": "$(git -C "$R" rev-parse dev)"
+  "main": "$(git -C "$R" rev-parse main)", "dev": "$(git -C "$R" rev-parse dev)"$MORE
 }
 EOF
 echo "fixture from $REV written to $OUT"

@@ -33,6 +33,7 @@ pub const CODES: &[&str] = &[
     "new_accounts",
     "no_proof",
     "not_found",
+    "not_one_signature",
     "plan_limit",
     "proof_calendar",
     "proof_invalid",
@@ -143,15 +144,12 @@ impl ApiError {
 impl From<kunai_core::Error> for ApiError {
     fn from(e: kunai_core::Error) -> Self {
         use kunai_core::Error::*;
-        let (status, code) = match &e {
-            Decrypt(_) => (StatusCode::FORBIDDEN, "key"),
-            TooLarge(_) => (StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
-            Signature(_) => (StatusCode::BAD_REQUEST, "signature"),
-            Hash(_) => (StatusCode::BAD_REQUEST, "hash"),
-            NeedsNewer(_) => (StatusCode::BAD_REQUEST, "needs_newer_kunai"),
-            _ => (StatusCode::BAD_REQUEST, "invalid"),
+        let status = match &e {
+            Decrypt(_) => StatusCode::FORBIDDEN,
+            TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
+            _ => StatusCode::BAD_REQUEST,
         };
-        ApiError::new(status, code, e.to_string())
+        ApiError::new(status, e.code(), e.to_string())
     }
 }
 

@@ -767,7 +767,7 @@ docker compose -f deploy/compose.yaml exec kunai kunai-server fsck
 ```
 
 compares the index with the block store and with itself, prints what disagrees and
-ends with 1 if anything does. `--read` also reads and hashes every block, which
+ends with 1 if anything does. `--read` also reads and hashes every block and checks the signature of every record, which
 finds rot and takes as long as reading the whole store. Beside a running server it
 only looks, and what is being published at that moment can show up.
 

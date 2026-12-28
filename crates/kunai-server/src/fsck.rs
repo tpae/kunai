@@ -98,6 +98,7 @@ pub async fn run(cfg: Config, o: Options) -> Result<Found> {
     missing(&s, &mut f, o).await?;
     if o.read {
         read(&s, &mut f).await?;
+        records(&s, &mut f).await?;
     }
     staged(&s, &mut f, o)?;
     pins(&s, &mut f, o).await?;
@@ -210,6 +211,59 @@ async fn read(s: &AppState, f: &mut Found) -> Result<()> {
             f.add("damaged blocks", false, format!("{cid} does not match its hash; held by {}", s.db.holders(&cid)?.join(", ")));
         }
     }
+}
+
+/// The signature of each record that the index names: heads, versions, links.
+/// An instance checked them when it took them. What does not check out is
+/// reported and stays.
+async fn records(s: &AppState, f: &mut Found) -> Result<()> {
+    use kunai_core::records::{HeadRecord, Signed, VersionRecord};
+    const KIND: &str = "records that do not check out";
+    for (sql, head) in [
+        ("SELECT id, head_cid FROM pins WHERE removed = 0 AND head_cid > ?1 ORDER BY head_cid LIMIT 1024", true),
+        ("SELECT pin, cid FROM versions WHERE cid > ?1 ORDER BY cid LIMIT 1024", false),
+    ] {
+        let mut after = String::new();
+        loop {
+            let part: Vec<(String, String)> = {
+                let c = s.db.conn();
+                let mut st = c.prepare_cached(sql)?;
+                st.query_map([&after], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
+            };
+            let Some(last) = part.last() else { break };
+            after = last.1.clone();
+            for (pin, cid) in part {
+                // What is missing or damaged was reported.
+                let Some(b) = s.store.get_block(&cid).await? else { continue };
+                let c = cids::parse(&cid)?;
+                if cids::check(&c, &b).is_err() {
+                    continue;
+                }
+                let by = if head {
+                    HeadRecord::decode_verified(&c, &b).and_then(|r| r.pin_id())
+                } else {
+                    VersionRecord::decode_verified(&c, &b).and_then(|r| r.pin_id())
+                };
+                match by {
+                    Ok(p) if p.to_string() == pin => {}
+                    Ok(_) => f.add(KIND, false, format!("{cid} is not of {pin}")),
+                    Err(e) => f.add(KIND, false, format!("{cid} of {pin}: {e}")),
+                }
+            }
+        }
+    }
+    let grants: Vec<(String, Vec<u8>)> = {
+        let c = s.db.conn();
+        // One without a pin is reported as such.
+        let mut st = c.prepare("SELECT g.id, g.record FROM grants g JOIN pins p ON p.id = g.pin AND p.removed = 0")?;
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
+    };
+    for (id, b) in grants {
+        if let Err(e) = kunai_core::grant::Grant::decode(&b) {
+            f.add(KIND, false, format!("the share link {id}: {e}"));
+        }
+    }
+    Ok(())
 }
 
 /// Blocks said to wait for a publish that are not there.

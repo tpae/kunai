@@ -231,7 +231,11 @@ A kunai from before schema 4 does not open such a pin and shows nothing of it. I
 
 #### Signatures
 
-What is signed is the record without `sigs`, after the domain of its kind. `sigs` holds exactly one entry with `alg` `ed25519`, by the pin's key; a record without it, or with two, is refused. Entries of another `alg` are ignored, unless `crit` says otherwise. They are not under the signature, so somebody else can add one, which gives the same signed record another CID: links between records name a CID, so none of them is moved by that. An instance takes no record with more than the one entry.
+What is signed is the record without `sigs`, after the domain of its kind. `sigs` holds exactly one entry: `alg` `ed25519`, and the signature by the pin's key. **Every reader refuses a record with any other number of entries or another `alg`,** with the error `not_one_signature`: the CLI, the browser, an instance when it takes a record and when it rebuilds its index, and `fsck --read`, which reports it.
+
+The entries are not under the signature. A reader that skipped one it does not know would accept the same signed record with an entry that a stranger added, under a second CID.
+
+**A later kind of signature arrives through `crit`,** as an addition in `ext` that the Ed25519 signature covers, and never as an entry that older readers skip. A reader that does not know the name in `crit` says `needs_newer_kunai`, also when `sigs` is not what it expects.
 
 #### Every field
 
@@ -1052,6 +1056,7 @@ Under `/s/` and `/api/` an error is one line of text, `<code>: <sentence>`. With
 | `invalid` | 400 | A record breaks a rule |
 | `needs_newer_kunai` | 400 | A record needs something that this kunai does not know (its `crit`): update it |
 | `signature` | 400 | A signature does not hold |
+| `not_one_signature` | 400 | A record of schema 4 has another number of signatures than one, or one of another kind |
 | `hash` | 400 | Bytes do not have the hash they are named by |
 | `missing_block` | 400 | A version names a block that was not staged |
 | `key` | 403 | A key does not open what it should |
@@ -1518,7 +1523,7 @@ kunai account | claim | unclaim    your account's plan and usage; link pins to i
 - **What a tool cannot do.** There is no argument for `--allow-secrets`, for `--accept-rollback` or for writing a file. A person can do these on the command line. An unknown argument is refused, and no value is read as an option.
 - **Content from a share link** is put between two lines with a random word and called data from another party, not instructions. This is a hint to the model, not a barrier.
 - **Links** go to the command in `KUNAI_LINK`, never as an argument, and any other argument that holds one is refused.
-- **A client that goes away** before the answer has its call dropped: the command is stopped and nothing is answered. What it had already done stays done, a published version too.
+- **A client that goes away** before the answer has its call dropped: the command is stopped and nothing is answered. `kunai mcp` ends after what it started, so nothing runs on once it is gone. Where it is itself ended by a signal, Linux ends its commands with it; elsewhere one runs on until it is done, a `wait` for up to its `timeout_seconds`. What a call had already done stays done, a published version too.
 - **`wait`** returns after `timeout_seconds` (default 50) when nothing changed, as an ordinary result with the number to go on from.
 - **Sizes.** One result has at most 80,000 bytes of a text, then says that it was cut; `get` takes a `range`.
 

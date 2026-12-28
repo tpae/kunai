@@ -1,6 +1,7 @@
-//! A store that session 14's kunai wrote (scripts/make-schema3-fixture.sh):
-//! this one opens it, checks it, reads every pin and link in it, and writes
-//! schema 4 on top. With KUNAI_TEST_S3 the blocks are in an object store.
+//! Stores that older kunais wrote (scripts/make-store-fixture.sh), with records
+//! of schema 3 and of schema 4: this one opens each, checks it, reads every pin
+//! and link in it, and writes on top. With KUNAI_TEST_S3 the blocks are in an
+//! object store.
 
 mod common;
 
@@ -13,8 +14,27 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn fixture() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/schema-3")
+/// By the schema of its records.
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
+}
+
+fn manifest(name: &str) -> Value {
+    serde_json::from_slice(&std::fs::read(fixture(name).join("manifest.json")).unwrap()).unwrap()
+}
+
+/// Put it where a server is about to start: as it lies on the disk, or carried
+/// into a bucket by a backup.
+fn place(name: &str, c: &Config) {
+    if c.blockstore == "local" {
+        return copy(&fixture(name).join("data"), Path::new(&c.data));
+    }
+    let (old, kept) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    copy(&fixture(name).join("data"), old.path());
+    let mut from = Config::for_tests(old.path().to_str().unwrap(), None);
+    (from.blockstore, from.s3_bucket, from.s3_endpoint) = ("local".into(), None, None);
+    rt(admin::backup(from, kept.path().to_str().unwrap())).unwrap();
+    rt(admin::restore(c.clone(), kept.path().to_str().unwrap(), false, true)).unwrap();
 }
 
 fn copy(from: &Path, to: &Path) {
@@ -73,17 +93,17 @@ fn schemas(srv: &Srv, m: &Machine, pin: &str) -> (u64, Vec<u64>) {
     (head.schema, all.as_array().unwrap().iter().map(of).collect())
 }
 
-fn owner(srv: &Srv) -> Machine {
+fn owner(srv: &Srv, name: &str) -> Machine {
     let a = Machine::new(srv);
-    write(a.dir.path(), &[("cfg/seed", &std::fs::read_to_string(fixture().join("seed")).unwrap())]);
+    write(a.dir.path(), &[("cfg/seed", &std::fs::read_to_string(fixture(name).join("seed")).unwrap())]);
     #[cfg(unix)]
     std::fs::set_permissions(a.dir.path().join("cfg/seed"), std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
     a
 }
 
 /// Every pin and link of the fixture opens and verifies.
-fn all_there(srv: &Srv, m: &Value) {
-    let (a, b) = (owner(srv), Machine::new(srv));
+fn all_there(srv: &Srv, name: &str, m: &Value) {
+    let (a, b) = (owner(srv, name), Machine::new(srv));
     let link = |k: &str| format!("{}/s/{}", srv.base, s(&m[k]));
     for k in ["text", "folder", "repo", "keyed", "left"] {
         let v = a.json(&["verify", s(&m[k])]);
@@ -106,29 +126,19 @@ fn all_there(srv: &Srv, m: &Value) {
 
 #[test]
 fn a_store_of_session_14_goes_on() {
-    let m: Value = serde_json::from_slice(&std::fs::read(fixture().join("manifest.json")).unwrap()).unwrap();
+    let m = manifest("schema-3");
     let mut cfg = None;
     let srv = start_with(|c| {
         for_ever(c);
-        // As it lies on the disk, or carried into a bucket by a backup.
-        if c.blockstore == "local" {
-            copy(&fixture().join("data"), Path::new(&c.data));
-        } else {
-            let (old, kept) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-            copy(&fixture().join("data"), old.path());
-            let mut from = Config::for_tests(old.path().to_str().unwrap(), None);
-            (from.blockstore, from.s3_bucket, from.s3_endpoint) = ("local".into(), None, None);
-            rt(admin::backup(from, kept.path().to_str().unwrap())).unwrap();
-            rt(admin::restore(c.clone(), kept.path().to_str().unwrap(), false, true)).unwrap();
-        }
+        place("schema-3", c);
         sound(c);
         cfg = Some(c.clone());
     });
     let cfg = cfg.unwrap();
-    all_there(&srv, &m);
+    all_there(&srv, "schema-3", &m);
 
     // Schema 4 on top of schema 3, in every pin.
-    let (a, b) = (owner(&srv), Machine::new(&srv));
+    let (a, b) = (owner(&srv, "schema-3"), Machine::new(&srv));
     let id = |k: &str| s(&m[k]).to_string();
     a.ok(&["update", &id("text"), &a.file("t.txt", "three\n")]);
     a.ok(&["update", &id("keyed"), &a.file("t.txt", "after\n")]);
@@ -212,7 +222,7 @@ fn a_store_of_session_14_goes_on() {
         });
         let after: Vec<Value> = ["text", "folder", "repo", "keyed", "left"].iter().map(|k| was(&next, k)).collect();
         assert_eq!(before, after, "rebuilt: {rebuilt}");
-        let a = owner(&next);
+        let a = owner(&next, "schema-3");
         for k in ["text", "folder", "repo", "keyed", "left"] {
             a.ok(&["verify", &id(k)]);
         }
@@ -224,12 +234,12 @@ fn a_store_of_session_14_goes_on() {
 /// Reading changes nothing that is stored.
 #[test]
 fn a_fixture_is_left_as_it_was_by_a_look() {
-    let m: Value = serde_json::from_slice(&std::fs::read(fixture().join("manifest.json")).unwrap()).unwrap();
+    let m = manifest("schema-3");
     let mut cfg = None;
     let srv = start_with(|c| {
         for_ever(c);
         if c.blockstore == "local" {
-            copy(&fixture().join("data"), Path::new(&c.data));
+            copy(&fixture("schema-3").join("data"), Path::new(&c.data));
         }
         cfg = Some(c.clone());
     });
@@ -243,8 +253,8 @@ fn a_fixture_is_left_as_it_was_by_a_look() {
         l.sort();
         l
     };
-    all_there(&srv, &m);
-    let (was, is) = (blocks(&fixture().join("data")), blocks(Path::new(&cfg.data)));
+    all_there(&srv, "schema-3", &m);
+    let (was, is) = (blocks(&fixture("schema-3").join("data")), blocks(Path::new(&cfg.data)));
     assert!(was.iter().all(|b| is.contains(b)), "a record that was signed is as it was signed");
 }
 
@@ -252,9 +262,9 @@ fn a_fixture_is_left_as_it_was_by_a_look() {
 /// pin of schema 3 that session 14's canary left when it was cut off.
 #[test]
 fn the_canary_runs_on_a_store_of_session_14() {
-    let m: Value = serde_json::from_slice(&std::fs::read(fixture().join("manifest.json")).unwrap()).unwrap();
+    let m = manifest("schema-3");
     let dir = tempfile::tempdir().unwrap();
-    copy(&fixture().join("data"), dir.path());
+    copy(&fixture("schema-3").join("data"), dir.path());
     let mut c = Config::for_tests(dir.path().to_str().unwrap(), None);
     (c.blockstore, c.s3_bucket, c.s3_endpoint) = ("local".into(), None, None);
     for_ever(&mut c);
@@ -271,4 +281,84 @@ fn the_canary_runs_on_a_store_of_session_14() {
     });
     assert!(!left);
     sound(&c);
+}
+
+/// Every signed record of schema 4 that session 15's kunai stored, and of the
+/// vectors, has one signature: refusing a second one refuses nothing that is there.
+#[test]
+fn what_session_15_wrote_has_one_signature_each() {
+    use kunai_core::grant::Grant;
+    use kunai_core::records::from_cbor_strict;
+    let n = std::cell::RefCell::new([0; 3]);
+    let look = |b: &[u8]| {
+        let sigs = if let Ok(v) = from_cbor_strict::<VersionRecord>(b) {
+            n.borrow_mut()[0] += 1;
+            assert_eq!(v.schema, 4);
+            v.sigs
+        } else if let Ok(h) = from_cbor_strict::<HeadRecord>(b) {
+            n.borrow_mut()[1] += 1;
+            assert_eq!(h.schema, 4);
+            h.sigs
+        } else if let Ok(g) = from_cbor_strict::<Grant>(b) {
+            n.borrow_mut()[2] += 1;
+            assert_eq!(g.schema, 4);
+            g.sigs
+        } else {
+            return;
+        };
+        assert_eq!(sigs.iter().map(|s| (s.alg.as_str(), s.sig.len())).collect::<Vec<_>>(), [("ed25519", 64)]);
+    };
+    let data = fixture("schema-4").join("data");
+    for e in std::fs::read_dir(data.join("store/ipfs")).unwrap().flatten() {
+        look(&std::fs::read(e.path()).unwrap());
+    }
+    // A copy: opening one in place writes beside it.
+    let t = tempfile::tempdir().unwrap();
+    std::fs::copy(data.join("kunai.db"), t.path().join("kunai.db")).unwrap();
+    let c = rusqlite::Connection::open(t.path().join("kunai.db")).unwrap();
+    let mut q = c.prepare("SELECT record FROM grants").unwrap();
+    for g in q.query_map([], |r| r.get::<_, Vec<u8>>(0)).unwrap() {
+        look(&g.unwrap());
+    }
+    let v: Value = serde_json::from_str(include_str!("../../kunai-core/vectors/schema4.json")).unwrap();
+    for k in ["version", "head", "grant"] {
+        let h = s(&v[k]["record"]);
+        look(&(0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap()).collect::<Vec<_>>());
+    }
+    let n = n.into_inner();
+    assert!(n[0] > 10 && n[1] > 5 && n[2] >= 6, "{n:?}");
+}
+
+/// The records that this kunai writes too, by the binaries of session 15.
+#[test]
+fn a_store_of_session_15_goes_on() {
+    let m = manifest("schema-4");
+    let mut cfg = None;
+    let srv = start_with(|c| {
+        for_ever(c);
+        place("schema-4", c);
+        sound(c);
+        cfg = Some(c.clone());
+    });
+    all_there(&srv, "schema-4", &m);
+    let (a, b) = (owner(&srv, "schema-4"), Machine::new(&srv));
+    let link = |k: &str| format!("{}/s/{}", srv.base, s(&m[k]));
+    // The fork that an agent of the owner made, and the source its version names.
+    assert_eq!(a.json(&["pins", "--agent", "bot"]).as_array().unwrap().len(), 1);
+    let v = b.json(&["verify", &link("fork_link")]);
+    assert_eq!((&v["forked_from"]["pin"], &v["named_sources"][0]["pin"]), (&m["text"], &m["text"]), "{v}");
+    assert_eq!(b.ok(&["get", &link("fork_link")]), "forked");
+    for (k, more) in [("text", None), ("keyed", None), ("left", None), ("fork", Some(["--agent", "bot"]))] {
+        let f = a.file("t.txt", &format!("{k} again\n"));
+        let mut args: Vec<&str> = more.iter().flatten().copied().collect();
+        args.extend(["update", s(&m[k]), &f]);
+        a.ok(&args);
+        assert!(schemas(&srv, &a, s(&m["text"])).1.iter().all(|v| *v == 4));
+    }
+    assert_eq!(b.ok(&["get", &link("text_link")]), "text again");
+    assert_eq!(b.ok(&["get", &link("fork_link")]), "fork again");
+    b.ok(&["fork", &link("open_link")]);
+    a.ok(&["rekey", s(&m["text"])]);
+    assert!(!b.run(&["get", &link("text_link")]).ok);
+    sound(&cfg.unwrap());
 }

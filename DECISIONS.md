@@ -3826,3 +3826,19 @@ A 304 may unwrap no key, and which branch or tag a link follows is sealed with t
 
 - Since session 10 a head with some hundred names could be written and stored, up to its own limit, and then not read: the reader had the limit of all other records. Found because proofs make heads larger.
 - Each kind of record has its limit in one place now, for both sides.
+
+## Session 16
+
+### D389: a record has one signature, for every reader
+
+- D376 is taken back in one point. It let readers skip an entry of `sigs` of a kind they do not know. Nobody signs those entries, so a stranger could add one and give a signed record a second CID. Now every reader refuses a list that is not one Ed25519 entry, with a code of its own, `not_one_signature`.
+- **Nothing stored is refused by it.** Schema 4 began in session 15, and the commit that began it made instances refuse a second entry at all three places that take a signed record: a publish's head, its versions, and a grant. A store and every vector were looked through; the store was written by session 15's own binaries and is a fixture now (`tests/fixtures/schema-4`).
+- A record that names something unknown in `crit` says `needs_newer_kunai` even when its list is odd. Whoever added a signature the way SPEC says gets the answer that helps.
+- `fsck --read` checks the signature of every record that the index names, which it did not do at all. It reports and takes nothing away.
+
+### D390: `kunai mcp` ends after what it started
+
+- The test that failed sometimes was right. On a stop `kunai mcp` sent its programs the kill signal and ended without waiting, so a program could be there after it: 53 of 150 times on two busy cores, for 32 ms at the most, and never on a quiet machine. It was the same process each time, by its start time, and not an ID used twice.
+- It waits now. A killed program cannot delay that: the system clears it away.
+- Two more ways were found while looking. Ended by a signal, `kunai mcp` stopped nothing, and a `wait` ran on for up to its `timeout_seconds`, 50 when left out. Linux has a way to end a program with the thread that started it (`PR_SET_PDEATHSIG`), and that is used. And `kunai fork` started itself again when git's variables were set, so the kill hit the wrong one of two. It takes its own place now (`exec`).
+- On macOS and Windows the second still holds for a `kunai mcp` that is ended by a signal. A client that closes the input, as the protocol says, is served right on all of them.

@@ -2,6 +2,7 @@
 name = "kunai-render"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 publish = false
 description = "Renders pin text to sanitized HTML: Markdown, code, tables, plain text"
 

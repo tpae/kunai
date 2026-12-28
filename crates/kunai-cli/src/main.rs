@@ -817,7 +817,9 @@ fn share_cmd(inst: &Instance, seed: &kunai_core::keys::Seed, pin: &kunai_core::p
 /// printed, and what it wrote between two commands, for something that its
 /// reader saw (D392).
 fn pass_on() {
-    eprintln!("Pass the link on: put it in the message that ends your turn, also if you wrote it between two commands before. Whoever you work for may see neither that nor what this command printed, and it cannot be shown again.");
+    eprintln!(
+        "Pass the link on: put it in the message that ends your turn, also if you wrote it between two commands before. Whoever you work for may see neither that nor what this command printed, and it cannot be shown again."
+    );
 }
 
 /// A link for a pin just published. The pin is there whatever happens now.

@@ -18,7 +18,7 @@ The promises kunai has to keep:
 
 There is one kind of pin and one kind of link. The API is the product. IPFS is the storage underneath it.
 
-Protocol 2 replaces protocol 1 and does not read it: see [Schema versions](#schema-versions).
+Protocol 2 replaces protocol 1 and does not read it: see [Schema versions](#schema-versions). What will be called v1, and what may change after that, is in [What v1 names](#what-v1-names).
 
 ## Scope
 
@@ -43,7 +43,6 @@ Protocol 2 replaces protocol 1 and does not read it: see [Schema versions](#sche
 - Running a pin's HTML
 - AI moderation and spam detection
 - An MCP server on the instance: `kunai mcp` runs on the user's machine (see [CLI and agents](#cli-and-agents))
-- Forking a pin from a link
 
 **Reserved so later work needs no migration**
 
@@ -179,6 +178,22 @@ With the pin's root key it also opens the content and checks that `meta.git.id` 
 **Index database**
 
 SQLite holds pins, versions, cached IPNS records, grants, passkey keychains, and the denylist. Pins, versions, and IPNS records can be rebuilt from the blocks. Grants, keychains, and the denylist are local to an instance. A lost grant is a dead link: the owner makes a new one.
+
+### What v1 names
+
+There are several numbers, and each counts something else. **v1 is the name of this set of them,** once it is frozen ([docs/v1-freeze.md](docs/v1-freeze.md)):
+
+| Number | Counts | In v1 |
+| --- | --- | --- |
+| Protocol | What a client and an instance say to each other: addresses under `/api/v1`, bodies, commands, share links, and how keys are derived | 2 |
+| Schema | The form of a signed record, in its `schema` | 4 is written; 2 and 3 are read |
+| Schema of request bodies, commands and claims | | 2 |
+| Layout of blocks | What is inside a file block or tree block, told by the labels of its seal | 4 is written; older ones are read |
+| Text form of a seed | `kunai-seed-v1:` | 1 |
+
+**After the freeze none of this changes.** An addition to a record or to sealed data goes into `ext`, or is an unknown key beside others that are sealed, which older readers ignore; it is named in `crit` if a reader has to understand it ([Rules for additions](#rules-for-additions)). A second kind of signature comes that way too. Every signed record and every block of v1 is read by every later kunai. A change that does not fit these rules is another protocol, under another name.
+
+**Not part of v1:** the layout of the block store on an instance (`meta/layout`), the schema of its index, and the files in a user's configuration directory. They are each program's own, and are migrated.
 
 ### Schema versions
 

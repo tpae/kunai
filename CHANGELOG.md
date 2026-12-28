@@ -11,6 +11,8 @@ The first release that is meant to be installed. Protocol 2, and records of sche
 **Update instances first, then clients.** A kunai from before does not open a pin once a newer one has changed it: it says "unsupported schema 4: made by a newer kunai" and shows nothing.
 Links go on working in a browser and with `curl`. A newer CLI cannot publish to an instance from before.
 
+**The licence is MIT.**
+
 ### Forks, sources and agents
 
 - **`kunai fork <link>`** makes a pin of your own from a share link: a text, a folder, or a repository with the same commit IDs. The link has to allow it: `kunai share --allow-fork`, or the switch in the app. That is a permission, not a barrier: whoever can read can copy.

@@ -14,6 +14,7 @@
 | `browser-test.sh` | Anywhere with Node and Playwright | Headless Chromium tests against a fresh kunai-server |
 | `scale-test.sh` | Anywhere | Iteration 2's repository scale test (10,000 files, ~200 MiB), release build; writes `target/scale-report.json` |
 | `git-scale-test.sh` | Anywhere with git 2.36+ | The same repository through plain git: clone, push and fetch times, written to `target/git-scale-report.json` |
+| `older-stores.sh <dir> [<rev>...]` | Anywhere with git and Rust | Builds the last kunai of each of sessions 9 to 13, or of the revisions named, has it write a store, and reads, checks and goes on with that store with the kunai of the checkout |
 | `m0-rollback.sh` | Anywhere | Rollback detection with the real binaries, for a pin's owner and for the holder of a share link: publish, back up, publish, restore, refuse, accept, publish again |
 | `m3-e2e.sh` | Anywhere with Docker | Server, Kubo and CLI with the real binaries: publish, share, update, turn a link off, unpin, and recovery from the loss of Kubo's data, the block store and the index |
 | `m6-e2e.sh` | Anywhere with Docker | Share links and secrets with the real binaries: a share link that reaches a finding is refused, every address below a link, what a link that was turned off answers, no token in the server's log or files, key file formats |

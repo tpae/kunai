@@ -3872,3 +3872,14 @@ A 304 may unwrap no key, and which branch or tag a link follows is sealed with t
 
 - Every test of a proof so far used a calendar and headers of its own, or the reference client's old examples. None saw one of ours complete. `scripts/real-timestamp.sh` begins one, writes down what to check, and finishes it a day later. It is in no gate: it speaks to the outside and takes a day.
 - The second opinion is the official client, without a node: it says which block has to have which merkle root, and the script looks that up at two sources. The check was tried on the client's own completed example, and on the pending proof, which the client takes for the file that it is.
+
+### D396: "v1" is a set of numbers, and the freeze is a list
+
+- Protocol 2, schema 4, layout 4 and a seed text of version 1 are all in use, so "v1" would have been read as any of them. SPEC.md, "What v1 names", says which numbers belong to it and which are an instance's own.
+- What has to be true first is in `docs/v1-freeze.md`, one line for each thing with who does it. The reviewer's questions are lines of their own: question 6 can change the format, the others so far only our mind.
+- Stores of sessions 9 to 13 were opened once, with `scripts/older-stores.sh`, which builds those sessions' programs. They are in no gate: five builds take many minutes, and the fixtures of sessions 8, 14 and 15 test both ends of the same migrations on every run.
+
+### D397: MIT, and what that leaves to do
+
+- The owner chose MIT. Nothing that kunai is built from forbids it (`cargo deny check`). Three crates ask for more than a notice and were excepted before; `docs/dependencies.md` names them.
+- An archive of a release now has kunai's licence in it. The notices of the libraries inside a built program are still to be put together before the first release: no archive has been given to anybody yet.

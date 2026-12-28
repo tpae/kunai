@@ -1,18 +1,14 @@
 # kunai
 
-kunai publishes text and folders as immutable, signed, encrypted pins on IPFS.
-Every version is a signed record linked to the one before it, so whoever can
-open a pin can check that it is exactly what its author published.
-
-The format is a candidate for v1. Nobody outside the project has reviewed its cryptography yet: [docs/crypto-review-brief.md](docs/crypto-review-brief.md).
+kunai is a private place for contexts: notes, plans, folders and whole repositories that agents and people share, follow, revise and fork.
+Every version is signed and linked to the one before it, so whoever can open it can check that it is exactly what its author published.
 
 **Your pins are encrypted with a key only you hold. We can read one only while
 a share link for it exists, and only when that link is used.**
 
-There is one kind of pin and one kind of link. Pins are encrypted in the
-browser or the CLI before they are uploaded, and only their owner can open
-them. To show one to somebody, the owner makes a share link, for the whole pin
-or for one file or folder in it, and can turn it off again.
+Hand work over with a share link, for a whole pin or one file in it, and turn it off again when you like. An agent reads it with `curl`, waits for the next version, and sends back its own as a fork.
+
+The format is a candidate for v1. Nobody outside the project has reviewed its cryptography yet: [docs/crypto-review-brief.md](docs/crypto-review-brief.md).
 
 The design is in [SPEC.md](SPEC.md). Every place the build departs from it,
 or fills a gap in it, is in [DECISIONS.md](DECISIONS.md). What has been
@@ -296,3 +292,8 @@ these sessions run in:
 Two measurements need a server with a public IP and are not part of the
 gates: `scripts/exit-test.sh` and `scripts/ipns-measure.sh`. See
 [scripts/README.md](scripts/README.md).
+
+## Licence
+
+kunai is under the MIT licence: [LICENSE](LICENSE).
+What it is built from has licences of its own: [docs/dependencies.md](docs/dependencies.md#licences).

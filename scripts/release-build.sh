@@ -19,7 +19,7 @@ for T in "$@"; do
   case "$T" in *-linux-musl) BUILD="cargo zigbuild" ;; *) BUILD="cargo build" ;; esac
   $BUILD --quiet --locked --release -p kunai-cli --bins --target "$T"
   D=$(mktemp -d)
-  cp "$TARGET_DIR/$T/release/kunai" "$TARGET_DIR/$T/release/git-remote-kunai" README.md CHANGELOG.md "$D"
+  cp "$TARGET_DIR/$T/release/kunai" "$TARGET_DIR/$T/release/git-remote-kunai" README.md CHANGELOG.md LICENSE "$D"
   case "$T" in
     *-linux-musl)
       # A static program names no other to load it.
@@ -29,7 +29,7 @@ for T in "$@"; do
       TAR=(tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH") ;;
     *) TAR=(tar) ;;
   esac
-  (cd "$D" && "${TAR[@]}" -cf - CHANGELOG.md README.md git-remote-kunai kunai) | gzip -n > "$OUT/kunai-$T.tar.gz"
+  (cd "$D" && "${TAR[@]}" -cf - CHANGELOG.md LICENSE README.md git-remote-kunai kunai) | gzip -n > "$OUT/kunai-$T.tar.gz"
   rm -rf "$D"
   (cd "$OUT" && sum "kunai-$T.tar.gz" > "kunai-$T.tar.gz.sha256")
   echo "ok   kunai-$T.tar.gz ($(wc -c < "$OUT/kunai-$T.tar.gz") bytes)"

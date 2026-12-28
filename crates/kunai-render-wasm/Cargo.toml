@@ -2,6 +2,7 @@
 name = "kunai-render-wasm"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 publish = false
 description = "kunai-render for the browser, as its own module: loaded only by pages that decrypt in the browser, because its HTML sanitizer is larger than the rest of the client"
 

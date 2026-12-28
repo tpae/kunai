@@ -3,6 +3,7 @@ name = "kunai-wasm"
 description = "Thin wasm-bindgen wrapper around kunai-core for the browser"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish = false
 
 [lib]

@@ -23,5 +23,34 @@ reported it gave you the link.
 5. `report close <n>` erases the link, and with it your access. Do it soon: until then the
    link's token is on your disk ([threat-model.md](threat-model.md)).
 
+## A copy of something you took down
+
+Whoever has a link can copy what it opens. `kunai fork` makes such a copy with the leave of the link, and
+anybody can make one without it by reading and publishing. Either way **the copy is a pin of its own**: another
+key, other blocks under other hashes, and where it is from is sealed. So:
+
+| You can | You cannot |
+| --- | --- |
+| Remove each copy that somebody reports, with the link they give you | Find the copies of a pin, or ask kunai whether there are any |
+| See with `owned <pin>` what else the same account claimed, and block the account | Tell from a pin on your instance that it is a fork, or of what |
+| Read "Forked from" in what a reported link shows. It is the word of whoever made the copy: it may be missing or false | Reach a copy on another instance, on an IPFS node, or on somebody's disk |
+| Stop the *same* sealed block from coming back (`deny`) | Stop the same text from coming back in another pin: it is another block |
+
+Taking down one pin does not touch its forks, and taking down a fork does not touch its origin. **Each needs its
+own report.** Treat each on its own: the origin may be fine and the copy not, or the other way round.
+
+What to answer somebody who writes that a copy is still there:
+
+> Thank you. We removed the pin you reported on <date>. What you found now is a separate pin. Everything here is
+> encrypted with keys that we do not have, so we cannot search for copies or tell which pins are copies of others.
+> Please send us the link of each copy that you know of, or use "Report" on its page, and we will look at each. We
+> cannot remove copies that are kept somewhere else.
+
+For somebody whose own text was copied: the date in a pin is what its author says. A
+[timestamp](../SPEC.md#timestamps) shows which of two pins can prove the earlier date, not who wrote the text. That
+is for them to settle, or a court; you decide only what stays on your instance.
+
+## Who answers
+
 Reports are anonymous: there is nobody to answer. Someone who wants an answer writes to
 `KUNAI_CONTACT_EMAIL`.

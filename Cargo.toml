@@ -5,7 +5,7 @@ members = ["crates/kunai-core", "crates/kunai-render", "crates/kunai-render-wasm
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-license = "UNLICENSED"
+license = "MIT"
 
 # Warnings are errors in CI (scripts/verify.sh a). Allowed here is only what
 # asks for a matter of taste; every other exception is at its place, with a reason.

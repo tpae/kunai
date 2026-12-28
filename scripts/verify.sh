@@ -585,6 +585,14 @@ s16() {
   t -p kunai-core --lib -- seed_text
   t -p kunai-cli --test seeds --test cli --test forks
   t -p kunai-server --test abuse -- account keep_it
+  step "S16 E: the documents name what exists; every package is under the MIT licence, and what it uses allows that"
+  scripts/docs-test.sh
+  for d in . fuzz; do
+    cargo metadata --format-version 1 --no-deps --manifest-path "$d/Cargo.toml" | python3 -c 'import json,sys
+bad = [p["name"] for p in json.load(sys.stdin)["packages"] if p["license"] != "MIT"]
+sys.exit("FAIL not under MIT: " + ", ".join(bad) if bad else 0)'
+  done
+  deps
 }
 
 case "${1:-all}" in

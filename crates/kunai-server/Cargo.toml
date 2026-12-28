@@ -3,6 +3,7 @@ name = "kunai-server"
 description = "kunai HTTP API, pages, storage, Kubo client, IPNS republisher and rate limits"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish = false
 
 [dependencies]

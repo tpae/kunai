@@ -244,6 +244,13 @@ fn children(of: u32) -> Vec<u32> {
         .collect()
 }
 
+/// Whether the program still runs. One that has ended and that nobody asked
+/// about yet has no command line.
+#[cfg(target_os = "linux")]
+fn running(pid: u32) -> bool {
+    std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|l| !l.is_empty())
+}
+
 /// A wait that the client gives up ends, and so does everything when the
 /// client goes. Nothing listens meanwhile.
 #[test]
@@ -288,9 +295,7 @@ fn it_stops_what_nobody_waits_for_and_opens_no_port() {
         assert!(t.elapsed() < Duration::from_secs(5), "it goes on without a client");
         std::thread::sleep(Duration::from_millis(20));
     }
-    until("its child ended", &|| {
-        !std::path::Path::new(&format!("/proc/{child}/cmdline")).exists() || std::fs::read(format!("/proc/{child}/cmdline")).unwrap_or_default().is_empty()
-    });
+    assert!(!running(child), "its child ended before it");
 }
 
 /// Every user of the machine can read the command lines of what runs.
@@ -314,9 +319,12 @@ fn no_argument_of_a_running_kunai_holds_a_token() {
     c.start("tools/call", json!({ "name": "wait", "arguments": { "link": link, "path": "a b" } }));
     until(2);
     let read = |p: u32, what: &str| String::from_utf8_lossy(&std::fs::read(format!("/proc/{p}/{what}")).unwrap()).into_owned();
-    // Between the start of a process and its own command line there is a moment.
-    std::thread::sleep(Duration::from_millis(100));
     let kids = children(pid);
+    // Between the start of a process and its own command line there is a moment.
+    let t = Instant::now();
+    while !kids.iter().all(|p| read(*p, "cmdline").contains("wait")) {
+        assert!(t.elapsed() < Duration::from_secs(5), "they do not start");
+    }
     for p in kids.iter().chain([&pid]) {
         assert!(!read(*p, "cmdline").contains(token), "{}", read(*p, "cmdline"));
     }
@@ -355,8 +363,48 @@ fn a_call_is_dropped_with_its_client() {
     c.input = None;
     assert!(c.child.wait().unwrap().success());
     assert!(c.lines.recv_timeout(Duration::from_secs(2)).is_err(), "no answer, as nobody reads it");
-    assert!(!std::fs::read(format!("/proc/{child}/cmdline")).is_ok_and(|l| !l.is_empty()), "the program ended");
+    // Now, not soon: it ends after what it started (D390).
+    assert!(!running(child), "the program ended");
     assert!(Client::new(&m).ok("get", json!({ "link": link })).contains("one"), "the next client is served");
+}
+
+/// `kunai mcp` that is itself ended by a signal can stop nothing any more: its
+/// programs end with it all the same. One of them starts kunai again, which is
+/// the program that would be left.
+#[test]
+#[cfg(target_os = "linux")]
+fn what_it_started_ends_with_a_kunai_mcp_that_is_killed() {
+    let s = start();
+    let m = Machine::new(&s);
+    let link = first(&Client::new(&m).ok("publish", json!({ "text": "one\n", "share": "1h" })))["share"]["link"].clone();
+    // It takes a connection and never answers.
+    let deaf = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let token = link.as_str().unwrap().rsplit('/').next().unwrap();
+    let slow = format!("http://{}/s/{token}", deaf.local_addr().unwrap());
+    for (name, link, by_signal) in [("wait", link.clone(), true), ("fork", json!(slow), true), ("fork", json!(slow), false)] {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_kunai"));
+        m.surroundings(&mut c);
+        // With it, `kunai fork` starts itself again (`fork::run_clean`).
+        c.env("GIT_DIR", "/nowhere").arg("mcp").env("KUNAI_INSTANCE", &m.base).stdin(Stdio::piped()).stdout(Stdio::null());
+        let mut c = c.spawn().unwrap();
+        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": { "link": link } } });
+        writeln!(c.stdin.as_mut().unwrap(), "{call}").unwrap();
+        std::thread::sleep(Duration::from_millis(700));
+        let mut all = children(c.id());
+        assert_eq!(all.len(), 1, "{name}");
+        all.extend(children(all[0]));
+        if by_signal {
+            c.kill().unwrap();
+        } else {
+            drop(c.stdin.take());
+        }
+        c.wait().unwrap();
+        let t = Instant::now();
+        while all.iter().any(|p| running(*p)) {
+            assert!(t.elapsed() < Duration::from_secs(5), "{name}, by signal {by_signal}: {all:?} run on");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 }
 
 /// However early in a tool's start the client goes, nothing is left behind.
@@ -376,7 +424,6 @@ fn nothing_is_left_when_the_client_goes_at_once() {
         c.input = None;
         c.child.wait().unwrap();
     }
-    std::thread::sleep(Duration::from_millis(300));
     let left = std::fs::read_dir("/proc")
         .unwrap()
         .flatten()

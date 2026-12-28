@@ -394,6 +394,37 @@ impl Running {
             let _ = c.kill();
         }
     }
+    /// Wait until the program that was stopped is gone. A killed program goes on
+    /// for as long as the system takes to clear it away, which is some
+    /// hundredths of a second on a busy machine (D390).
+    fn gone(&self) {
+        if let Some(c) = lock(&self.child).as_mut() {
+            let _ = c.wait();
+        }
+    }
+}
+
+/// Have the system end `cmd` when the thread that starts it ends, which here
+/// waits for it: `kunai mcp` that is killed stops nothing itself. Only Linux
+/// has this.
+fn ends_with_this(cmd: &mut Command) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        let me = std::process::id();
+        // SAFETY: between fork and exec, two system calls and no memory.
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                // It may have ended before that.
+                if libc::getppid() as u32 != me { Err(std::io::Error::from_raw_os_error(libc::ESRCH)) } else { Ok(()) }
+            });
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = cmd;
 }
 
 /// What the program printed.
@@ -407,6 +438,7 @@ fn run(instance: &str, c: &Call, running: &Running) -> Result<Ran> {
     let mut cmd = Command::new(std::env::current_exe()?);
     cmd.arg(format!("--instance={instance}")).args(&c.args);
     crate::given::keep_from(&mut cmd);
+    ends_with_this(&mut cmd);
     if !c.links.is_empty() {
         cmd.env(crate::given::ENV, c.links.join(" "));
     }
@@ -619,9 +651,8 @@ pub fn serve(instance: &str) -> Result<()> {
         }
     }
     let left: Vec<_> = lock(&s.running).values().cloned().collect();
-    for r in left {
-        r.stop();
-    }
+    left.iter().for_each(|r| r.stop());
+    left.iter().for_each(|r| r.gone());
     Ok(())
 }
 

@@ -62,7 +62,8 @@ pub const NOT_ALLOWED: &str = "this link does not allow a fork. Ask who gave you
 
 /// Run this program again without what git was told of another repository, and
 /// with a place for its files that does not depend on where it runs. `None`:
-/// there is no need to.
+/// there is no need to. On Unix it takes this program's place, so that whoever
+/// stops this one stops it (D390).
 pub fn run_clean() -> Result<Option<std::process::ExitStatus>> {
     let config = std::env::var_os("KUNAI_CONFIG_DIR").map(PathBuf::from).filter(|d| d.is_relative());
     if config.is_none() && GITS.iter().all(|g| std::env::var_os(g).is_none()) {
@@ -76,6 +77,9 @@ pub fn run_clean() -> Result<Option<std::process::ExitStatus>> {
     if let Some(d) = config {
         c.env("KUNAI_CONFIG_DIR", std::env::current_dir()?.join(d));
     }
+    #[cfg(unix)]
+    return Err(std::os::unix::process::CommandExt::exec(&mut c).into());
+    #[cfg(not(unix))]
     Ok(Some(c.status()?))
 }
 

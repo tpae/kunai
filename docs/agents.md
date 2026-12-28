@@ -164,7 +164,8 @@ command -v kunai
   asks again. A client that stops a tool sooner needs a smaller
   `timeout_seconds`.
 - **A call that is given up.** If the client goes away before a tool has answered,
-  the call is dropped: the command is stopped and its answer is lost. What it had
+  the call is dropped: the command is stopped, before `kunai mcp` itself ends, and
+  its answer is lost. What it had
   done by then stays, so a `publish` may have made a pin that nobody was told of;
   `kunai pins` lists it. A client that starts again has to call again.
 - **On a shared machine** others can see the command line of a program while it

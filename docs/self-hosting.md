@@ -577,7 +577,7 @@ scrape_configs:
   - { job_name: litestream, scrape_interval: 60s, static_configs: [{ targets: ["127.0.0.1:8091"] }] }
 ```
 
-`deploy/alerts.test.yml` says of each what makes it fire and what does not. `scripts/s11-alerts.sh` runs that, and
+`deploy/alerts.test.yml` says of each what makes it fire and what does not. `scripts/alerts-test.sh` runs that, and
 loads the rules into a real Prometheus with a server behind it.
 
 ### The canary
@@ -714,7 +714,7 @@ A backup from an older kunai-server is brought up to date as it is restored.
 `--index <file>` takes one of the snapshots under `older/`.
 
 `tests/data.rs` runs this drill with a local store and with S3, and
-`scripts/m7-compose.sh` runs both scripts on the real stack. Run it yourself
+`scripts/compose-test.sh` runs both scripts on the real stack. Run it yourself
 too, on a second machine, before you need it.
 
 ### Losing the disk loses seconds

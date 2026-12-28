@@ -45,6 +45,9 @@ for d in ops:
         if m not in metrics and m not in ("kunai_server",): bad.append(f"{d} names the metric {m}, which there is not")
     for f in set(re.findall(r"scripts/[\w./-]+\.(?:sh|py)", text)):
         if not os.path.exists(f): bad.append(f"{d} names {f}, which is not there")
+listed = open("scripts/README.md").read()
+for f in subprocess.run(["git", "ls-files", "scripts"], capture_output=True, text=True, check=True).stdout.split():
+    if f != "scripts/README.md" and f.removeprefix("scripts/") not in listed: bad.append(f"scripts/README.md does not list {f}")
 told = open("docs/self-hosting.md").read()
 for m in sorted(metrics):
     if m not in told: bad.append(f"docs/self-hosting.md does not name the metric {m}")

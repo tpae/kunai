@@ -1,52 +1,95 @@
 # Scripts
 
-| Script | Where to run | What it does |
-| --- | --- | --- |
-| `local.sh [start\|status\|stop]` | Your own computer, with Docker | The whole site with an **online** IPFS node, on http://localhost:8080 |
-| `kubo-offline.sh start\|stop` | Anywhere with Docker | Kubo in Docker, `--offline`, RPC on 127.0.0.1:5001, gateway on 127.0.0.1:8088. `KUNAI_KUBO_CONTAINER`, `KUNAI_KUBO_RPC_PORT` and `KUNAI_KUBO_GW_PORT` give it another name and ports, also in the scripts below that start it |
-| `m1-offline.sh` | Anywhere with Docker | Milestone 1 without a network: vectors, wasm32 build, Kubo interop, a pin published straight to Kubo, then read back by its owner through Kubo's gateway |
-| `exit-test.sh` | **A server with a public IP** | The real exit test against public IPFS gateways |
-| `ipns-measure.sh` | **A server with a public IP**, for a week | Milestone 2: how fast and how reliably IPNS resolves from outside |
-| `m2-check.sh` | Anywhere with Docker | Milestone 2 offline: checks the measurement tool against a fake gateway with known faults, and runs `ipns-measure.sh` end to end |
-| `verify.sh 1\|2\|3\|4\|5\|6\|7\|fixes\|i2m0\|i2b\|i2c\|s2\|s3\|s4\|s5\|s6\|s7\|s8\|s9\|s10\|s11\|s12\|s13\|s14\|s15\|s16\|lint\|deps\|debug\|release\|web\|fuzz\|all` | Anywhere with Docker, Node and Playwright | The milestone gates: every automated check for a milestone. A milestone is done only when its gate passes. A test filter that matches no test fails its gate. `all` is one run of every gate: about three hours on 4 cores, and 25 GB of disk (22 at the most in session 11, from an empty `target/`; each run prints what it took). It cleans up after each gate |
-| `make-store-fixture.sh` | Anywhere with git | Made the stores of sessions 14 and 15 that `stores.rs` opens, with those sessions' own binaries. Not needed again unless a store has to hold more |
-| `real-timestamp.sh begin\|finish <directory>` | Anywhere with Python and a way to the calendars, twice, a day apart | Sees a timestamp complete in the real Bitcoin chain, and checks it with `kunai proof` and with the official OpenTimestamps client |
-| `browser-test.sh` | Anywhere with Node and Playwright | Headless Chromium tests against a fresh kunai-server |
-| `scale-test.sh` | Anywhere | Iteration 2's repository scale test (10,000 files, ~200 MiB), release build; writes `target/scale-report.json` |
-| `git-scale-test.sh` | Anywhere with git 2.36+ | The same repository through plain git: clone, push and fetch times, written to `target/git-scale-report.json` |
-| `older-stores.sh <dir> [<rev>...]` | Anywhere with git and Rust | Builds the last kunai of each of sessions 9 to 13, or of the revisions named, has it write a store, and reads, checks and goes on with that store with the kunai of the checkout |
-| `m0-rollback.sh` | Anywhere | Rollback detection with the real binaries, for a pin's owner and for the holder of a share link: publish, back up, publish, restore, refuse, accept, publish again |
-| `m3-e2e.sh` | Anywhere with Docker | Server, Kubo and CLI with the real binaries: publish, share, update, turn a link off, unpin, and recovery from the loss of Kubo's data, the block store and the index |
-| `m6-e2e.sh` | Anywhere with Docker | Share links and secrets with the real binaries: a share link that reaches a finding is refused, every address below a link, what a link that was turned off answers, no token in the server's log or files, key file formats |
-| `kubo-away.sh` | Anywhere with Docker | Every write answers quickly while Kubo is stopped or paused, and Kubo has the right pins once it is back |
-| `minio.sh start\|stop\|env` | Anywhere with Docker | An S3-compatible store (MinIO) on 127.0.0.1:9100; `eval "$(scripts/minio.sh env)"` makes the server and CLI tests keep their blocks in it |
-| `gateway-conformance.sh` | Anywhere with Go, and the network the first time | IPFS's gateway conformance tests that apply to a block address, against the server and, with MinIO running, against the store's own address |
-| `stranger.sh [image...]` | Anywhere with Docker | On a closed network with its own DHT, a stock Kubo that is told only a pin's name finds and fetches all of it over HTTPS |
-| `big-load.sh [GiB] [s3\|local]` | Anywhere with Docker (for `s3`) and three times the size in free disk | One file of random bytes: upload, kill, resume, unpin, fetch, ranges; fails if a target of `docs/performance.md` is missed |
-| `docker-build.sh` | Anywhere with Docker | Builds the `kunai:local` image that `deploy/compose.yaml` runs. Behind a TLS-intercepting proxy, set `KUNAI_BUILD_CA` to its CA bundle |
-| `m7-compose.sh` | Anywhere with Docker | Milestone 7: runs the Compose stack (Kubo offline) and checks exposure, the non-root user, restart, backup and restore after losing the data volume (without share links, or with `--keep-grants`), and that no token is in the logs |
-| `make-index-fixture.sh <rev> <dir>` | Anywhere with git and Rust | Builds an older revision in a git worktree and writes an index it made, for migration tests. Only for revisions before protocol 2, whose CLI it drives; its fixtures now test that such an index is refused |
-| `bench.sh <label> [small\|medium\|large]` | Anywhere with Docker | Measures kunai beside git on real repositories, for a pin's owner and through a share link; writes `docs/bench/<label>/`. `bench/tables.py` makes the tables, `bench/unpin_cost.py` times unpins and collections |
-| `many-pins.sh [10000]` | Anywhere with Node and Playwright | Publishes that many pins with one seed and measures the panel, the search and the list's traffic in the browser and the CLI; fails when a target is missed |
-| `net-bench.sh <label>` | Anywhere, with 10 GB free | What kunai takes when the server is 20 or 80 ms away and the store as far from it, on local disk and MinIO; writes `docs/bench/session-12/<label>.json`. `bench/net-table.py` makes the table |
-| `load-server.sh <dir> <port>`, `load-index.sh`, `load-kubo.sh` | Anywhere; `load-kubo.sh` with Docker, and 25 GB free for its largest run | What one server carries (`docs/scaling.md`): requests from many clients at once, indexes of millions of blocks, Kubo's queue. `bench/one_server.py` makes the tables |
-| `agent-trials.mjs` | Anywhere with Node and a signed-in `claude` | Gives a model one sentence and kunai, from an empty home and with an instance of its own, and writes down each step that it takes. In no gate: it costs money |
-| `agents-test.sh` | Anywhere with Node, and the npm registry the first time | Runs every command of `docs/agents.md` with Claude Code and Codex, and drives `kunai mcp` with the client library of the protocol's authors |
-| `waits-load.sh [10000]` | Anywhere, with that many open files allowed | What requests that wait cost one server: memory for each, and the time from a publish to the last one's answer |
-| `git-history.sh` | Anywhere with git | Clone, fetch and push of histories of up to 5,000 commits, with a delay to the server if `KUNAI_ROUND_TRIP_MS` is set |
-| `import-test.sh <bare repository>` | Anywhere with git | A whole repository to a new pin, in steps and at once, and back: times, memory, stored bytes, every object compared, beside `git clone` |
-| `fuzz.sh [secs] [target...]` | Anywhere with a nightly Rust and cargo-fuzz | `docs/fuzzing.md` |
-| `backup.sh`, `restore.sh` | The instance | `docs/runbook-backup.md`, `docs/runbook-restore.md` |
-| `release-sign.sh key\|app\|archives\|release\|verify` | **The owner's own machine**, with the release key | `docs/releases.md` |
-| `install.sh` | Anybody's machine, with `ssh-keygen` | Installs the newest release of the CLI and the git helper, if the release key signed it. `install-test.sh` tests it and the way from source |
-| `release-build.sh <dir> <target>...`, `release-notes.sh <tag>` | Linux with zig, or a Mac | What `.github/workflows/release.yml` runs for a tag |
-| `litestream.sh` | Anywhere with Docker | Copies the pinned Litestream out of its image and prints where; `replica.rs` needs it in `KUNAI_LITESTREAM_BIN` |
-| `s11-replica-compose.sh` | Anywhere with Docker, after `docker-build.sh` | The Compose stack with the replica: the data volume is destroyed under it, restored from the bucket, and goes on |
-| `s11-alerts.sh` | Anywhere with Docker | Tests `deploy/alerts.yml` with promtool, loads it into a real Prometheus with a server and Litestream behind it, and makes three alerts fire |
-| `docs-test.sh` | Anywhere | The documents name files, settings, commands, metrics and tests that exist |
-| `scan-corpus.sh [max%]` | Anywhere (after a build fills the cargo registry) | Secret-scanner false positives: scans every crate source in the cargo registry; fails if more than 0.5% of files are flagged |
+Every script in this directory. **Needs** is what a machine must have beside Rust and git.
+**Gate** is the part of `verify.sh` that runs it; "by hand" means that no gate does, and why.
 
-## The real exit test (milestone 1)
+## The gates
+
+| Script | What it does | Needs | Gate |
+| --- | --- | --- | --- |
+| `verify.sh <gate>` | Every automated check, in gates. A test filter that matches no test fails its gate. `all` runs every gate: about three hours on 4 cores and 25 GB of disk, and it cleans up after each | Docker, Node, Playwright, the Python environment of the vectors | - |
+| `setup.sh` | Installs what the gates need, on Debian or Ubuntu | The network | by hand; CI runs it |
+
+The gates by what they check: `lint`, `deps`, `debug`, `release`, `web` and `fuzz`; `1` to `7`, `fixes`, `i2m0`, `i2b`, `i2c`
+and `s2` to `s16` are what each milestone and session had to pass, and keep those names.
+
+## Tests
+
+| Script | What it does | Needs | Gate |
+| --- | --- | --- | --- |
+| `browser-test.sh [test...]` | The browser tests of `tests/browser`, against a fresh server | Node, Playwright | `4` `5` `6` `fixes` `i2m0` `i2b` `i2c` `s2` `s5` `s7` to `s12` `s14` `s15` |
+| `docs-test.sh` | The documents link to files and headings, and name settings, commands, metrics and tests, that exist | - | `s9` `s10` `s11` `s16` |
+| `agents-test.sh`, with `agents/client.mjs` | Every command of `docs/agents.md` with Claude Code and Codex, and `kunai mcp` with the client library of the protocol's authors | Node; the npm registry the first time | `s13` |
+| `rollback-test.sh` | Rollback detection with the real binaries, for a pin's owner and the holder of a link: publish, back up, publish, restore, refuse, accept, publish again | - | `i2m0` |
+| `no-server-test.sh` | Vectors, the wasm32 build, and a pin published straight to Kubo and read back through its gateway, with no kunai server | Docker | `1` |
+| `server-kubo-test.sh` | Server, Kubo and CLI: publish, share, update, turn a link off, unpin, and recovery from the loss of Kubo's data, the block store and the index | Docker | `3` |
+| `share-links-test.sh` | Share links and secrets: a link that reaches a finding is refused, every address below a link, what a link that was turned off answers, no token in the server's log or files | Docker | `6` `s6` |
+| `kubo-away.sh` | Every write answers quickly while Kubo is stopped or paused, and Kubo has the right pins once it is back | Docker | `s4` |
+| `stranger.sh [image...]` | On a closed network with its own DHT, a stock Kubo that is told only a pin's name finds and fetches all of it over HTTPS | Docker | `s8` `s10` `s12` |
+| `gateway-conformance.sh` | IPFS's gateway conformance tests that apply to a block address, against the server and the store's own address | Go, MinIO; the network the first time | `s8` |
+| `official-test.sh` | Pins that the instance publishes itself, made by its operator with `official-pins.sh` | Node, Playwright | `s5` |
+| `compose-test.sh` | The Compose stack, Kubo offline: exposure, the user that is not root, restart, backup and restore after losing the data volume, no token in the logs | Docker, the image | `7` |
+| `compose-replica-test.sh` | The Compose stack with the replica: the data volume is destroyed under it, restored from the bucket, and goes on | Docker, the image | `s11` |
+| `alerts-test.sh` | Tests `deploy/alerts.yml` with promtool, loads it into a real Prometheus with a server and Litestream behind it, and makes three alerts fire | Docker | `s11` |
+| `install-test.sh` | `install.sh` and the way from source, with a release key of its own | - | `s5` |
+| `ipns-measure-test.sh` | Checks the tool of `ipns-measure.sh` against a fake gateway with known faults, and runs that script end to end | Docker | `2` |
+| `scan-corpus.sh [max%]` | False positives of the secret scanner: every source in the cargo registry; fails if more than 0.5% of files are flagged | A cargo registry that a build has filled | `6` |
+| `fuzz.sh [seconds] [target...]` | Fuzzes every parser; `--minimize` makes the corpus small (`docs/fuzzing.md`) | Nightly Rust, cargo-fuzz | `fuzz` |
+
+## Tests that no gate can run
+
+| Script | What it does | Needs | Gate |
+| --- | --- | --- | --- |
+| `public-gateway-test.sh publish\|fetch` | A pin published from here, read back through public IPFS gateways (below) | **A server with a public IP**, Kubo online | by hand: needs the public network |
+| `ipns-measure.sh setup\|run\|summary` | How fast and how reliably IPNS resolves from outside (below) | **A server with a public IP**, for a week | by hand: takes a week |
+| `real-timestamp.sh begin\|finish <directory>` | Sees a timestamp complete in the real Bitcoin chain, and checks it with `kunai proof` and the official OpenTimestamps client | Python, a way to the calendars | by hand: twice, a day apart |
+| `agent-trials.mjs <directory> [trial...]` | Gives a model one sentence and kunai, from an empty home and with an instance of its own, and writes down each step that it takes | Node, a signed-in `claude` | by hand: costs money |
+| `older-stores.sh <directory> [<revision>...]` | Builds the last kunai of each of sessions 9 to 13, has it write a store, and reads, checks and goes on with that store | - | by hand: five builds |
+
+## Measurements
+
+| Script | What it does | Needs | Gate |
+| --- | --- | --- | --- |
+| `bench.sh <label> [small\|medium\|large]`, with `bench/bench.py`, `bench/git_http.py`, `bench/tables.py` | Kunai beside git on real repositories, for a pin's owner and through a link; writes `docs/bench/<label>/` | Docker | `s2`, the small one |
+| `bench/unpin_cost.py` | Times unpins and collections | Docker | by hand |
+| `net-bench.sh <label>`, with `bench/net.py`, `bench/panel.cjs`, `bench/net-table.py` | What kunai takes when the server is 20 or 80 ms away and the store as far from it | 10 GB free | by hand: an hour; `s7` runs the panel alone |
+| `many-pins.sh [10000]`, with `bench/many-pins.cjs` | That many pins with one seed: the panel, the search and the list's traffic; fails when a target is missed | Node, Playwright | `s7` |
+| `big-load.sh [GiB] [s3\|local]`, with `bench/big_load.py` | One file of random bytes: upload, kill, resume, unpin, fetch, ranges; fails when a target of `docs/performance.md` is missed | Three times the size in free disk; Docker for `s3` | `s8` |
+| `scale-test.sh` | A repository of 10,000 files and 200 MiB, in a release build; writes `target/scale-report.json` | Docker | by hand; `git.rs` and `scale.rs` test its limits |
+| `git-scale-test.sh` | The same repository through plain git, written to `target/git-scale-report.json` | git 2.36 | by hand |
+| `git-history.sh`, with `slow-proxy.py` | Clone, fetch and push of histories of up to 5,000 commits, with a delay if `KUNAI_ROUND_TRIP_MS` is set | - | by hand |
+| `import-test.sh <bare repository>` | A whole repository to a new pin and back: times, memory, stored bytes, every object compared, beside `git clone` | - | by hand |
+| `load-server.sh <directory> <port>`, `load-index.sh`, `load-kubo.sh`, with `bench/one_server.py` for the tables | What one server carries (`docs/performance.md`): many clients at once, indexes of millions of blocks, Kubo's queue | 25 GB free and Docker for `load-kubo.sh` | by hand: hours |
+| `waits-load.sh [10000]` | What requests that wait cost one server, and the time from a publish to the last one's answer | That many open files allowed | `s13` |
+
+## What tests and scripts use
+
+| Script | What it does | Needs | Used by |
+| --- | --- | --- | --- |
+| `kubo-offline.sh start\|stop` | Kubo in Docker, `--offline`, RPC on 127.0.0.1:5001, gateway on 127.0.0.1:8088. `KUNAI_KUBO_CONTAINER`, `KUNAI_KUBO_RPC_PORT` and `KUNAI_KUBO_GW_PORT` give it another name and ports | Docker | Most gates |
+| `minio.sh start\|stop\|env` | An S3-compatible store on 127.0.0.1:9100; `eval "$(scripts/minio.sh env)"` makes the server and CLI tests keep their blocks in it | Docker | `s8` to `s13`, `s15` |
+| `s3-bucket.py` | Makes a bucket whose blocks and names the public can read, and nothing else | Python | `big-load.sh`, `net-bench.sh`, the replica's tests |
+| `litestream.sh` | Copies the pinned Litestream out of its image and prints where | Docker | `s11`, `replica.rs` |
+| `make-store-fixture.sh`, `make-layout-fixture.sh` | Make a store with the binaries of an older revision, for the tests of migrations | - | `older-stores.sh`; by hand for a new fixture |
+
+## Building, running and releasing
+
+| Script | What it does | Needs | Gate |
+| --- | --- | --- | --- |
+| `local.sh [start\|status\|stop]` | The whole site with an **online** IPFS node, on http://localhost:8080 | Your own computer, with Docker | by hand |
+| `docker-build.sh` | Builds the `kunai:local` image that `deploy/compose.yaml` runs. Behind a proxy that opens TLS, set `KUNAI_BUILD_CA` to its CA bundle | Docker | `7` `s11` |
+| `build-web.sh`, with `rustc-remap.sh` | Builds the browser's WebAssembly, the same bytes on every machine | wasm-bindgen, clang | `web` |
+| `backup.sh`, `restore.sh` | `docs/runbook-backup.md`, `docs/runbook-restore.md` | The instance | `7`, `s11` |
+| `official-pins.sh` | Publishes the instance's own pages as pins of its operator | The instance and the operator's key | `s5` |
+| `release-sign.sh key\|app\|archives\|release\|verify` | `docs/releases.md` | **The owner's own machine**, with the release key | by hand; `install-test.sh` uses it |
+| `release-build.sh <directory> <target>...`, `release-notes.sh <tag>` | What `.github/workflows/release.yml` runs for a tag | Linux with zig, or a Mac | the workflow; `install-test.sh` |
+| `install.sh` | Installs the newest release of the CLI and the git helper, if the release key signed it | `ssh-keygen` | `s5`, by `install-test.sh` |
+
+Names until session 16, as DECISIONS.md and older reports use them: `m0-rollback` is `rollback-test`, `m1-offline` `no-server-test`,
+`m2-check` `ipns-measure-test`, `m3-e2e` `server-kubo-test`, `m6-e2e` `share-links-test`, `m7-compose` `compose-test`, `s11-alerts` `alerts-test`,
+`s11-replica-compose` `compose-replica-test`, `exit-test` `public-gateway-test`. `make-index-fixture.sh` went: it drove only kunai from before protocol 2, whose indexes are refused.
+
+## The test against public gateways
 
 This was **not run** in the sandbox the project was built in, which has no
 IPFS network. It needs:
@@ -56,7 +99,7 @@ IPFS network. It needs:
 - Kubo's RPC on 127.0.0.1:5001, or set `KUNAI_KUBO_API`.
 
 ```bash
-scripts/exit-test.sh publish
+scripts/public-gateway-test.sh publish
 ```
 
 This writes a pin of three versions straight into the server's Kubo node and
@@ -64,9 +107,9 @@ saves `exit-test.json`. No kunai server is involved. Then, ideally from a differ
 over:
 
 ```bash
-scripts/exit-test.sh fetch https://ipfs.io
-scripts/exit-test.sh fetch https://dweb.link
-scripts/exit-test.sh fetch https://trustless-gateway.link
+scripts/public-gateway-test.sh fetch https://ipfs.io
+scripts/public-gateway-test.sh fetch https://dweb.link
+scripts/public-gateway-test.sh fetch https://trustless-gateway.link
 ```
 
 `fetch` retries each request for up to 30 minutes (`KUNAI_WAIT` seconds) while
@@ -77,7 +120,7 @@ to version 1, another seed opened none of it, and no block held readable text.
 
 `exit-test.json` holds the seed of a throwaway test pin. Delete it after.
 
-## IPNS measurement (milestone 2)
+## IPNS measurement
 
 Also **not run** here. It decides whether IPNS is a headline feature or a
 best-effort extra (spec, "Validation plan" item 2 and "Open decisions").
@@ -115,7 +158,7 @@ The propagation time is an upper bound: the update appeared somewhere between
 the previous probe and the one that saw it. With the default follow-ups, a
 time of 30 s means "between 10 s and 30 s".
 
-Before trusting a week of data, `scripts/m2-check.sh` (offline, any machine
+Before trusting a week of data, `scripts/ipns-measure-test.sh` (offline, any machine
 with Docker) checks the tool against a fake gateway with known faults: a 4 s
 propagation lag, every other request failing, 300 ms of latency, corrupted
 records, and an outage. The tool's numbers must match the fake's own log

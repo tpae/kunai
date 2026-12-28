@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Milestone 7: the self-host setup, run for real. Starts deploy/compose.yaml
+# The self-host setup, run for real. Starts deploy/compose.yaml
 # (with Kubo offline: there is no IPFS network here) and checks that:
 #   - kunai serves, publishes, and pins in Kubo inside the stack;
 #   - Kubo's RPC and gateway are not reachable from outside its namespace;
@@ -116,4 +116,4 @@ code "$KUNAI_INSTANCE/p/${LINK##*/s/}" >/dev/null; code "$KUNAI_INSTANCE/${LINK#
 for l in "$LINK" "$LINK2"; do grep -qF -- "${l##*/s/}" "$WORK/logs" && fail "a share link's token is in the logs"; done
 # deploy/env.example asks for the JSON form.
 grep -q '"method":"GET","route":"/s/{\*rest}"' "$WORK/logs" && pass "the logs have the route of a share link and never its token" || fail "no request log lines"
-echo "milestone 7 compose: all checks passed"
+echo "compose: all checks passed"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Milestone 3, with the real binaries: kunai-server next to offline Kubo in
+# With the real binaries: kunai-server next to offline Kubo in
 # Docker, and the kunai CLI used the way an agent would use it. Also
 # exercises the recovery commands: losing Kubo's datastore and losing the
 # index.
@@ -109,4 +109,4 @@ API=$KUNAI_INSTANCE/api/v1
 $BIN/kunai unpin "$PUB" >/dev/null 2>&1
 GOT="link $(status "$PUBLINK"), version $(status "$API/car/$VERSION"), block $(status "$KUNAI_INSTANCE/ipfs/$CONTENT1"), IPNS record $(status "$API/ipns/$PIN")"
 [ "$GOT" = "link 404, version 410, block 404, IPNS record 404" ] && curl -s "$API/pins/$PIN" | grep -q '"removed":true' && pass "unpin removes the pin with its links and blocks: $GOT" || fail "unpin: $GOT"
-echo "milestone 3 end to end: all checks passed"
+echo "end to end: all checks passed"

@@ -12,7 +12,7 @@ cargo build --quiet -p kunai-cli
 BIN=$PWD/target/debug
 WORK=$(mktemp -d)
 PORT=${KUNAI_COMPOSE_PORT:-18090}
-P=kunai-s11-replica
+P=kunai-compose-replica
 export KUNAI_CONFIG_DIR=$WORK/cli KUNAI_INSTANCE=http://127.0.0.1:$PORT
 unset KUNAI_SEED
 sed -e "s|^KUNAI_PUBLIC_URL=.*|KUNAI_PUBLIC_URL=http://127.0.0.1:$PORT|" -e '/^KUNAI_BLOCKSTORE=/d' deploy/env.example > "$WORK/.env"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Milestone 1, offline: everything the exit test proves, against a Kubo node
+# Offline: everything the exit test proves, against a Kubo node
 # in Docker with no network. No kunai server is involved at any point.
 #   1. kunai-core's test vectors (independent Python reference).
 #   2. kunai-core builds for wasm32.
@@ -23,4 +23,4 @@ $T interop --kubo "$RPC"
 $T publish --kubo "$RPC" --offline --out "$STATE"
 $T fetch --gateway "http://127.0.0.1:${KUNAI_KUBO_GW_PORT:-8088}" --state "$STATE"
 rm -f "$STATE"
-echo "milestone 1 offline: all checks passed"
+echo "offline: all checks passed"

@@ -82,12 +82,12 @@ m1() {
   step "M1: kunai-core vectors under wasm32 (Node)"
   t -p kunai-core --target wasm32-unknown-unknown --test vectors
   step "M1: CID parity, IPNS acceptance, and a pin published to and read from offline Kubo with no kunai server"
-  scripts/m1-offline.sh
+  scripts/no-server-test.sh
 }
 
 m2() {
   step "M2: the IPNS measurement tool reports injected faults exactly (the real measurement is for a public server)"
-  scripts/m2-check.sh
+  scripts/ipns-measure-test.sh
 }
 
 m3() {
@@ -99,7 +99,7 @@ m3() {
   k -p kunai-server
   scripts/kubo-offline.sh stop
   step "M3: real binaries end to end, including recovery"
-  scripts/m3-e2e.sh
+  scripts/server-kubo-test.sh
 }
 
 # Rebuild the generated browser assets and require identical bytes, so what
@@ -148,7 +148,7 @@ m6() {
   step "M6: committed browser assets are reproducible from source"
   assets_reproducible
   step "M6: CLI: a publish warns about secrets and a share link that reaches one is refused; links turned off; no token in logs or files; key file formats"
-  scripts/m6-e2e.sh
+  scripts/share-links-test.sh
   step "M6: browser: share links: make, open, list, turn off; secret warnings (headless Chromium)"
   scripts/browser-test.sh tests/browser/m6-links.cjs
 }
@@ -165,7 +165,7 @@ m7() {
   step "M7: Docker image (set KUNAI_BUILD_CA behind a TLS-intercepting proxy)"
   scripts/docker-build.sh >/dev/null
   step "M7: self-host stack with Docker Compose: exposure, non-root, restart, backup and restore, logs"
-  scripts/m7-compose.sh
+  scripts/compose-test.sh
 }
 
 # Review fixes after milestone 7 (REPORT.md, "Review fixes"). Each test
@@ -205,10 +205,10 @@ fixes() {
 # Iteration 2, milestone 0: rollback detection. Both tests failed on the code before the fix.
 i2m0() {
   step "I2 M0: the CLI records the sequences it publishes; --accept-rollback after a restore; the whole recovery path"
-  scripts/m0-rollback.sh
+  scripts/rollback-test.sh
   t -p kunai-server --test e2e -- the_cli_refuses
   step "I2 M0: the browser records the sequences it publishes and asks before accepting a rollback (headless Chromium)"
-  scripts/browser-test.sh tests/browser/m0-rollback.cjs tests/browser/fixes.cjs
+  scripts/browser-test.sh tests/browser/rollback.cjs tests/browser/fixes.cjs
 }
 
 # Iteration 2, milestone B: staged uploads, held counts, GC, plans and accounts.
@@ -320,7 +320,7 @@ s6() {
   k -p kunai-server --test repos -- serving_repository_paths
   scripts/kubo-offline.sh stop
   step "S6: real binaries next to offline Kubo: secrets, links, no token in the server's log or files"
-  scripts/m6-e2e.sh
+  scripts/share-links-test.sh
 }
 
 # Session 7: re-keying and the account pin.
@@ -476,11 +476,11 @@ s11() {
   (export KUNAI_LITESTREAM_BIN; KUNAI_LITESTREAM_BIN=$(scripts/litestream.sh); s3store -p kunai-server --test replica)
   scripts/minio.sh stop
   docker image inspect kunai:local >/dev/null 2>&1 || scripts/docker-build.sh
-  scripts/s11-replica-compose.sh
+  scripts/compose-replica-test.sh
   step "S11 D: the canary; the index against the store; the alerts in a real Prometheus; proof of work"
   t -p kunai-server --test canary --test work
   t -p kunai-cli --test work
-  scripts/s11-alerts.sh
+  scripts/alerts-test.sh
   scripts/browser-test.sh "tests/browser/s11-work.cjs dark" "tests/browser/s11-work.cjs light"
   scripts/docs-test.sh
 }

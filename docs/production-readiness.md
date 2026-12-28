@@ -68,8 +68,8 @@ here. *Deferred*: known and left. `scripts/docs-test.sh` checks that each test n
 | --- | --- | --- | --- |
 | Data of an older version was refused | high | Fixed and tested, from the layout at the start of this session | `data_from_the_start_of_this_session_is_brought_up_to_date`, `a_migration_can_be_cut_short_anywhere` |
 | Going back a version needs a backup | medium | Deferred: there are no migrations back | [runbook-upgrade.md](runbook-upgrade.md) |
-| No backup of index and blocks together | high | Fixed and tested, with a local store and MinIO | `a_restore_drill_with_everything_lost`, `a_restore_drill_with_the_store_left`, `a_backup_in_a_bucket`; `scripts/m7-compose.sh` |
-| All since the last backup was lost with the disk | high | Fixed and tested, with MinIO: Litestream copies the index each second; optional. In the drill under a second was lost: links of that time, no pin. **Without it, or if the bucket goes too, it is still a day** | `a_disk_lost_under_load_costs_seconds`, `scripts/s11-replica-compose.sh`; [how](self-hosting.md#losing-the-disk-loses-seconds) |
+| No backup of index and blocks together | high | Fixed and tested, with a local store and MinIO | `a_restore_drill_with_everything_lost`, `a_restore_drill_with_the_store_left`, `a_backup_in_a_bucket`; `scripts/compose-test.sh` |
+| All since the last backup was lost with the disk | high | Fixed and tested, with MinIO: Litestream copies the index each second; optional. In the drill under a second was lost: links of that time, no pin. **Without it, or if the bucket goes too, it is still a day** | `a_disk_lost_under_load_costs_seconds`, `scripts/compose-replica-test.sh`; [how](self-hosting.md#losing-the-disk-loses-seconds) |
 | A stop could leave a write half done | high | Fixed and tested | `a_server_that_is_stopped_leaves_nothing_half_written`, `a_client_that_hangs_up_cuts_nothing_in_half` |
 | Nobody could tell whether index and store agree | medium | Fixed and tested | `fsck_finds_damage_and_repairs_what_it_can` |
 | A power cut was only simulated by killing the process | medium | Every durable write was audited, four missing flushes fixed, and their order is tested. Needs a server: power was never cut | `what_a_client_is_told_is_on_the_disk`, `a_restore_changes_the_index_in_one_step`; [durability.md](durability.md) |
@@ -108,7 +108,7 @@ here. *Deferred*: known and left. `scripts/docs-test.sh` checks that each test n
 | A failed purge was forgotten | high | Fixed, offline only: a stand-in for Cloudflare | `a_failed_purge_is_kept_and_sent_later`, `a_refused_url_does_not_hold_up_the_rest` |
 | **Cloudflare's rules (cache, purge, `/s/`) were never tried on Cloudflare** | high | Needs a server | [the CDN rule](self-hosting.md#the-cdn-rule); [runbook-deploy.md](runbook-deploy.md), step 5 |
 | Health told strangers everything | low | Fixed and tested | `healthz_tells_the_public_two_things`, `the_operators_address_is_not_read_by_a_web_page` |
-| No metrics | medium | Fixed and tested. The alert rules run in a real Prometheus, and each has a test of when it fires | `metrics_count_what_happens`, `scripts/s11-alerts.sh` |
+| No metrics | medium | Fixed and tested. The alert rules run in a real Prometheus, and each has a test of when it fires | `metrics_count_what_happens`, `scripts/alerts-test.sh` |
 | Nothing said whether publishing and reading *work* | high | Fixed and tested: a canary inside the server, off by default. DNS, TLS and the proxy need a monitor outside | `the_canary_runs_each_step_and_leaves_nothing`, `a_canary_that_fails_says_which_step` |
 | Pending proofs depend on calendars that others run, for nothing | low | Better: four are asked and one answer is enough. The instance asks again, longer apart each time, and gives up after 60 tries | `the_instance_stamps_for_the_owner`, `upgrade_from_the_machine` |
 | Nobody is told when an alert fires | high | Needs the owner: an Alertmanager, and someone who reads it | [alerts](self-hosting.md#alerts) |
@@ -118,7 +118,7 @@ here. *Deferred*: known and left. `scripts/docs-test.sh` checks that each test n
 | **CI does not run now:** GitHub refuses to start jobs until the account's payment or spending limit is settled. A full run takes about 300 minutes of a private repository's allowance; a public one pays nothing | high | Needs the owner | `.github/workflows/ci.yml`; the runs of 2026-12-28 still end with no step run |
 | Releases are not signed; the Mac ones are not notarised | medium | Signing and checking are built and tested with a test key. Needs the owner: make the key and put its public half in the place of the placeholder; until then the installer installs nothing | [releases.md](releases.md), `scripts/install-test.sh` |
 | The CLI was silent while it waited | low | Fixed and tested | `a_wait_is_announced_with_its_length`, `waiting_ends_with_a_clear_error` |
-| Runbooks nobody has followed in earnest | medium | Needs a server: deploy, upgrade and restore were run by scripts, the rest was only written | `scripts/m7-compose.sh` |
+| Runbooks nobody has followed in earnest | medium | Needs a server: deploy, upgrade and restore were run by scripts, the rest was only written | `scripts/compose-test.sh` |
 | The code had no licence, so nobody could use or run it lawfully | medium | Done: MIT. Archives of a release hold the text; the notices of the libraries inside are not put together yet | [LICENSE](../LICENSE), [dependencies.md](dependencies.md#licences) |
 | One operator, no second pair of eyes, nobody on call | high | Needs the owner | |
 
@@ -128,7 +128,7 @@ here. *Deferred*: known and left. `scripts/docs-test.sh` checks that each test n
 | --- | --- | --- | --- |
 | Only Chromium, no Safari, no Firefox, no phone; passkeys only with a virtual authenticator | high | Needs a server and devices | Gate `s5`, `m4` |
 | Not tried with a screen reader | medium | Needs the owner | Names, roles, focus and contrast are tested by gate `s5` |
-| An IPFS node of a stranger fetched a pin on a closed network only | medium | Needs a server | `scripts/stranger.sh`, `scripts/exit-test.sh` (never run) |
+| An IPFS node of a stranger fetched a pin on a closed network only | medium | Needs a server | `scripts/stranger.sh`, `scripts/public-gateway-test.sh` (never run) |
 | A cancelled folder upload in the browser starts over | low | Deferred | |
 | Commit messages and file names are not scanned for secrets | low | Deferred | |
 | The app cannot turn compression off for a pin; the CLI can, and the app keeps to what is set | low | Deferred | D324 |

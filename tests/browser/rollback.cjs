@@ -3,10 +3,10 @@
 //     version), not only those it read;
 //  2. a rolled-back head is refused unless the reader confirms, and the
 //     confirmation names the sequence accepted and the one abandoned.
-// Usage: node m0-rollback.cjs <base-url>
+// Usage: node rollback.cjs <base-url>
 const { base, person, go, pin: publish, newVersion, verdict, seen, run, assert } = require('./lib.cjs');
 
-run('m0-rollback', async (browser, ok) => {
+run('rollback', async (browser, ok) => {
   const { page, clean } = await person(browser);
   const { pin } = await publish(page, 'note.md', 'version one\n', { share: false });
   assert.strictEqual(await seen(page, pin), '1');

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Milestone 2, offline: check that kunai-ipns-measure reports what really
+# Offline: check that kunai-ipns-measure reports what really
 # happened. A fake gateway in front of offline Kubo injects known faults (a
 # propagation lag, failures, latency, corrupt records, an outage) and logs
 # every response it sends. The tool's CSV must agree with that log exactly,

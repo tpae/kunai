@@ -1,5 +1,5 @@
 # promtool test rules deploy/alerts.test.yml: each alert with what makes it
-# fire, and with what must not. scripts/s11-alerts.sh runs this.
+# fire, and with what must not. scripts/alerts-test.sh runs this.
 rule_files: [alerts.yml]
 evaluation_interval: 1m
 tests:

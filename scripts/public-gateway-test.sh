@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# The real exit test (milestone 1). Run on a server with a public IP and a
+# The real exit test. Run on a server with a public IP and a
 # Kubo node that is ONLINE (not --offline) with swarm port 4001 reachable.
 #
-#   scripts/exit-test.sh publish            # on the server
-#   scripts/exit-test.sh fetch [gateway]    # anywhere, default https://ipfs.io
+#   scripts/public-gateway-test.sh publish            # on the server
+#   scripts/public-gateway-test.sh fetch [gateway]    # anywhere, default https://ipfs.io
 #
 # publish writes a pin of three versions straight into the local Kubo node (no
 # kunai server) and saves exit-test.json: the pin's ID and the throwaway seed
@@ -20,7 +20,7 @@ case "${1:-}" in
   publish)
     $T publish --kubo "$KUBO" --out exit-test.json
     echo "Kubo now announces the blocks and the IPNS record to the DHT."
-    echo "Wait a few minutes, then run: scripts/exit-test.sh fetch https://ipfs.io"
+    echo "Wait a few minutes, then run: scripts/public-gateway-test.sh fetch https://ipfs.io"
     ;;
   fetch)
     GW=${2:-https://ipfs.io}

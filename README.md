@@ -290,7 +290,7 @@ these sessions run in:
   (repository, block store, Kubo, backup and copies).
 
 Two measurements need a server with a public IP and are not part of the
-gates: `scripts/exit-test.sh` and `scripts/ipns-measure.sh`. See
+gates: `scripts/public-gateway-test.sh` and `scripts/ipns-measure.sh`. See
 [scripts/README.md](scripts/README.md).
 
 ## Licence

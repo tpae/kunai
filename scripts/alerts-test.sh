@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 IMAGE=${KUNAI_PROMETHEUS_IMAGE:-prom/prometheus@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c} # v3.17.0
 WORK=$(mktemp -d) PORT=${KUNAI_ALERTS_PORT:-18190} NAME=kunai-s11-prometheus
 PIDS=()
-export KUNAI_MINIO_PORT=$((PORT + 4)) KUNAI_MINIO_CONTAINER=kunai-s11-alerts-minio
+export KUNAI_MINIO_PORT=$((PORT + 4)) KUNAI_MINIO_CONTAINER=kunai-alerts-minio
 cleanup() { scripts/minio.sh stop || true; for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null || true; done; docker rm -f "$NAME" >/dev/null 2>&1 || true; rm -rf "${WORK:?}"; }
 trap cleanup EXIT
 pass() { echo "ok   $*"; }

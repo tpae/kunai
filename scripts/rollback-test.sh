@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Milestone 0 (iteration 2): rollback detection with the real binaries.
+# Rollback detection with the real binaries.
 #  1. The CLI records the head sequence it just published (publish, update),
 #     not only the sequences it read. Share links do not touch it.
 #  2. After the instance is restored from a backup, a client that saw a
@@ -94,4 +94,4 @@ mkdir "$WORK/cli2" && cp "$WORK/cli/seed" "$WORK/cli2/seed"
 KUNAI_CONFIG_DIR=$WORK/cli2 clean "the owner's second machine" "$ADDR"
 KUNAI_CONFIG_DIR=$WORK/cli3 clean "a clean machine with a share link" "$LINK"
 [ ! -e "$WORK/cli3/seed" ] && [ ! -e "$WORK/reader/seed" ] || fail "reading a link made a key file"
-echo "milestone 0 rollback recovery: all checks passed"
+echo "rollback recovery: all checks passed"

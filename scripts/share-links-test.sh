@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Share links and secrets with the real binaries (milestone 6, rewritten in
-# session 6): a publish warns about secrets and goes on, a share link that
+# Share links and secrets with the real binaries:
+# a publish warns about secrets and goes on, a share link that
 # reaches one is refused, every address below a link, what a link that was
 # turned off answers, that no token reaches the server's log or files, and
 # the formats of the key file.
@@ -151,4 +151,4 @@ grep -q 'GET /s/{' "$WORK/server.log" || fail "the log has no line for a share l
 N=$(search "$WORK/server.log" "$KUNAI_DATA" <<<"$SECRETS") && pass "no token and no seed in the server's log or data directory ($N)" || fail "$N"
 # The search itself finds one that is there.
 echo "x${TOKENS[0]}x" > "$WORK/planted"; search "$WORK/planted" <<<"$SECRETS" >/dev/null && fail "the search misses a planted token"
-echo "milestone 6 share links end to end: all checks passed"
+echo "share links end to end: all checks passed"

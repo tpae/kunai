@@ -3883,3 +3883,8 @@ A 304 may unwrap no key, and which branch or tag a link follows is sealed with t
 
 - The owner chose MIT. Nothing that kunai is built from forbids it (`cargo deny check`). Three crates ask for more than a notice and were excepted before; `docs/dependencies.md` names them.
 - An archive of a release now has kunai's licence in it. The notices of the libraries inside a built program are still to be put together before the first release: no archive has been given to anybody yet.
+
+### D398: what an agent has to know first stands in the server's first words
+
+- A client may show a model the names of the tools and the words that `kunai mcp` opens with, and a tool's description only once it is asked for. A small model asked for `publish` by its name and so never read, in the description of `fork`, that a changed version is a fork. It published a copy in 9 of 10 trials.
+- The rule stands in `INSTRUCTIONS` now, and, in the skill file, before the commands. The same model did it right in 10 of 10.

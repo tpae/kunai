@@ -100,7 +100,8 @@ async function agent(name, h, base, how, sentence) {
   const tools = ['Bash', 'BashOutput', 'KillShell', 'Monitor', 'TaskOutput', 'TaskStop', 'Read', 'Write', 'Edit', 'Glob', 'Grep', 'Skill', 'ToolSearch'];
   const args = ['-p', sentence, '--output-format', 'stream-json', '--verbose', '--strict-mcp-config', '--max-budget-usd', '3'];
   // It cannot reach an address of this machine, unlike a real instance.
-  args.push('--disallowedTools', 'WebFetch', 'WebSearch', 'Task', 'Agent');
+  // What it writes stays here: it is offered no other way to publish or send.
+  args.push('--disallowedTools', 'WebFetch', 'WebSearch', 'Task', 'Agent', 'Artifact', 'SendUserFile');
   if (process.env.KUNAI_TRIAL_MODEL) args.push('--model', process.env.KUNAI_TRIAL_MODEL);
   if (how === 'command') {
     const own = path.join(h.at, 'bin');

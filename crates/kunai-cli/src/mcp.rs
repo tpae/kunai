@@ -101,7 +101,7 @@ const ACCOUNT: &str = "Link the new pin to your account on the instance: the ins
 static TOOLS: &[Tool] = &[
     Tool {
         name: "publish",
-        says: "Publish a text, a file or a folder as a new pin, as `kunai publish` does. \
+        says: "Publish a text, a file or a folder as a new pin, as `kunai publish` does. To change what somebody's share link shows, use fork and then update, not this. \
                What leaves this machine: the content, its title and file names, encrypted here; the instance stores them without a key and sees sizes and times. \
                Of a folder, .git, ignored files, dependencies and files that may hold secrets are left out. \
                Only this machine's key opens the pin, until a share link is made: with share set, whoever has the link that is returned can read the pin until it ends. \
@@ -674,7 +674,7 @@ mod tests {
         let c = of("unshare", json!({ "pin": "--allow-secrets", "link": "-x" })).unwrap();
         assert_eq!((&c.args[..], &c.links[..]), (&["--json", "unshare", "--", "--allow-secrets"].map(String::from)[..], &["-x".to_string()][..]));
         let c = of("fork", json!({ "link": "k", "account": false })).unwrap();
-        assert_eq!(c.args, ["--json", "fork", "--account=false"]);
+        assert_eq!(c.args, ["--json", "fork", "--account=false", "--"]);
         let c = of("publish", json!({ "text": "hi", "title": "--instance=http://elsewhere" })).unwrap();
         assert_eq!(c.args, ["--json", "publish", "--title=--instance=http://elsewhere", "--", "-"]);
         assert_eq!(c.input.as_deref(), Some("hi"));

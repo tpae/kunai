@@ -924,7 +924,8 @@ fn the_token_never_leaves_the_machine() {
     };
     let at = |l: &str| l.replace(&s.base, &via);
     let (whole, part, one) = (link(&inst, &seed, &pin, "").link, link(&inst, &seed, &pin, "src/api").link, link(&inst, &seed, &txt, "").link);
-    assert_eq!(run("kunai", &["get", &at(&one)]), "just text\n");
+    let said = run("kunai", &["get", &at(&one)]);
+    assert!(said.starts_with("just text\nkunai: every user of this machine can read a link that is an argument."), "{said}");
     assert!(run("kunai", &["get", &format!("{}/files/v1/get.rs", at(&part))]).contains("fn get()"));
     run("kunai", &["get", &at(&part), "-o", "part"]);
     assert_eq!(std::fs::read_to_string(work.path().join("part/v1/get.rs")).unwrap(), "fn get() {}\n");

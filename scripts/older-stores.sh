@@ -7,7 +7,7 @@
 # one block store and has no fixture in the tests. A build takes minutes the
 # first time and nothing after; the check itself takes seconds.
 set -euo pipefail
-export KUNAI_CALENDARS=off
+export KUNAI_CALENDARS=off KUNAI_DISK_HIGH_WATER_PCT=100 # a store of a few KiB, whatever the disk holds
 cd "$(dirname "$0")/.."
 [ $# -ge 1 ] || { echo "usage: $0 <directory for the builds> [<revision>...]" >&2; exit 2; }
 mkdir -p "$1"; AT=$(cd "$1" && pwd); shift
@@ -27,7 +27,7 @@ for R in "$@"; do
   S=$WORK/$R
   KUNAI_FIXTURE_BIN=$B KUNAI_FIXTURE_PORT=8097 scripts/make-layout-fixture.sh "$R" "$S" >/dev/null
   m() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$S/manifest.json" "$1"; }
-  export KUNAI_DATA=$S/data KUNAI_BIND=127.0.0.1:8099 KUNAI_PUBLIC_URL=http://127.0.0.1:8097 KUNAI_INSTANCE=http://127.0.0.1:8099 KUNAI_CONFIG_DIR=$S/cli RUST_LOG=error
+  export KUNAI_DATA=$S/data KUNAI_BIND=127.0.0.1:8097 KUNAI_PUBLIC_URL=http://127.0.0.1:8097 KUNAI_INSTANCE=http://127.0.0.1:8097 KUNAI_CONFIG_DIR=$S/cli RUST_LOG=error
   mkdir -p "$KUNAI_CONFIG_DIR"; install -m 600 "$S/seed" "$KUNAI_CONFIG_DIR/seed"
   was=$(python3 -c 'import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute("PRAGMA user_version").fetchone()[0])' "$S/data/kunai.db")
   "$NOW/kunai-server" serve & SERVER=$!
@@ -37,7 +37,7 @@ for R in "$@"; do
   is "the text" "$("$NOW/kunai" get "$T" 2>/dev/null)" two
   is "its first version" "$("$NOW/kunai" get "$T" --version 1 2>/dev/null)" one
   is "the link" "$(curl -sf "$KUNAI_INSTANCE/s/$(m used)")" two
-  is "the folder" "$("$NOW/kunai" get "$F" sub/main.rs 2>/dev/null | tr '\n' ' ')" "fn main() {} more "
+  is "the folder" "$("$NOW/kunai" get "$KUNAI_INSTANCE/p/$F/files/sub/main.rs" 2>/dev/null | tr '\n' ' ')" "fn main() {} more "
   for p in "$T" "$F" "$(m cut)"; do "$NOW/kunai" verify "$p" >/dev/null 2>&1 || { echo "FAIL $R: $p does not verify" >&2; exit 1; }; done
   printf 'three\n' | "$NOW/kunai" update "$T" - >/dev/null 2>&1
   is "a new version, by the old link" "$(curl -sf "$KUNAI_INSTANCE/s/$(m used)")" three

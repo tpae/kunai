@@ -132,7 +132,7 @@ The format is a candidate for v1. Nobody outside the project has reviewed its cr
 | Files tracked | 22,023 | 22,132 | **5792** |
 | of them the fuzz corpus | 21,084 | 21,084 | 4,681 |
 | Lines of Rust | | 74,932 | 75072 |
-| Tests that pass (and are ignored) | | 574 (7) | pending |
+| Tests that pass (and are ignored) | | 574 (7) | **575 (7)**, the new one is the real timestamp |
 | Packages in Cargo.lock | | 355 | 355 |
 
 **The vectors and the independent check are byte for byte the same before and after F** (SHA-256):
@@ -151,10 +151,10 @@ A changed two of them: `schema4.json` was `8e7153ff1008…` and `gen_schema4.py`
 | Item | |
 | --- | --- |
 | **1** Corpus | 21,084 → 4,681 files, 16 targets. Ten reach exactly the same edges, six within 0.2%: [the table](docs/fuzzing.md#the-corpus-made-small-session-16). **Under 1,000 is not possible with the same coverage:** 1,000 files reach 92% of the edges, and a greedy choice of the fewest needs 4,569. No crash input has ever been kept, since none was found |
-| **2** Scripts | Nine have new names, one that nothing called is gone. [scripts/README.md](scripts/README.md) lists every one with what it does, needs and which gate runs it, and the docs gate checks that. The gates are named as they were, with `s16` added. The browser tests in `tests/browser` still have `m5`, `s7` and so on in their names |
+| **2** Scripts | Nine have new names, one that nothing called is gone. [scripts/README.md](scripts/README.md) lists every one with what it does, needs and which gate runs it, and `scripts/docs-test.sh` checks that. The gates are named as they were, with `s16` added. The browser tests in `tests/browser` still have `m5`, `s7` and so on in their names |
 | **3** Reports | One file for each session in [docs/history/reports](docs/history/README.md), with only the addresses of links changed |
 | **4** Decisions | Contents at the top; 114 entries say which later one replaced them, 91 of these in part. [docs/decisions-in-force.md](docs/decisions-in-force.md) has the 369 that stand, by subject. Which ones a later entry replaced is a reading of the text, and about 20 were close calls |
-| **5** Documents | [docs/README.md](docs/README.md). `scaling.md` is in `performance.md`, `runbook-deploy.md` in `self-hosting.md`, measurements of sessions 3 to 8 in the history. The docs gate follows every link of every document: 591 |
+| **5** Documents | [docs/README.md](docs/README.md). `scaling.md` is in `performance.md`, `runbook-deploy.md` in `self-hosting.md`, measurements of sessions 3 to 8 in the history. `scripts/docs-test.sh`, part of the gates, follows every link of every document: 531 |
 | **6** Words | In SPEC.md: crates that were never used, an IPNS validity of one year (it is 100), a renewal that does not exist. "Private pin" in one page's title is "Pin" |
 | **7** Long files | `main.rs`, `push.rs`, `tree.rs`, `db.rs`, `repo.rs`, `link.rs` split; no Rust source is over 1,000 lines. Seven test files and two browser modules are, and say why. Five functions that existed two or three times are in the core once |
 | **8** Left-overs | Every exception to a lint has its reason, and fails the build when it is no longer needed; three were not needed. `serde_bytes` is out of the server, and features of `tokio` and `reqwest` that nothing used are off. **The count of packages did not change:** something else in the tree still asks for each |
@@ -206,4 +206,21 @@ Not merged:
 
 ## What was checked
 
-The last runs are not finished. This part is written when they are.
+| | Result |
+| --- | --- |
+| Every test, debug, on each commit of F that changes code (two were checked with the commit after them) | 574 passed, 0 failed, 7 ignored, four times |
+| The same at the end | **575 passed,** 0 failed, 7 ignored |
+| Every test, release | **566 passed,** 0 failed, 16 ignored by name, 9 of them for want of kill points. No warning in the build |
+| Browser | 31 of 31 runs passed |
+| `scripts/verify.sh s16`, `lint`, `deps`, `web` | pass. `web` builds the committed WebAssembly again, with the same bytes, and runs the vectors under wasm32 |
+| The vectors, made again by the second implementation | the same bytes |
+| Stores of sessions 9 to 13, each written by that session's own programs (`scripts/older-stores.sh`), at the end of A to E | read, verified, given a new version; `fsck` finds nothing |
+| The IPNS measurement tool against a fake gateway | passes |
+| Docker: the image, Compose, the replica, the alerts, and `scripts/agents-test.sh` | not finished when this was written |
+
+**Not run, and why**
+
+- **`scripts/verify.sh all` in one go.** The parts above were run one by one; the older gates s2 to s15 run mostly the same tests. The server's suite against a real Kubo and against MinIO, the scale tests and the load tests were not run.
+- **No new fuzzing.** The kept inputs were run after the files were split, without a failure.
+- **Real power cuts, a real CDN, the public IPFS network:** need a server.
+- **macOS and Windows:** nothing was run there. `kunai mcp` changed on them too.

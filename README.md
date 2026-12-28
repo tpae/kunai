@@ -238,7 +238,7 @@ Ports, TLS, limits, the denylist, backups and recovery are covered in
 scripts/verify.sh all
 ```
 
-Or one gate of it, such as `scripts/verify.sh lint`, `docs` or `s15`. A gate ends with 0 only when all of it passed.
+Or one gate of it, such as `scripts/verify.sh lint`, `deps` or `s16`. A gate ends with 0 only when all of it passed.
 [scripts/README.md](scripts/README.md) says what every script does, what it needs and which gate runs it, and has the measurements
 that no gate runs.
 

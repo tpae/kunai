@@ -29,9 +29,8 @@ Has it changed?
 Wait for the next version
   curl -i LINK/after/3         needs no headers. Held until there is a version
                                after 3, then 200 with it. 204 when the time is
-                               up ({{WAIT}} s at the most): ask again.
-                               Go on from the Kunai-Number of each answer and
-                               you see every version, in order.
+                               up ({{WAIT}} s at the most): ask again, from the
+                               Kunai-Number of each answer
   curl -H 'If-None-Match: <ETag>' -H 'Prefer: wait=30' LINK
                                the same with headers: 200 or 304
 Kunai-Changes: never on an answer means that the link shows one fixed version.
@@ -43,32 +42,27 @@ the version existed by that Bitcoin block. none says nothing about who signed.
 This is the server's word until you check it with: kunai proof LINK
   curl -o v.ots LINK/proof     the proof itself, an OpenTimestamps file
 
-Errors are a line of text, `code: sentence`, or JSON {"error","message"} with
-Accept: application/json. The code is in the Kunai-Error header too.
-  404 link                the link ended, was turned off or never was: ask
-                          whoever gave it to you for a new one
+Errors are a line, `code: sentence`, or JSON with Accept: application/json.
+  404 link                the link ended or never was: ask for a new one
   404 version_not_found   the link works and has no such version
   404 no_proof            that version has no timestamp
   409 never_changes       there is nothing to wait for
   429                     wait for as many seconds as Retry-After says
 
 The command line and tools
-Plain HTTP shows this server the link, and it decrypts for you. The kunai
-command keeps the link on your machine and checks every signature there. To
-publish, you need it.
+Plain HTTP shows this server the link, and it decrypts for you. The kunai command
+keeps the link on your machine, checks every signature there, and publishes.
   {{INSTALL}}
 or, where no release is signed yet, with Rust:
   cargo install --git https://github.com/tpae/kunai kunai-cli --locked
   export KUNAI_INSTANCE={{URL}}
-  kunai get - < link.txt                 read, checked, with LINK in that file:
-                                         an argument can be read by every user of
-                                         the machine. KUNAI_LINK=LINK works too
+  kunai get - < link.txt                 read, checked, with LINK in that file or
+                                         in KUNAI_LINK: others can see an argument
   kunai wait - --after 3 --timeout 10m < link.txt
                                          the next version; ends with 3 if none
   kunai publish notes.md --share 7d      publish, and print a link for others.
-                                         Pass it on in your next message: whoever
-                                         you work for does not see what a command
-                                         printed, and it is not shown again
+                                         Put it in the message that ends your turn:
+                                         nobody else sees what a command printed
   kunai update <pin ID> -                a new version, from standard input
   kunai mcp                              all of it as tools, over MCP
 Somebody else's link cannot be written to. To change what it shows and send
@@ -79,9 +73,7 @@ that back, make a pin of your own from it. It says where it is from:
   kunai update <the new pin ID> -        your version; the new link shows it
 Each publish says on one line whether the pin is kept. One that is linked to no
 account is removed on the day named there, unless somebody opens it through a
-link: kunai publish --account, or kunai claim <pin ID> afterwards, keeps it. A
-key made by kunai key agent does so by itself.
-The first publish makes a key on your machine and says where it is. Never
-print it or send it to anybody.
+link: publish --account, or kunai claim <pin ID>, keeps it.
+The first publish makes a key on your machine. Never print or send it.
 
 A skill file for coding agents: {{URL}}/agents/skill.md

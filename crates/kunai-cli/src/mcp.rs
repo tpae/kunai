@@ -105,7 +105,7 @@ static TOOLS: &[Tool] = &[
                What leaves this machine: the content, its title and file names, encrypted here; the instance stores them without a key and sees sizes and times. \
                Of a folder, .git, ignored files, dependencies and files that may hold secrets are left out. \
                Only this machine's key opens the pin, until a share link is made: with share set, whoever has the link that is returned can read the pin until it ends. \
-               Whoever asked you for a link does not see this result: write share.link out in your next message, before you call anything else. The version that is shared is stamped, as by share. \
+               Whoever asked you for the link does not see this result, and may not see what you write between two tool calls. Write share.link out in the message that ends your turn, also if you wrote it before: \"the link above\" shows them nothing. The version that is shared is stamped, as by share. \
                The result says whether the pin will be kept, and how to keep it when not: removed_after is null, or the day on which a pin without an account is removed.",
         params: &[
             TEXT,
@@ -152,7 +152,7 @@ static TOOLS: &[Tool] = &[
         name: "share",
         says: "Make a share link for one of your pins, or for one file or folder in it. The link lets its holder read the pin until it ends: \
                everything it covers, in newer versions and in older ones. No name or password is asked, and the instance can read it while it answers a request made with the link. \
-               The link is returned once and cannot be shown again: whoever asked you for it does not see this result, so write it out in your next message, before you call anything else. \
+               The link is returned once and cannot be shown again. Whoever asked you for it does not see this result, and may not see what you write between two tool calls. Write it out in the message that ends your turn, also if you wrote it before. \
                A version without a timestamp is stamped, which sends one hash to public calendars (see stamp). A pin in which possible secrets were found is refused; only a person can allow that, on the command line.",
         params: &[
             PIN,

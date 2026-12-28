@@ -402,7 +402,7 @@ fn a_new_link_is_to_be_passed_on_at_once() {
         let o = m.run(args);
         assert!(o.ok, "{}", o.err);
         let l = o.err.lines().last().unwrap().to_string();
-        assert!(l.starts_with("Pass the link on now") && l.contains("does not see what this command printed"), "{}", o.err);
+        assert!(l.starts_with("Pass the link on: put it in the message that ends your turn"), "{}", o.err);
         assert!(!holds(&o.err), "{}", o.err);
         o.out
     };
@@ -411,7 +411,7 @@ fn a_new_link_is_to_be_passed_on_at_once() {
     let pin = v["pin"].as_str().unwrap();
     let link = last(&["share", pin, "--allow-fork"]);
     let o = m.run_with(&["fork", "--share", "1h"], Some(&link), "");
-    assert!(o.err.lines().last().unwrap().starts_with("Pass the link on now"), "{}", o.err);
+    assert!(o.err.lines().last().unwrap().starts_with("Pass the link on"), "{}", o.err);
     assert!(!m.run(&["publish", &f]).err.contains("Pass the link on"));
 }
 

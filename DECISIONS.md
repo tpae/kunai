@@ -3851,10 +3851,11 @@ A 304 may unwrap no key, and which branch or tag a link follows is sealed with t
 - `--account=false` and not a new flag. Only `new_accounts` lets the publish go on without: it is the one refusal that the agent did not cause and cannot cure today. With `--account` it is an error, as it was asked for.
 - Every publish says whether the pin is kept, also when it is. A fork made by git said nothing before, and gave `removed_after: null` for a pin that was going to be removed.
 
-### D392: the last thing said of a new link is to pass it on
+### D392: a new link belongs in the message that ends the turn
 
-- In five runs of the plan that changes, the writer said its link within two steps of having it three times out of ten, and seven to ten steps later the other seven. Each time it had written "the link is above": it took a command's output for something its reader sees.
-- So the command that made the link ends with a line that says otherwise, the skill file has it as its first rule, and the tools' descriptions say "in your next message, before you call anything else". "Write it in your answer" was read as the last answer.
+- In five runs of the plan that changes, the reader of the writer's messages got the link within two steps three times out of ten, and seven to ten steps later the other seven. The writer had written "the link is above".
+- **Why.** In 17 of 18 runs it did write the link as soon as it had it, between two commands. Its client gives such text to the reader as a summary, and the summary leaves the address out ("I've shared a read-only link"). The first text that is shown whole is the one that ends the turn.
+- So the advice "at once, before anything else" was wrong: it was tried, and four of eight runs were still late. The command that made the link, the skill file and the tools' descriptions now say: in the message that ends your turn, also if you wrote it before. All eight runs had it in the first such message.
 
 ### D393: a link as an argument works, and is spoken of once
 

@@ -11,18 +11,9 @@
 use crate::state::AppState;
 use anyhow::Result;
 use futures::{StreamExt, TryStreamExt};
-use kunai_core::cids::{self, Cid};
-use kunai_core::tree::Linking;
+use kunai_core::cids;
+use kunai_core::tree::links_of;
 use rusqlite::{OptionalExtension, params};
-
-/// The CIDs a repository block links to, with repeats (a directory can
-/// hold two files with the same bytes). Raw blocks link to nothing.
-pub fn links(cid: &Cid, bytes: &[u8]) -> Vec<Cid> {
-    if cid.codec() != cids::DAG_CBOR {
-        return vec![];
-    }
-    Linking::decode(bytes).map(Linking::links).unwrap_or_default()
-}
 
 /// How long an unpin works on the queue before it answers and leaves the rest
 /// to the background loop. The store's public address serves a block until
@@ -159,7 +150,7 @@ async fn lower(s: &AppState, pin: &str, items: Vec<(i64, String)>) -> Result<usi
         let mut children = vec![];
         if last && row.is_some_and(|r| r.1) && cids::parse(&cid).is_ok_and(|c| c.codec() == cids::DAG_CBOR) {
             match s.store.get_block(&cid).await? {
-                Some(b) => children = links(&cids::parse(&cid)?, &b),
+                Some(b) => children = links_of(&cids::parse(&cid)?, &b),
                 None => tracing::warn!("gc: block {cid} is missing from the store; its links cannot be released"),
             }
         }
@@ -263,7 +254,7 @@ pub async fn tree_blocks(s: &AppState, root: &str, out: &mut std::collections::H
             continue;
         }
         if let Some(b) = s.store.get_block(&c).await? {
-            stack.extend(links(&cid, &b).into_iter().map(|l| l.to_string()));
+            stack.extend(links_of(&cid, &b).into_iter().map(|l| l.to_string()));
         }
     }
     Ok(())

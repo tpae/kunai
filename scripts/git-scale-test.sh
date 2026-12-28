@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Session 1's synthetic repository (10,000 files, ~200 MiB) through plain git:
+# The synthetic repository (10,000 files, ~200 MiB) through plain git:
 # clone, push and fetch times, written to target/git-scale-report.json.
 set -euo pipefail
 export KUNAI_CALENDARS=off # no test speaks to the public calendars

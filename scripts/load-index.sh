@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # What a large index costs: one of <blocks> made-up held blocks, and a server
-# with real clients on top of it (docs/scaling.md).
+# with real clients on top of it (docs/performance.md).
 #   scripts/load-index.sh <blocks> [port] [file for JSON lines]
 # 50,000,000 blocks need 25 GB of disk, and 10 GB more for a while.
 set -euo pipefail

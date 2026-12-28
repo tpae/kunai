@@ -155,7 +155,7 @@ fn state_from(s: &Seed, index: u32, ipns: &[u8], head: &[u8], version: &[u8], no
 /// head record and latest version record: they are verified here before
 /// anything is signed on top of them. For a new pin pass empty arrays.
 #[wasm_bindgen]
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "JavaScript passes them one by one")]
 pub fn prepare_publish(s: &[u8], index: u32, text: &str, lang: &str, title: Option<String>, ipns: &[u8], head: &[u8], version: &[u8], now: f64) -> R<JsValue> {
     let sd = seed(s)?;
     let prev = if ipns.is_empty() { None } else { Some(state_from(&sd, index, ipns, head, version, now)?) };
@@ -311,7 +311,7 @@ fn version_out(cid: &Cid, v: &VersionRecord) -> R<VersionOut> {
     })
 }
 
-/// Verify a version record. `pin_id` may be empty for a permanent link,
+/// Verify a version record. `pin_id` may be empty for the address of a version,
 /// where the record itself names its pin.
 #[wasm_bindgen]
 pub fn verify_version(pin_id: &str, cid_s: &str, bytes: &[u8]) -> R<JsValue> {
@@ -627,16 +627,8 @@ struct EntryOut {
     cid: String,
 }
 
-fn kind_name(c: &Child) -> &'static str {
-    match c.entry.kind {
-        Kind::File | Kind::Chunked if c.entry.exec => "exec",
-        Kind::File | Kind::Chunked => "file",
-        k => k.as_str(),
-    }
-}
-
 fn entry_out(c: &Child) -> EntryOut {
-    EntryOut { name: c.entry.name.clone(), kind: kind_name(c), size: c.entry.size, cid: c.cid.to_string() }
+    EntryOut { name: c.entry.name.clone(), kind: tree::kind_name(c), size: c.entry.size, cid: c.cid.to_string() }
 }
 
 #[derive(Serialize)]
@@ -822,7 +814,7 @@ impl Version {
             let entries = f.dir.as_ref().map(|d| tree::list_dir(src, d)).transpose()?;
             Ok(Some(ResolvedOut {
                 path: segs.join("/"),
-                kind: kind_name(&f.child),
+                kind: tree::kind_name(&f.child),
                 entries: entries.map(|e| e.iter().map(entry_out).collect()),
                 entry: entry_out(&f.child),
                 top: entry_out(&f.top),

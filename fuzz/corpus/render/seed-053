@@ -1,4 +1,0 @@
-a.py
-def f():
-  '''doc'''
-  return 1 # c

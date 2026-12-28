@@ -3,6 +3,43 @@
 Every place the spec was silent, wrong, or could not work as written, and what
 was done instead. Each entry: what the spec said, what was done, and why.
 
+## Contents
+
+What is in force today, one line for each decision and by subject, is in [docs/decisions-in-force.md](docs/decisions-in-force.md).
+This file is the record: every entry stays, with its number, as it was written. An entry that a later one replaced says so in its
+first line. "Iteration 1" is all before D71. The numbers D195 to D199 were never used.
+
+- [Process](#process): D1 to D5
+- [Encoding rules](#encoding-rules): D6 to D16
+- [Findings from testing against Kubo](#findings-from-testing-against-kubo): D17
+- [Server and CLI (milestone 3)](#server-and-cli-milestone-3): D18 to D30
+- [Milestone 4: WASM and passkeys](#milestone-4-wasm-and-passkeys): D31 to D37
+- [Milestone 5: web client](#milestone-5-web-client): D38 to D58
+- [Review fixes (after milestone 7)](#review-fixes-after-milestone-7): D59 to D70
+- [Iteration 2: repositories](#iteration-2-repositories): D71 to D96
+- [Iteration 2, session 2: the git bridge](#iteration-2-session-2-the-git-bridge): D97 to D105
+- [Iteration 2, session 3: bulk transfer and benchmarks](#iteration-2-session-3-bulk-transfer-and-benchmarks): D106 to D121
+- [Iteration 2, session 4: Kubo off the request path](#iteration-2-session-4-kubo-off-the-request-path): D122 to D127
+- [Iteration 2, session 5: the web app](#iteration-2-session-5-the-web-app): D128 to D142
+- [Session 6: one kind of pin, one kind of link](#session-6-one-kind-of-pin-one-kind-of-link): D143 to D171
+- [Iteration 2, session 7: the account pin](#iteration-2-session-7-the-account-pin): D172 to D194
+- [Session 8: one block store](#session-8-one-block-store): D200 to D226
+- [Session 9](#session-9): D227 to D265
+- [Session 10: a pin is a whole git repository](#session-10-a-pin-is-a-whole-git-repository): D266 to D286
+- [Session 11: gaps that need no server and no change of format](#session-11-gaps-that-need-no-server-and-no-change-of-format): D287 to D298
+- [Session 11, milestone B: losing a key](#session-11-milestone-b-losing-a-key): D299 to D301
+- [Session 11, milestone C: losing the disk](#session-11-milestone-c-losing-the-disk): D302 to D304
+- [Session 11, milestone D: knowing it works](#session-11-milestone-d-knowing-it-works): D305 to D308
+- [Session 12, milestone 0: measuring with a network](#session-12-milestone-0-measuring-with-a-network): D309
+- [Session 12, milestone A: compression](#session-12-milestone-a-compression): D310 to D313
+- [Session 12, milestone B: cutting](#session-12-milestone-b-cutting): D314
+- [Session 12, milestone C: packs](#session-12-milestone-c-packs): D315 to D318
+- [Session 12, milestone D: the write path](#session-12-milestone-d-the-write-path): D319 to D353
+- [Session 13](#session-13): D354 to D361
+- [Session 14](#session-14): D362 to D371
+- [Session 15](#session-15): D372 to D388
+- [Session 16](#session-16): D389 to D401
+
 ## Process
 
 ### D1. Source of SPEC.md
@@ -45,6 +82,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
 ## Encoding rules
 
 ### D6. Null, never absent
+- **Replaced in part by D173, D283 and D374.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Spec:** "deterministic DAG-CBOR" but does not say whether an empty
   optional field (`prev`, `meta`, `enc`, `author`, `generation`, `keys`) is
   left out or encoded as null.
@@ -52,6 +90,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   The only field ever absent is `sig`, and only in the bytes that are signed.
 
 ### D7. Strict, canonical decoding
+- **Replaced in part by D374.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Spec:** silent.
 - **Done:** a record is accepted only if it re-encodes to exactly the same
   bytes. This rejects non-canonical encodings and unknown fields, so a CID
@@ -59,6 +98,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   the same CID for kunai's records, which confirms the encoding is canonical.
 
 ### D8. Domain-separated signatures
+- **Replaced in part by D143.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Spec:** "a record is signed over its deterministic DAG-CBOR encoding with
   the `sig` field absent."
 - **Done:** the signed message is a domain string followed by that encoding:
@@ -68,6 +108,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   kind to verify as another. IPNS already does this (`ipns-signature:`).
 
 ### D9. Purpose tags in associated data, and metadata's associated data
+- **Replaced in part by D146 and D152.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Spec:** content AD = pin key ‖ version (u64 BE); wrapped-key AD = pin key
   ‖ epoch (u64 BE). Metadata is "encrypted with the same key" but its AD is
   not given.
@@ -82,12 +123,14 @@ was done instead. Each entry: what the spec said, what was done, and why.
   between head records of different generations.
 
 ### D10. Wrapped keys are a list, not a map
+- **Replaced by D152.**
 - **Spec:** head `keys` is a "map from epoch to that epoch's content key".
 - **Problem:** DAG-CBOR map keys must be strings.
 - **Done:** `keys` is a list of `{epoch, key}`, required to list epochs
   0, 1, … in order.
 
 ### D11. Epoch equals generation
+- **Replaced by D152.**
 - **Spec:** an epoch "increases each time links are revoked"; the link key
   has a generation that starts at 0. Their relationship is not stated.
 - **Done:** they move together: generation g's head starts epoch g. New
@@ -95,10 +138,12 @@ was done instead. Each entry: what the spec said, what was done, and why.
   link key g.
 
 ### D12. Metadata fields
+- **Replaced in part by D72.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Spec:** `meta` = "title, media type, language hint".
 - **Done:** `{title: text|null, mime: "text/markdown"|"text/plain", lang: text|null}`.
 
 ### D13. Text only
+- **Replaced in part by D74, D219 and D267.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Spec:** "1 MiB per version, text only. Binary content is rejected."
 - **Done:** text means valid UTF-8 with no NUL bytes. The 1 MiB cap is on the
   stored block, so a private pin's plaintext limit is 1 MiB − 40 bytes (nonce
@@ -122,6 +167,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   Verification uses V2 and requires the V1 fields to match the signed data.
 
 ### D16. Unpin command target
+- **Replaced in part by D70.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Spec:** the command carries "the operation, the pin ID, the target, and a
   timestamp".
 - **Done:** `{schema, op: "unpin", pin, target: version-record CID | null, ts, sig}`.
@@ -142,12 +188,14 @@ was done instead. Each entry: what the spec said, what was done, and why.
 ## Server and CLI (milestone 3)
 
 ### D18. SQLite through `rusqlite`, not `sqlx`
+- **Replaced in part by D257.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Spec:** SQLite through `sqlx` (a suggestion).
 - **Done:** `rusqlite` 0.44 with the bundled SQLite, behind a mutex. One box,
   short queries, no async driver needed, and no build-time database for
   `sqlx`'s checked queries. `u64` columns need rusqlite's `fallible_uint` feature.
 
 ### D19. The server enforces the current epoch for new private versions
+- **Replaced by D152.**
 - **Spec:** every version is encrypted with "the content key of the epoch it
   was published in".
 - **Done:** a private version is accepted only if its `enc.epoch` equals the
@@ -156,6 +204,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   would not hold.
 
 ### D20. Cache rules, and why negotiated URLs are not shared-cacheable
+- **Replaced in part by D152 and D200.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Spec:** permanent links and public blocks immutable; latest links short
   and purged on publish; keyed requests `no-store`; page or raw chosen by
   `Accept` on the same URL.
@@ -175,6 +224,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   a fake Cloudflare API (D57); the real API is untested (no account).
 
 ### D21. Superseded head records are always unpinned
+- **Replaced in part by D119.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - Since D119 a publish leaves the deletion to the background loop.
 - **Spec:** on revoke, "the server pins [the new head] and unpins the old head record".
 - **Done:** every new head (publish or revoke) unpins and deletes the
@@ -182,6 +232,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   earlier generations are not handed out by kunai after a revoke.
 
 ### D22. What unpin removes
+- **Replaced in part by D59, D152 and D157.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Spec:** unpin "removes blocks from R2 and Kubo for one version or the
   whole pin. The version number stays in history as removed."
 - **Done:**
@@ -196,6 +247,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
 - Unpinning also runs Kubo's `block/rm`, so the node stops providing it.
 
 ### D23. Pin index allocation across devices
+- **Replaced in part by D187.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Spec:** the keychain stores "the next pin index"; nothing prevents two
   devices from deriving the same index.
 - **Done:** a client takes the next local index, checks
@@ -206,6 +258,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   and finds the index of a pin it owns by deriving up to 4096 past it.
 
 ### D24. Status codes
+- **Replaced in part by D122 and D157.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - 201 new pin; 200 new version, idempotent repeat, or revoke.
 - 409 conflict: stale `prev`, non-increasing `seq`, or version 1 of an
   existing pin. The body's `current` names the head to rebase on.
@@ -214,6 +267,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
 - 503 if a block cannot be pinned in Kubo (nothing is indexed).
 
 ### D25. IPNS put failures do not fail a publish
+- **Replaced in part by D122.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Spec:** the server publishes the IPNS record on publish.
 - **Done:** blocks must be pinned or the publish fails. A failed `routing/put`
   (for example, an empty DHT routing table right after start) is logged and
@@ -221,6 +275,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   Since milestone 7 the put also runs after the response (D53).
 
 ### D26. Denylist mechanics
+- **Replaced in part by D204.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Spec:** the operator can block a CID or a pin from being served or re-published.
 - **Done:** `kunai-server deny <pin|cid> [--reason]`, `allow`, `denylist`.
   Denying also unpins from Kubo (so the IPFS network stops fetching it from
@@ -228,6 +283,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   deletes the blocks from the block store. Denied content returns 451.
 
 ### D27. Recovery commands
+- **Replaced in part by D207.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Spec:** a recovery table (index from blocks, bucket from Kubo, Kubo from
   the bucket).
 - **Done:** `kunai-server reindex`, `restore-store`, `resync-kubo`. The latest
@@ -236,6 +292,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   `scripts/m3-e2e.sh`.
 
 ### D28. Short aliases
+- **Replaced by D152.**
 - **Spec:** instance-local alias that redirects to the latest link.
 - **Done:** `POST /api/v1/alias {"pin": "<id>"}` returns a random base36 alias
   (anyone can alias any live pin; it reveals nothing that the pin ID does not).
@@ -254,6 +311,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
 ## Milestone 4: WASM and passkeys
 
 ### D31. Passkey keychain endpoints (the spec leaves these undesigned)
+- **Replaced in part by D175 and D300.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Spec:** the seed is stored on the server encrypted under a key derived
   from a passkey's PRF output; the endpoints are not specified.
 - **Done:** one resource, `/api/v1/keychain`, with no accounts and no server
@@ -288,6 +346,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   REPORT.md.
 
 ### D32. The keychain is written once; new devices find pins by scanning
+- **Replaced in part by D174, D175 and D186.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Spec:** "your pins" are found from the keychain.
 - **Done:** the keychain is written when the passkey is created and not on
   every publish. A device that restores from a passkey probes
@@ -304,6 +363,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   still reach them.
 
 ### D33. Browser storage of the seed
+- **Replaced in part by D296.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Spec:** the seed stays in the browser.
 - **Done:** IndexedDB (`kunai` database), with `navigator.storage.persist()`
   requested. Safari can still evict it after seven days without a visit,
@@ -370,6 +430,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
 ## Milestone 5: web client
 
 ### D38. Rendering (kunai-render)
+- **Replaced in part by D130.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Spec:** Markdown through pulldown-cmark, sanitized with ammonia, code
   highlighted with syntect; public pins render on the server, browser-only
   private links in WASM with the same crate.
@@ -387,6 +448,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
     builds for wasm32.
 
 ### D39. Two WASM modules; the browser renders without highlighting
+- **Replaced in part by D130.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Spec:** "If syntect makes the WASM bundle too large: highlight on the
   server only and render browser-only private pins without highlighting."
 - **Done:** the browser build has no highlighting. Even without it, ammonia's
@@ -397,6 +459,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   built with a size profile (`[profile.wasm]`: `opt-level = "z"`, full LTO).
 
 ### D40. Pin pages are revalidated, not cached for 60 s
+- **Replaced by D152 and D161.**
 - **Was (D20):** negotiated URLs `private, max-age=60`.
 - **Problem (found by the milestone 5 browser test):** after publishing
   version 2, the author's browser showed version 1 at the latest link for up
@@ -408,6 +471,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   adds the newer-version note itself if the page it got is stale.
 
 ### D41. The editor: CodeMirror core, in a shadow root
+- **Replaced in part by D130.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Spec:** CodeMirror 6 for the editor.
 - **Done:**
   - No language modes in the editor. The Markdown mode alone pulls in the
@@ -436,6 +500,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   uncached. `/static/<name>` serves the current build uncached, for tools.
 
 ### D43. What the verified panel proves
+- **Replaced in part by D67.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Spec:** verification runs in the browser against the raw blocks, so it
   does not rely on the server's word.
 - **Done:** the browser fetches the IPNS record, head record, every version
@@ -450,6 +515,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   verified bytes.
 
 ### D44. Ownership states and the passkey prompt
+- **Replaced in part by D344.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Spec:** "This device only" by default without nagging; the passkey prompt
   is offered on the second pin or the first new version.
 - **Done:** the prompt appears in the sealed state on the second pin or the
@@ -458,6 +524,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   never creates a key (tested): a key is made on the first publish.
 
 ### D45. Owner actions on the pin page
+- **Replaced in part by D342.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Spec:** owner actions on the pin page; "New version", never "Edit".
 - **Done:** shown when the key on this device derives the pin: "New version"
   (opens `/#new-version=<pin>`, which reloads the editor even when followed
@@ -472,6 +539,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   test added).
 
 ### D47. Secret scanning: which patterns, what happens on a finding
+- **Replaced in part by D134, D152 and D169.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Spec:** "patterns for common credentials (cloud keys, tokens, private key
   headers)" and "warns", before a public publish, in `kunai-core`.
 - **Patterns:** AWS key ID and secret key, Azure storage key, GitHub, GitLab,
@@ -505,6 +573,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   same findings on the same text.
 
 ### D48. Replacing a share link in the browser
+- **Replaced by D152.**
 - **Spec:** rotation; "the UI says this plainly" (the limit).
 - **Done:** on a private pin's page, the owner sees "Share links" (share,
   browser-only `#k=`, this version's permanent link, this version by number),
@@ -531,6 +600,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   tested).
 
 ### D50. `#k=` on every link form
+- **Replaced by D152.**
 - **Checked (milestone 6 browser test):** `#k=` opens the latest link, a
   numbered old version, the permanent `/v/<cid>` link and a short alias (the
   fragment survives the alias redirect), decrypting and rendering in the
@@ -539,6 +609,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   versions) keep the key in the fragment.
 
 ### D51. Milestone 7 hardening review
+- **Replaced in part by D122, D152 and D207.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **How:** an independent review of `kunai-server` against the spec's
   hardening list and the four non-negotiable rules, followed by checking
   each finding in the code before changing anything. It found 12 real
@@ -576,6 +647,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   from config only).
 
 ### D52. Client address for rate limits
+- **Replaced in part by D238.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Spec:** token buckets per IP address.
 - **Done:** an IPv6 address counts per /64, since one host usually holds a
   whole /64. IPv4-mapped addresses count as IPv4. Behind a reverse proxy,
@@ -590,6 +662,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   instance would let one client lock everyone else out of creating them.
 
 ### D53. IPNS puts run after the response
+- **Replaced by D122.**
 - **Spec:** publish step 5 pins the blocks and publishes the IPNS record,
   then step 6 updates the index.
 - **Problem:** the global write lock, which keeps head checks and index
@@ -616,6 +689,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   stops arriving, and a third connection over a cap of two.
 
 ### D55. Denylist details
+- **Replaced in part by D59 and D152.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - Denying a version CID also denies its content block, because the text is
   in the content block. The operator sees the version CID in a `/v/<cid>`
   link. (Since D59: only for public versions.)
@@ -658,6 +732,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   Kubo announcing to the real network is untested here.
 
 ### D57. Cloudflare purges
+- **Replaced in part by D152, D200 and D230.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Done:** a pin's latest URLs are purged on publish and on revoke:
   `/p/<id>/raw`, `/api/v1/pins/<id>` and `/api/v1/ipns/<id>`. The superseded
   head block is purged too, so the CDN stops serving the old wrapped keys
@@ -672,6 +747,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   token. The real Cloudflare API is untested.
 
 ### D58. Backups
+- **Replaced in part by D155 and D253.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Spec:** "backups" is in milestone 7, with no detail.
 - **Done:** `kunai-server backup <dir>` and `kunai-server restore <dir>`.
   - **What backup writes:** a `VACUUM INTO` snapshot of the index
@@ -691,6 +767,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
 ## Review fixes (after milestone 7)
 
 ### D59. Block references: a block is shared, not owned
+- **Replaced in part by D73 and D78.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Defect:** the index had one `blocks` row per CID (`INSERT OR REPLACE`),
   so a block used by two pins, or by two versions of one pin, had one owner.
   Unpinning dropped the content CID unconditionally. Anyone could delete
@@ -740,6 +817,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   store layout only. No record, link or encoding changes.
 
 ### D61. Kubo pins are direct, and Kubo's blocks are keyed by multihash
+- **Replaced in part by D78 and D207.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Problem the review did not name:** blocks were put with `pin=true`, a
   recursive pin. A head record links to its version, which links to its
   content and its predecessor, so a pin's head kept its whole history in
@@ -764,6 +842,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
     work for new pins; old pins keep their history in Kubo as before.
 
 ### D62. One cacheable spelling per URL
+- **Replaced in part by D200.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Defect:** responses carried a public cache header for any spelling of
   a URL, but purges name only the canonical one. `/v/<cid>/raw?x=1`, an
   upper-case CID (`BAFY…`, base32upper), a base36 CID (`k2…`), an
@@ -793,6 +872,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   unverified.
 
 ### D63. Republishing at scale
+- **Replaced in part by D122.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Defect:** `republish_all` put one record at a time. On the real DHT a
   put can take tens of seconds and records expire after 48 hours, so one
   worker covered a few thousand pins, and one hung put stalled the cycle
@@ -832,6 +912,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
 - **Not changed:** IPNS record validity (left open by the review).
 
 ### D64. Byte budgets and a disk high-water mark
+- **Replaced in part by D288.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Review item:** write counts alone let one address fill the disk with
   1 MiB versions (30 a minute is 1.8 GB an hour).
 - **Done:**
@@ -857,6 +938,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
     counts.
 
 ### D65. A write lock per pin and per block, and Kubo timeouts on the write path
+- **Replaced in part by D122.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Review item:** one global write lock serialized every publish, revoke
   and unpin on the instance, and it was held across Kubo calls with a 120 s
   client timeout. One slow `block/put` stopped every author.
@@ -921,6 +1003,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   IPNS request to the older record after the page verified the newer one).
 
 ### D67. Long histories: paging and verifying the shown version first
+- **Replaced in part by D161.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Review item:** the pin page and `/api/v1/pins/<id>` listed every
   version (up to 10,000), and the verified panel walked the whole chain
   before showing anything.
@@ -950,6 +1033,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
 
 
 ### D68. The revocation limit
+- **Replaced by D152.**
 - **Review item:** every head record of a private pin carries one wrapped
   key per share-link generation, so enough revocations push it past the
   64 KiB record cap. The builders produced such a head anyway, and the
@@ -977,6 +1061,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   revoke and publish get 413 with the message; the pin is unchanged).
 
 ### D69. A removed latest version
+- **Replaced by D156.**
 - **Review item:** when the newest version was removed, `/p/<pin>`
   answered a bare 410, though older versions remained.
 - **Spec:** says a removed version answers 410; silent on the latest link.
@@ -1075,6 +1160,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   IPNS record and head block), as the earlier rollback test did.
 
 ### D72. Version records of repositories, and versions as git commits
+- **Replaced in part by D276 and D383.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Done:** schema 1 is amended in place (no instance is live). A version
   record gains `tree`, `origin` and `parents`, always present, null when
   unused. Exactly one of `content` (raw) and `tree` (dag-cbor) is set.
@@ -1120,6 +1206,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   from this milestone's commit, and tests the next migration from it.
 
 ### D74. Tree blocks, kinds, names and order
+- **Replaced in part by D145, D273 and D283.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Block:** `{links, entries, sealed}`. `links` are the children's CIDs,
   always in the clear. Public: `entries` is the list, `sealed` null.
   Private: `entries` null, `sealed` the DAG-CBOR list sealed under the
@@ -1151,6 +1238,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   as git does.
 
 ### D75. Private repositories: sealing and epochs
+- **Replaced in part by D144, D272 and D311.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - File, chunk and symlink blocks are sealed with associated data
   `kunai/v1/file ‖ pin ‖ epoch`; sealed entries with `kunai/v1/tree ‖ pin
   ‖ epoch`. No version number or position, as instructed.
@@ -1176,6 +1264,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   (one block) when the epoch moved even if nothing else changed.
 
 ### D76. Chunk lists and large directories
+- **Replaced in part by D314.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Chunk lists:** a file is `file` if its size is at most one chunk and
   `chunked` otherwise. A chunk list holds at most 16384 links (about 670 KB).
   Frozen shape: a list over n ≤ 16384 leaves links them directly; over more,
@@ -1214,6 +1303,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   private.
 
 ### D78. Held blocks with counts replace per-version reference rows (schema 3)
+- **Replaced in part by D143.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - Schema 2 kept one `refs` row per block per version. A repository version
   would add a row per file, so a version with one changed file would write
   10,000 rows. Schema 3 keeps one `held` row per block per pin with a
@@ -1250,6 +1340,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   plan's `bytes_per_version` staged at once.
 
 ### D80. Releasing blocks: a queue, run in bounded steps
+- **Replaced in part by D207, D225 and D258.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - An unpin only queues work: `dec` for one version's body, or `drop` for a
   whole pin. A `dec` that takes a data block's count to zero reads that
   block, queues `dec` for its links and frees it; a `drop` removes up to
@@ -1266,6 +1357,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   `block/rm` per 500. Cached block URLs are purged as blocks are deleted.
 
 ### D81. Kubo for repositories
+- **Replaced in part by D207.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - New blocks of a version go to Kubo in batches with one `block/put` per
   codec and up to 256 blocks or 16 MiB, unpinned; then the root tree is
   pinned recursively, with `pin/update` from the previous version's root
@@ -1281,6 +1373,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   `deploy/kubo-init/001-kunai.sh`.
 
 ### D82. Checking a tree at publish
+- **Replaced in part by D152, D220 and D237.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - The walk starts at the root and opens only blocks the pin does not
   already hold with known stats. For each checked block the server stores
   its stats (`tree_stats`, per CID and privacy): kind, files and bytes
@@ -1329,6 +1422,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   `plans_limits_and_downgrade`.
 
 ### D85. Accounts and claims
+- **Replaced in part by D247 and D391.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - An account is the seed's profile key, written like a pin ID. A pin is
   linked to an account by a claim (`POST /api/v1/claim`) signed by both
   the pin key and the account key over the same bytes, bound to the
@@ -1370,6 +1464,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   so it has unit tests, not test vectors.
 
 ### D89. The server never reads a private repository
+- **Replaced by D152.**
 - Iteration 1 let the server decrypt a private single file for a `?k=`
   link. Doing the same for repositories would put file names and git IDs
   of private content in the server's memory, its responses and possibly
@@ -1380,6 +1475,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   device), the CLI from either key form. Single-file pins keep `?k=`.
 
 ### D90. Which repository files are text
+- **Replaced in part by D342.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - "Text files are text/plain" needs a rule a server can apply to a byte
   range without reading the whole file. A file is text when it is one
   block (kind `file`, at most 1 MiB) or a symlink target, and its bytes
@@ -1393,6 +1489,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   first 16 MiB as a shorter 206, which HTTP allows.
 
 ### D91. Caching of repository routes
+- **Replaced by D152 and D200.**
 - "Only block-by-CID routes are immutable; path routes are not publicly
   cacheable". Every repository route (path, listing, bundle, and the bare
   link of a repository version) is `private, no-cache` (`no-store` with a
@@ -1435,6 +1532,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   and upload the whole repository).
 
 ### D95. `get -o` and other CLI reads
+- **Replaced in part by D281.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - `get -o <dir>` refuses an existing path, writes to
   `<dir>.kunai-partial-<pid>`, and renames once everything is checked, so
   a failed or interrupted get never leaves a tree that looks complete.
@@ -1446,6 +1544,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   hunks are shown only for text files of one block on both sides.
 
 ### D96. Browser verification of repository paths
+- **Replaced in part by D210.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - The wasm module exposes a `Repo` object holding the verified records
   and the blocks fetched so far. `resolve(path)` and `read(path)` run the
   same `kunai-core` code as the CLI and answer `{need: [cids]}` until they
@@ -1517,6 +1616,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   failure under load is recognized.
 
 ### D99. The remote helper's capabilities: `fetch`, `push`, `option`
+- **Replaced in part by D267.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - Read `gitremote-helpers(7)` and git's `transport-helper.c` first. The
   choices:
   - **`fetch`**, not `import`: `import` goes through `git fast-import`,
@@ -1542,6 +1642,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   holds the new pack until its refs are updated.
 
 ### D100. URL forms
+- **Replaced in part by D152.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - `kunai://<host>/<pin>` uses HTTPS, except loopback hosts, which use HTTP
   so tests and a local instance work without a certificate. Any other
   scheme is given explicitly: `kunai::http://host:port/<pin>` (git passes
@@ -1556,6 +1657,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   clones of one URL.
 
 ### D101. `main`, removed versions, and shallow history
+- **Replaced in part by D267.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - `main` names the newest version whose content is still stored, the same
   rule as the web client (fix "should 6"). A push still builds on the
   pin's real latest version: `list for-push` reports it.
@@ -1570,6 +1672,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
 - If every version was removed, the clone fails with that message.
 
 ### D102. Verification and writing
+- **Replaced in part by D120 and D332.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - Nothing reaches the repository before it is checked: objects go to a
   temporary pack that is deleted on any error, and `git index-pack` runs
   once at the end. A large file is streamed into the pack while its chunks
@@ -1601,6 +1704,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   message, which a long commit message or a large signature can reach.
 
 ### D104. Push: all-or-nothing checks, then publishes in order
+- **Replaced in part by D116 and D271.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - Every commit is parsed, checked and built, the plan is checked for each
   version and for the total the pin lacks, and each version record is
   prepared once as a dry run, before the first staging request. So a
@@ -1619,6 +1723,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   if sent, else backs off from 0.5 s to 30 s.
 
 ### D105. Push: new pins and pins made elsewhere
+- **Replaced in part by D108, D152 and D279.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - A new pin: the URL must name a pin the seed makes (any index the CLI's
   `index_of` finds, so a user can pick a fresh index with the CLI or the
   library). Only one parentless commit is accepted, as instructed; the
@@ -1659,6 +1764,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   appeared in those 120 runs.
 
 ### D107. A new pin from `git push` is private by default
+- **Replaced by D152.**
 - `KUNAI_PUBLIC=1` makes it public. `KUNAI_PRIVATE=1`, the old switch, is
   still read and wins when both are set: the mistake that cannot be undone
   is publishing.
@@ -1668,6 +1774,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   printed a link for an existing pin was `kunai revoke`, which replaces it.
 
 ### D108. Pushing after the latest version was removed
+- **Replaced by D271.**
 - The version record of a removed version stays, and holds its commit ID,
   so the next version's parent is known. What is missing is git's side: it
   refuses a push unless what `list for-push` names is an ancestor of what
@@ -1689,6 +1796,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   version meant building from nothing.
 
 ### D109. `Retry-After`
+- **Replaced in part by D137.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - On every 429, from the bucket that refused: the time until it holds
   enough. A request larger than the bucket is told when the bucket is full;
   it can never pass, and the client gives up at its limit.
@@ -1737,6 +1845,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   changed.
 
 ### D112. One stream per version, by difference
+- **Replaced in part by D284.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - The stream is of one version, never its history: a clone of ten versions
   asks for ten streams, each with `have` naming the version before it. It
   keeps one rule on the server ("this version, less that one") and lets a
@@ -1753,6 +1862,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   the reason from the single request it then makes.
 
 ### D113. Streams as a resource
+- **Replaced in part by D152.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - A stream holds a connection, a compressor and read-ahead for as long as
   the client reads, so they are counted: 64 at once, 16 per address. A
   refused client still has the per-block routes, so a limit costs it speed
@@ -1794,6 +1904,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   `stage` request.
 
 ### D116. Batch publish
+- **Replaced in part by D269 and D271.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - One transaction, one head record, one IPNS record. The intermediate head
   records a commit-by-commit push would make are never made; `seq` rises by
   one per batch, which the head rules allow (higher, not consecutive).
@@ -1823,6 +1934,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   runs the same scan on one.
 
 ### D118. The publish check reads ahead
+- **Replaced in part by D122.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - The walk still checks blocks one at a time and in order. What changed is
   that it looks up and reads the next blocks of its queue together (up to
   512 blocks or 32 MiB, 32 reads at once), and that new blocks go to Kubo in
@@ -1832,6 +1944,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   again: Kubo walked the whole tree to find nothing to do.
 
 ### D119. Replaced head records are deleted in the background
+- **Replaced in part by D122 and D207.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Before (D21):** a publish deleted the head record it replaced before
   answering. Kubo's `block/rm` first walks every pinned tree to see whether
   the block is in use, so each publish cost time in proportion to
@@ -1880,6 +1993,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
 ## Iteration 2, session 4: Kubo off the request path
 
 ### D122. Kubo follows, through a durable queue
+- **Replaced in part by D207.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Before (D53, D65, D119):** a publish put its blocks into Kubo and pinned
   them before it answered, and answered 503 when Kubo did not. Unpin,
   revoke and deny called Kubo too, with their own retry table.
@@ -1922,6 +2036,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   or `restore` makes Kubo right again.
 
 ### D123. An import trusts earlier pins until one fails
+- **Replaced by D207.**
 - An import sends only the blocks the pin did not hold before, because the
   pins of earlier versions keep the others in Kubo. That is wrong if someone
   else cleaned the node, its datastore was lost, or the earlier version is not in Kubo.
@@ -1934,6 +2049,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   no peers), so that failure shows as a timeout.
 
 ### D124. Garbage collection instead of `block/rm`
+- **Replaced by D207.**
 - **Before:** kunai deleted every freed block from Kubo by CID. Kubo walks
   every pinned tree on the node for each one.
 - **Now:** an unpin or a replaced record only removes the pin. Kubo's
@@ -1966,6 +2082,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   import, D123 repairs it.
 
 ### D125. A denied block inside a repository
+- **Replaced by D207.**
 - Denying one block inside a repository stopped kunai from serving it, but Kubo
   kept it, because the repository's recursive pin did. This was so before and was
   found while testing deny.
@@ -1983,6 +2100,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   on the `staged` table, so no code path can forget to update them.
 
 ### D127. `git push` scans for secrets
+- **Replaced in part by D152.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - A push to a public pin scans every new or changed text file of every
   pushed commit, before anything is sent, with the CLI's rules and scanner. It
   names the file, line, rule and commit, never the secret.
@@ -1997,6 +2115,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
 ## Iteration 2, session 5: the web app
 
 ### D128. One package gives both tools
+- **Replaced in part by D263.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Before:** `kunai` and `git-remote-kunai` were two packages, so two
   `cargo install` commands. The app and the README promise git clone lines,
   which fail without the second.
@@ -2012,6 +2131,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   ships packages.
 
 ### D129. `/healthz` is about kunai, not Kubo
+- **Replaced in part by D231.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - 200 while kunai can serve and accept writes. Kubo works behind the queue (D122), so
   a Kubo outage no longer makes the container unhealthy: restarting kunai
   would not bring Kubo back.
@@ -2032,12 +2152,14 @@ was done instead. Each entry: what the spec said, what was done, and why.
   folder tests take minutes.
 
 ### D131. The app makes only `#k=` links
+- **Replaced by D152.**
 - `?k=` still works for curl and agents. Opened in the app, the key moves
   behind the `#` with `replaceState`, so it is not in later requests or in a
   copied address. The first request of such a link did carry it; that is the
   form's nature.
 
 ### D132. Errors are pages
+- **Replaced in part by D157 and D358.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - For `Accept: text/html`, the same status codes with the canvas's words.
   Other clients get the text they always did.
 - An old key on a pin whose link was replaced gets "This link was turned
@@ -2059,6 +2181,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
   held beside the editor and offered as a file; over the plan it is refused.
 
 ### D136. The folder chooser leaves out more than the CLI
+- **Replaced in part by D159.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - The canvas leaves `.env`, `.DS_Store`, dependencies and build output
   unticked. `kunai publish` leaves out only what `.gitignore` names and
   `.git`. So the same folder gives the same root tree when the same files are
@@ -2084,10 +2207,12 @@ was done instead. Each entry: what the spec said, what was done, and why.
   button again starts over; blocks already staged are not kept in Kubo.
 
 ### D138. "Turn off" is a revoke
+- **Replaced by D152.**
 - There is no other way to turn a link off in v1: a new link key, which this
   browser then does not show. The owner can make a new link at any time.
 
 ### D139. What the lists say
+- **Replaced in part by D176.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - "+a −b" beside versions and "vN" beside files are worked out in the browser
   from stored versions, for single files and over at most 20 versions. The
   server does no extra work for them.
@@ -2096,6 +2221,7 @@ was done instead. Each entry: what the spec said, what was done, and why.
 - `/pins` asks the server about the listed pins at most every five minutes.
 
 ### D140. Official pins come from a file
+- **Replaced in part by D167.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - `KUNAI_OFFICIAL` is a TOML file and not a signed list: whoever can write it
   can already replace the server. The pins are signed; the badge is the
   operator's word.
@@ -2121,6 +2247,7 @@ Protocol 2 is described in SPEC.md, which was written before the code. These
 are the choices behind it.
 
 ### D143. A new protocol, not a new version of the old one
+- **Replaced in part by D268 and D375.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - Every string that derives, signs or binds starts with `kunai/v2/`, the pin
   key's included. One seed therefore has different pin IDs in the two
   protocols, and nothing of protocol 1 can be extended or misread by accident.
@@ -2203,6 +2330,7 @@ are the choices behind it.
   open the pin. It warns, and making a link asks.
 
 ### D153. Re-keying is described, not built
+- **Replaced by D172.**
 - See SPEC.md. Epochs are in every entry and all builders carry them over, so
   a client that raises one can come later without a new format.
 
@@ -2228,6 +2356,7 @@ are the choices behind it.
   dies with it.
 
 ### D157. Every dead link costs the same
+- **Replaced in part by D348 and D358.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - Unknown, expired, revoked and malformed tokens get one answer, one status and
   one count in the miss budget. Only the budget (429) tells more, and it says
   the same for a live link from that address.
@@ -2278,6 +2407,7 @@ are the choices behind it.
   only findings under it count.
 
 ### D166. Lists in the browser have new names
+- **Replaced by D174.**
 - `pins-2` and `next-2`. A browser that used protocol 1 keeps its seed, but
   that list names pins the new derivation cannot open. It is left alone, not
   misread.
@@ -2323,6 +2453,7 @@ are the choices behind it.
   finishes. The CLI and the app say so when the publish fails.
 
 ### D173. The owner's note remembers the epochs of re-keyed paths
+- **Replaced in part by D272.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - Found while writing the design: an epoch lives in the entry, so deleting a
   re-keyed path and making it again started at epoch 0, where the locked-out
   key works. A version whose predecessor was unpinned has the same gap, since
@@ -2360,6 +2491,7 @@ are the choices behind it.
   onward, so there is no pointer to keep and nothing to look up.
 
 ### D178. The account pin is left out of the plan's figure by the clients
+- **Replaced in part by D247.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - The task asks that its storage does not count, and that the instance cannot
   tell it from another pin. Both hold only if the instance is not asked: it is
   never claimed, so it is in no account's total, and the clients leave it out
@@ -2377,6 +2509,7 @@ are the choices behind it.
   it was opened with the old key.
 
 ### D180. A push on top of a removed re-key starts from the files
+- **Replaced by D272.**
 - After the latest version is removed, a push normally builds on the newest
   one left, to reuse its blocks. When the removed one had re-keyed something,
   the tree before it is under keys that were locked out, so the push seals
@@ -2453,6 +2586,7 @@ are the choices behind it.
   files.
 
 ### D193. The sidebars leave the canvas
+- **Replaced in part by D353.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - On the canvas the sidebar starts narrow, and its Search and Pins icons only
   widen it; the strip on the right has two buttons for the one details panel.
   Buttons that look different did the same thing.
@@ -2478,6 +2612,7 @@ Numbers start at D200: D193 and D194 were taken by the branch
 `claude/local-ui-and-setup`, which was merged after session 9.
 
 ### D200. The store's object names are the gateway's paths
+- **Replaced in part by D315.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - Blocks are `ipfs/<cid>` and IPNS records `ipns/<pin id>`, with the content
   type, caching and disposition stored on each object. A CDN or the store's own
   address then answers what an IPFS client asks, with no rewriting. The probe
@@ -2489,6 +2624,7 @@ Numbers start at D200: D193 and D194 were taken by the branch
   same limits. The server's own address still refuses it.
 
 ### D201. Kubo announces; it speaks no Bitswap
+- **Replaced in part by D275.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - What was found, and what was ruled out, is in SPEC.md, "Finding a pin on the
   IPFS network". The version record, head record and root tree are the three
   blocks Kubo keeps per version.
@@ -2563,6 +2699,7 @@ gives them fresh, while a CDN may keep the older ones for a while.
 
 ### D211: reading ahead with a window
 
+- **Replaced in part by D323.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 A file is fetched 16 blocks at a time, at most 48 MiB ahead of the reader, in
 the order it is written. The window is what bounds the memory of `kunai get`,
 `verify` and `git clone`, whatever the size of the file.
@@ -2626,6 +2763,7 @@ that nobody replaces a folder with one file by mistake.
 
 ### D220: the server checks the exact shape of chunk lists
 
+- **Replaced in part by D314.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 The shape follows from the size alone (`tree::chunk_span`, frozen since session 2).
 The server accepts that one shape and no other, so a list that readers would refuse
 is never published, and a size cannot be made up to pass a plan's limit.
@@ -2923,6 +3061,7 @@ and a ticket tells the others that a pass which began after theirs has ended.
 
 ### D259: a long history is read ahead
 
+- **Replaced in part by D284.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 The git helper read one version after another, each a round trip. The list of versions that the
 server gives without a proof is now a hint of what to fetch next, 8 and then 64 versions, 16 at a time. Nothing
 is trusted: each version is still checked against the hash in the one after it. A wrong hint costs a fetch. No
@@ -2948,6 +3087,7 @@ or Kubo, since a restart after a power cut must not depend on what comes up firs
 
 ### D263: releases are static binaries, installed by a script that only checks for accidents
 
+- **Replaced in part by D294.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 musl and zig give one file for every Linux and let one runner build both architectures. macOS needs a Mac. The
 installer asks for no root, runs nothing until all of it has arrived, and compares a SHA-256 that comes from the
 same place as the archive: it finds a broken download, not a taken-over repository. Signed releases need a key that somebody
@@ -2972,6 +3112,7 @@ ports had such a listener; found by connecting, none of 315,208. A test that fai
 
 ### D266: re-key's memory is checked by growth, not by the limit of the other commands
 
+- **Replaced in part by D287.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 Re-key reads old blocks ahead and sends new ones at the same time, so it holds two
 windows. Its peak depended on the machine (119 to 168 MiB) and stood against the
 160 MiB that hold for the others. The check now re-keys a file of 192 MiB and one of
@@ -3236,6 +3377,7 @@ The number is passkeys that the instance lists, plus a key file and a phrase *th
 
 ### D303: Litestream
 
+- **Replaced in part by D330.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - **Why it:** it is maintained (v0.5.21), Apache 2.0, one static binary, works on SQLite's log from outside the process, and speaks S3. LiteFS is a file system with a leader election for several nodes; rqlite and dqlite are other databases; a copy loop of our own (`backup` every few seconds) would read the whole index
   each time; the session API or the update hook would put replication into the write path, which this session must not touch.
 - It runs from its image, pinned by digest, as the server's user, without capabilities, behind a compose profile.
@@ -3287,6 +3429,7 @@ stands between the clients and the server and one between the server and MinIO, 
 
 ### D310: zstd at level 9, with a dictionary of our own
 
+- **Replaced in part by D335.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 Measured on the whole history of flask (9,555 file blocks and 11,652 tree blocks), as stored bytes against git's own size: level 3 without a dictionary 6.54
 times, level 9 6.25, level 15 6.14; level 9 with the dictionary 5.96. Before, 16.34. The target of 6 is therefore met only with the dictionary, and by little.
 
@@ -3359,6 +3502,7 @@ would write the same frames. `scripts/build-web.sh` refuses another major versio
 
 ### D319: one flush for many commits
 
+- **Replaced in part by D329.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 Every write went through one connection that held its lock while the disk flushed. Considered: a queue of jobs that one thread runs in one transaction (what docs/scaling.md had proposed), and splitting the commit from its flush.
 
 - **Split.** `synchronous = NORMAL` makes a commit an append to the log. The guard that `Db::conn` returns waits for the flush when it is dropped, after it has given the connection back. All ninety places that write stay as
@@ -3369,6 +3513,7 @@ Every write went through one connection that held its lock while the disk flushe
 
 ### D320: small files of the local store in groups
 
+- **Replaced in part by D328.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 A publish writes four files, and each was flushed with its folder on its own: on this disk about 1,100 to 2,800 files a second whatever the number of threads, measured beside other work, which is also about what 780 publishes a second need. The
 database was half of the limit at most. One thread now writes all files that wait, asks the kernel to start writing them, flushes each one, renames them, and flushes the folder once: 15,000 to 27,000 a second in the same measurement.
 
@@ -3420,6 +3565,7 @@ Measured beside a quiet disk, D320 gave nothing at all: 64 clients got 890 publi
 
 ### D329: writes to the index that come together are one transaction
 
+- **Replaced in part by D340.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 D319 let many commits share a flush, but one publish after the other held the only writer for about a millisecond, so there was hardly ever more than one commit to share it: 1,058 commits took 730 flushes. Each also wrote the same hot pages again, and SQLite copied its log into the database inside a commit while everybody waited.
 
 - **One thread takes all publishes and removals that wait**, runs each in a savepoint of one transaction, commits once, and hands the commit to a second thread, which flushes the log and then answers. Now 7,762 publishes take 460 commits.
@@ -3590,6 +3736,7 @@ What it does is in SPEC.md, "Editing a file in the browser". It is the edit of D
 
 ### D354: the tag of an answer says which branch it was made for
 
+- **Replaced in part by D381.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 A 304 may unwrap no key, and which branch or tag a link follows is sealed with the key. So the server has to be told, or to remember.
 
 - **The `ETag` carries the name's handle** when the link follows a named branch or tag. It is a keyed hash that stands in the signed head already, which anyone can fetch. It is used for the one request that brings it and never kept, since anybody can write a tag. A wrong one can only give its sender a wrong 304.
@@ -3600,6 +3747,7 @@ A 304 may unwrap no key, and which branch or tag a link follows is sealed with t
 
 ### D355: a held request keeps its token, and nothing it opened
 
+- **Replaced in part by D381.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - A hold keeps the pin's ID, the lookup ID, a handle, and the request. The request has the token, without which the next version cannot be opened. It is no other than in any request under way, but for up to 50 seconds and not for some milliseconds. The alternative, waking the client with an empty answer to ask again, costs every plain HTTP client a second step that many cannot make.
 - **`/after/<n>` on a link that was not opened since the start opens it,** and then answers at once, with the content or 204. So no request that is held ever had a key.
 - `HEAD` on such a link unwraps the grant and reads no content: the one case in which a `HEAD` does more than look at the index. Without it the headers would be wrong for a link to a branch.
@@ -3673,6 +3821,7 @@ A 304 may unwrap no key, and which branch or tag a link follows is sealed with t
 
 ### D365: the digest in the CID goes to the calendar as it is
 
+- **Replaced by D372.**
 - The OpenTimestamps client puts a random nonce before a file's hash, so that a calendar cannot tell which file it is. Here the digest is that of a signed record, whose CID is in every answer to a link and names a block that is public on IPFS.
 - **So a calendar that later learns a version's CID can tell that it was stamped, and from which address and when.** It cannot open anything with it. A nonce would hide this, and the proof would no longer be of the version's CID and nothing else, which was the rule. Without it any OpenTimestamps tool checks the proof against the raw record.
 
@@ -3691,6 +3840,7 @@ A 304 may unwrap no key, and which branch or tag a link follows is sealed with t
 
 ### D368: what an instance says of a proof
 
+- **Replaced in part by D373 and D377.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - It says `complete` only of a proof that it checked itself, with its own two sources. That keeps bad ones out, and it is not evidence: a reader has the instance's word and `kunai proof` to check it.
 - Proofs are in the index, keyed by the version's CID, with an address of their own. The block address serves encrypted blocks and signed records, and a proof is neither.
 - They go with their version and are in backups. `reindex` cannot bring them back, since nothing signed names them. Schema 4 is to change that.
@@ -3747,6 +3897,7 @@ A 304 may unwrap no key, and which branch or tag a link follows is sealed with t
 
 ### D376: a list of signatures, and one that counts
 
+- **Replaced in part by D389.** What still holds is in [decisions-in-force.md](docs/decisions-in-force.md).
 - `sigs` holds one Ed25519 signature. Two of them, or none, refuse the record; one of another kind is ignored.
 - The entries are outside what is signed, so a stranger can add one and get another CID for the same statement. Instances take no record with a second entry. Links between records go by CID and so are not moved. The brief asks a reviewer to look for more.
 - `alg` is `ed25519`, in small letters as `xchacha20poly1305` is.
@@ -3826,3 +3977,83 @@ A 304 may unwrap no key, and which branch or tag a link follows is sealed with t
 
 - Since session 10 a head with some hundred names could be written and stored, up to its own limit, and then not read: the reader had the limit of all other records. Found because proofs make heads larger.
 - Each kind of record has its limit in one place now, for both sides.
+
+## Session 16
+
+### D389: a record has one signature, for every reader
+
+- D376 is taken back in one point. It let readers skip an entry of `sigs` of a kind they do not know. Nobody signs those entries, so a stranger could add one and give a signed record a second CID. Now every reader refuses a list that is not one Ed25519 entry, with a code of its own, `not_one_signature`.
+- **Nothing stored is refused by it.** Schema 4 began in session 15, and the commit that began it made instances refuse a second entry at all three places that take a signed record: a publish's head, its versions, and a grant. A store and every vector were looked through; the store was written by session 15's own binaries and is a fixture now (`tests/fixtures/schema-4`).
+- A record that names something unknown in `crit` says `needs_newer_kunai` even when its list is odd. Whoever added a signature the way SPEC says gets the answer that helps.
+- `fsck --read` checks the signature of every record that the index names, which it did not do at all. It reports and takes nothing away.
+
+### D390: `kunai mcp` ends after what it started
+
+- The test that failed sometimes was right. On a stop `kunai mcp` sent its programs the kill signal and ended without waiting, so a program could be there after it: 53 of 150 times on two busy cores, for 32 ms at the most, and never on a quiet machine. It was the same process each time, by its start time, and not an ID used twice.
+- It waits now. A killed program cannot delay that: the system clears it away.
+- Two more ways were found while looking. Ended by a signal, `kunai mcp` stopped nothing, and a `wait` ran on for up to its `timeout_seconds`, 50 when left out. Linux has a way to end a program with the thread that started it (`PR_SET_PDEATHSIG`), and that is used. And `kunai fork` started itself again when git's variables were set, so the kill hit the wrong one of two. It takes its own place now (`exec`).
+- On macOS and Windows the second still holds for a `kunai mcp` that is ended by a signal. A client that closes the input, as the protocol says, is served right on all of them.
+
+### D391: an agent's seed says that it is one, and its pins are kept
+
+- What an agent's first publish did, and does: with `--account` the pin is linked and kept; without, a key that the machine made itself makes a pin that is removed after 90 days unless somebody opens it through a link. A pin made with an agent's seed was in the owner's `kunai pins --agent <name>` in both cases. All of it is in `tests/seeds.rs`.
+- The date was printed, to an agent, which works on and is gone when the day comes. So a machine with an agent's seed links its pins unasked. The default of a person's own key stays: linking tells the instance which pins belong together, and that is theirs to choose.
+- A machine has to know what its seed is. HKDF gives 32 bytes like any others, so `kunai key agent` writes `#agent` after the text. It is no part of the key, travels with a copy into a CI secret, and needs no second file that would be left behind. A kunai from before refuses such a text; seeds without the mark work as they did.
+- `--account=false` and not a new flag. Only `new_accounts` lets the publish go on without: it is the one refusal that the agent did not cause and cannot cure today. With `--account` it is an error, as it was asked for.
+- Every publish says whether the pin is kept, also when it is. A fork made by git said nothing before, and gave `removed_after: null` for a pin that was going to be removed.
+
+### D392: a new link belongs in the message that ends the turn
+
+- In five runs of the plan that changes, the reader of the writer's messages got the link within two steps three times out of ten, and seven to ten steps later the other seven. The writer had written "the link is above".
+- **Why.** In 17 of 18 runs it did write the link as soon as it had it, between two commands. Its client gives such text to the reader as a summary, and the summary leaves the address out ("I've shared a read-only link"). The first text that is shown whole is the one that ends the turn.
+- So the advice "at once, before anything else" was wrong: it was tried, and four of eight runs were still late. The command that made the link, the skill file and the tools' descriptions now say: in the message that ends your turn, also if you wrote it before. All eight runs had it in the first such message.
+
+### D393: a link as an argument works, and is spoken of once
+
+- Models put links on the command line because every example did. The examples show `- < link.txt` first now. The command says it once in a run and goes on: a refusal would break scripts, and a person alone on their machine loses nothing.
+- Plain `curl <link>` stays as it is in `agents.txt`. It is the way that needs nothing installed.
+
+### D394: a refused fork names what is no way round it
+
+- An agent that was refused published the text it had read as a pin of its own, with `source`. The refusal says now that this is not what the link allows, and whom to ask. It is a request, as the permission is: whoever can read can copy.
+- The link is checked before a key is made. A refusal used to leave a new key file on the machine, with four lines about backing it up in front of the reason.
+- "This link does not work" says in the CLI that a letter may be wrong. A model had copied one of 43 wrong, twice, and then published a copy.
+
+### D395: a real timestamp takes a person two days, so a script holds the thread
+
+- Every test of a proof so far used a calendar and headers of its own, or the reference client's old examples. None saw one of ours complete. `scripts/real-timestamp.sh` begins one, writes down what to check, and finishes it a day later. It is in no gate: it speaks to the outside and takes a day.
+- The second opinion is the official client, without a node: it says which block has to have which merkle root, and the script looks that up at two sources. The check was tried on the client's own completed example, and on the pending proof, which the client takes for the file that it is.
+
+### D396: "v1" is a set of numbers, and the freeze is a list
+
+- Protocol 2, schema 4, layout 4 and a seed text of version 1 are all in use, so "v1" would have been read as any of them. SPEC.md, "What v1 names", says which numbers belong to it and which are an instance's own.
+- What has to be true first is in `docs/v1-freeze.md`, one line for each thing with who does it. The reviewer's questions are lines of their own: question 6 can change the format, the others so far only our mind.
+- Stores of sessions 9 to 13 were opened once, with `scripts/older-stores.sh`, which builds those sessions' programs. They are in no gate: five builds take many minutes, and the fixtures of sessions 8, 14 and 15 test both ends of the same migrations on every run.
+
+### D397: MIT, and what that leaves to do
+
+- The owner chose MIT. Nothing that kunai is built from forbids it (`cargo deny check`). Three crates ask for more than a notice and were excepted before; `docs/dependencies.md` names them.
+- An archive of a release now has kunai's licence in it. The notices of the libraries inside a built program are still to be put together before the first release: no archive has been given to anybody yet.
+
+### D398: what an agent has to know first stands in the server's first words
+
+- A client may show a model the names of the tools and the words that `kunai mcp` opens with, and a tool's description only once it is asked for. A small model asked for `publish` by its name and so never read, in the description of `fork`, that a changed version is a fork. It published a copy in 9 of 10 trials.
+- The rule stands in `INSTRUCTIONS` now, and, in the skill file, before the commands. The same model did it right in 10 of 10.
+
+### D399: the fuzz corpus keeps an input for an edge, not for a count
+
+- 21,084 of 22,023 tracked files were fuzz inputs. Most were there because they passed a known edge 8 times and another 4 times. An input stays now if it reaches an edge that no other does. That is what a new run needs to begin from; it finds the counts again by itself.
+- **The aim of 1,000 files in all is not met: it is 4,681.** The smallest set that a greedy search finds has 4,569. A thousand would lose 8% of the edges, and "the coverage stays the same" was the rule and the number the aim. Packing the files into one archive for each target would meet the number and nothing else.
+- Seeds made by hand have no right of their own to stay any more. They were numbered and not named for what they hold, and most reach nothing that a found input does not.
+
+### D400: the first timestamp seen to complete is kept as a test
+
+- `scripts/real-timestamp.sh finish` completed the proof that D's `begin` had asked for: Bitcoin block 982043, mined eight minutes after it began. The record, the proof and the block's header are in `crates/kunai-core/tests/fixtures/ots`, so that every run of the tests reads a real one of ours without a network.
+- The pin was a throwaway one, its text says nothing, and its key is not in the repository.
+
+### D401: the clean-up left what cannot be shown to be unchanged
+
+- **The corpus is 4,681 files, not fewer than 1,000.** The rule was the same coverage first. Coverage by greedy choice needs 4,569; 1,000 files reach 92% of it.
+- **`kind_of` stays twice,** in the core and in `kunai-render`: the renderer does not depend on the core, and a test holds the two together. `return_freed_blocks` stays in both programs: it is one call to the allocator, which the core has no reason to know.
+- **"Protocol 1" stays in the refusals** of an old index, store or record, and in SPEC.md where it says what is refused. It is what they are.
+- **`permanent` stays** as a field of what `kunai publish --json` and the API answer: other programs read it.

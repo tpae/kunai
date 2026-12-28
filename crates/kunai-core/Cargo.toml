@@ -3,6 +3,7 @@ name = "kunai-core"
 description = "CIDs, signed records, encryption, key derivation, IPNS records and link parsing for kunai"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish = false
 
 [dependencies]

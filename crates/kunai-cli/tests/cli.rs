@@ -390,3 +390,76 @@ fn compression_is_a_switch_of_each_pin() {
     m.ok(&["update", &small, d]);
     assert!(stored(&small) - was < n / 3);
 }
+
+/// A link is of use once whoever asked for it has it, and an agent's reader does
+/// not see what a command printed: the last thing said is to pass it on.
+#[test]
+fn a_new_link_is_to_be_passed_on_at_once() {
+    let s = start();
+    let m = Machine::new(&s);
+    let f = m.file("a.txt", "one\n");
+    let last = |args: &[&str]| {
+        let o = m.run(args);
+        assert!(o.ok, "{}", o.err);
+        let l = o.err.lines().last().unwrap().to_string();
+        assert!(l.starts_with("Pass the link on: put it in the message that ends your turn"), "{}", o.err);
+        assert!(!holds(&o.err), "{}", o.err);
+        o.out
+    };
+    last(&["publish", &f, "--share", "1h"]);
+    let v: serde_json::Value = serde_json::from_str(&last(&["--json", "publish", &f, "--share", "1h"])).unwrap();
+    let pin = v["pin"].as_str().unwrap();
+    let link = last(&["share", pin, "--allow-fork"]);
+    let o = m.run_with(&["fork", "--share", "1h"], Some(&link), "");
+    assert!(o.err.lines().last().unwrap().starts_with("Pass the link on"), "{}", o.err);
+    assert!(!m.run(&["publish", &f]).err.contains("Pass the link on"));
+}
+
+fn holds(text: &str) -> bool {
+    kunai_cli::given::holds_share_link(text)
+}
+
+/// A link among the arguments works, and the command says once what is better.
+#[test]
+fn a_link_as_an_argument_works_and_says_how_to_avoid_it() {
+    let s = start();
+    let m = Machine::new(&s);
+    let f = m.file("a.txt", "one\n");
+    let pin = m.ok(&["publish", &f]);
+    let link = || m.ok(&["share", &pin, "--allow-fork"]);
+    let (a, b) = (link(), link());
+    let other = Machine::new(&s);
+    const SAID: &str = "every user of this machine";
+    for args in [
+        &["get", &a][..],
+        &["wait", &a, "--after", "0"],
+        &["verify", &a],
+        &["history", &a],
+        &["compare", &a, &b],
+        &["fork", &a],
+        &["publish", &f, "--source", &a, "--source", &b],
+    ] {
+        let o = other.run(args);
+        assert!(o.err.matches(SAID).count() == 1 && o.err.contains("KUNAI_LINK") && o.err.contains(" - < "), "{args:?}: {}", o.err);
+        assert!(!holds(&o.err), "{args:?}: {}", o.err);
+        assert!(o.ok || args[0] == "compare", "{args:?}: {}", o.err);
+    }
+    let quiet = [other.run_with(&["get", "-"], None, &a), other.run_with(&["get"], Some(&a), ""), m.run(&["get", &pin])];
+    for o in quiet {
+        assert!(o.ok && !o.err.contains(SAID), "{}", o.err);
+    }
+    let o = m.run(&["unshare", &a]);
+    assert!(o.ok && o.err.matches(SAID).count() == 1, "{}", o.err);
+}
+
+/// What this machine makes for a fork it makes when there is one to make.
+#[test]
+fn a_fork_that_is_not_allowed_says_who_to_ask_and_makes_no_key() {
+    let s = start();
+    let m = Machine::new(&s);
+    let link = m.ok(&["publish", &m.file("a.txt", "one\n"), "--share", "1h"]);
+    let other = Machine::new(&s);
+    let o = other.run_with(&["fork"], Some(&link), "");
+    assert!(!o.ok && o.err.contains("Ask who gave you the link") && o.err.contains("Do not publish a copy"), "{}", o.err);
+    assert!(!o.err.contains("created a new key file") && !other.dir.path().join("cfg/seed").exists(), "{}", o.err);
+}

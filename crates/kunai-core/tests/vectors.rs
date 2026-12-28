@@ -1,6 +1,9 @@
 //! Test vectors for every encoding rule. The expected values in
 //! `vectors/v2.json` come from an independent Python implementation
 //! (`vectors/gen_vectors.py`: PyNaCl, hmac, cbor2), not from this crate.
+//!
+//! Longer than 1,000 lines on purpose: each file of tests is a program of its own
+//! to link and has its helpers here, and the gates name tests by their file.
 
 use kunai_core::Error;
 use kunai_core::access::Access;
@@ -962,6 +965,19 @@ fn schema_4_records_of_the_second_implementation() {
     assert!(a.fork && a.follow.unwrap().1 == "refs/heads/dev" && a.key.pin == root.pin);
     let note = g.note(&own).unwrap();
     assert_eq!((note.label.as_deref(), note.fork), (Some("for a friend"), true));
+
+    // The same records with another number of signatures than one.
+    let refused = v["refused"].as_array().unwrap();
+    assert_eq!(refused.len(), 18);
+    for r in refused {
+        let (b, at) = (hex(&r["record"]), cid(&r["cid"]));
+        let e = match s(&r["what"]) {
+            "version" => verify::verify_version(&key.pin_id(), &at, &b).map(drop),
+            "head" => verify::verify_head(&key.pin_id(), &at, &b).map(drop),
+            _ => Grant::decode(&b).map(drop),
+        };
+        assert_eq!(e.unwrap_err().code(), s(&r["code"]), "{} with {}", r["what"], r["why"]);
+    }
 }
 
 /// The texts of `vectors/v4.json`, by its recipes.

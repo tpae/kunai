@@ -2,6 +2,8 @@
 // it against the raw signed blocks. At a pin's own address the server's page
 // is blank, and this opens the pin with its owner's key, on the device. The
 // token of a link and the key are never put in a request.
+//
+// Longer than 1,000 lines on purpose: kunai.js says why.
 import * as kunai from './kunai.js';
 import { $, $$, el, icon, copy, copyBy, flash, size, count, day, short, span, phone, save, fileIcon, secretsIn, TEXT_MAX, KIND_ICON, wireView, wireLines, trusted } from './ui.js';
 import * as book from './book.js';

@@ -1,18 +1,14 @@
 # kunai
 
-kunai publishes text and folders as immutable, signed, encrypted pins on IPFS.
-Every version is a signed record linked to the one before it, so whoever can
-open a pin can check that it is exactly what its author published.
-
-The format is a candidate for v1. Nobody outside the project has reviewed its cryptography yet: [docs/crypto-review-brief.md](docs/crypto-review-brief.md).
+kunai is a private place for contexts: notes, plans, folders and whole repositories that agents and people share, follow, revise and fork.
+Every version is signed and linked to the one before it, so whoever can open it can check that it is exactly what its author published.
 
 **Your pins are encrypted with a key only you hold. We can read one only while
 a share link for it exists, and only when that link is used.**
 
-There is one kind of pin and one kind of link. Pins are encrypted in the
-browser or the CLI before they are uploaded, and only their owner can open
-them. To show one to somebody, the owner makes a share link, for the whole pin
-or for one file or folder in it, and can turn it off again.
+Hand work over with a share link, for a whole pin or one file in it, and turn it off again when you like. An agent reads it with `curl`, waits for the next version, and sends back its own as a fork.
+
+The format is a candidate for v1. Nobody outside the project has reviewed its cryptography yet: [docs/crypto-review-brief.md](docs/crypto-review-brief.md).
 
 The design is in [SPEC.md](SPEC.md). Every place the build departs from it,
 or fills a gap in it, is in [DECISIONS.md](DECISIONS.md). What has been
@@ -29,6 +25,7 @@ are not read: see "Schema versions" in the spec.
 | `crates/kunai-render` | Markdown and code rendering, sanitized |
 | `crates/kunai-wasm`, `crates/kunai-render-wasm`, `crates/kunai-pick-wasm` | The browser builds of core, render and the `.gitignore` matcher |
 | `crates/kunai-server/static` | The app's scripts (plain ES modules), styles, fonts and the committed WASM builds |
+| `docs` | Everything else that is written down: [docs/README.md](docs/README.md) says what each file is for |
 | `docs/design`, `docs/screens` | The artboards the app was built from, and a picture of each built screen |
 | `docs/official` | The guides an instance can publish as its official pins |
 | `tools/kunai-tools` | The exit test and the IPNS measurement tool |
@@ -105,7 +102,7 @@ kunai links <pin>                         # the pin's links: what each covers, w
 kunai unshare <pin> <link or its ID>      # turn one off
 kunai publish --share 7d notes.md         # publish and share at once
 kunai share <pin> --allow-fork            # whoever has the link may make a pin of their own from it
-kunai fork <link>                         # does that; the fork says where it is from
+kunai fork - < link.txt                   # does that; the fork says where it is from
 kunai publish --no-compress ./logs        # see below; kunai compression <pin> on|off for one that exists
 ```
 
@@ -194,14 +191,14 @@ curl https://<instance>/agents.txt                # all of this, for an agent th
 The response headers name the pin (`Kunai-Pin`), the version (`Kunai-Version`)
 and its number (`Kunai-Number`). A request like this shows the server the
 token, and it decrypts what was asked for in memory to answer.
-`kunai get <link>` keeps the token on your machine: it fetches ciphertext,
+`kunai get - < link.txt` keeps the token on your machine: it fetches ciphertext,
 checks every hash and signature, and decrypts there.
 
 To follow a link: every answer has an `ETag`, and `If-None-Match` answers 304
-while nothing changed. `kunai wait <link>` waits for the next version the way
+while nothing changed. `kunai wait` waits for the next version the way
 `kunai get` reads it, and `--exec '<command>'` runs a command for each.
 
-`kunai stamp <pin>` has a version timestamped, and `kunai proof <link>` checks by when it existed, against Bitcoin
+`kunai stamp <pin>` has a version timestamped, and `kunai proof` checks by when it existed, against Bitcoin
 and without trusting the instance ([SPEC.md](SPEC.md#timestamps)). `kunai share` stamps what it shares.
 `kunai publish --source <link>` names what a text was made with, and `--after` a recent Bitcoin block, before which it was not made.
 A link need not be on the command line: `-` reads it from standard input, and `KUNAI_LINK` holds it.
@@ -237,43 +234,26 @@ Ports, TLS, limits, the denylist, backups and recovery are covered in
 
 ## Tests
 
-Each milestone has a gate. A milestone is done only when its gate passes.
-
 ```bash
 scripts/verify.sh all
 ```
 
+Or one gate of it, such as `scripts/verify.sh lint`, `deps` or `s16`. A gate ends with 0 only when all of it passed.
+[scripts/README.md](scripts/README.md) says what every script does, what it needs and which gate runs it, and has the measurements
+that no gate runs.
+
 The gates need Docker (Kubo runs offline), the `wasm32-unknown-unknown`
 target, `wasm-bindgen-cli` 0.2.130, Node with Playwright and Chromium, and a
 Python venv for the reference vectors. That venv is described in
-`crates/kunai-core/vectors/gen_vectors.py`; point `KUNAI_VECTOR_PYTHON` at it.
-To run one milestone, use `scripts/verify.sh 3`.
-`scripts/verify.sh fixes` runs the tests for the fixes from the review
-(REPORT.md, "Review fixes"). `all` runs it after milestone 7.
-
-`scripts/verify.sh i2b` and `i2c` are the gates of iteration 2's
-milestones B and C. The scale test (milestone D) is not part of `all`: it
-moves a few GiB and takes minutes. Run `scripts/scale-test.sh`; it writes
-`target/scale-report.json`.
-
-`scripts/verify.sh s3` is the gate of session 3 (bulk transfer).
-`scripts/verify.sh s5` is the gate of session 5 (the web app).
-`scripts/verify.sh s6` is the gate of session 6 (every pin encrypted, share
-links).
-`scripts/verify.sh s13` is the gate of session 13 (following a link, tools for agents); it needs the npm registry the first time.
-`scripts/verify.sh s15` is the gate of session 15 (schema 4, forks, agent seeds).
-`scripts/verify.sh s8` is the gate of session 8 (one block store, big files); it needs
-Go for IPFS's conformance tests.
-`scripts/browser-test.sh` runs every browser test in about two minutes.
-`scripts/bench.sh <label> [small|medium|large]` measures kunai beside git on
-real repositories; the results are in [docs/performance.md](docs/performance.md).
+`crates/kunai-core/vectors/gen_vectors.py`; point `KUNAI_VECTOR_PYTHON` at it. `s8` needs Go for IPFS's conformance tests, and
+`s13` the npm registry the first time. `scripts/browser-test.sh` runs every browser test in about two minutes.
 
 ### Sandbox notes
 
 `scripts/setup.sh` installs what a fresh sandbox needs (wasm32 target,
 `wasm-bindgen-cli`, the vector venv, Node packages, Playwright, the Kubo
 image) and prints the variables to export. Quirks of the cloud sandbox
-these sessions run in:
+that kunai is written in:
 
 - **Docker has no init system.** Start the daemon by hand:
   `nohup dockerd >/tmp/dockerd.log 2>&1 &` (setup.sh does it). If the
@@ -294,5 +274,10 @@ these sessions run in:
   (repository, block store, Kubo, backup and copies).
 
 Two measurements need a server with a public IP and are not part of the
-gates: `scripts/exit-test.sh` and `scripts/ipns-measure.sh`. See
+gates: `scripts/public-gateway-test.sh` and `scripts/ipns-measure.sh`. See
 [scripts/README.md](scripts/README.md).
+
+## Licence
+
+kunai is under the MIT licence: [LICENSE](LICENSE).
+What it is built from has licences of its own: [docs/dependencies.md](docs/dependencies.md#licences).

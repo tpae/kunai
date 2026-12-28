@@ -36,7 +36,8 @@ than one version.
 
 - An **account** is the profile key derived from your seed. Pins are not
   linked to it unless you link them: `kunai claim <link>`, or
-  `kunai publish --account`. Linking is per pin and needs both the pin key
+  `kunai publish --account`. An agent's seed (`kunai key agent`) links its new pins to
+  its own account unasked; `--account=false` does not. Linking is per pin and needs both the pin key
   and the account key; `kunai unclaim <link>` undoes it.
 - A **linked pin** gets its account's plan. An **unlinked pin** gets the
   default plan.
@@ -151,7 +152,8 @@ accounts_per_address_per_day = 20
   restart starts them again.
 - **The lifetime** counts from the pin's last version, or from the day the instance
   first ran with this limit if that is later. One use of a share link by anybody
-  ends it for good. The app and the CLI say the date when a pin is published, and
+  ends it for good. The app and the CLI say the date when a pin is published, the CLI
+  also when there is none, and
   `kunai claim <link>` or the app's button keeps the pin.
 - A pin's own page is only for its owner and does not count as opening it.
 - A client links the pin that holds the list of its owner's pins to itself, so that

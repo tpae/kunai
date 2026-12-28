@@ -67,7 +67,7 @@ if ! docker info >/dev/null 2>&1; then
   for _ in $(seq 30); do docker info >/dev/null 2>&1 && break; sleep 1; done
 fi
 docker image inspect "$KUBO_IMAGE" >/dev/null 2>&1 || docker pull "$KUBO_IMAGE"
-docker compose version >/dev/null 2>&1 || echo "warning: docker compose is missing; scripts/m7-compose.sh needs it" >&2
+docker compose version >/dev/null 2>&1 || echo "warning: docker compose is missing; scripts/compose-test.sh needs it" >&2
 
 echo
 echo "Done. Export these before scripts/verify.sh:"

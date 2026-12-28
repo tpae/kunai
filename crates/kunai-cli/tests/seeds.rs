@@ -130,3 +130,130 @@ fn another_machine_of_the_owner_finds_the_agents() {
     assert_eq!(a.ok(&["key", "agent"]), "ci-1");
     assert_eq!(a.ok(&["--agent", "ci-1", "key", "agent"]), "helper");
 }
+
+const GOES: &str = "This pin will not be kept";
+const STAYS: &str = "This pin will be kept";
+
+/// The one line that says whether what was published is kept.
+#[track_caller]
+fn said<'a>(err: &'a str, what: &str) -> &'a str {
+    let all: Vec<&str> = err.lines().filter(|l| l.contains(GOES) || l.contains(STAYS)).collect();
+    assert!(all.len() == 1 && all[0].contains(what), "one line, with {what:?}: {err}");
+    all[0]
+}
+
+/// A machine that holds the seed of the owner's agent `name`.
+fn machine_of(set: &watch::Set, owner: &Machine, name: &str) -> Machine {
+    let m = Machine::new(&set.srv);
+    owner.ok(&["key", "agent", name, m.dir.path().join("cfg/seed").to_str().unwrap()]);
+    m
+}
+
+#[test]
+fn what_a_first_publish_does_with_the_pin() {
+    let set = set();
+    let publish = |m: &Machine, more: &[&str]| -> (Value, String) {
+        let f = m.file("a.txt", "a\n");
+        let o = m.run(&[&["--json", "publish"], more, &[&f]].concat());
+        assert!(o.ok, "{}", o.err);
+        (serde_json::from_str(&o.out).unwrap(), o.err)
+    };
+    // A key that this machine made itself: the pin goes, unless --account.
+    let (v, err) = publish(&Machine::new(&set.srv), &[]);
+    let days = (v["removed_after"].as_u64().expect("a day") - kunai_cli::now()) / 86_400;
+    assert!((89..=90).contains(&days), "{days}");
+    let keep = format!("To keep it: kunai claim {}", s(&v["address"]));
+    assert!(said(&err, GOES).contains(&keep), "{err}");
+    let (v, err) = publish(&Machine::new(&set.srv), &["--account"]);
+    assert_eq!(v["removed_after"], Value::Null);
+    said(&err, "linked to the account of this key");
+
+    // The key of somebody's agent: the pin is kept, unless it is not to be.
+    let owner = Machine::new(&set.srv);
+    owner.ok(&["key", "new"]);
+    let agent = machine_of(&set, &owner, "bot");
+    let (first, err) = publish(&agent, &[]);
+    assert_eq!(first["removed_after"], Value::Null);
+    said(&err, "linked to the account of this key");
+    let (second, err) = publish(&agent, &["--account=false"]);
+    assert!(second["removed_after"].is_u64());
+    said(&err, GOES);
+    // Its owner sees both, linked or not.
+    let l = owner.json(&["pins", "--agent", "bot"]).to_string();
+    assert!(l.contains(s(&first["pin"])) && l.contains(s(&second["pin"])), "{l}");
+    // The owner who publishes for the agent does as the agent does.
+    let f = owner.file("b.txt", "b\n");
+    assert_eq!(owner.json(&["--agent", "bot", "publish", &f])["removed_after"], Value::Null);
+    assert!(owner.json(&["publish", &f])["removed_after"].is_u64(), "their own key is theirs");
+}
+
+#[test]
+fn whatever_an_agent_makes_a_pin_with_is_kept_and_says_so() {
+    let set = set();
+    let owner = Machine::new(&set.srv);
+    owner.ok(&["key", "new"]);
+    let agent = machine_of(&set, &owner, "bot");
+    let dir = agent.dir.path().join("work");
+    common::write(&dir, &[("a.md", "# a\n"), ("b.md", "# b\n")]);
+
+    let o = agent.run(&["publish", dir.to_str().unwrap()]);
+    said(&o.err, STAYS);
+    let folder = id(&o.out);
+    let o = agent.run(&["update", &folder, dir.to_str().unwrap()]);
+    said(&o.err, STAYS);
+    let text = agent.ok(&["publish", dir.join("a.md").to_str().unwrap()]);
+    let o = agent.run(&["update", &text, dir.join("b.md").to_str().unwrap()]);
+    said(&o.err, STAYS);
+
+    // From the variable too, which is where a CI job has it.
+    let key = std::fs::read_to_string(agent.dir.path().join("cfg/seed")).unwrap();
+    let mut c = Machine::new(&set.srv).command(&["publish", dir.join("a.md").to_str().unwrap()]);
+    let o = c.env("KUNAI_SEED", key.trim()).output().unwrap();
+    said(&String::from_utf8_lossy(&o.stderr), STAYS);
+
+    // A fork, of a text and of a repository, and a first push.
+    let link = owner.ok(&["publish", "--share", "1d", dir.join("a.md").to_str().unwrap()]);
+    assert!(link.contains("/s/"));
+    let pin = s(&owner.json(&["pins"])[0]["pin"]).to_string();
+    let link = owner.ok(&["share", &pin, "--allow-fork"]);
+    let o = agent.run_with(&["fork"], Some(&link), "");
+    said(&o.err, STAYS);
+    let o = agent.run_with(&["fork", "--account=false"], Some(&link), "");
+    said(&o.err, GOES);
+
+    let git = |args: &[&str]| {
+        let mut c = std::process::Command::new("git");
+        c.current_dir(&dir).args(["-c", "user.name=a", "-c", "user.email=a@example.com"]).args(args);
+        agent.surroundings(&mut c);
+        let bin = std::path::Path::new(env!("CARGO_BIN_EXE_kunai")).parent().unwrap().to_path_buf();
+        let path = std::env::var_os("PATH").unwrap();
+        c.env("PATH", std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path))).unwrap());
+        let o = c.output().unwrap();
+        assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stderr).into_owned()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "one"]);
+    let remote = agent.ok(&["new"]);
+    // A dry run links nothing.
+    let count = || -> u64 {
+        let db = rusqlite::Connection::open(std::path::Path::new(&set.data).join("kunai.db")).unwrap();
+        db.query_row("SELECT count(*) FROM claims WHERE pin != account", [], |r| r.get(0)).unwrap()
+    };
+    let before = count();
+    git(&["push", "-n", &remote, "main"]);
+    assert_eq!(count(), before);
+    said(&git(&["push", &remote, "main"]), STAYS);
+    assert_eq!(count(), before + 1);
+    git(&["commit", "-q", "--allow-empty", "-m", "two"]);
+    said(&git(&["push", &remote, "main"]), STAYS);
+    let repo = remote.rsplit('/').next().unwrap();
+    let link = agent.ok(&["share", repo, "--allow-fork"]);
+    let o = agent.run_with(&["fork"], Some(&link), "");
+    said(&o.err, STAYS);
+    let o = agent.run_with(&["--json", "fork", "--account=false"], Some(&link), "");
+    said(&o.err, GOES);
+    let v: Value = serde_json::from_str(&o.out).unwrap();
+    assert!(v["removed_after"].is_u64(), "a fork that git made says so too: {v}");
+}

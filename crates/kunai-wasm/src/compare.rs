@@ -2,7 +2,7 @@
 //! folders that differ, level by level, and every one is checked and opened
 //! here. Folders that are the same block are not read.
 
-use crate::{EntryOut, R, Step, Version, answer, cid, entry_out, err, kind_name};
+use crate::{EntryOut, R, Step, Version, answer, cid, entry_out, err};
 use kunai_core::cids::{self, Cid};
 use kunai_core::tree::{self, Child, Kind};
 use serde::Serialize;
@@ -125,7 +125,7 @@ impl Compare {
             return;
         }
         let same_bytes = matches!((&old, &new), (Some(a), Some(b)) if a.entry.git == b.entry.git);
-        let same = same_bytes && matches!((&old, &new), (Some(a), Some(b)) if kind_name(a) == kind_name(b));
+        let same = same_bytes && matches!((&old, &new), (Some(a), Some(b)) if tree::kind_name(a) == tree::kind_name(b));
         if same {
             return;
         }

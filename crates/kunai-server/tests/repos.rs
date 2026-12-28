@@ -1,6 +1,9 @@
 //! Repositories on a real kunai-server in-process: staged uploads, tree
 //! publishes, reference counting that follows links, unpinning, plans and
 //! accounts. With KUNAI_TEST_KUBO set, Kubo pins are checked too.
+//!
+//! Longer than 1,000 lines on purpose: each file of tests is a program of its own
+//! to link and has its helpers here, and the gates name tests by their file.
 
 use kunai_cli::Instance;
 use kunai_cli::repo::{self, FileNode, TreeDraft};
@@ -35,7 +38,7 @@ fn config_dir() {
 /// and one server's garbage collection there deletes blocks another has put
 /// but not pinned yet. An instance has its node to itself, so tests that use
 /// Kubo take turns; without it they run side by side.
-struct Turn(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+struct Turn(#[expect(dead_code, reason = "held until it is dropped")] std::sync::MutexGuard<'static, ()>);
 
 thread_local!(static MY_TURN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
 

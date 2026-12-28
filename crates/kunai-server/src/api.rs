@@ -142,11 +142,6 @@ struct Head {
     ipns: Vec<u8>,
 }
 
-/// Nobody here can check another signature than the pin's own.
-pub fn signed_once(r: &impl Signed) -> ApiResult<()> {
-    if r.signed_once() { Ok(()) } else { Err(ApiError::bad("a record has one signature, by the pin's key")) }
-}
-
 fn verify_head_and_ipns(head: &[u8], ipns: &[u8]) -> ApiResult<Head> {
     if head.len() > kunai_core::MAX_HEAD {
         return Err(ApiError::new(
@@ -158,7 +153,6 @@ fn verify_head_and_ipns(head: &[u8], ipns: &[u8]) -> ApiResult<Head> {
     let record = HeadRecord::read(head)?;
     let pin = record.pin_id()?;
     record.check_shape()?;
-    signed_once(&record)?;
     if !fits(record.seq) {
         return Err(ApiError::bad("the head record's seq is out of range"));
     }
@@ -299,7 +293,6 @@ struct Incoming {
 fn incoming(s: &AppState, head: &Head, v: BatchVersion) -> ApiResult<Incoming> {
     let cid = cids::cbor_cid(&v.version);
     let record: VersionRecord = verify::verify_version(&head.pin, &cid, &v.version)?;
-    signed_once(&record)?;
     if record.schema != head.record.schema {
         return Err(ApiError::bad("a new version has the schema of the head record it comes with"));
     }

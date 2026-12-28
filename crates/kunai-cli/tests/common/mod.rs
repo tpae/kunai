@@ -1,5 +1,5 @@
 //! A server in this process and machines that run the `kunai` command.
-#![allow(dead_code)]
+#![allow(dead_code, reason = "every test file has this module, and each uses a part of it")]
 
 use kunai_server::{AppState, Config};
 use std::path::Path;

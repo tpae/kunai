@@ -33,7 +33,7 @@ fn a_text_is_forked_when_its_link_allows_it() {
     let e = b.err(&["fork", &no]);
     assert!(e.contains("does not allow") && e.contains("--allow-fork") && e.contains("who gave you the link"), "{e}");
     assert!(!e.contains(no.rsplit('/').next().unwrap()));
-    assert_eq!(b.json(&["pins"]), json!([]));
+    assert!(!b.dir.path().join("cfg/seed").exists(), "not even a key was made");
 
     let yes = a.ok(&["share", "--allow-fork", pin]);
     let f = b.json(&["fork", &yes]);

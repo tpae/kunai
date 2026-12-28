@@ -17,7 +17,7 @@ use kunai_core::keys::{NodeKey, Seed};
 use kunai_core::pinid::PinId;
 use kunai_core::records::Finding;
 use kunai_core::rekey;
-use kunai_core::tree::{Child, Linking};
+use kunai_core::tree::{self, Child};
 use kunai_core::verify::PinState;
 use kunai_core::wire::MAX_HAVE;
 use serde_json::Value;
@@ -127,13 +127,6 @@ pub const BATCH_BYTES: usize = 15 << 20;
 /// a refusal, and at most what a client holds in memory for each one.
 pub const STREAM_BYTES: usize = 64 << 20;
 
-pub(crate) fn links_of(cid: &Cid, bytes: &[u8]) -> Vec<Cid> {
-    if cid.codec() != kunai_core::cids::DAG_CBOR {
-        return vec![];
-    }
-    Linking::decode(bytes).map(Linking::links).unwrap_or_default()
-}
-
 impl Instance {
     /// Which of `cids` pin `index` holds, and which it has staged.
     pub fn have(&self, seed: &Seed, index: u64, cids: &[Cid]) -> Result<(HashSet<Cid>, HashSet<Cid>)> {
@@ -222,7 +215,7 @@ pub fn missing(inst: &Instance, seed: &Seed, index: u64, root: &Cid, blocks: &dy
                     need.push(*c);
                 }
                 if c.codec() == kunai_core::cids::DAG_CBOR {
-                    next.extend(links_of(c, &blocks.block(c)?));
+                    next.extend(tree::links_of(c, &blocks.block(c)?));
                 }
             }
         }
@@ -504,10 +497,11 @@ pub fn publish_tree_new(
     inst: &Instance,
     seed: &Seed,
     title: Option<String>,
-    account: bool,
+    account: impl Into<crate::Linking>,
     build: &dyn Fn(&NodeKey) -> Result<TreeDraft>,
     progress: Progress,
 ) -> Result<TreePublished> {
+    let account = account.into();
     let mut st = local_state();
     for _ in 0..64 {
         let index = st.next_index;
@@ -518,14 +512,12 @@ pub fn publish_tree_new(
             continue;
         }
         let draft = build(&build::root_key(seed, index, None).squeezing(!inst.plain))?;
-        if account {
-            inst.claim(seed, index, "claim")?;
-        }
+        let linked = account.link(inst, seed, index)?;
         match send(inst, seed, index, None, &draft, title.clone(), progress) {
             Ok((p, sent, answer)) => {
                 save_local_state(&st)?;
                 inst.record_seq(&p.pin, p.seq);
-                return Ok(TreePublished { published: published(inst, &p, &answer), sent, summary: draft.summary });
+                return Ok(TreePublished { published: published(inst, &p, &answer, linked), sent, summary: draft.summary });
             }
             Err(PublishError::Conflict(_)) => continue,
             Err(PublishError::Other(e)) => return Err(e),
@@ -556,7 +548,7 @@ pub fn update_tree(
         match send(inst, seed, index, Some(&state), &draft, title, progress) {
             Ok((p, sent, answer)) => {
                 inst.record_seq(pin, p.seq);
-                return Ok(TreePublished { published: published(inst, &p, &answer), sent, summary: draft.summary });
+                return Ok(TreePublished { published: published(inst, &p, &answer, false), sent, summary: draft.summary });
             }
             Err(PublishError::Conflict(_)) => continue,
             Err(PublishError::Other(e)) => return Err(e),

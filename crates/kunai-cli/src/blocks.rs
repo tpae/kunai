@@ -331,7 +331,7 @@ impl Shared {
         if !self.follow || cid.codec() != DAG_CBOR {
             return;
         }
-        for (i, c) in crate::repo::links_of(cid, bytes).into_iter().enumerate() {
+        for (i, c) in kunai_core::tree::links_of(cid, bytes).into_iter().enumerate() {
             let mut p = place.clone();
             p.push(i as u32);
             s.todo.insert(p, c);

@@ -239,7 +239,6 @@ pub async fn create(State(s): State<AppState>, headers: HeaderMap, addr: Addr, b
         return Err(ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "too_large", "the grant is too large"));
     }
     let g = Grant::decode(&body.grant)?;
-    crate::api::signed_once(&g)?;
     check_origin(&s, &g.origin, "share link")?;
     let pin = g.pin_id()?;
     limit_pin(&s, &pin)?;

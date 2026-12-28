@@ -21,7 +21,7 @@ pub const BREAKS_OFF: u8 = 2;
 pub const REFUSES: u8 = 3;
 
 /// It answers, and is 50 ms away.
-#[allow(dead_code)]
+#[allow(dead_code, reason = "not every test file has a store that is far away")]
 pub const FAR: u8 = 4;
 
 #[derive(Clone, Default)]

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Milestone D scale test: a 10,000-file, ~200 MiB repository with 20 more
+# Scale test: a 10,000-file, ~200 MiB repository with 20 more
 # versions, on a release build against offline Kubo. Writes the timings and
 # disk use to target/scale-report.json. Needs Docker for Kubo; without it,
 # set KUNAI_SCALE_NO_KUBO=1 to run against the block store alone.

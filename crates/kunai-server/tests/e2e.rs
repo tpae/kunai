@@ -2,6 +2,9 @@
 //! plain HTTP. With KUNAI_TEST_KUBO set (an offline Kubo RPC URL) the test
 //! also checks pinning and IPNS in Kubo, and KUNAI_TEST_GATEWAY (that Kubo's
 //! gateway) is used to verify pins with no kunai server involved.
+//!
+//! Longer than 1,000 lines on purpose: each file of tests is a program of its own
+//! to link and has its helpers here, and the gates name tests by their file.
 
 use kunai_cli::open::Reader;
 use kunai_cli::share::{self, Ask};
@@ -99,7 +102,6 @@ fn kubo() -> Option<kunai_server::kubo::Kubo> {
 /// Give a node every block an instance has: some other IPFS node that has
 /// fetched the pins, and whose gateway a reader may use. (The instance's own
 /// node holds no content.)
-#[allow(dead_code)]
 fn fetched_by(kubo: &str, cfg: &Config) {
     let db = kunai_server::db::Db::open(&format!("{}/kunai.db", cfg.data)).unwrap();
     let store = kunai_server::store::Store::open_for_tests(cfg).unwrap();

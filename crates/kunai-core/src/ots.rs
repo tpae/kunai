@@ -411,6 +411,19 @@ impl Proof {
         self.within_limits()
     }
 
+    /// One proof of what several calendars gave, and which gave none and why.
+    pub fn gather<C, E>(said: impl IntoIterator<Item = (C, std::result::Result<Proof, E>)>) -> Result<(Option<Proof>, Vec<(C, E)>)> {
+        let (mut proof, mut failed): (Option<Proof>, _) = (None, vec![]);
+        for (c, r) in said {
+            match (r, &mut proof) {
+                (Ok(p), None) => proof = Some(p),
+                (Ok(p), Some(all)) => all.join(p)?,
+                (Err(e), _) => failed.push((c, e)),
+            }
+        }
+        Ok((proof, failed))
+    }
+
     /// The calendars it names, each with the value to ask it about.
     pub fn pending(&self) -> Vec<(String, Vec<u8>)> {
         self.0.pending()

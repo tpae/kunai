@@ -36,7 +36,7 @@ const GITS: [&str; 6] = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJE
 #[derive(Clone, Copy, Debug, Default)]
 pub struct How {
     /// Link the new pin to the account first.
-    pub account: bool,
+    pub account: crate::Linking,
     /// Only the version that the link shows, also of a repository.
     pub no_history: bool,
 }
@@ -58,11 +58,12 @@ pub struct Forked {
     pub found: Vec<Finding>,
 }
 
-pub const NOT_ALLOWED: &str = "this link does not allow a fork. Ask who gave you the link for one that does: they make it with kunai share --allow-fork";
+pub const NOT_ALLOWED: &str = "this link does not allow a fork. Ask who gave you the link for one that does: they make it with kunai share --allow-fork. Do not publish a copy of it as a pin of your own instead: that is what the link does not allow";
 
 /// Run this program again without what git was told of another repository, and
 /// with a place for its files that does not depend on where it runs. `None`:
-/// there is no need to.
+/// there is no need to. On Unix it takes this program's place, so that whoever
+/// stops this one stops it (D390).
 pub fn run_clean() -> Result<Option<std::process::ExitStatus>> {
     let config = std::env::var_os("KUNAI_CONFIG_DIR").map(PathBuf::from).filter(|d| d.is_relative());
     if config.is_none() && GITS.iter().all(|g| std::env::var_os(g).is_none()) {
@@ -76,11 +77,15 @@ pub fn run_clean() -> Result<Option<std::process::ExitStatus>> {
     if let Some(d) = config {
         c.env("KUNAI_CONFIG_DIR", std::env::current_dir()?.join(d));
     }
+    #[cfg(unix)]
+    return Err(std::os::unix::process::CommandExt::exec(&mut c).into());
+    #[cfg(not(unix))]
     Ok(Some(c.status()?))
 }
 
-/// Fork what `link` shows, from its instance `from`, into a new pin on `to`.
-pub fn fork(from: &Instance, to: &Instance, seed: &Seed, link: &Link, how: How, progress: Progress) -> Result<Forked> {
+/// Fork what `link` shows, from its instance `from`, into a new pin of `seed` on
+/// `to`.
+pub fn fork(from: &Instance, to: &Instance, seed: impl FnOnce() -> Result<Seed>, link: &Link, how: How, progress: Progress) -> Result<Forked> {
     if link.path.as_deref().is_some_and(|p| !p.is_empty()) {
         bail!("a fork takes all that a link covers: give the link without a path after it");
     }
@@ -91,6 +96,8 @@ pub fn fork(from: &Instance, to: &Instance, seed: &Seed, link: &Link, how: How, 
         bail!("{NOT_ALLOWED}");
     }
     let rv = dir::open_version(from, &r)?;
+    // Not before: a refused fork leaves no new key behind.
+    let seed = &seed()?;
     let origin = Origin::new(&rv.pin, rv.cid);
     let to = Instance { with: kunai_core::build::With { forked: Some(origin.clone()), ..Default::default() }, ..Instance::new(&to.base).with_fresh(fresh()) };
     let (published, found) = if rv.whole() && !how.no_history && by_git(from, &r, &rv)? {
@@ -124,7 +131,7 @@ fn by_git(inst: &Instance, r: &Reader, rv: &dir::RepoVersion) -> Result<bool> {
 /// A plan may say how large a fork may be. Only this program knows that the pin
 /// is one: the instance is not told.
 fn check_size(to: &Instance, seed: &Seed, how: How, bytes: u64) -> Result<()> {
-    let index = if how.account { None } else { Some(index_of(seed, &crate::new_pin(to, seed)?)?) };
+    let index = if how.account.yes() { None } else { Some(index_of(seed, &crate::new_pin(to, seed)?)?) };
     let usage = to.usage(seed, index)?;
     if let Some(max) = usage["limits"]["fork_size"].as_u64().filter(|m| bytes > *m) {
         let plan = usage["plan"].as_str().unwrap_or("?");
@@ -204,7 +211,7 @@ fn look(src: &mut tree::Fetch, top: &Child) -> Result<(Summary, Vec<Finding>)> {
                 }
                 // One of several blocks is too long to be read here for this.
                 Kind::File => {
-                    let hits = dir::scan_file(&tree::read_file(src, &c)?);
+                    let hits = kunai_core::scan::scan_bytes(&tree::read_file(src, &c)?);
                     found.extend(hits.into_iter().map(|h| Finding { n: 0, path: path.clone(), line: h.line as u64, kind: h.kind.to_string() }));
                 }
                 _ => {}
@@ -285,11 +292,11 @@ fn history(from: &Instance, to: &Instance, seed: &Seed, link: &Link, r: &Reader,
     }
     let pin = crate::new_pin(to, seed)?;
     let index = index_of(seed, &pin)?;
-    if how.account {
-        to.claim(seed, index, "claim")?;
-    }
+    let linked = how.account.link(to, seed, index)?;
     let mut ours = Session::open(&Url { base: to.base.clone(), name: Name::Pin(pin) }, Arc::new(InstanceBlocks::new(&to.base)), Some(fresh()))?;
     (ours.forked, ours.progress) = (Some(origin), true);
+    // Linked above, and said by whoever asked for the fork.
+    ours.linking = None;
     let opts = Options { atomic: true, ..Default::default() };
     for (name, r) in push::push(&mut ours, &opts, &specs) {
         r.map_err(|why| {
@@ -302,6 +309,7 @@ fn history(from: &Instance, to: &Instance, seed: &Seed, link: &Link, r: &Reader,
         })?;
     }
     let (state, _, latest) = fetch::latest(to, &pin, now())?;
+    let removed_after = to.usage(seed, Some(index))?["unclaimed"]["removed_after"].as_u64();
     Ok(Published {
         pin: pin.to_string(),
         n: latest.n,
@@ -309,6 +317,7 @@ fn history(from: &Instance, to: &Instance, seed: &Seed, link: &Link, r: &Reader,
         content: latest.body_cid().to_string(),
         address: kunai_core::links::format(&to.base, &Target::Latest(pin)),
         permanent: kunai_core::links::format(&to.base, &Target::Version(state.version)),
-        removed_after: None,
+        removed_after,
+        linked,
     })
 }

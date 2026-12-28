@@ -2702,7 +2702,7 @@ export function verify_link(child_cid, child, parent_cid, parent) {
 }
 
 /**
- * Verify a version record. `pin_id` may be empty for a permanent link,
+ * Verify a version record. `pin_id` may be empty for the address of a version,
  * where the record itself names its pin.
  * @param {string} pin_id
  * @param {string} cid_s

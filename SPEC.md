@@ -18,7 +18,7 @@ The promises kunai has to keep:
 
 There is one kind of pin and one kind of link. The API is the product. IPFS is the storage underneath it.
 
-Protocol 2 replaces protocol 1 and does not read it: see [Schema versions](#schema-versions).
+Protocol 2 replaces protocol 1 and does not read it: see [Schema versions](#schema-versions). What will be called v1, and what may change after that, is in [What v1 names](#what-v1-names).
 
 ## Scope
 
@@ -43,7 +43,6 @@ Protocol 2 replaces protocol 1 and does not read it: see [Schema versions](#sche
 - Running a pin's HTML
 - AI moderation and spam detection
 - An MCP server on the instance: `kunai mcp` runs on the user's machine (see [CLI and agents](#cli-and-agents))
-- Forking a pin from a link
 
 **Reserved so later work needs no migration**
 
@@ -78,19 +77,18 @@ One `kunai-core` is used by the server, the CLI, and the browser. Hash and signa
 - **Kubo is Go.** Replacing it with a Rust libp2p node is possible later and is not worth the risk in v1.
 - **No Rust frontend framework.** Pages are server-rendered HTML. That is lighter than shipping a WASM app.
 
-**Likely crates** (pin versions at build time)
+**Crates**
 
 | Need | Crate |
 | --- | --- |
 | HTTP server | `axum`, `tokio`, `tower` |
-| Index database | SQLite through `sqlx` |
+| Index database | SQLite through `rusqlite` |
 | Block store (R2 or local disk) | `object_store` |
 | Kubo RPC | `reqwest` |
 | Signatures | `ed25519-dalek` |
 | Encryption and key derivation | `chacha20poly1305`, `hkdf`, `sha2` |
 | CIDs and records | `cid`, `multihash`, `serde_ipld_dagcbor` |
-| IPNS records | `rust-ipns`, or a small in-house encoder if it does not build for wasm32 |
-| Passkeys, server side | `webauthn-rs` |
+| IPNS records | An encoder of our own |
 | Markdown, sanitizing, highlighting | `pulldown-cmark`, `ammonia`, a lexer of our own |
 | HTML templates | `maud` |
 | CLI | `clap` |
@@ -123,7 +121,7 @@ Every pin is encrypted. No record, block, request or answer says whether a pin i
 
 **Version record**
 
-A small DAG-CBOR block, deterministically encoded and signed by the pin key. Its CID is the permanent ID of that version.
+A small DAG-CBOR block, deterministically encoded and signed by the pin key. Its CID is the ID of that version and never changes.
 
 | Field | Meaning |
 | --- | --- |
@@ -180,6 +178,22 @@ With the pin's root key it also opens the content and checks that `meta.git.id` 
 
 SQLite holds pins, versions, cached IPNS records, grants, passkey keychains, and the denylist. Pins, versions, and IPNS records can be rebuilt from the blocks. Grants, keychains, and the denylist are local to an instance. A lost grant is a dead link: the owner makes a new one.
 
+### What v1 names
+
+There are several numbers, and each counts something else. **v1 is the name of this set of them,** once it is frozen ([docs/v1-freeze.md](docs/v1-freeze.md)):
+
+| Number | Counts | In v1 |
+| --- | --- | --- |
+| Protocol | What a client and an instance say to each other: addresses under `/api/v1`, bodies, commands, share links, and how keys are derived | 2 |
+| Schema | The form of a signed record, in its `schema` | 4 is written; 2 and 3 are read |
+| Schema of request bodies, commands and claims | | 2 |
+| Layout of blocks | What is inside a file block or tree block, told by the labels of its seal | 4 is written; older ones are read |
+| Text form of a seed | `kunai-seed-v1:` | 1 |
+
+**After the freeze none of this changes.** An addition to a record or to sealed data goes into `ext`, or is an unknown key beside others that are sealed, which older readers ignore; it is named in `crit` if a reader has to understand it ([Rules for additions](#rules-for-additions)). A second kind of signature comes that way too. Every signed record and every block of v1 is read by every later kunai. A change that does not fit these rules is another protocol, under another name.
+
+**Not part of v1:** the layout of the block store on an instance (`meta/layout`), the schema of its index, and the files in a user's configuration directory. They are each program's own, and are migrated.
+
 ### Schema versions
 
 Every record and request body of this protocol says its `schema`: signed records 2, 3 or 4, all else 2. Every derivation, signature and associated-data string starts with `kunai/v2/`, and the ones added later with `kunai/v3/` or `kunai/v4/`. Protocol 1 (public pins, link keys) was never launched and is not read:
@@ -231,7 +245,11 @@ A kunai from before schema 4 does not open such a pin and shows nothing of it. I
 
 #### Signatures
 
-What is signed is the record without `sigs`, after the domain of its kind. `sigs` holds exactly one entry with `alg` `ed25519`, by the pin's key; a record without it, or with two, is refused. Entries of another `alg` are ignored, unless `crit` says otherwise. They are not under the signature, so somebody else can add one, which gives the same signed record another CID: links between records name a CID, so none of them is moved by that. An instance takes no record with more than the one entry.
+What is signed is the record without `sigs`, after the domain of its kind. `sigs` holds exactly one entry: `alg` `ed25519`, and the signature by the pin's key. **Every reader refuses a record with any other number of entries or another `alg`,** with the error `not_one_signature`: the CLI, the browser, an instance when it takes a record and when it rebuilds its index, and `fsck --read`, which reports it.
+
+The entries are not under the signature. A reader that skipped one it does not know would accept the same signed record with an entry that a stranger added, under a second CID.
+
+**A later kind of signature arrives through `crit`,** as an addition in `ext` that the Ed25519 signature covers, and never as an entry that older readers skip. A reader that does not know the name in `crit` says `needs_newer_kunai`, also when `sigs` is not what it expects.
 
 #### Every field
 
@@ -358,7 +376,7 @@ A repository pin's version names a root **tree block**. Every directory is one D
 | `exec` | The executable bit; only files may set it |
 | `git` | The git object ID of the child (blob, tree or commit), 20 bytes. 20 zero bytes for a `part` and for nothing else |
 | `epoch` | The epoch of the child's key: 0 unless the path was re-keyed. For a `part`, 0 |
-| `mode` | Left out, except where an old tool wrote another git mode than the one in the table below: `040000` for a `dir`, `100664` for a file without `exec`. Clients from before session 10 do not open a tree with such an entry |
+| `mode` | Left out, except where an old tool wrote another git mode than the one in the table below: `040000` for a `dir`, `100664` for a file without `exec`. Clients older than this field do not open a tree with such an entry |
 
 **Kinds** and the block a link names:
 
@@ -613,6 +631,7 @@ Every key a user needs derives from one 32-byte seed. The seed lives in the brow
 - **To the agent it is a seed like any other.** It has pins, an account pin and an account key of its own, and could have agents of its own. HKDF is one-way: it does not lead to its owner's seed, nor to that of another agent, and opens none of their pins.
 - **The owner derives it again from the name.** `kunai pins --agent <name>` lists the agent's pins, and `--agent <name>` before or after any command uses the agent's seed for it. `KUNAI_AGENT` does the same, for git too. The names are kept in the owner's account pin, sealed, in [`index/agents`](#what-is-in-it), so every device of the owner knows them. A name that is not there is refused, so that a typing error does not open an empty account.
 - **The file** is one that is not there yet, with mode 0600. The seed is not printed unless `--print` asks for it.
+- **The text says that it is an agent's:** `kunai-seed-v1:…#agent`. The mark is no part of the key, and every reader of a seed takes the text with it or without. A machine that uses such a seed, and an owner who uses `--agent`, links each new pin to the account of that seed before anything of the pin is sent, so that it is kept (see [Plans and accounts](#plans-and-accounts)). `--account=false` does not. If the instance starts no more accounts for that address today (`new_accounts`), the pin is published without one, and the command says so (D391). The instance learns that the agent's pins belong together, as with any account.
 - **Nothing the instance is sent or stores ties the agent to its owner:** no name, no common key, no claim. What it can see is what it sees of anybody: from which address requests come, and when. An owner who opens an agent's pins does it from their own address.
 - **This cannot be taken back for pins the agent already made.** Whoever has the seed can read, change and remove them. The owner can re-key them, which shuts out who had their links and not who has the seed, and can stop handing the seed out. An owner who has to be sure publishes the content again as a pin of their own.
 
@@ -1052,6 +1071,7 @@ Under `/s/` and `/api/` an error is one line of text, `<code>: <sentence>`. With
 | `invalid` | 400 | A record breaks a rule |
 | `needs_newer_kunai` | 400 | A record needs something that this kunai does not know (its `crit`): update it |
 | `signature` | 400 | A signature does not hold |
+| `not_one_signature` | 400 | A record of schema 4 has another number of signatures than one, or one of another kind |
 | `hash` | 400 | Bytes do not have the hash they are named by |
 | `missing_block` | 400 | A version names a block that was not staged |
 | `key` | 403 | A key does not open what it should |
@@ -1274,8 +1294,8 @@ The server adds what a plain store cannot: 410 for a removed block and 451 for a
 **IPNS**
 
 - **Signed by the user, published by kunai.** The client signs the record and the server puts it to the DHT through Kubo’s routing API. The server never holds a pin key.
-- **Long validity, frequent republish.** DHT nodes drop any record after 48 hours, whatever its validity says. Records are therefore signed with a validity of one year and re-put by a background task every 12 hours. Sources: [IPNS concepts](https://docs.ipfs.tech/concepts/ipns), [IPNS record spec](https://specs.ipfs.tech/ipns/ipns-record/).
-- **Renewal.** A record’s validity is refreshed whenever the author publishes or opens “your pins”, which re-signs quietly.
+- **Long validity, frequent republish.** DHT nodes drop any record after 48 hours, whatever its validity says. Records are therefore signed with a validity of 100 years and re-put by a background task every 12 hours. Sources: [IPNS concepts](https://docs.ipfs.tech/concepts/ipns), [IPNS record spec](https://specs.ipfs.tech/ipns/ipns-record/).
+- **No renewal.** Every publish signs a new record. Nothing is signed again without one, so a pin whose author is gone still resolves.
 - **Not needed for reads.** The instance answers share links from its index, not from a DHT lookup, so reads are fast.
 
 **Fallback if IPNS disappoints**
@@ -1414,7 +1434,8 @@ kunai publish notes.md             prints the pin's address; nobody else can ope
 cat context.md | kunai publish -
 kunai publish ./project            a folder
 kunai publish --share 7d notes.md  publishes, then makes a share link
-kunai publish --source <pin or link> notes.md   names what it was made with; again for more
+kunai publish --source <pin> notes.md   names what it was made with; again for more; - for the links in KUNAI_LINK
+kunai publish --account notes.md   links the pin to your account, so that it is kept
 kunai publish --after notes.md     names a recent Bitcoin block: not made before it
 kunai publish --no-compress ./logs a pin whose content is never compressed
 kunai compression <pin> [on|off]   says or changes that for blocks made from now on
@@ -1427,21 +1448,21 @@ kunai share <pin> [path]           makes a share link for the pin, or for one fi
       --label <text>               a note only you can read
       --allow-fork                 whoever has the link may make a fork
 kunai links <pin>                  lists the pin's share links
-kunai unshare <pin> <id>           revokes one (also: kunai unshare <link>)
+kunai unshare <pin> <id>           revokes one (also: kunai unshare - < link.txt)
 
 kunai stamp <pin> [--version <n>]  sends the version's hash to OpenTimestamps calendars and keeps the proof
       --upgrade                    completes a pending proof; without a pin, all on this machine
 kunai proof <pin or link>          checks it: Existed by <time>, block <height>, and the calendars
 kunai compare <A> <B>              of two pins or links: each one's block and content ID, and which block is earlier
 
-kunai fork <link> [--no-history]   a pin of your own with what the link shows, which says where it is from
+kunai fork - < link.txt            a pin of your own with what the link shows, which says where it is from
 
 kunai update <pin> notes.md        a new version; for a folder, uploads only what changed
-kunai get <pin or link>            fetches, verifies signatures and hashes, decrypts locally
-kunai get <link> -o ./copy         writes a verified copy of a folder
-kunai get <link>/files/src/a.rs    prints one file; a directory prints its listing
-kunai get <link>/files/model.bin --range 0-1023   these bytes, fetching only the blocks that hold them
-kunai wait <link>                  waits for the next version and prints it, checked as get does
+kunai get - < link.txt             fetches, verifies signatures and hashes, decrypts locally
+kunai get - -o ./copy < link.txt   writes a verified copy of a folder
+kunai get <pin>/files/src/a.rs     prints one file; a directory prints its listing
+kunai get <pin>/files/model.bin --range 0-1023   these bytes, fetching only the blocks that hold them
+kunai wait - < link.txt            waits for the next version and prints it, checked as get does
       --after <n>                  the first version after that number; default: what the link shows now
       --timeout 30s|10m|2h         gives up after this long; default: never
       --exec '<command>'           goes on, and runs the command for each new version
@@ -1470,6 +1491,9 @@ kunai account | claim | unclaim    your account's plan and usage; link pins to i
 - `verify` also prints the **content ID**, the git ID that the version holds for what was opened: of a file its blob ID, of a folder its tree ID. Two pins with the same content have the same one, whoever published them. For a folder it is what the signer states, checked as far as the names were read. The proof's result is beside it, does not change whether `verify` passes, and is `not asked` with `--gateway`.
 - `verify --gateway` reads blocks and IPNS records from any public IPFS gateway. For a share link the grant still comes from the instance; the owner needs no instance at all.
 - **`wait`** asks with the lookup ID alone. When the instance says that the pin's record changed, the CLI reads the record and the version and checks them as `get` does; the versions between are given one by one. It ends with 0 after printing a version, with **3** when `--timeout` ran out, with 1 when the link ended or anything failed (2 is a bad command line). An instance that is away is asked again for five minutes. `--exec` runs `sh -c '<command>'` with the content on standard input, or the JSON form with `--json`, and `KUNAI_NUMBER`, `KUNAI_VERSION` and `KUNAI_PIN` in its environment, never the link; a command that fails ends the wait.
+- **A link that is an argument** works all the same. The command says once, on standard error, how to do without (D393).
+- **Whether the pin is kept.** `publish`, `update`, `fork` and `git push` say on one line of standard error whether the instance keeps the pin, and if not, on which day it goes and how to keep it: `kunai claim`. `--account` links a new pin to the account of the key; `--account=false` does not, where an agent's seed would (see [Agent seeds](#agent-seeds)).
+- **A new link** is to be passed on, and the last line on standard error says so: a model takes what a command printed for something that its reader saw (D392).
 - **The first run.** `publish` on a machine with no key makes one, readable by its owner alone, says once on standard error where the file is and how to back it up, and never prints the seed. Several that start at once make one key between them.
 - **Directories.** `publish` and `update` take a directory. `.git` is always skipped. Left out by default, with a line that says what and how many: what `.gitignore` files name (in any directory, with git's rules; global excludes and `.git/info/exclude` are not read), system files, files that may hold secrets such as `.env`, dependencies and build output. The list is `kunai-core::pick`, the same as the browser's folder chooser. `--include-all` keeps all of them; `--no-ignore` keeps only what `.gitignore` names. `update` uses the same rules, so a pin made with `--include-all` is updated with it. Names are normalized to NFC and must be valid names; non-UTF-8 names are refused. Symlinks are stored as symlinks, never followed; other special files are skipped with a note. Empty directories are left out, as in git.
 - **Files over 256 KiB** stay on the disk until they are sent (see [Big files](#big-files)).
@@ -1517,8 +1541,9 @@ kunai account | claim | unclaim    your account's plan and usage; link pins to i
 - **The key** stays in the key file or `KUNAI_SEED`, where the command reads it. No tool prints it.
 - **What a tool cannot do.** There is no argument for `--allow-secrets`, for `--accept-rollback` or for writing a file. A person can do these on the command line. An unknown argument is refused, and no value is read as an option.
 - **Content from a share link** is put between two lines with a random word and called data from another party, not instructions. This is a hint to the model, not a barrier.
+- **`account`** of `publish` and `fork` is `--account` or `--account=false`. Left out, the machine's seed decides, as on the command line.
 - **Links** go to the command in `KUNAI_LINK`, never as an argument, and any other argument that holds one is refused.
-- **A client that goes away** before the answer has its call dropped: the command is stopped and nothing is answered. What it had already done stays done, a published version too.
+- **A client that goes away** before the answer has its call dropped: the command is stopped and nothing is answered. `kunai mcp` ends after what it started, so nothing runs on once it is gone. Where it is itself ended by a signal, Linux ends its commands with it; elsewhere one runs on until it is done, a `wait` for up to its `timeout_seconds`. What a call had already done stays done, a published version too.
 - **`wait`** returns after `timeout_seconds` (default 50) when nothing changed, as an ordinary result with the number to go on from.
 - **Sizes.** One result has at most 80,000 bytes of a text, then says that it was cut; `get` takes a `range`.
 

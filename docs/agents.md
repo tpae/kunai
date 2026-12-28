@@ -70,13 +70,30 @@ kunai pins --agent reviewer
 for pins the agent already made: you can re-key them and stop handing the seed out.
 The instance is not told that the agent is yours.
 
+## What is kept
+
+An instance removes a pin that is linked to no account when nobody opens it through
+a share link for some time (90 days on kunai.io; [plans.md](plans.md)).
+
+| Who publishes | With nothing said | Otherwise |
+| --- | --- | --- |
+| A key that the machine made itself, yours or an agent's | Not linked: the pin goes on the day that is printed | `--account` links it, `kunai claim <pin>` later |
+| An agent's seed from `kunai key agent` | Linked to an account of the agent's own: the pin is kept | `--account=false` does not link it |
+
+It is the same for `kunai publish`, `kunai fork`, a first `git push` and the tools.
+Every publish says on one line whether the pin will be kept, and how to keep it when
+not. `kunai pins --agent <name>` shows the agent's pins to you, linked or not. Pins of
+one account are known to the instance as belonging together. The seed says that it is an
+agent's by `#agent` at its end; one that was made before this was so does not, and
+an agent with such a seed needs `--account`.
+
 ## Work on what somebody sent
 
-A share link is read-only. `kunai fork <link>` makes a pin of your own from it, if
+A share link is read-only. `kunai fork - < link.txt` makes a pin of your own from it, if
 the link was made with `kunai share --allow-fork`. The fork says where it is from to
 whoever reads it. That permission is no barrier: whoever can read can copy. In git a
 fork is another remote: fetch from the link, merge, push to the fork. To name what
-a new text was made with, without copying it: `kunai publish --source <link>`.
+a new text was made with, without copying it: `kunai publish --source -`, with the link in `KUNAI_LINK`.
 
 ## Tools over MCP
 
@@ -164,13 +181,15 @@ command -v kunai
   asks again. A client that stops a tool sooner needs a smaller
   `timeout_seconds`.
 - **A call that is given up.** If the client goes away before a tool has answered,
-  the call is dropped: the command is stopped and its answer is lost. What it had
+  the call is dropped: the command is stopped, before `kunai mcp` itself ends, and
+  its answer is lost. What it had
   done by then stays, so a `publish` may have made a pin that nobody was told of;
   `kunai pins` lists it. A client that starts again has to call again.
 - **On a shared machine** others can see the command line of a program while it
   runs. `kunai mcp` puts no link there. On the command line you need not either:
-  `kunai get -` reads the link from standard input, and every command that takes
-  a link takes it from `KUNAI_LINK` when there is no argument.
+  `kunai get - < link.txt` reads the link from standard input, and every command
+  that takes a link takes it from `KUNAI_LINK` when there is no argument. A link that
+  is an argument works, and the command says this once.
 - **Timestamps.** `share` and `stamp` send one hash to public OpenTimestamps
   calendars, and `proof` asks two public block explorers for a block header. Set
   `KUNAI_CALENDARS=off` to send none.

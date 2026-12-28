@@ -69,7 +69,7 @@ pub fn rekey(inst: &Instance, seed: &Seed, pin: &PinId, path: &str, progress: Pr
                 let on = kunai_core::names::Names::of_owner(seed, index, &state)?.default;
                 say_added(on.as_deref().unwrap_or(kunai_core::names::MAIN), p.n);
                 let above = live.into_iter().filter(|l| !core::ends(&l.path, &path) && core::ends(&path, &l.path) && l.version.is_none()).collect();
-                return Ok(Rekeyed { published: published(inst, &p, &answer), path, ended, above, sent });
+                return Ok(Rekeyed { published: published(inst, &p, &answer, false), path, ended, above, sent });
             }
             Err(PublishError::Conflict(_)) => continue,
             Err(PublishError::Other(e)) => {

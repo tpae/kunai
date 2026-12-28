@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Milestone 2: measure outside IPNS resolution over a week.
+# Measure outside IPNS resolution over a week.
 # Run on a server with a public IP and an ONLINE Kubo node (swarm port 4001
 # open on TCP and UDP). See scripts/README.md.
 #

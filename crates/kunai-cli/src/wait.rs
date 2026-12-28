@@ -167,7 +167,10 @@ pub fn text_of(src: &dyn Source, c: &Child) -> Result<Option<String>> {
 
 /// A directory's entries, as `kunai get --json` lists them.
 pub fn entries(children: &[Child]) -> Vec<serde_json::Value> {
-    children.iter().map(|c| serde_json::json!({ "name": c.entry.name, "kind": dir::kind_name(c), "size": c.entry.size, "cid": c.cid.to_string() })).collect()
+    children
+        .iter()
+        .map(|c| serde_json::json!({ "name": c.entry.name, "kind": kunai_core::tree::kind_name(c), "size": c.entry.size, "cid": c.cid.to_string() }))
+        .collect()
 }
 
 /// The exact bytes of a file, or a line for each entry of a directory.
@@ -177,7 +180,7 @@ pub fn write_plain(inst: &Instance, at: &At, out: &mut dyn Write) -> Result<()> 
         At::Dir(node) => {
             for c in dir::list(inst, node)? {
                 let slash = if c.entry.kind == Kind::Dir { "/" } else { "" };
-                writeln!(out, "{}\t{}\t{}{slash}", dir::kind_name(&c), c.entry.size, shown(&c.entry.name))?;
+                writeln!(out, "{}\t{}\t{}{slash}", kunai_core::tree::kind_name(&c), c.entry.size, shown(&c.entry.name))?;
             }
             Ok(())
         }

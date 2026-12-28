@@ -338,7 +338,7 @@ impl<'a> Book<'a> {
             let mut todo: Vec<Cid> = self.core.root().into_iter().collect();
             while let Some(c) = todo.pop() {
                 if let Some(b) = self.made.get(&c).filter(|_| !need.contains(&c)) {
-                    todo.extend(repo::links_of(&c, b));
+                    todo.extend(kunai_core::tree::links_of(&c, b));
                     need.push(c);
                 }
             }

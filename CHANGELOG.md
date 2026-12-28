@@ -11,6 +11,8 @@ The first release that is meant to be installed. Protocol 2, and records of sche
 **Update instances first, then clients.** A kunai from before does not open a pin once a newer one has changed it: it says "unsupported schema 4: made by a newer kunai" and shows nothing.
 Links go on working in a browser and with `curl`. A newer CLI cannot publish to an instance from before.
 
+**The licence is MIT.**
+
 ### Forks, sources and agents
 
 - **`kunai fork <link>`** makes a pin of your own from a share link: a text, a folder, or a repository with the same commit IDs. The link has to allow it: `kunai share --allow-fork`, or the switch in the app. That is a permission, not a barrier: whoever can read can copy.
@@ -20,6 +22,9 @@ Links go on working in a browser and with `curl`. A newer CLI cannot publish to 
 - **`kunai key agent <name> <file>`** makes a seed for one agent from yours. `kunai pins --agent <name>`, and `--agent` with any command, opens its pins. It cannot be taken back for pins the agent already made.
 - Timestamps' proofs travel with the pin. Whoever has a link gets the proof of the version it shows.
 - `kunai mcp` has `fork`.
+- **A pin that an agent makes is kept.** A seed from `kunai key agent` links its new pins to an account of its own; `--account=false` does not. Every publish says on one line whether the pin will be kept and how to keep it.
+- A link given as an argument still works, and the command says once how to keep it off the command line. After a new link is made, the last line says to pass it on.
+- `kunai fork` of a link that does not allow it makes no key on a new machine.
 - Fixed: a pin whose signed head was larger than 64 KiB, which takes some hundred branches and tags, could be written and then not read.
 
 ### For agents

@@ -1,7 +1,7 @@
 # Alert rules for Prometheus. `job="kunai"` is the operator's address
 # (127.0.0.1:8090), `job="litestream"` the replica's (127.0.0.1:8091).
 # deploy/alerts.test.yml says when each fires and when it does not, and
-# scripts/s11-alerts.sh loads them into a Prometheus with a server behind it.
+# scripts/alerts-test.sh loads them into a Prometheus with a server behind it.
 groups:
   - name: kunai
     rules:

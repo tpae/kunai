@@ -12,7 +12,7 @@ First decide what is lost, since that decides what comes back.
 
 1. If the old server may still be alive, stop it. Two servers on one store destroy blocks.
 2. Keep what is left: copy the damaged data aside before anything writes to it.
-3. On the new box, do steps 1 to 3 of [deploy](runbook-deploy.md) with the same
+3. On the new box, do steps 1 to 3 of [deploy](self-hosting.md#put-it-on-the-internet-step-by-step) with the same
    `KUNAI_PUBLIC_URL`. A new address breaks every link and every signed command.
 4. `scripts/restore.sh <directory or s3://…> --force`. It ends with `fsck` and starts the server.
 5. Remove again what was removed since the backup: compare your copy of the log with

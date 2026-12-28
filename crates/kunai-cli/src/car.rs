@@ -270,7 +270,7 @@ impl Spool {
             let (shared, src) = (shared.clone(), src.clone());
             std::thread::spawn(move || {
                 // Counted down even if this thread panics, so that nobody
-                // waits for it forever.
+                // waits for it without end.
                 struct Done(Arc<Shared>);
                 impl Drop for Done {
                     fn drop(&mut self) {

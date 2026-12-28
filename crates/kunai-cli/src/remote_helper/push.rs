@@ -39,6 +39,16 @@ use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod difference;
+mod plan;
+mod secrets;
+mod send;
+
+pub use difference::*;
+pub use plan::*;
+use secrets::*;
+use send::*;
+
 /// What became of one name.
 pub type Pushed = std::result::Result<(), String>;
 
@@ -55,189 +65,6 @@ fn short(o: &Oid) -> String {
 
 fn shown(name: &str) -> String {
     kunai_core::util::shown(name)
-}
-
-/// One name to move: from what git was told it is, to what is pushed.
-#[derive(Clone, Debug)]
-struct Move {
-    name: String,
-    force: bool,
-    from: Option<Oid>,
-    /// `None` deletes the name.
-    to: Option<Target>,
-}
-
-/// What a name will point at.
-#[derive(Clone, Debug)]
-struct Target {
-    id: Oid,
-    tags: Vec<Vec<u8>>,
-    /// The object at the end of the tags, and whether it is no commit.
-    end: Oid,
-    what: Option<String>,
-}
-
-/// Push each `[+]<src>:<dst>` spec; one result for each name.
-pub fn push(s: &mut Session, opts: &Options, specs: &[String]) -> Vec<(String, Pushed)> {
-    let mut out: Vec<(String, Pushed)> = vec![];
-    let mut moves = vec![];
-    match prepare(s, specs, &mut moves, &mut out) {
-        Ok(_) if moves.is_empty() || opts.atomic && out.iter().any(|(_, r)| r.is_err()) => {
-            out.extend(moves.into_iter().map(|m| (m.name, Err("refused with the others (--atomic)".into()))));
-        }
-        Ok(db) => {
-            let all: Vec<String> = moves.iter().map(|m| m.name.clone()).collect();
-            match send(s, opts, moves, db) {
-                Ok(mut refused) => {
-                    let one = opts.atomic && !refused.is_empty();
-                    for n in all {
-                        let r = match refused.remove(&n) {
-                            Some(why) => Err(why),
-                            None if one => Err("refused with the others (--atomic)".into()),
-                            None => Ok(()),
-                        };
-                        out.push((n, r));
-                    }
-                }
-                Err(e) => out.extend(all.into_iter().map(|n| (n, Err(format!("{e:#}"))))),
-            }
-        }
-        Err(e) => {
-            let done: HashSet<String> = out.iter().map(|(n, _)| n.clone()).collect();
-            let names = specs.iter().map(|s| dst(s).to_string()).filter(|n| !done.contains(n));
-            out.extend(names.map(|n| (n, Err(format!("{e:#}")))).collect::<Vec<_>>());
-        }
-    }
-    out
-}
-
-fn dst(spec: &str) -> &str {
-    let spec = spec.strip_prefix('+').unwrap_or(spec);
-    spec.split_once(':').map_or(spec, |(_, d)| d)
-}
-
-/// What each spec asks for, and what can be refused without the instance.
-fn prepare(s: &mut Session, specs: &[String], moves: &mut Vec<Move>, out: &mut Vec<(String, Pushed)>) -> Result<GitDb> {
-    let pin = s.pin;
-    let Some((seed, _)) = s.owner.clone() else {
-        if s.shared {
-            bail!("this remote is a share link, which can only be read: the pin's owner pushes to kunai://<host>/<pin id> with their key");
-        }
-        bail!(
-            "pushing to {pin} needs its key: set KUNAI_SEED or keep the key file that made the pin \
-             (the pin must be one this key made)"
-        )
-    };
-    crate::account::not_account(&seed, &pin)?;
-    s.list()?;
-    let mut db = GitDb::open()?;
-    for spec in specs {
-        let force = spec.starts_with('+');
-        let plain = spec.strip_prefix('+').unwrap_or(spec);
-        let (src, name) = plain.split_once(':').unwrap_or((plain, plain));
-        let from = s.listed.as_ref().and_then(|l| l.line(name)).map(|l| l.to.id);
-        let r = (|| {
-            if moves.iter().any(|m: &Move| m.name == name) {
-                bail!("{} is pushed twice in this command", shown(name));
-            }
-            check_ref(name)?;
-            let to = if src.is_empty() { None } else { Some(target(&mut db, src, name)?) };
-            Ok(Move { name: name.into(), force, from, to })
-        })();
-        match r {
-            Ok(m) => moves.push(m),
-            Err(e) => out.push((name.into(), Err(format!("{e:#}")))),
-        }
-    }
-    Ok(db)
-}
-
-/// The object `src` names, through its tag objects.
-fn target(db: &mut GitDb, src: &str, name: &str) -> Result<Target> {
-    let id = db.resolve(src)?.ok_or_else(|| anyhow!("{src} names nothing here"))?;
-    let (mut end, mut tags) = (id, vec![]);
-    let kind = loop {
-        let kind = db.kind(&end)?.ok_or_else(|| anyhow!("object {} is missing from this repository", short(&end)))?;
-        if kind != "tag" {
-            break kind;
-        }
-        let (_, body) = db.read(&end)?.ok_or_else(|| anyhow!("tag {} is missing", short(&end)))?;
-        end = tag_target(&body)?.0;
-        tags.push(body);
-    };
-    if name.starts_with(BRANCHES) && (kind != "commit" || !tags.is_empty()) {
-        bail!("a branch points at a commit, and {src} is a {}", if tags.is_empty() { kind.as_str() } else { "tag object" });
-    }
-    Ok(Target { id, tags, end, what: (kind != "commit").then_some(kind) })
-}
-
-/// How far back a push looks for what is there before it asks git to.
-const NEAR: usize = 64;
-
-/// The commits between `wants` and `base`, parents first, if every way back
-/// from `wants` comes to `base` within [`NEAR`] commits. Then all of them
-/// build on `base`, so it reaches none of them. Anything else is `None`,
-/// and git finds out: starting it takes longer than reading a few commits.
-fn above(db: &mut GitDb, wants: &[Oid], base: &Oid) -> Result<Option<Vec<Oid>>> {
-    let (mut out, mut seen) = (vec![], HashSet::from([*base]));
-    let mut todo: Vec<(Oid, bool)> = wants.iter().rev().map(|w| (*w, false)).collect();
-    while let Some((id, done)) = todo.pop() {
-        if done {
-            out.push(id);
-            continue;
-        }
-        if !seen.insert(id) {
-            continue;
-        }
-        let Some((_, body)) = db.read(&id)?.filter(|(kind, _)| kind == "commit") else { return Ok(None) };
-        let Ok(c) = git::parse_commit(&body) else { return Ok(None) };
-        if c.parents.is_empty() || seen.len() > NEAR {
-            return Ok(None);
-        }
-        todo.push((id, true));
-        todo.extend(c.parents.iter().rev().map(|p| (*p, false)));
-    }
-    Ok(Some(out))
-}
-
-fn is_ancestor(db: &mut GitDb, a: &Oid, b: &Oid) -> Result<bool> {
-    if above(db, &[*b], a)?.is_some() {
-        return Ok(true);
-    }
-    let st = Command::new("git").args(["merge-base", "--is-ancestor", &hex(a), &hex(b)]).stderr(Stdio::null()).status().context("running git merge-base")?;
-    Ok(st.success())
-}
-
-/// Why git's rules do not allow a move, if they do not.
-fn refuse(db: &mut GitDb, m: &Move, is_default: bool) -> Result<Option<String>> {
-    let name = shown(&m.name);
-    let Some(to) = &m.to else {
-        return Ok(is_default.then(|| {
-            format!("{name} is the default branch and cannot be deleted: make another one the default first, with `kunai branches <pin> --default <name>`")
-        }));
-    };
-    let Some(old) = m.from.as_ref().filter(|o| **o != to.id) else { return Ok(None) };
-    if m.name.starts_with(TAGS) {
-        return Ok((!m.force).then(|| "already exists: a tag moves only when forced".into()));
-    }
-    let commits = to.what.is_none() && to.tags.is_empty() && db.kind(old)?.is_some_and(|k| k == "commit");
-    let forward = commits && is_ancestor(db, old, &to.end)?;
-    Ok(if forward {
-        None
-    } else if is_default {
-        Some(format!(
-            "{name} is the default branch, and it only moves forward: {} does not build on {}. Fetch and merge or rebase first \
-             (kunai rule: no forced push to the default branch)",
-            short(&to.id),
-            short(old)
-        ))
-    } else if m.force {
-        None
-    } else if db.has(old)? {
-        Some("non-fast-forward".into())
-    } else {
-        Some("fetch first".into())
-    })
 }
 
 /// A commit checked and built, or a tree that a name leads to.
@@ -350,7 +177,7 @@ impl<'a> Pusher<'a> {
         // Pushes go to the instance even when reads come from a gateway.
         let blocks = Arc::new(Once::new(Arc::new(InstanceBlocks::new(&s.base))));
         let poster = Poster::new(&s.base);
-        let usage = poster.ask("/api/v1/usage", &mut || Ok(build::prepare_usage(&seed.pin_key(index), &s.base, crate::now())?.encode()))?;
+        let usage = usage(&poster, seed, index, &s.base)?;
         let mut p = Pusher {
             s,
             dry_run: opts.dry_run,
@@ -441,7 +268,13 @@ impl<'a> Pusher<'a> {
             );
         }
         let new = self.new_commits()?;
+        let mut linked = false;
         if self.state.is_none() {
+            if let Some(l) = self.s.linking.filter(|l| l.yes() && !self.dry_run) {
+                linked = l.link(&crate::Instance::new(&self.s.base), &self.seed, self.index)?;
+                // The account's plan is the one that counts from here on.
+                self.usage = usage(&self.poster, &self.seed, self.index, &self.s.base)?;
+            }
             self.s.note(&format!("new pin {}: nobody else can open it until `kunai share {}/p/{}` makes a link", self.s.pin, self.s.base, self.s.pin));
         }
         let extra: Vec<(Oid, String)> =
@@ -495,7 +328,9 @@ impl<'a> Pusher<'a> {
             }
             self.s.note(&format!("{at} of {} commits published", new.len()));
         }
-        crate::say_unclaimed(&self.answer, &format!("{}/p/{}", self.s.base, self.s.pin));
+        if self.s.linking.is_some() {
+            crate::say_kept(self.answer["unclaimed"]["removed_after"].as_u64(), linked, &format!("{}/p/{}", self.s.base, self.s.pin));
+        }
         Ok(())
     }
 
@@ -789,7 +624,7 @@ impl<'a> Pusher<'a> {
                 key = key.child(part, floors.at(&at));
             }
             let (child, blocks) = tree::build_file(path.rsplit('/').next()?, data, mode == "100755", &key).ok()?;
-            Some(Sealed { child, blocks, found: build::findings(path, &crate::dir::scan_file(data)) })
+            Some(Sealed { child, blocks, found: build::findings(path, &kunai_core::scan::scan_bytes(data)) })
         });
         self.ready = files.into_iter().zip(sealed).filter_map(|(f, s)| Some((f, s?))).collect();
         Ok(())
@@ -1141,385 +976,9 @@ fn rev_list(db: &mut GitDb, wants: &[Oid], have: &[Oid]) -> Result<Vec<Oid>> {
 const AHEAD: usize = 64;
 const AHEAD_BYTES: u64 = 64 << 20;
 
-/// A file that was sealed before its commit was built.
-struct Sealed {
-    child: Child,
-    blocks: Vec<Block>,
-    found: Vec<Finding>,
-}
-
-/// By path, git ID and mode.
-type Ready = HashMap<(String, Oid, String), Sealed>;
-
-/// Blocks built and not published yet.
-#[derive(Default)]
-struct Store {
-    blocks: HashMap<Cid, Vec<u8>>,
-    bytes: usize,
-    /// Trees of versions the pin has, under the keys it has now.
-    raised: HashMap<Oid, Child>,
-    large: Pieces,
-    spool: Spool,
-}
-
-impl Store {
-    fn add(&mut self, blocks: impl IntoIterator<Item = (Cid, Vec<u8>)>) {
-        for (c, b) in blocks {
-            self.bytes += b.len();
-            self.blocks.insert(c, b);
-        }
-    }
-}
-
 /// The subject line of a commit message, as the version's title.
 fn title_of(message: &[u8]) -> Option<String> {
     let line = message.split(|&b| b == b'\n').next().unwrap_or_default();
     let t: String = String::from_utf8_lossy(line).trim().chars().take(200).collect();
     (!t.is_empty()).then_some(t)
-}
-
-/// One entry of a git tree object.
-pub struct TreeEntry {
-    pub mode: String,
-    pub name: Vec<u8>,
-    pub oid: Oid,
-}
-
-fn read_tree(db: &mut GitDb, oid: &Oid) -> Result<Vec<TreeEntry>> {
-    let (kind, body) = db.read(oid)?.ok_or_else(|| anyhow!("tree {} is missing", short(oid)))?;
-    if kind != "tree" {
-        bail!("{} is a {kind}, not a tree", short(oid));
-    }
-    parse_tree(&body).with_context(|| format!("tree {}", short(oid)))
-}
-
-/// The entries of a git tree object. The repository it is from may be a
-/// stranger's.
-pub fn parse_tree(body: &[u8]) -> Result<Vec<TreeEntry>> {
-    let bad = || anyhow!("it is malformed");
-    let mut out = vec![];
-    let mut rest = body;
-    while !rest.is_empty() {
-        let sp = rest.iter().position(|&b| b == b' ').ok_or_else(bad)?;
-        let nul = rest.iter().position(|&b| b == 0).ok_or_else(bad)?;
-        if nul < sp || rest.len() < nul + 21 {
-            return Err(bad());
-        }
-        let mode = String::from_utf8_lossy(&rest[..sp]).into_owned();
-        let name = rest[sp + 1..nul].to_vec();
-        let mut id = [0u8; 20];
-        id.copy_from_slice(&rest[nul + 1..nul + 21]);
-        out.push(TreeEntry { mode, name, oid: id });
-        rest = &rest[nul + 21..];
-    }
-    Ok(out)
-}
-
-/// The scan of a push: every new or changed file of one commit, by the
-/// rules of `kunai publish` and `kunai update`.
-#[derive(Default)]
-struct Secrets {
-    /// Files read and not scanned yet: they are scanned side by side, some
-    /// megabytes at a time. Or what was found, for one that was scanned.
-    waiting: Vec<(String, std::result::Result<Vec<u8>, Vec<Finding>>)>,
-    bytes: usize,
-    found: Vec<Finding>,
-}
-
-impl Secrets {
-    const AT_ONCE: usize = 32 << 20;
-
-    fn file(&mut self, path: &str, data: Vec<u8>) {
-        self.bytes += data.len();
-        self.waiting.push((path.to_string(), Ok(data)));
-        if self.bytes >= Self::AT_ONCE {
-            self.scan();
-        }
-    }
-
-    /// A file that was scanned ahead.
-    fn scanned(&mut self, found: &[Finding]) {
-        if !found.is_empty() {
-            self.waiting.push((String::new(), Err(found.to_vec())));
-        }
-    }
-
-    /// A file that is not in memory.
-    fn large(&mut self, path: &str, data: &pieces::Content, size: u64) -> Result<()> {
-        self.scan();
-        self.found.extend(build::findings(path, &data.reader(size).and_then(pieces::scan)?));
-        Ok(())
-    }
-
-    fn scan(&mut self) {
-        let files = std::mem::take(&mut self.waiting);
-        self.bytes = 0;
-        for f in crate::par::map(&files, |(path, data)| match data {
-            Ok(data) => build::findings(path, &crate::dir::scan_file(data)),
-            Err(found) => found.clone(),
-        }) {
-            self.found.extend(f);
-        }
-    }
-
-    /// Name what was found, never the secret itself. Nobody else can open
-    /// the pin, so the push goes on; a share link that reaches it is
-    /// refused later, from the owner's note.
-    fn report(mut self, commit: &Oid) -> Vec<Finding> {
-        self.scan();
-        warn(&self.found, "", commit);
-        self.found
-    }
-}
-
-fn warn(found: &[Finding], name: &str, commit: &Oid) {
-    for f in found {
-        let path = if f.path.is_empty() { name } else { &f.path };
-        eprintln!("kunai: warning: {}:{} looks like a {} (commit {})", kunai_core::util::shown(path), f.line, f.kind, short(commit));
-    }
-    if !found.is_empty() {
-        eprintln!("kunai: only you can open this pin, so it is published; `kunai share` will ask before making a link that reaches this");
-    }
-}
-
-/// What `diff` finds, and what it needs to seal it.
-struct Found<'a, 'b> {
-    src: &'a mut Fetch<'b>,
-    /// Keys of the paths, from the version built on.
-    keys: &'a mut PathKeys,
-    changes: &'a mut Vec<Change>,
-    blocks: &'a mut HashMap<Cid, Vec<u8>>,
-    /// Blocks of large files, which wait in `spool`.
-    pieces: &'a mut Pieces,
-    least: Least,
-    spool: &'a mut Spool,
-    secrets: &'a mut Secrets,
-    ready: &'a Ready,
-}
-
-/// The changes that turn git tree `old` into `new`, with the blocks of
-/// every changed file. Directories with equal tree IDs are skipped unread.
-fn diff(db: &mut GitDb, old: Option<Oid>, new: Oid, prefix: &str, out: &mut Found) -> Result<()> {
-    if old == Some(new) {
-        return Ok(());
-    }
-    let old_entries: HashMap<Vec<u8>, (String, Oid)> = match old {
-        Some(o) => read_tree(db, &o)?.into_iter().map(|e| (e.name, (e.mode, e.oid))).collect(),
-        None => HashMap::new(),
-    };
-    let new_entries = read_tree(db, &new)?;
-    let new_names: HashSet<&[u8]> = new_entries.iter().map(|e| e.name.as_slice()).collect();
-    for name in old_entries.keys() {
-        if !new_names.contains(name.as_slice()) {
-            // Old names were stored by kunai, so they are UTF-8.
-            out.changes.push(Change::Delete(format!("{prefix}{}", String::from_utf8_lossy(name))));
-        }
-    }
-    for e in &new_entries {
-        let n = String::from_utf8(e.name.clone())
-            .map_err(|_| anyhow!("the name {:?} in {prefix:?} is not UTF-8 (kunai rule: file names are UTF-8 in NFC)", String::from_utf8_lossy(&e.name)))?;
-        let path = format!("{prefix}{n}");
-        let before = old_entries.get(&e.name);
-        if before.is_some_and(|(m, o)| *m == e.mode && *o == e.oid) {
-            continue;
-        }
-        match git::plain_mode(&e.mode) {
-            "40000" => {
-                let old_dir = match before {
-                    Some((m, o)) if git::plain_mode(m) == "40000" => Some(*o),
-                    Some(_) => {
-                        out.changes.push(Change::Delete(path.clone()));
-                        None
-                    }
-                    None => None,
-                };
-                diff(db, old_dir, e.oid, &format!("{path}/"), out)?;
-                // One that is new has the plain mode unless told.
-                if before.map_or(e.mode != "40000", |(m, _)| *m != e.mode) {
-                    out.changes.push(Change::Mode(path, e.mode.clone()));
-                }
-            }
-            "100644" | "100755" | "120000" => {
-                let key = out.keys.key(out.src, &path).map_err(|err| anyhow!("{path}: {err}"))?;
-                // Not a mode change of text that is published already.
-                let known = before.is_some_and(|(m, o)| m.starts_with("100") && *o == e.oid);
-                let made = (path.clone(), e.oid, e.mode.clone());
-                if let Some(s) = out.ready.get(&made).filter(|s| s.child.key == key && s.child.key.squeezes() == key.squeezes()) {
-                    out.least.add(&s.blocks, &Pieces::new());
-                    out.blocks.extend(s.blocks.iter().cloned());
-                    if !known {
-                        out.secrets.scanned(&s.found);
-                    }
-                    let mut c = s.child.clone();
-                    c.entry.set_mode(&e.mode);
-                    out.changes.push(Change::Put(path, c));
-                    continue;
-                }
-                let blob = db.read_blob(&e.oid, &path, out.spool)?.ok_or_else(|| anyhow!("blob {} of {path} is missing", short(&e.oid)))?;
-                let mut c = match blob {
-                    Blob::Here(data) => {
-                        let (c, b) =
-                            if e.mode == "120000" { tree::build_symlink(&n, &data, &key) } else { tree::build_file(&n, &data, e.mode == "100755", &key) }
-                                .map_err(|err| anyhow!("{path}: {err}"))?;
-                        out.least.add(&b, &Pieces::new());
-                        out.blocks.extend(b);
-                        if e.mode.starts_with("100") && !known {
-                            out.secrets.file(&path, data);
-                        }
-                        c
-                    }
-                    Blob::Kept(..) if e.mode == "120000" => bail!("{path}: a symbolic link this long cannot be stored"),
-                    Blob::Kept(data, size) => {
-                        if !known {
-                            out.secrets.large(&path, &data, size)?;
-                        }
-                        let (c, p) = pieces::file(&n, data, size, e.mode == "100755", &key, out.blocks)?;
-                        out.least.add(&[], &p);
-                        out.pieces.extend(p);
-                        c
-                    }
-                };
-                c.entry.set_mode(&e.mode);
-                out.changes.push(Change::Put(path, c));
-            }
-            // A submodule: the commit's ID, and nothing of the other repository.
-            "160000" => {
-                let key = out.keys.key(out.src, &path).map_err(|err| anyhow!("{path}: {err}"))?;
-                let (c, b) = tree::build_gitlink(&n, e.oid, &key).map_err(|err| anyhow!("{path}: {err}"))?;
-                out.blocks.extend(b);
-                out.changes.push(Change::Put(path, c));
-            }
-            m => bail!(
-                "{path} has mode {m}, which kunai cannot store (kunai rule: modes 100644, 100755, 120000, 160000 and 40000, and 100664 and 040000 of old tools)"
-            ),
-        }
-    }
-    Ok(())
-}
-
-/// Files, bytes and the largest file of git trees, for the plan check.
-/// A subtree or blob several commits share is read or looked up once.
-#[derive(Default)]
-struct TreeStats {
-    done: HashMap<Oid, Summary>,
-    sizes: HashMap<Oid, u64>,
-}
-
-impl TreeStats {
-    fn of(&mut self, db: &mut GitDb, root: &Oid) -> Result<Summary> {
-        // The trees not seen before, parents first, then the sizes of
-        // their blobs in one go.
-        let mut trees: Vec<(Oid, Vec<TreeEntry>)> = vec![];
-        let mut queued = HashSet::from([*root]);
-        let mut stack = vec![*root];
-        let mut blobs = vec![];
-        while let Some(oid) = stack.pop() {
-            if self.done.contains_key(&oid) {
-                continue;
-            }
-            let entries = read_tree(db, &oid)?;
-            for e in &entries {
-                match git::plain_mode(&e.mode) {
-                    "40000" => {
-                        if queued.insert(e.oid) {
-                            stack.push(e.oid);
-                        }
-                    }
-                    "160000" => {}
-                    _ => {
-                        if !self.sizes.contains_key(&e.oid) && queued.insert(e.oid) {
-                            blobs.push(e.oid);
-                        }
-                    }
-                }
-            }
-            trees.push((oid, entries));
-        }
-        self.sizes.extend(db.look_up(&blobs)?);
-        let trees: HashMap<Oid, Vec<TreeEntry>> = trees.into_iter().collect();
-        self.sum(&trees, root)
-    }
-
-    fn sum(&mut self, trees: &HashMap<Oid, Vec<TreeEntry>>, oid: &Oid) -> Result<Summary> {
-        if let Some(s) = self.done.get(oid) {
-            return Ok(*s);
-        }
-        let mut s = Summary::default();
-        for e in trees.get(oid).ok_or_else(|| anyhow!("tree {} was not read", short(oid)))? {
-            match git::plain_mode(&e.mode) {
-                "40000" => {
-                    let sub = self.sum(trees, &e.oid)?;
-                    s.files += sub.files;
-                    s.bytes += sub.bytes;
-                    s.largest = s.largest.max(sub.largest);
-                }
-                "160000" => {}
-                m => {
-                    let size = *self.sizes.get(&e.oid).ok_or_else(|| anyhow!("blob {} is missing", short(&e.oid)))?;
-                    s.files += 1;
-                    s.bytes += size;
-                    if m != "120000" {
-                        s.largest = s.largest.max(size);
-                    }
-                }
-            }
-        }
-        self.done.insert(*oid, s);
-        Ok(s)
-    }
-}
-
-/// Signed POSTs to the instance, paced: a rate-limited request waits as
-/// long as the instance asks (or growing pauses) and is sent again, for up
-/// to `KUNAI_PUSH_WAIT` seconds (default 900) in all.
-struct Poster {
-    base: String,
-    http: reqwest::blocking::Client,
-    patience: Patience,
-}
-
-impl Poster {
-    fn new(base: &str) -> Self {
-        Poster {
-            base: base.trim_end_matches('/').into(),
-            http: crate::remote_helper::remote::client(),
-            patience: Patience {
-                max_wait: pace::seconds("KUNAI_PUSH_WAIT", 900),
-                retries: 4,
-                setting: "KUNAI_PUSH_WAIT",
-                advice: "run git push again later: it resumes where it stopped",
-            },
-        }
-    }
-
-    /// POST a body made by `build` for every attempt: a signed command is
-    /// valid for five minutes, and a wait can be longer.
-    fn ask(&self, path: &str, build: &mut dyn FnMut() -> Result<Vec<u8>>) -> Result<Value> {
-        use crate::repo::Signed;
-        self.post(path, &mut || Ok(build()?.into()))
-    }
-
-    /// `Ok(Err(body))` for a 409 conflict.
-    fn send(&self, path: &str, build: &mut dyn FnMut() -> Result<Body>) -> Result<std::result::Result<Value, Value>> {
-        let url = format!("{}{path}", self.base);
-        let r = self.patience.send(&mut || Ok(build()?.on(self.http.post(&url)))).with_context(|| format!("POST {path}"))?;
-        let status = r.status().as_u16();
-        let v: Value = pace::json(r).unwrap_or(Value::Null);
-        let text = match status {
-            200..=299 => return Ok(Ok(v)),
-            409 => return Ok(Err(v)),
-            500..=599 => format!("POST {path}: {status}: {}", v["message"].as_str().unwrap_or("server error")),
-            _ => v["message"].as_str().map_or_else(|| format!("POST {path}: {status}"), String::from),
-        };
-        Err(pace::Refused { status, code: v["error"].as_str().map(str::to_string), text }.into())
-    }
-}
-
-impl crate::repo::Signed for Poster {
-    fn base(&self) -> &str {
-        &self.base
-    }
-    fn post(&self, path: &str, build: &mut dyn FnMut() -> Result<Body>) -> Result<Value> {
-        self.send(path, build)?.map_err(|v| anyhow!("409: {}", v["message"].as_str().unwrap_or("conflict")))
-    }
 }

@@ -1,6 +1,6 @@
 //! The recovery phrase in the CLI: offered with a new key, checked, and good
 //! for the same key on another machine.
-#![allow(clippy::unwrap_used)]
+#![expect(clippy::unwrap_used, reason = "a test fails by it")]
 
 mod common;
 use common::{Machine, start};

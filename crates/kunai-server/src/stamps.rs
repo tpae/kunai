@@ -97,15 +97,7 @@ impl Stamping {
             (c.clone(), self.answer(ask, asked.value()).await.and_then(|a| Proof::begin(asked, a).map_err(|e| e.to_string())))
         }))
         .await;
-        let (mut proof, mut failed): (Option<Proof>, _) = (None, vec![]);
-        for (c, r) in all {
-            match (r, &mut proof) {
-                (Ok(p), None) => proof = Some(p),
-                (Ok(p), Some(all)) => all.join(p)?,
-                (Err(e), _) => failed.push((c, e)),
-            }
-        }
-        Ok((proof, failed))
+        Proof::gather(all)
     }
 
     /// Ask the calendars that a pending proof names, as far as they are on
@@ -398,7 +390,7 @@ pub fn file(s: &AppState, version: &str) -> ApiResult<Response> {
 
 pub const HEADER: &str = "kunai-timestamp";
 
-/// `GET /api/v1/proofs/<anything>`: where session 14 served proofs to whoever
+/// `GET /api/v1/proofs/<anything>`: where proofs were once served to whoever
 /// knew a version. It looks nothing up, so it says the same of each.
 pub async fn closed() -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, "no_proof", "a timestamp is given to who has a share link, and to the pin's owner")

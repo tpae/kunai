@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# What a large instance costs Kubo (docs/scaling.md): <pins> real pins of
+# What a large instance costs Kubo (docs/performance.md): <pins> real pins of
 # <versions> versions each, every version waiting in the queue, and an offline
 # Kubo that has none of them. Measures how fast the queue empties, what
 # a publish costs meanwhile, how long listing the pinned set takes (what the daily

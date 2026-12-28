@@ -1,6 +1,9 @@
 // kunai browser glue. Everything that touches bytes goes through the WASM
 // module (kunai-core); this file only moves bytes between the network,
 // IndexedDB, WebAuthn and the page. No framework, no third-party code.
+//
+// Longer than 1,000 lines on purpose, like pin.js: each module is a file that the
+// server serves, hashes into every page and signs, and one more for a page to wait for.
 
 import init, * as K from './kunai_wasm.js';
 import * as book from './book.js';

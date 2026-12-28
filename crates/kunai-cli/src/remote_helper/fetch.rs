@@ -129,6 +129,9 @@ pub struct Session {
     pub listed: Option<Listed>,
     /// What a new pin is a fork of, for the first push to it.
     pub forked: Option<kunai_core::records::Origin>,
+    /// Whether a first push links the pin. `None`: the caller sees to that,
+    /// and says whether the pin is kept.
+    pub linking: Option<crate::Linking>,
     /// Root keys by epoch.
     keys: Mutex<HashMap<u64, NodeKey>>,
     /// Counters for the last fetch.
@@ -157,6 +160,7 @@ impl Session {
             progress: false,
             listed: None,
             forked: None,
+            linking: Some(crate::Linking::of(None)),
             keys: Default::default(),
             stats: Stats::default(),
         };

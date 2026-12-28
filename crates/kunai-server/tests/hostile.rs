@@ -362,6 +362,48 @@ fn numbers_the_index_cannot_hold_are_refused() {
     assert!(!s.log().contains("internal error"), "{}", s.log());
 }
 
+/// The same signed record with an entry of `sigs` more, which anybody can add,
+/// would have a second address.
+#[test]
+fn a_record_with_a_second_signature_is_refused_by_name() {
+    use kunai_core::records::{HeadRecord, SigEntry};
+    let s = Server::start(&[]);
+    let seed = Seed::generate();
+    let key = seed.pin_key(0);
+    let draft = kunai_core::build::Draft { text: b"x", meta: kunai_core::lang::meta_for("text", None), findings: vec![] };
+    let good = kunai_core::build::prepare_publish(&seed, 0, None, &draft, now()).unwrap();
+    let more = SigEntry { alg: "ml-dsa-65".into(), sig: vec![9; 3309].into() };
+    let mut v: VersionRecord = from_cbor_strict(&good.body.version).unwrap();
+    v.sigs.push(more.clone());
+    let v = to_cbor(&v);
+    let mut h: HeadRecord = from_cbor_strict(&good.body.head).unwrap();
+    h.sigs.push(more.clone());
+    let h2 = to_cbor(&h);
+    let body = |version: Vec<u8>, head: Vec<u8>| {
+        let ipns = kunai_core::ipns::IpnsRecord::sign(&key, &cbor_cid(&head), 1, now() + 1_000_000, 60_000_000_000).encode();
+        PublishBody { schema: good.body.schema, content: good.body.content.clone(), version, head, ipns }.encode()
+    };
+    let refused = |path: &str, b: Vec<u8>, what: &str| {
+        let r = http().post(s.url(path)).body(b).send().unwrap();
+        let (code, why) = (r.status().as_u16(), r.text().unwrap());
+        assert!(code == 400 && why.starts_with("not_one_signature: "), "{what}: {code} {why}");
+    };
+    // The head has to name the version, so its pin's key signs that one.
+    let mut h3: HeadRecord = from_cbor_strict(&good.body.head).unwrap();
+    h3.head = cbor_cid(&v);
+    h3.names.as_mut().unwrap().refs[0].1 = h3.head;
+    for (what, b) in [("head", body(good.body.version.clone(), h2)), ("version", body(v, to_cbor(&h3.sign_with(&key))))] {
+        refused("/api/v1/publish", b, what);
+    }
+    assert_eq!(s.count("SELECT count(*) FROM pins"), 0);
+    s.inst().publish(&good).unwrap();
+    let root = seed.root_key(0, 0);
+    let t = Terms { key: &root, path: "", route: &[], version: None, label: None, expires: None, window: None, follow: None, fork: false, forked: None };
+    let mut g = prepare_grant(&seed, 0, &s.base, &Token::generate(), &t, now()).unwrap();
+    g.sigs.push(more);
+    refused("/api/v1/grants", kunai_core::wire::GrantBody { schema: kunai_core::SCHEMA, grant: g.encode() }.encode(), "grant");
+}
+
 #[test]
 fn a_name_that_is_far_too_long_costs_nothing() {
     let s = Server::start(&[]);

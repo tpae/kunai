@@ -1,8 +1,9 @@
 [package]
 name = "kunai-tools"
-description = "Test tools: the milestone 1 exit test and the milestone 2 IPNS measurement"
+description = "Test tools: pins read through public gateways, IPNS measured from outside, load and synthetic data"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish = false
 
 [dependencies]
@@ -10,7 +11,7 @@ kunai-core.workspace = true
 kunai-cli.workspace = true
 anyhow.workspace = true
 clap.workspace = true
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["multipart", "query"] }
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true

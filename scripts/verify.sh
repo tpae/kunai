@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Milestone gates. Each gate must pass before work on the next milestone
-# starts. Usage: scripts/verify.sh lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|s13|s14|s15|all
+# starts. Usage: scripts/verify.sh lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|s13|s14|s15|s16|all
 # Requires Docker (offline Kubo), the wasm32 target, wasm-bindgen-cli, Node
 # with Playwright, and the Python venv for the reference vectors
 # (KUNAI_VECTOR_PYTHON, see crates/kunai-core/vectors/gen_vectors.py).
@@ -82,12 +82,12 @@ m1() {
   step "M1: kunai-core vectors under wasm32 (Node)"
   t -p kunai-core --target wasm32-unknown-unknown --test vectors
   step "M1: CID parity, IPNS acceptance, and a pin published to and read from offline Kubo with no kunai server"
-  scripts/m1-offline.sh
+  scripts/no-server-test.sh
 }
 
 m2() {
   step "M2: the IPNS measurement tool reports injected faults exactly (the real measurement is for a public server)"
-  scripts/m2-check.sh
+  scripts/ipns-measure-test.sh
 }
 
 m3() {
@@ -99,7 +99,7 @@ m3() {
   k -p kunai-server
   scripts/kubo-offline.sh stop
   step "M3: real binaries end to end, including recovery"
-  scripts/m3-e2e.sh
+  scripts/server-kubo-test.sh
 }
 
 # Rebuild the generated browser assets and require identical bytes, so what
@@ -148,7 +148,7 @@ m6() {
   step "M6: committed browser assets are reproducible from source"
   assets_reproducible
   step "M6: CLI: a publish warns about secrets and a share link that reaches one is refused; links turned off; no token in logs or files; key file formats"
-  scripts/m6-e2e.sh
+  scripts/share-links-test.sh
   step "M6: browser: share links: make, open, list, turn off; secret warnings (headless Chromium)"
   scripts/browser-test.sh tests/browser/m6-links.cjs
 }
@@ -165,10 +165,10 @@ m7() {
   step "M7: Docker image (set KUNAI_BUILD_CA behind a TLS-intercepting proxy)"
   scripts/docker-build.sh >/dev/null
   step "M7: self-host stack with Docker Compose: exposure, non-root, restart, backup and restore, logs"
-  scripts/m7-compose.sh
+  scripts/compose-test.sh
 }
 
-# Review fixes after milestone 7 (REPORT.md, "Review fixes"). Each test
+# Review fixes after milestone 7 (docs/history/reports/iteration-1.md, "Review fixes"). Each test
 # below failed on the code before its fix.
 fixes() {
   step "Fixes: must 1, shared blocks: reference counts, deny, codecs in Kubo, direct pins, reindex, backup; two pins share none"
@@ -205,10 +205,10 @@ fixes() {
 # Iteration 2, milestone 0: rollback detection. Both tests failed on the code before the fix.
 i2m0() {
   step "I2 M0: the CLI records the sequences it publishes; --accept-rollback after a restore; the whole recovery path"
-  scripts/m0-rollback.sh
+  scripts/rollback-test.sh
   t -p kunai-server --test e2e -- the_cli_refuses
   step "I2 M0: the browser records the sequences it publishes and asks before accepting a rollback (headless Chromium)"
-  scripts/browser-test.sh tests/browser/m0-rollback.cjs tests/browser/fixes.cjs
+  scripts/browser-test.sh tests/browser/rollback.cjs tests/browser/fixes.cjs
 }
 
 # Iteration 2, milestone B: staged uploads, held counts, GC, plans and accounts.
@@ -320,7 +320,7 @@ s6() {
   k -p kunai-server --test repos -- serving_repository_paths
   scripts/kubo-offline.sh stop
   step "S6: real binaries next to offline Kubo: secrets, links, no token in the server's log or files"
-  scripts/m6-e2e.sh
+  scripts/share-links-test.sh
 }
 
 # Session 7: re-keying and the account pin.
@@ -476,11 +476,11 @@ s11() {
   (export KUNAI_LITESTREAM_BIN; KUNAI_LITESTREAM_BIN=$(scripts/litestream.sh); s3store -p kunai-server --test replica)
   scripts/minio.sh stop
   docker image inspect kunai:local >/dev/null 2>&1 || scripts/docker-build.sh
-  scripts/s11-replica-compose.sh
+  scripts/compose-replica-test.sh
   step "S11 D: the canary; the index against the store; the alerts in a real Prometheus; proof of work"
   t -p kunai-server --test canary --test work
   t -p kunai-cli --test work
-  scripts/s11-alerts.sh
+  scripts/alerts-test.sh
   scripts/browser-test.sh "tests/browser/s11-work.cjs dark" "tests/browser/s11-work.cjs light"
   scripts/docs-test.sh
 }
@@ -565,18 +565,41 @@ s15() {
   step "S15 G: a seed for each agent"
   t -p kunai-cli --test seeds
   step "S15 H: a store of session 14, on local disk and in MinIO; and every input of the fuzz targets"
-  t -p kunai-cli --test schema3
+  t -p kunai-cli --test stores
   scripts/minio.sh start
-  s3store -p kunai-cli --test schema3
+  s3store -p kunai-cli --test stores
   scripts/minio.sh stop
   corpus
 }
+# Session 16.
+s16() {
+  step "S16 A: exactly one signature: the core, the vectors and their second implementation, an instance, fsck, stores of sessions 14 and 15"
+  t -p kunai-core --test v4
+  t -p kunai-core --test vectors -- schema_4
+  "${KUNAI_VECTOR_PYTHON:-python3}" -I crates/kunai-core/vectors/gen_schema4.py | diff -q - crates/kunai-core/vectors/schema4.json
+  t -p kunai-server --test hostile --test data -- second_signature fsck
+  t -p kunai-cli --test stores
+  step "S16 B: nothing outlives kunai mcp, ten times over"
+  for _ in $(seq 10); do t -p kunai-cli --test mcp; done
+  step "S16 C: which pins are kept, a new link, a link as an argument, a fork that is not allowed"
+  t -p kunai-core --lib -- seed_text
+  t -p kunai-cli --test seeds --test cli --test forks
+  t -p kunai-server --test abuse -- account keep_it
+  step "S16 E: the documents name what exists; every package is under the MIT licence, and what it uses allows that"
+  scripts/docs-test.sh
+  for d in . fuzz; do
+    cargo metadata --format-version 1 --no-deps --manifest-path "$d/Cargo.toml" | python3 -c 'import json,sys
+bad = [p["name"] for p in json.load(sys.stdin)["packages"] if p["license"] != "MIT"]
+sys.exit("FAIL not under MIT: " + ", ".join(bad) if bad else 0)'
+  done
+  deps
+}
 
 case "${1:-all}" in
-  i2m0) i2m0 ;; i2b) i2b ;; i2c) i2c ;; s2) s2 ;; s3) s3 ;; s4) s4 ;; s5) s5 ;; s6) s6 ;; s7) s7 ;; s8) s8 ;; s9) s9 ;; s10) s10 ;; s11) s11 ;; s12) s12 ;; s13) s13 ;; s14) s14 ;; s15) s15 ;;
+  i2m0) i2m0 ;; i2b) i2b ;; i2c) i2c ;; s2) s2 ;; s3) s3 ;; s4) s4 ;; s5) s5 ;; s6) s6 ;; s7) s7 ;; s8) s8 ;; s9) s9 ;; s10) s10 ;; s11) s11 ;; s12) s12 ;; s13) s13 ;; s14) s14 ;; s15) s15 ;; s16) s16 ;;
   fuzz) fuzz ;; lint) lint ;; deps) deps ;; debug) debug ;; release) release ;; web) web ;;
   1) m1 ;; 2) m2 ;; 3) m3 ;; 4) m4 ;; 5) m5 ;; 6) m6 ;; 7) m7 ;; fixes) fixes ;;
-  all) all lint deps debug release web fuzz m1 m2 m3 m4 m5 m6 m7 fixes i2m0 i2b i2c s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13 s14 s15 ;;
-  *) echo "usage: $0 lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|s13|s14|s15|all" >&2; exit 2 ;;
+  all) all lint deps debug release web fuzz m1 m2 m3 m4 m5 m6 m7 fixes i2m0 i2b i2c s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13 s14 s15 s16 ;;
+  *) echo "usage: $0 lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|s13|s14|s15|s16|all" >&2; exit 2 ;;
 esac
 echo; echo "verify ${1:-all}: passed"

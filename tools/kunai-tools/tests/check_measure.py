@@ -1,4 +1,4 @@
-"""Checks for scripts/m2-check.sh: compare kunai-ipns-measure's summary and
+"""Checks for scripts/ipns-measure-test.sh: compare kunai-ipns-measure's summary and
 CSV with the fake gateway's log of what it actually served.
 
 Usage: python3 -I check_measure.py <summary.json> <ipns-measure.csv> <fake.log>

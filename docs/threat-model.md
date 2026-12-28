@@ -314,7 +314,7 @@ Nothing the instance stores, logs or is sent says that one pin is a fork of anot
   its size plus 40; for a compressed one it is the compressed size plus 41, which says less about its size and
   something about its content (next section). Only grants and the owner's notes are padded.
 - **IPFS.** Once a node elsewhere has fetched a block, no removal reaches it.
-- **Availability.** One server, one database file. See [scaling.md](scaling.md).
+- **Availability.** One server, one database file. See [performance.md](performance.md#what-one-server-carries).
 - **SHA-1.** Git object IDs are SHA-1. Kunai never relies on them for integrity: every
   block is named by SHA-256 and signed. A clone is as strong as git itself.
 

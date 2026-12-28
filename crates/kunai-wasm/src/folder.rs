@@ -80,11 +80,7 @@ impl Builder {
 
 /// Possible secrets in one file: none if it is not text.
 pub fn scan(path: &str, data: &[u8]) -> Vec<Found> {
-    if data.contains(&0) {
-        return vec![];
-    }
-    let hits = std::str::from_utf8(data).map(kunai_core::scan::scan).unwrap_or_default();
-    hits.into_iter().map(|h| Found { path: path.into(), line: h.line, kind: h.kind.to_string() }).collect()
+    kunai_core::scan::scan_bytes(data).into_iter().map(|h| Found { path: path.into(), line: h.line, kind: h.kind.to_string() }).collect()
 }
 
 // --- For the page ---------------------------------------------------------------

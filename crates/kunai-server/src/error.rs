@@ -33,6 +33,7 @@ pub const CODES: &[&str] = &[
     "new_accounts",
     "no_proof",
     "not_found",
+    "not_one_signature",
     "plan_limit",
     "proof_calendar",
     "proof_invalid",
@@ -143,15 +144,12 @@ impl ApiError {
 impl From<kunai_core::Error> for ApiError {
     fn from(e: kunai_core::Error) -> Self {
         use kunai_core::Error::*;
-        let (status, code) = match &e {
-            Decrypt(_) => (StatusCode::FORBIDDEN, "key"),
-            TooLarge(_) => (StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
-            Signature(_) => (StatusCode::BAD_REQUEST, "signature"),
-            Hash(_) => (StatusCode::BAD_REQUEST, "hash"),
-            NeedsNewer(_) => (StatusCode::BAD_REQUEST, "needs_newer_kunai"),
-            _ => (StatusCode::BAD_REQUEST, "invalid"),
+        let status = match &e {
+            Decrypt(_) => StatusCode::FORBIDDEN,
+            TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
+            _ => StatusCode::BAD_REQUEST,
         };
-        ApiError::new(status, code, e.to_string())
+        ApiError::new(status, e.code(), e.to_string())
     }
 }
 
@@ -189,8 +187,8 @@ impl IntoResponse for ApiError {
     }
 }
 
-/// Whether a client asks for errors as JSON. Releases of the CLI and the git
-/// helper from before there was a choice do not say so and need it.
+/// Whether a client asks for errors as JSON. The CLI and the git helper do not
+/// say so in `Accept` and need it: they are told by their name.
 pub fn wants_json(h: &HeaderMap) -> bool {
     let is = |k, f: fn(&str) -> bool| h.get(k).and_then(|v| v.to_str().ok()).is_some_and(f);
     is(header::ACCEPT, |a| a.contains("application/json")) || is(header::USER_AGENT, |u| ["kunai-cli/", "git-remote-kunai/"].iter().any(|k| u.starts_with(k)))

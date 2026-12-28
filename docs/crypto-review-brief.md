@@ -369,21 +369,36 @@ does it matter that metadata now commits more strongly than content?
 ## 12. Signatures as a list
 
 **Built** (`records.rs`, `Signed`). `sigs = [{alg, sig}]`. Signed is `label\0 ‖ canonical DAG-CBOR of the record without sigs`. A reader wants
-exactly one entry with `alg` "ed25519", by the pin's key, and ignores entries of another `alg` unless `crit` names something it does not know.
+exactly one entry, with `alg` "ed25519", by the pin's key, and refuses every other list with `not_one_signature`. Until session 16 readers skipped entries of another `alg` and only instances refused them; nothing
+with a second entry was ever stored (D389).
 
-**Why.** Room for a second, quantum-safe signature without a new format.
+**Why.** The form has room for another algorithm without a new schema. The room is not used by adding entries: see below.
 
-**Must guarantee.** What one key signed is accepted as before. No entry changes what the record says.
+**Must guarantee.** What one key signed is accepted as before. A signed record has one address: nobody but the key's holder can make another block that a reader takes for the same record.
 
 **Not taken:** an outer envelope `{payload: bytes, signatures}`, as in DSSE or COSE. It avoids encoding the record again to check it, but every record would be bytes in bytes and none
 of the present code or vectors would carry over. Our decoder refuses what does not encode back to the same bytes, which gives the same assurance.
 
 **Attack:**
 
-- *The entries are not signed.* A stranger can add `{alg: "x", sig: …}` to a signed record and gets another CID for the same statement. Records name each other by CID, and an instance takes no
-  record with a second entry, so we found nothing that follows. Look at the IPNS record: it names a head by CID and is signed.
-- *Stripping.* Once a second signature means something, taking it away must not go unnoticed. Then `crit` has to say that it is required, and `crit` is signed.
-- `alg` is not under the signature. With one accepted algorithm that is harmless. With two, both must sign which are there.
+- *One record, two addresses.* The entry is not signed. `alg` has one accepted value, the list one length, the encoding is canonical, and the signature is checked with `verify_strict` (no `S` over the group order, no
+  small-order points). Is there another way for a stranger to get a second block out of one that is signed? The key's holder can, by signing again with another nonce; that is a second signature by the same key.
+- *Stripping.* See below: a second signature is named in `crit`, which the first one covers.
+
+### How a second signature would be covered
+
+Not built. It goes into `ext`, under a name that `crit` holds, and never into `sigs`:
+
+```
+inner   = the record with ext.pq = {alg, sig: empty}, crit ∋ "pq", without sigs
+ext.pq.sig = Sign_pq(label\0 ‖ inner)
+sigs    = [{ed25519, Sign_ed25519(label\0 ‖ the record with ext.pq.sig filled in, without sigs)}]
+```
+
+- The Ed25519 signature covers the second one, so a stranger can neither add, take away nor exchange it, and the address stays single. That holds for a scheme with random signatures too, such as hedged ML-DSA.
+- `crit` makes a reader from before refuse the record with `needs_newer_kunai`. It never shows a record whose second signature it did not check.
+- **Where it ends:** whoever breaks Ed25519 can put another outer signature on the same inner record, and so give it a second address. They cannot change what the inner record says. Links go by address,
+  so a reader of that time follows the address that a record signed by both keys names.
 
 ### How a quantum-safe key would be bound to a pin
 
@@ -464,14 +479,22 @@ The number each had before session 15 is in brackets.
 8. (9) Is a 16-byte `HKDF` output of the root key enough as a public handle for a ref name, given that names like
    `refs/heads/main` are guessed at once, and that the same handle stays until the pin is re-keyed? Since schema 4 a grant shows the handle that it follows to whoever has its lookup ID.
 9. (new) Is `HKDF(K, label ‖ n ‖ AD)` in section 11 a sound use of `info`, which RFC 5869 calls "application-specific information", for a value that has to bind?
-10. (new) Entries of `sigs` that are not ours are outside the signature (section 12). Is there a harm that we did not find?
-11. (new) Is the way to bind a quantum-safe key (section 12) worth reserving a name for before the freeze?
+10. Closed in session 16, see below.
+11. (new) Is the way to bind a quantum-safe key, and to cover its signature (section 12), worth reserving a name for before the freeze?
 
 ### Closed
 
+- **(10) Entries of `sigs` that are not ours are outside the signature. Is there a harm that we did not find?** Closed in session 16 by taking them away: every reader refuses a record whose `sigs` is not exactly one
+  Ed25519 entry by the pin's key. With an entry that is skipped, anybody could give a signed record a second address. A later signature comes through `crit` and is covered by the first (section 12). Nothing that was
+  stored had a second entry, since no instance ever took one.
 - **(3) `enc.meta` and grant bodies have random nonces and do not commit. Does anything follow?** Closed for what is written from now on: in schema 4 they commit (section 11), whatever the
   answer is. It stays open for records of schema 2 and 3, which keep their construction for ever. There our argument stands: a second root key would have to open the content too, which does commit. It does not cover a version whose tree is
   *empty*, where an owner could show two readers two titles, and nothing else.
+
+## Since session 15
+
+Session 16 changed one rule and no construction: a record has exactly one signature for every reader, not for instances alone (section 12, question 10). `schema4.json` holds 18 records that a reader must refuse; the
+second implementation refuses them too. Everything that was signed before is read as it was.
 
 ## Since session 14
 

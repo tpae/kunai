@@ -156,24 +156,38 @@ fn schema_3_takes_none_of_it() {
     assert!(read_v(&p, &both).is_err());
 }
 
+/// Entries of `sigs` are not under the signature. A reader that skipped one it
+/// does not know would take the same signed record under a second address (D389).
 #[test]
-fn one_signature_by_the_pins_key_and_others_are_ignored() {
+fn a_record_has_exactly_one_signature() {
     let p = pin();
     let key = p.seed.pin_key(0);
     let ours = p.v.sigs[0].clone();
-    let with = |sigs: Vec<SigEntry>| read_v(&p, &VersionRecord { sigs, ..p.v.clone() });
     let strange = SigEntry { alg: "ml-dsa-65".into(), sig: vec![9; 3309].into() };
-    with(vec![ours.clone(), strange.clone()]).unwrap();
-    with(vec![strange.clone(), ours.clone()]).unwrap();
-    assert!(with(vec![]).is_err());
-    assert!(with(vec![strange.clone()]).is_err());
-    assert!(with(vec![ours.clone(), ours.clone()]).is_err(), "exactly one");
     let other = Seed::generate().pin_key(0);
-    let theirs = VersionRecord { ..p.v.clone() }.sign_with(&other).sigs[0].clone();
-    assert!(with(vec![theirs]).is_err());
-    // Named in `crit`, it has to be understood.
-    let v = VersionRecord { crit: Some(vec!["ml-dsa-65".into()]), ..p.v.clone() }.sign_with(&key);
-    newer(read_v(&p, &VersionRecord { sigs: vec![v.sigs[0].clone(), strange], ..v }), "ml-dsa-65");
+    let theirs = p.v.clone().sign_with(&other).sigs[0].clone();
+    let g = grant(&p, &Token::generate(), false, None);
+    let lists = |ours: &SigEntry| {
+        let (o, s) = (ours.clone(), strange.clone());
+        [vec![], vec![s.clone()], vec![o.clone(), s.clone()], vec![s, o.clone()], vec![o.clone(), o.clone()], vec![o, theirs.clone()]]
+    };
+    let one = |e: Error| assert!(matches!(e, Error::NotOneSignature(_)) && e.code() == "not_one_signature", "{e:?}");
+    for sigs in lists(&ours) {
+        one(read_v(&p, &VersionRecord { sigs, ..p.v.clone() }).unwrap_err());
+    }
+    for sigs in lists(&p.h.sigs[0]) {
+        one(read_h(&p, &HeadRecord { sigs, ..p.h.clone() }).unwrap_err());
+    }
+    for sigs in lists(&g.sigs[0]) {
+        one(Grant::decode(&Grant { sigs, ..g.clone() }.encode()).unwrap_err());
+    }
+    // One entry of another key is a bad signature.
+    assert!(matches!(read_v(&p, &VersionRecord { sigs: vec![theirs], ..p.v.clone() }), Err(Error::Signature(_))));
+    // A signature of another kind comes with a name in `crit`. Who has that
+    // much is told to update, whatever else the list holds.
+    let v = VersionRecord { crit: Some(vec!["pq".into()]), ..p.v.clone() }.sign_with(&key);
+    newer(read_v(&p, &v), "pq");
+    newer(read_v(&p, &VersionRecord { sigs: vec![v.sigs[0].clone(), strange], ..v }), "pq");
 }
 
 #[test]

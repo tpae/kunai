@@ -399,7 +399,7 @@ impl Walk {
                 continue;
             };
             self.held.entry(b).or_insert((0, 0)).1 = bytes.len() as u64;
-            for l in crate::gc::links(&cid, &bytes) {
+            for l in kunai_core::tree::links_of(&cid, &bytes) {
                 let l = l.to_string();
                 self.held.entry(l.clone()).or_insert((0, 0)).0 += 1;
                 stack.push(l);

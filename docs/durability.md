@@ -1,6 +1,6 @@
 # What is on the disk when kunai says "done"
 
-An audit of every write that has to last (session 11), and what a power cut can
+An audit of every write that has to last, and what a power cut can
 still lose. `crates/kunai-server/tests/durable.rs` records the server's system
 calls and checks the order for a publish, an unpin and a restore. **Power was
 never cut**: that needs a real machine, and a disk that tells the truth about its

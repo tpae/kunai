@@ -41,6 +41,21 @@ says what the licence asks for.
 | --- | --- | --- |
 | RUSTSEC-2026-0543, `chrono` is unmaintained | No known fault. Only `object_store` uses it, to read times in an S3 store's answers | when `object_store` drops it, by 2027-03-31 |
 
+## Licences
+
+kunai is under the MIT licence ([LICENSE](../LICENSE)). `cargo deny` lets in only licences that allow use in an
+MIT program. Of the 347 crates of others that the workspace can use on any system, 311 are under MIT or offer it. The rest ask for a notice (Apache-2.0,
+BSD, ISC, Unicode-3.0, Zlib), and three for a little more:
+
+| Crate | Licence | What it asks for |
+| --- | --- | --- |
+| `cssparser`, `dtoa-short` | MPL-2.0 | Their own files stay under it, and whoever gets a program with them is told where their source is. They are used unchanged: crates.io |
+| `webpki-root-certs` | CDLA-Permissive-2.0 | Data, the Mozilla list of root certificates. The text of the licence goes along with the data |
+
+None forbids use in an MIT program. Whoever passes on a built program owes these notices to its readers. An
+archive of a release holds kunai's own licence so far and not yet those of the libraries.
+The fonts in the app are under the SIL Open Font License (`crates/kunai-server/static/fonts/licenses.txt`).
+
 ## Upgrades
 
 `cargo update`, then `scripts/verify.sh all`. The WebAssembly files change when a

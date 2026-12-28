@@ -157,7 +157,7 @@ pub fn prepare_text(seed: &Seed, index: u64, prev: &PinState, content: &[u8], wi
     next(seed, index, prev, &key, &git::single_file_tree(&o.meta, &o.text), Some(block), cid, vec![], with, now)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "the parts of one version")]
 fn next(
     seed: &Seed,
     index: u64,
@@ -187,7 +187,7 @@ fn next(
 
 /// The version that puts [`raise`]'s tree on the branch or tag `name`: the
 /// same files, on top of `rec`, the version it is at.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "the parts of one version")]
 pub fn catch_up(
     seed: &Seed,
     index: u64,

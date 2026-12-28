@@ -65,7 +65,7 @@ pub fn verify_version(pin: &PinId, cid: &Cid, bytes: &[u8]) -> Result<VersionRec
     Ok(v)
 }
 
-/// Verify a version record without knowing its pin in advance (permanent
+/// Verify a version record without knowing its pin in advance (version
 /// links name only the version CID). Returns the pin it is signed by.
 pub fn verify_version_any(cid: &Cid, bytes: &[u8]) -> Result<(PinId, VersionRecord)> {
     let v = VersionRecord::decode_verified(cid, bytes)?;

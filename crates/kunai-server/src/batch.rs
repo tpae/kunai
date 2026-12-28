@@ -147,7 +147,7 @@ fn answer(db: &crate::db::WeakDb, committed: &Receiver<Ended>) {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[expect(clippy::unwrap_used, reason = "a test fails by it")]
 mod tests {
     use super::*;
     use anyhow::{Result, bail};

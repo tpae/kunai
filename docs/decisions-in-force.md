@@ -371,6 +371,7 @@ line says what is left. What was replaced as a whole is not here.
 - **D377**: The owner's client seals finished proofs into the pin as blocks of its own when it next signs a head.
 - **D378**: Any link gives the proof of the version it shows, also a link to a single file.
 - **D379**: On request a version names a recent Bitcoin block, two below the lower tip of two sources, so it was not made before it.
+- **D400**: The first timestamp of a kunai version seen to complete, in Bitcoin block 982043, is kept as a test that needs no network.
 
 ## Operations and releases
 
@@ -421,3 +422,4 @@ line says what is left. What was replaced as a whole is not here.
 - **D371**: Trials with a real model are run by hand and a person judges them; they are in no gate.
 - **D395**: A script takes one real timestamp through Bitcoin in two runs a day apart and checks it with the official client; no gate runs it.
 - **D399**: The fuzz corpus keeps an input only if it reaches code that no other does, 4,681 files in all.
+- **D401**: The clean-up kept the corpus at the same coverage, `permanent` as a JSON field and "protocol 1" in refusals of what it made.

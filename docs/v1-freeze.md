@@ -20,7 +20,7 @@ What has to be true first. After the freeze nothing in the format changes except
 | **Exactly one signature**, for every reader | **Done:** `a_record_has_exactly_one_signature`; the CLI, the browser, the instance and `fsck` | |
 | **The vectors** of every record and every seal, made and read by a second implementation | **Done:** `v2.json`, `v4.json` and `schema4.json`, with records that have to be refused; `gen_vectors.py`, `gen_schema4.py`, `check_v4.py` | |
 | The vectors under the name v1, in a directory that never changes | Not done: they get it when the review's changes are in | Whoever does the freeze |
-| **A real completed timestamp**, checked by kunai against two sources and by the OpenTimestamps client | Begun on 2026-12-28 | Whoever runs `scripts/real-timestamp.sh finish`, a day later |
+| **A real completed timestamp**, checked by kunai against two sources and by the OpenTimestamps client | **Done:** begun 2026-12-28 17:55 UTC, in Bitcoin block 982043, mined 18:03. blockstream.info and mempool.space agree on it, and the client works out the same Merkle root. Kept as a test: `a_real_proof_of_a_version_leads_to_a_real_block` | |
 | **Stores of earlier sessions open**, sessions 8, 14 and 15 | **Done:** in every run of the tests (`crates/kunai-server/tests/fixtures/layout-1`, `crates/kunai-cli/tests/fixtures`) | |
 | The same, sessions 9 to 13 | **Done:** read, verified, given a new version and passed by `fsck --read`, once, with `scripts/older-stores.sh` | |
 | Stores of sessions 1 to 7 | Refused by name and left as they are: another protocol until session 5, another block store until session 7. None was ever deployed | The owner, if one is to be kept |

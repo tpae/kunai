@@ -78,7 +78,7 @@ here. *Deferred*: known and left. `scripts/docs-test.sh` checks that each test n
 | R2 was never used, only MinIO | medium | Needs a server | Gate `s8` with MinIO |
 | Removed content stays in backups for `--keep` nights, and on IPFS nodes that fetched it for good | medium | Deferred: documented | `a_backup_forgets_what_it_should`; [runbook-removal.md](runbook-removal.md) |
 | If the local store's directory is missing, blocks answered 404 | low | Fixed and tested: 503, and `/healthz` says it | `a_store_that_is_gone_is_an_error_and_not_a_missing_block` |
-| **No timestamp has been seen to complete.** Bitcoin takes hours, and every completed proof in the tests was made here or is the OpenTimestamps project's example | medium | Fixed, offline only: begun with the real calendars on 2026-12-28, to be finished a day later | `a_version_is_stamped_completed_and_checked`, `scripts/real-timestamp.sh` |
+| No timestamp had been seen to complete with the real calendars | medium | Fixed and tested, once: begun and completed on 2026-12-28 in Bitcoin block 982043, and checked with the official client | `a_real_proof_of_a_version_leads_to_a_real_block`, `scripts/real-timestamp.sh` |
 | Proofs since the pin's last change are in the index alone, and a `reindex` without the old index loses the blocks with proofs | low | Deferred: a client can stamp and give them again; backups hold both | [SPEC.md](../SPEC.md#where-a-proof-is) |
 | New pins were refused with space left, where a disk has space the server may not use | medium | Fixed and tested | `space_that_can_never_be_used_is_not_taken` |
 

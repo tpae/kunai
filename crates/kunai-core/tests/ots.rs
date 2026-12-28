@@ -29,6 +29,20 @@ fn header(height: u64) -> Header {
     Header::parse(f[1], f[2]).unwrap()
 }
 
+/// The first proof of a kunai version that was seen to complete, made by four
+/// public calendars (scripts/real-timestamp.sh).
+#[test]
+fn a_real_proof_of_a_version_leads_to_a_real_block() {
+    let (record, b) = (file("kunai-2026-12-28.record"), file("kunai-2026-12-28.ots"));
+    let version = cid_of(0x71, &record);
+    assert_eq!(version.to_string(), "bafyreibahiptfzlyig62qohy5cotpza3i2byvtju5horza7qd6ncotyfwq");
+    kunai_core::verify::verify_version_any(&version, &record).unwrap();
+    let p = Proof::decode(&version, &b).unwrap();
+    let e = p.check(|h| Ok(header(h))).unwrap().unwrap();
+    assert_eq!((e.block, e.time), (982_043, 1_798_481_019));
+    assert!(p.check(|_| Ok(header(523_364))).is_err(), "another block's header");
+}
+
 #[test]
 fn a_real_proof_leads_to_a_real_block() {
     let b = file("osdsp.txt.ots");

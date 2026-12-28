@@ -38,7 +38,7 @@ first line. "Iteration 1" is all before D71. The numbers D195 to D199 were never
 - [Session 13](#session-13): D354 to D361
 - [Session 14](#session-14): D362 to D371
 - [Session 15](#session-15): D372 to D388
-- [Session 16](#session-16): D389 to D399
+- [Session 16](#session-16): D389 to D401
 
 ## Process
 
@@ -4045,3 +4045,15 @@ A 304 may unwrap no key, and which branch or tag a link follows is sealed with t
 - 21,084 of 22,023 tracked files were fuzz inputs. Most were there because they passed a known edge 8 times and another 4 times. An input stays now if it reaches an edge that no other does. That is what a new run needs to begin from; it finds the counts again by itself.
 - **The aim of 1,000 files in all is not met: it is 4,681.** The smallest set that a greedy search finds has 4,569. A thousand would lose 8% of the edges, and "the coverage stays the same" was the rule and the number the aim. Packing the files into one archive for each target would meet the number and nothing else.
 - Seeds made by hand have no right of their own to stay any more. They were numbered and not named for what they hold, and most reach nothing that a found input does not.
+
+### D400: the first timestamp seen to complete is kept as a test
+
+- `scripts/real-timestamp.sh finish` completed the proof that D's `begin` had asked for: Bitcoin block 982043, mined eight minutes after it began. The record, the proof and the block's header are in `crates/kunai-core/tests/fixtures/ots`, so that every run of the tests reads a real one of ours without a network.
+- The pin was a throwaway one, its text says nothing, and its key is not in the repository.
+
+### D401: the clean-up left what cannot be shown to be unchanged
+
+- **The corpus is 4,681 files, not fewer than 1,000.** The rule was the same coverage first. Coverage by greedy choice needs 4,569; 1,000 files reach 92% of it.
+- **`kind_of` stays twice,** in the core and in `kunai-render`: the renderer does not depend on the core, and a test holds the two together. `return_freed_blocks` stays in both programs: it is one call to the allocator, which the core has no reason to know.
+- **"Protocol 1" stays in the refusals** of an old index, store or record, and in SPEC.md where it says what is refused. It is what they are.
+- **`permanent` stays** as a field of what `kunai publish --json` and the API answer: other programs read it.

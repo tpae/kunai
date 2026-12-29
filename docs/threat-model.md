@@ -76,6 +76,18 @@ The passkey does not change this. It keeps the seed from being *lost*, and from 
 thief of the instance's database; the page that asks for the passkey is the
 instance's page.
 
+### What the browser's storage says beside the seed
+
+`localStorage` has `kunai-key` (`only` or `kept`) while this browser holds a key, and `kunai-rows`, five digits: how many rows the
+lists had. The page reads them before it is painted, so that an owner does not first see a stranger's page. Whoever can
+read the storage learns that there is a key and roughly how many pins it has, which the sealed seed in IndexedDB and the size of the
+account's records beside it say already. No name, address, link or key is in them. Signing out removes both, and the next person on the device gets the page
+that everybody gets; `tests/browser/s17-key.cjs` compares the two. A flag set by hand shows empty outlines and then the same
+"private" page. It opens nothing.
+
+When one page changes to the next, the browser holds a picture of the old sidebar and title until the new page has its own, for a second at
+the most. It is in the browser's memory, never in storage, and only between two pages of this origin.
+
 ### The seed in the browser's storage
 
 The seed lies in IndexedDB, sealed with AES-GCM under a key made by WebCrypto that is

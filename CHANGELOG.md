@@ -42,6 +42,8 @@ Links go on working in a browser and with `curl`. A newer CLI cannot publish to 
 
 ### For people who publish
 
+- **The app no longer flickers.** Your own pins, lists and account open in their own shape at once, and never first as a stranger's page. Nothing jumps while a page loads.
+- What opens, arrives or leaves moves briefly and quietly, and not at all if your system asks for reduced motion.
 - **Timestamps.** `kunai stamp` has a version's hash put into the Bitcoin chain through public OpenTimestamps calendars, and `kunai proof` checks by when the version existed, without trusting the instance. `kunai share` stamps what it shares, and the app shows it under Details. The calendars, which are other parties, get one hash.
 - `kunai compare` says of two links which has the earlier block and whether their content is the same; `kunai verify` prints the content ID and the timestamp too.
 - `kunai unshare <link>` works with the link alone.

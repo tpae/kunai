@@ -1345,6 +1345,19 @@ Server-rendered pages, then plain ES modules on top. No framework, no bundler, n
 
 **What the browser keeps.** The seed, the newest records of the account pin and the operations not yet written to it are in IndexedDB; the sealed blocks it read last are in the browser's caches (its HTTP cache, and up to 1,024 blocks of at most 64 KiB in one of the app's own, which signing out deletes). Search filters that list in the browser; nothing about it is sent. Usage comes from `/api/v1/usage`, for the account and for pins of this key not linked to it, as a share of the plan's `live_bytes_per_account`. The account pin is not in the figure.
 
+**Before the first paint.** The server cannot know whether the browser that asks holds a key, so its page is for nobody. The app writes two values to the browser's `localStorage`, and a script in the page's head, `theme.js`, reads them before anything is painted:
+
+| Name | Value | Says |
+| --- | --- | --- |
+| `kunai-key` | `only` or `kept` | This browser holds a key; whether it is kept in another place too |
+| `kunai-rows` | Five digits, such as `5 1 0 5 3` | How many rows the lists had: beside every page, favorites, saved links, pins (9 at the most), and how many digits the count of pins has |
+
+- They are set when a key is made or restored and removed when it leaves the browser. They do not say whose key it is, and hold no name, address, link or key. Beside them are `kunai-theme`, `kunai-side` and `kunai-rail`: the theme, and which panels are open.
+- With `kunai-key`, the page starts in its owner's shape: the sidebar signed in, with as many rows as last time, and on `/p/` and `/v/` an outline of the bar, the content and the details in their final sizes. The outline's bars are drawn after 150 ms. What is ready takes the outline's place in one step, and nothing around it moves.
+- If the key turns out not to open the pin, "This pin is private" is shown then, once. Without `kunai-key` the server's page is shown at once, as to anybody. If a script does not load, the outlines give way to the server's page.
+- Text and content can be read before the share links, the kept-until date and the proofs are there; those come into the details together.
+- The WebAssembly is compiled while it downloads. Its SHA-256 is compared with the one the page names before anything in it runs, and a file that differs is not run. A page that needs none of it, such as a share link without a key, does not load it.
+
 **Pinning**
 
 1. The text is scanned for secrets while it is written. A finding names the line and the kind, and the button becomes "Pin anyway".
@@ -1408,6 +1421,8 @@ These pins are listed for signed-out visitors and carry a badge. Only this file 
 **The frame.** On a wide screen a sidebar holds New pin, Search, Pins, the five pins that changed last, and a menu with the account, theme, CLI, About and source. It narrows to its icons, and only its own button does that. Search is a box over the page, for pins and saved links. A pin's versions, the result of the check, its addresses on IPFS and Unpin are in one panel behind the "Details" button. The addresses are the pin's IPNS name and the CID of the version in view; an owner also reads there until when the instance keeps the pin. The sidebar and that panel stay as they were left.
 
 **The look.** Corners are square, surfaces are the page's own black or white with 1px lines between them, and nothing has a shadow. Only what is chosen or pressed is grey.
+
+**Motion.** Three durations and two curves, as custom properties in the style sheet: `--quick` 100 ms for a press, a pointer and what leaves; `--mid` 160 ms for what arrives and what opens; `--slow` 220 ms for the sidebar, the details and a phone's sheet; `--arrive` and `--leave`. Only opacity and transform are animated. Content fades in from half opacity, so it can be read from its first frame. From page to page the browser's own view transitions keep the sidebar and the bar in place, and a pin's title moves from its row to the bar; a browser without them changes the page as before. With `prefers-reduced-motion` nothing is animated and there are no view transitions. What is measured, and how, is in [docs/smoothness.md](docs/smoothness.md).
 
 **Accessibility and themes.** Dark and light, following the system until switched. Every control is a button or a link with a visible focus and is reached by keyboard; text contrast is at least 4.5 to 1. New pin is Alt+N and search is Ctrl+K or ⌘K, because browsers keep ⌘N and Ctrl+N for themselves.
 

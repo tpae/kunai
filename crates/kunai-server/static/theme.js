@@ -40,9 +40,14 @@
   // From page to page. The style sheet says what moves; this drops the sizes
   // that browsers would animate too, and holds the sidebar and the title of
   // before in their places until this page has its own.
+  // The browser may drop a move between pages at any time, on either page. Then
+  // the page changes as it did before there were any, and nothing went wrong.
+  function drops(v) { [v.ready, v.finished, v.updateCallbackDone].forEach(function (p) { if (p) p.catch(function () {}); }); }
+  addEventListener('pageswap', function (ev) { if (ev.viewTransition) drops(ev.viewTransition); });
   addEventListener('pagereveal', function (ev) {
     var v = ev.viewTransition;
     if (!v) return;
+    drops(v);
     v.ready.then(function () {
       document.getAnimations().forEach(function (a) {
         var of = (a.effect && a.effect.pseudoElement) || '';

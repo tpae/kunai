@@ -966,6 +966,10 @@ html[data-wait~="main"] .pinlist.waiting,.waiting .outline{display:block}
 .waiting .outline li{height:69px;padding:0 12px;gap:14px;border-top:1px solid var(--g1a)}
 .waiting .outline li:hover::before{opacity:0}
 .waiting .page-cap,.waiting>.cap{display:flex;padding:16px 20px 10px}
+@media (min-width:761px){
+  .waiting .outline.pins{margin:0 -32px}
+  .waiting>.cap{padding-left:0}
+}
 .waiting .outline:not(.pins) li:nth-child(6){height:32px;border:0}
 .waiting .outline:not(.pins) li:nth-child(6) span{display:none}
 html[data-wait~="main"] #types [data-type=""]{color:transparent}
@@ -1016,7 +1020,7 @@ html[data-change="wait"] :is(#text,#compose-title,#fname,.dropwords){visibility:
   html[data-own="wait"] .pinbar::after{left:20px;top:26px}
   .outline.page{inset:104px 0 0;padding:12px 20px}
   .outline.page>div,.dropwords{display:none}
-  html[data-wait~="main"] .outline.account{width:auto;padding:24px 16px 0}
+  html[data-wait~="main"] .outline.account{box-sizing:border-box;padding:24px 16px 0}
   .outline.account>div>span{width:66px;height:66px}
 }
 

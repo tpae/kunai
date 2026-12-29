@@ -335,6 +335,17 @@ line says what is left. What was replaced as a whole is not here.
 - **D352**: The details show a pin's IPNS name and a version's CID as bare addresses, and tell the owner until when the pin is kept.
 - **D353**: The sidebar lists the five pins that changed last; favorites, saved links and all pins are at /pins.
 - **D385**: The browser forks texts and folders up to 64 MiB; for more, or a repository, it shows the command.
+- **D402**: `localStorage` says whether this browser holds a key and how many rows its lists had, so that a page starts in its owner's shape; never whose key.
+- **D403**: An outline takes its place in the first frame and is drawn only after 150 ms.
+- **D404**: The WebAssembly is compiled while it downloads, and run only if its hash is the one that the page names.
+- **D405**: An own pin can be read before its share links, proofs and README are there.
+- **D406**: What fades in starts at half opacity, so that it can be read from its first frame.
+- **D407**: Panels slide by a transform; width and height are never animated.
+- **D408**: A pin's name is never stored for the next page; the browser's own picture of the old page bridges the change.
+- **D409**: The style sheet stands before the script in the head, or browsers drop some view transitions.
+- **D410**: A font that is not there in time is not swapped in later.
+- **D411**: A list that is refreshed keeps the rows that say the same.
+- **D412**: The mark for an action that takes a while is a turning square.
 
 ## Rendering and secret scanning
 
@@ -423,3 +434,4 @@ line says what is left. What was replaced as a whole is not here.
 - **D395**: A script takes one real timestamp through Bitcoin in two runs a day apart and checks it with the official client; no gate runs it.
 - **D399**: The fuzz corpus keeps an input only if it reaches code that no other does, 4,681 files in all.
 - **D401**: The clean-up kept the corpus at the same coverage, `permanent` as a JSON field and "protocol 1" in refusals of what it made.
+- **D413**: How early a page is readable is compared with the code of before on the same machine, and a frame's difference is not counted.

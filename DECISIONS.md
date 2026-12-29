@@ -39,6 +39,7 @@ first line. "Iteration 1" is all before D71. The numbers D195 to D199 were never
 - [Session 14](#session-14): D362 to D371
 - [Session 15](#session-15): D372 to D388
 - [Session 16](#session-16): D389 to D401
+- [Session 17](#session-17): D402 to D413
 
 ## Process
 
@@ -4057,3 +4058,63 @@ A 304 may unwrap no key, and which branch or tag a link follows is sealed with t
 - **`kind_of` stays twice,** in the core and in `kunai-render`: the renderer does not depend on the core, and a test holds the two together. `return_freed_blocks` stays in both programs: it is one call to the allocator, which the core has no reason to know.
 - **"Protocol 1" stays in the refusals** of an old index, store or record, and in SPEC.md where it says what is refused. It is what they are.
 - **`permanent` stays** as a field of what `kunai publish --json` and the API answer: other programs read it.
+
+## Session 17
+
+### D402: what a page may know before it is painted
+
+- Two values in `localStorage`: `kunai-key`, `only` or `kept`, and `kunai-rows`, five digits. They are read by the script in the head, which already set the theme. IndexedDB, where the seed is, cannot be read before the first paint: it only answers later.
+- `kept` or `only` is there because the sidebar has another shape for each: a key that is nowhere else has "Sign in" beside it.
+- The counts are single digits and stop at 9. More rows than that are never in view as an outline, and a number of pins would say more about a person than the page needs.
+- Both go with the key. A browser whose storage refuses to be written finds out as it goes, as before.
+
+### D403: an outline is there at once and is drawn after 150 ms
+
+- The outline takes its place in the first frame, so that nothing moves later. Its grey bars fade in after 150 ms, so that a wait that is over by then shows nothing.
+- An outline is made by the server and is in every page, out of view. It holds no data. Without the flag it is never shown.
+
+### D404: the WebAssembly is hashed after it was compiled, and before it runs
+
+- A fetch with an integrity value gives its bytes only when all of them are there, so a browser could not compile while downloading. The file is now fetched without one, compiled from the stream, and a copy of the bytes is hashed; the module is made into an instance only if the hash is the one that the page's import map names.
+- Compiling runs nothing. No export can be called, and no memory exists, before there is an instance. A test serves changed bytes and expects a refusal, as before.
+- A browser without `compileStreaming` or `crypto.subtle` does what it did: a fetch with an integrity value.
+- Fetching it from the head already was tried and taken out: it delayed the scripts that the page needs first.
+
+### D405: content waits only for what it needs
+
+- An own pin's text no longer waits for the list of pins, the share links, the proofs or a folder's README. Each comes when it is there; those of the details come together, in one step.
+
+### D406: what fades in starts at half opacity
+
+- From nothing, a text can be read a few frames later than one that is just put there. From half it can be read in its first frame, and still does not snap.
+
+### D407: panels are moved, not made wider
+
+- Width is not animated. The page takes its new shape at once, and its parts are moved by a transform from where they were. The text is laid out once and does not wrap again on the way.
+
+### D408: the title that moves is taken from the old page, not written down
+
+- The name of a pin could have been left in storage for the next page to show at once. It is sealed everywhere else, so it is not. The browser's picture of the old title and sidebar is held until the new page has them, for a second at the most.
+
+### D409: the style sheet comes before the script in the head
+
+- The script asks how wide the window is. A browser that has to answer before there is a style sheet decides, now and then, that the page wants no view transition, and drops it. In 3 of 16 loads it did; after the change in none of 15.
+- The other way round had been chosen so that the theme is set without a flash. The style sheet holds the first paint back, so there is none either way.
+
+### D410: fonts are optional
+
+- `font-display: optional`, and both fonts are asked for in the head. A font that is not there in time is not swapped in later. On a cold cache and a slow line a first visit is in the system's fonts, and the next page has ours.
+
+### D411: rows are kept, not drawn again
+
+- `rows` in `ui.js` keeps a row for as long as it says the same, so that a list which is refreshed does not blink, does not lose the keyboard's place and is not read out again. It also gives a new row room and closes up after one that goes.
+
+### D412: the mark for an action is a square
+
+- It turned once in 880 ms, longer than the longest duration. A square looks the same after a quarter of a turn, so a quarter in 220 ms is repeated and it turns as fast as before. It is linear, the one thing that is: something that goes round has no end to slow down for.
+
+### D413: times are compared with the old code, not with numbers in a file
+
+- How fast a page is depends on the machine and on what else it does. `scripts/smooth.sh times` builds the code of before and loads the same page from both in turn. A number written down on one machine would fail on another, or pass on a fast one.
+- Two browsers with the *same* program differed by 8 ms here. Later by less than one frame of 17 ms, or a twentieth, is therefore not told apart from that.
+- "Somebody else's pin" is let off: with a key, it says "private" only once the key was tried. The brief asked for that.

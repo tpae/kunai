@@ -11,13 +11,14 @@ Every script in this directory. **Needs** is what a machine must have beside Rus
 | `setup.sh` | Installs what the gates need, on Debian or Ubuntu | The network | by hand; CI runs it |
 
 The gates by what they check: `lint`, `deps`, `debug`, `release`, `web` and `fuzz`; `1` to `7`, `fixes`, `i2m0`, `i2b`, `i2c`
-and `s2` to `s16` are what each milestone and session had to pass, and keep those names.
+and `s2` to `s17` are what each milestone and session had to pass, and keep those names.
 
 ## Tests
 
 | Script | What it does | Needs | Gate |
 | --- | --- | --- | --- |
-| `browser-test.sh [test...]` | The browser tests of `tests/browser`, against a fresh server | Node, Playwright | `4` `5` `6` `fixes` `i2m0` `i2b` `i2c` `s2` `s5` `s7` to `s12` `s14` `s15` |
+| `browser-test.sh [test...]` | The browser tests of `tests/browser`, against a fresh server | Node, Playwright | `4` `5` `6` `fixes` `i2m0` `i2b` `i2c` `s2` `s5` `s7` to `s12` `s14` `s15` `s17` |
+| `smooth.sh [looks\|motion\|times]...` | How the web app loads and moves, frame by frame, and whether a page is readable as early as in the code before session 17, which it builds in a worktree ([docs/smoothness.md](../docs/smoothness.md)). `KUNAI_SMOOTH_BEFORE` names a program of before that is built already | Node, Playwright, the whole history; a machine with nothing else to do | `s17` |
 | `docs-test.sh` | The documents link to files and headings, and name settings, commands, metrics and tests, that exist | - | `s9` `s10` `s11` `s16` |
 | `agents-test.sh`, with `agents/client.mjs` | Every command of `docs/agents.md` with Claude Code and Codex, and `kunai mcp` with the client library of the protocol's authors | Node; the npm registry the first time | `s13` |
 | `rollback-test.sh` | Rollback detection with the real binaries, for a pin's owner and the holder of a link: publish, back up, publish, restore, refuse, accept, publish again | - | `i2m0` |

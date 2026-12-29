@@ -119,10 +119,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        gate: [web, "1", "2", "3", "4", "5", "6", "7", fixes, i2m0, i2b, i2c, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12]
+        gate: [web, "1", "2", "3", "4", "5", "6", "7", fixes, i2m0, i2b, i2c, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s17]
     steps:
       - uses: actions/checkout@v4
-        # Gate s5 clones the repository, which a shallow checkout refuses.
+        # Gate s5 clones the repository, which a shallow checkout refuses, and
+        # gate s17 builds the code of before it.
         with: { fetch-depth: 0 }
       - *rust
       - *cache

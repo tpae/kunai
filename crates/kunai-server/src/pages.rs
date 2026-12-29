@@ -63,9 +63,14 @@ pub fn shell(s: &AppState, title: &str, page: &str, main: Markup) -> Markup {
                 meta name="color-scheme" content="dark light";
                 title { (title) }
                 link rel="icon" href="data:,";
-                // These are a few kilobytes: whole before the first paint, not in halves.
-                @if matches!(page, "editor" | "own" | "me" | "pins") { link rel="expect" href="#end" blocking="render"; }
-                // Before the style sheet: sets the chosen theme without a flash.
+                // These start as an outline of a few kilobytes: whole before the first
+                // paint, not in halves. It costs 2 ms, so not where the first paint can be read.
+                @if matches!(page, "own" | "me" | "pins") { link rel="expect" href="#end" blocking="render"; }
+                link rel="stylesheet" href=(assets::url("style.css")) integrity=(assets::integrity("style.css"));
+                // Before anything is painted: the chosen theme, and whether this browser
+                // holds a key. After the style sheet, for which it waits: it asks how wide
+                // the window is, and a browser that has to say so without a style sheet
+                // takes it that this page wants no transition from the one before.
                 // `crossorigin`: Integrity-Policy counts a hash only on a request
                 // in CORS mode, and blocks the script without a word otherwise.
                 script src=(assets::url("theme.js")) integrity=(assets::integrity("theme.js")) crossorigin="anonymous" {}
@@ -74,7 +79,6 @@ pub fn shell(s: &AppState, title: &str, page: &str, main: Markup) -> Markup {
                 @for f in ["space-grotesk-latin-wght-normal.woff2", "jetbrains-mono-latin-wght-normal.woff2"] {
                     link rel="preload" as="font" type="font/woff2" crossorigin="anonymous" href=(assets::url(f));
                 }
-                link rel="stylesheet" href=(assets::url("style.css")) integrity=(assets::integrity("style.css"));
                 // The hashes of everything that scripts load, before the first of them.
                 script type="importmap" { (Markup::from_already_escaped(assets::import_map().into())) }
                 @for m in assets::modules(page).iter().skip(1) {

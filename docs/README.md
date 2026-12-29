@@ -34,6 +34,7 @@ the code does), [DECISIONS.md](../DECISIONS.md) (why), [CHANGELOG.md](../CHANGEL
 | [crypto-review-brief.md](crypto-review-brief.md) | For the reviewer from outside: each construction and the open questions |
 | [v1-freeze.md](v1-freeze.md) | What must be true before the format is declared v1, and who must do it |
 | [performance.md](performance.md), with samples in [bench/](bench) | How fast it is, and what one server carries |
+| [smoothness.md](smoothness.md) | What a person sees while a page of the web app loads, before and after, and every kind of motion |
 | [durability.md](durability.md) | Every write that has to last, and what a power cut can lose |
 
 ## For who works on kunai

@@ -241,6 +241,12 @@ run('s17-motion', async (browser, ok) => {
 
 /// Pictures of what the browser shows from now on, a handful of them kept.
 async function filming(cdp, name) {
+  // A picture is kept, and a share link is not to be.
+  await cdp.send('DOM.enable');
+  await cdp.send('CSS.enable');
+  const { frameTree } = await cdp.send('Page.getFrameTree');
+  const { styleSheetId } = await cdp.send('CSS.createStyleSheet', { frameId: frameTree.frame.id });
+  await cdp.send('CSS.setStyleSheetText', { styleSheetId, text: '.linkbox,.linkbox *{color:transparent!important;background:#555!important}' });
   const shots = [];
   const got = ({ data, metadata, sessionId }) => { shots.push([metadata.timestamp, data]); cdp.send('Page.screencastFrameAck', { sessionId }).catch(() => {}); };
   cdp.on('Page.screencastFrame', got);

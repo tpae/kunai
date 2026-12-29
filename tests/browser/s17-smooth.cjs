@@ -3,9 +3,10 @@
 // times. What each word below means is in docs/smoothness.md, and whether the
 // content can be read as early as before is s17-times.cjs.
 //
-// Usage: node s17-smooth.cjs <base-url> [measure|worker]
+// Usage: node s17-smooth.cjs <base-url> [measure|worker|screens <dir>]
 //   measure                 only take the numbers, fail on none of them
 //   worker                  take the times that s17-times.cjs asks for
+//   screens <dir>           pictures of each page, and of the outlines that stand in for it
 //   KUNAI_SMOOTH_OUT=<file> write them there, as JSON
 //   KUNAI_SMOOTH_RUNS=<n>   look at each load n times (1)
 //   KUNAI_SMOOTH_ONLY=<re>  only the loads whose name matches
@@ -134,6 +135,32 @@ run('s17-smooth', async (browser, ok) => {
     }
     me.clean();
     stranger.clean();
+    return;
+  }
+  if (process.argv[3] === 'screens') {
+    const dir = process.argv[4];
+    fs.mkdirSync(dir, { recursive: true });
+    for (const [window, viewport] of Object.entries(WINDOWS)) for (const theme of ['dark', 'light']) {
+      for (const [name, at] of Object.entries(pages)) {
+        const p = await (at.stranger ? stranger : me).ctx.newPage();
+        const cdp = await p.context().newCDPSession(p);
+        await p.emulateMedia({ colorScheme: theme });
+        await cdp.send('Emulation.setDeviceMetricsOverride', { ...viewport, deviceScaleFactor: 2, mobile: false });
+        const file = path.join(dir, `${name.replace(/[^a-z]+/g, '-')}-${window}${theme === 'light' ? '-light' : ''}`);
+        const shot = async (to) => fs.writeFileSync(to, Buffer.from((await cdp.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+        if (theme === 'dark' && !at.stranger && name !== 'home' && name !== 'link, with a key') {
+          await p.route('**/kunai_wasm_bg.wasm', async (r) => { await new Promise((k) => setTimeout(k, 1500)); await r.continue(); });
+          await p.goto(`${base}${at.to}`, { waitUntil: 'commit' });
+          await p.waitForTimeout(900);
+          await shot(`${file}-outline.png`);
+          await p.unrouteAll({ behavior: 'ignoreErrors' });
+        }
+        await go(p, at.to);
+        await p.waitForTimeout(700);
+        await shot(`${file}.png`);
+        await p.close();
+      }
+    }
     return;
   }
   const rows = [];

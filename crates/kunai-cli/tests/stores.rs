@@ -60,6 +60,14 @@ fn for_ever(c: &mut Config) {
     c.plans = Some(p);
 }
 
+/// A fixture holds a block that was uploaded and never published. An instance
+/// deletes one a day after the upload, which is right, and here has nothing to
+/// do with reading: in this copy it was uploaded just now.
+fn uploaded_today(data: &Path) {
+    let c = rusqlite::Connection::open(data.join("kunai.db")).unwrap();
+    assert_eq!(c.execute("UPDATE staged SET expires = unixepoch() + 86400", []).unwrap(), 1);
+}
+
 /// `fsck` reads everything and finds nothing.
 #[track_caller]
 fn sound(c: &Config) {
@@ -240,6 +248,7 @@ fn a_fixture_is_left_as_it_was_by_a_look() {
         for_ever(c);
         if c.blockstore == "local" {
             copy(&fixture("schema-3").join("data"), Path::new(&c.data));
+            uploaded_today(Path::new(&c.data));
         }
         cfg = Some(c.clone());
     });

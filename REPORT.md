@@ -111,10 +111,10 @@ With the processor slowed four times, 20 kinds of motion on a page and one from 
 | `scripts/smooth.sh looks`, four looks at each of 72 rows, and the pages cut in pieces | 9 and 3 checks, all passed |
 | `scripts/smooth.sh motion` | 4 checks, all passed |
 | `scripts/smooth.sh times`, all 72 rows | Passed; only somebody else's pin is let off |
-| `cargo test --workspace` | 574 passed, **1 failed**, 7 ignored |
+| `cargo test --workspace` | 575 passed, 0 failed, 7 ignored |
 | `scripts/verify.sh lint`, `scripts/docs-test.sh` | Passed |
 
-**The one that fails is not from this session:** `a_fixture_is_left_as_it_was_by_a_look` in `crates/kunai-cli/tests/stores.rs` fails on `f06c15ea` as well. The `schema-3` fixture holds a block that was uploaded and never published, and the instance deletes those when their day has passed. It passed at 21:41 UTC on 2026-12-28, so the test fails since then on every machine. It needs a fixture without that block, or a test that does not count it. I left it alone: it is your choice, and a check should not be loosened in passing.
+**One test failed on the way, and not because of this session:** `a_fixture_is_left_as_it_was_by_a_look` in `crates/kunai-cli/tests/stores.rs` failed on `f06c15ea` as well. The `schema-3` fixture holds a block that was uploaded and never published, and the instance deletes those when their day has passed, here at 21:41 UTC on 2026-12-28. Asked, the owner had it fixed: the test gives that upload a new day in its own copy of the store. The fixture and what the test compares are unchanged.
 
 **Not run:** Firefox, Safari, real phones, a screen reader (the test checks that there is one live region and that the focus stays), a slow or distant network, and the gates of `scripts/verify.sh` other than `lint` and the parts of `s17`. GitHub's CI has gate `s17` now; I have not seen it run.
 

@@ -35,6 +35,106 @@ export function icon(name, size, label) {
   return s;
 }
 
+/// Another icon in the same place: nothing is taken out of the page.
+export function setIcon(where, name) {
+  const u = $('use', where);
+  if (u.getAttribute('href') !== `#i-${name}`) u.setAttribute('href', `#i-${name}`);
+}
+
+/// Words, where they are not those already.
+export function say(node, words) {
+  if (node && node.textContent !== words) node.textContent = words;
+}
+
+/// A bar that fills, as the server draws it (`meter` in pages.rs).
+export function bar() {
+  const s = document.createElementNS(SVG, 'svg');
+  const r = document.createElementNS(SVG, 'rect');
+  for (const [k, v] of [['viewBox', '0 0 1 1'], ['preserveAspectRatio', 'none']]) s.setAttribute(k, v);
+  for (const [k, v] of [['width', 1], ['height', 1], ['transform', 'scale(0 1)']]) r.setAttribute(k, v);
+  s.append(r);
+  return s;
+}
+
+/// How much of a bar is filled, 0 to 1. It is scaled, not made wider.
+export const fill = (bar, part) => $('rect', bar).setAttribute('transform', `scale(${Math.max(0, Math.min(1, part || 0)).toFixed(4)} 1)`);
+
+// --- Arriving and leaving ---------------------------------------------------------
+//
+// What moves, for how long and along which curve is in the style sheet; this
+// gives and takes the classes.
+
+const root = document.documentElement;
+document.addEventListener('animationend', (ev) => { if (ev.target.classList) ev.target.classList.remove('arrive', 'room', 'close-up'); });
+
+/// Whether a part of the page is still an outline (`data-wait`, theme.js).
+export const waits = (part) => (root.dataset.wait || '').split(' ').includes(part);
+
+/// Put what is ready in the place of its outline: `nodes` fade in there.
+export function settle(part, ...nodes) {
+  const left = (root.dataset.wait || '').split(' ').filter((x) => x && x !== part);
+  if (left.length) root.dataset.wait = left.join(' '); else delete root.dataset.wait;
+  arrive(...nodes);
+}
+
+export function arrive(...nodes) {
+  for (const n of nodes) if (n) n.classList.add('arrive');
+}
+
+/// Let `node` fade out, then take it away. For everybody but the eye it is
+/// gone at once.
+export function leave(node, then = () => {}) {
+  node.inert = true;
+  node.removeAttribute('id');
+  node.classList.add('going');
+  const [a] = node.getAnimations?.().filter((x) => x.animationName === 'leave') || [];
+  const done = () => { node.remove(); then(); };
+  if (a) a.finished.then(done, done); else done();
+}
+
+/// Make the rows of `list` those of `items`, keeping every row that is there
+/// already. `nodes` is the memory of the list: a map from `key(item)` to its
+/// row. A row is drawn anew only when `sign(item)` changed. Once the list was
+/// there (`moves`), a new row fades in and the others make room, and a row
+/// that is gone fades out before they close up.
+export function rows(list, items, nodes, { key, sign, draw, moves = true }) {
+  const was = [...nodes.keys()];
+  const now = items.map(key);
+  const staying = new Set(now);
+  const gone = was.filter((k) => !staying.has(k));
+  const focus = list.contains(document.activeElement) ? document.activeElement : null;
+  const [had, tag] = [focus?.closest('li')?.dataset.id, focus?.localName];
+  const kept = was.filter((k) => staying.has(k));
+  const at = new Map(kept.map((k, i) => [k, i]));
+  const close = (from) => { if (moves) for (const k of now.slice(from)) if (at.has(k)) nodes.get(k)?.li.classList.add('close-up'); };
+  for (const k of gone) {
+    const { li } = nodes.get(k);
+    nodes.delete(k);
+    if (moves && was.length) leave(li, () => close(was.indexOf(k))); else li.remove();
+  }
+  let after = null;
+  items.forEach((item, i) => {
+    const k = now[i];
+    const s = sign(item);
+    let n = nodes.get(k);
+    const old = n?.li;
+    if (!n || n.sign !== s) {
+      n = { li: draw(item), sign: s };
+      nodes.set(k, n);
+      if (old) old.replaceWith(n.li); else if (moves && was.length) arrive(n.li);
+    }
+    // Down by what came in above it, or taken up from where it was.
+    if (moves && old && i !== at.get(k)) n.li.classList.add(i > at.get(k) ? 'room' : 'arrive');
+    let next = after ? after.nextElementSibling : list.firstElementChild;
+    while (next && next !== n.li && next.classList.contains('going')) next = next.nextElementSibling;
+    if (next !== n.li) list.insertBefore(n.li, next);
+    after = n.li;
+  });
+  // Remembered in the order in which they are shown: what is below a row that goes depends on it.
+  for (const k of now) { const n = nodes.get(k); nodes.delete(k); nodes.set(k, n); }
+  if (had && !document.activeElement?.closest?.('li')) $(tag, nodes.get(had)?.li || list)?.focus();
+}
+
 export async function copy(text) {
   try {
     await navigator.clipboard.writeText(text);
@@ -48,9 +148,11 @@ export async function copy(text) {
 export function flash(node, text, ms = 1400) {
   if (node.dataset.was === undefined) node.dataset.was = node.textContent;
   node.textContent = text;
+  arrive(node);
   clearTimeout(node.flashing);
   node.flashing = setTimeout(() => {
     node.textContent = node.dataset.was;
+    arrive(node);
     delete node.dataset.was;
   }, ms);
 }
@@ -75,9 +177,12 @@ export function human(n) {
 export const day = (ts) => new Date(ts * 1000).toISOString().slice(0, 10);
 /// The first letters of the first two words of a name, where no picture is.
 export function showInitials(disc, name) {
-  $('.ini', disc)?.remove();
   const words = (name || '').split(/\s+/).filter(Boolean).slice(0, 2);
-  if (words.length) disc.append(el('span', { class: 'ini', 'aria-hidden': 'true' }, words.map((w) => [...w][0]).join('').toUpperCase()));
+  const letters = words.map((w) => [...w][0]).join('').toUpperCase();
+  const old = $('.ini', disc);
+  if (old && letters) say(old, letters);
+  else if (old) old.remove();
+  else if (letters) disc.append(el('span', { class: 'ini', 'aria-hidden': 'true' }, letters));
 }
 
 export const short = (k) => (k.length <= 9 ? k : `${k.slice(0, 4)}…${k.slice(-4)}`);
@@ -312,10 +417,11 @@ export async function copyBy(b, text) {
   if (b.dataset.said) return good;
   const svg = $('svg', b);
   const label = b.getAttribute('aria-label');
-  const mark = icon(good ? 'check' : 'x', svg.getAttribute('width'));
+  const was = $('use', svg).getAttribute('href').slice(3);
+  const show = (name) => { setIcon(svg, name); arrive(svg); };
   b.dataset.said = 'true';
   b.setAttribute('aria-label', good ? 'Copied' : 'Copy failed');
-  svg.replaceWith(mark);
-  setTimeout(() => { mark.replaceWith(svg); b.setAttribute('aria-label', label); delete b.dataset.said; }, 1400);
+  show(good ? 'check' : 'x');
+  setTimeout(() => { show(was); b.setAttribute('aria-label', label); delete b.dataset.said; }, 1400);
   return good;
 }

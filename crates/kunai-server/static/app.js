@@ -23,5 +23,9 @@ Promise.allSettled([shell(), page ? page() : null]).then((all) => {
   const broken = all.find((r) => r.reason?.tell)?.reason;
   if (broken) $('#main').prepend(el('div', { class: 'alert broken', role: 'alert' }, icon('alert', 20), el('span', { class: 'said' }, `${broken.message}.`),
     broken.locked ? el('button', { type: 'button', class: 'ghost strong', id: 'forget-key', onclick: async () => { await kunai.signOut(); location.href = '/signin'; } }, 'Sign out') : null));
-  document.documentElement.dataset.ready = 'true';
+  // Whatever is still an outline has nothing to wait for any more.
+  const root = document.documentElement;
+  if (root.dataset.own === 'wait') delete root.dataset.own;
+  delete root.dataset.wait;
+  root.dataset.ready = 'true';
 });

@@ -3,7 +3,7 @@
 // of its address, which no browser sends. The server is asked for versions,
 // by number or by the address of their block.
 import * as kunai from './kunai.js';
-import { $, el, icon, count, size, day } from './ui.js';
+import { $, el, icon, setIcon, leave, count, size, day } from './ui.js';
 
 const BRANCHES = 'refs/heads/';
 const TAGS = 'refs/tags/';
@@ -74,7 +74,7 @@ export function refBar({ pin, names, view, path, before }) {
   let menu = null;
   const close = (back) => {
     if (!menu) return;
-    menu.remove();
+    leave(menu);
     menu = null;
     button.setAttribute('aria-expanded', 'false');
     if (back) button.focus();
@@ -94,7 +94,7 @@ export function refBar({ pin, names, view, path, before }) {
     const show = () => { const w = find.value.trim().toLowerCase(); all.replaceChildren(...[list('Branches', names.branches, w), list('Tags', names.tags, w)].filter(Boolean)); };
     find.addEventListener('input', show);
     find.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); $('a', all)?.click(); } });
-    menu = el('div', { id: 'ref-menu', role: 'group', 'aria-label': 'Branches and tags' }, find, all);
+    menu = el('div', { id: 'ref-menu', class: 'refmenu', role: 'group', 'aria-label': 'Branches and tags' }, find, all);
     menu.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { ev.stopPropagation(); close(true); } });
     show();
     bar.append(menu);
@@ -166,7 +166,7 @@ export async function comparePage({ pin, access, names, sides, tip, rowOf }) {
   const box = el('section', { id: 'compare', class: 'box', 'aria-label': 'Compare' });
   $('#content').replaceChildren(box);
   $('#content').dataset.kind = 'folder';
-  $('#kind-icon').replaceChildren(icon('folder', 20));
+  setIcon($('#kind-icon'), 'folder');
   $('#refbar')?.remove();
   const recent = await kunai.history(pin, tip).more(50);
   const numbers = new Set(recent.map((x) => x.v.n));

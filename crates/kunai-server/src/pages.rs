@@ -63,11 +63,17 @@ pub fn shell(s: &AppState, title: &str, page: &str, main: Markup) -> Markup {
                 meta name="color-scheme" content="dark light";
                 title { (title) }
                 link rel="icon" href="data:,";
+                // These are a few kilobytes: whole before the first paint, not in halves.
+                @if matches!(page, "editor" | "own" | "me" | "pins") { link rel="expect" href="#end" blocking="render"; }
                 // Before the style sheet: sets the chosen theme without a flash.
                 // `crossorigin`: Integrity-Policy counts a hash only on a request
                 // in CORS mode, and blocks the script without a word otherwise.
                 script src=(assets::url("theme.js")) integrity=(assets::integrity("theme.js")) crossorigin="anonymous" {}
-                link rel="preload" as="font" type="font/woff2" crossorigin="anonymous" href=(assets::url("space-grotesk-latin-wght-normal.woff2"));
+                // Both are on every page, and a font that is not there in time is
+                // not swapped in later (`font-display: optional`).
+                @for f in ["space-grotesk-latin-wght-normal.woff2", "jetbrains-mono-latin-wght-normal.woff2"] {
+                    link rel="preload" as="font" type="font/woff2" crossorigin="anonymous" href=(assets::url(f));
+                }
                 link rel="stylesheet" href=(assets::url("style.css")) integrity=(assets::integrity("style.css"));
                 // The hashes of everything that scripts load, before the first of them.
                 script type="importmap" { (Markup::from_already_escaped(assets::import_map().into())) }
@@ -87,6 +93,7 @@ pub fn shell(s: &AppState, title: &str, page: &str, main: Markup) -> Markup {
                     a.macc href="/me" aria-label="Account" { span.disc { (icon("key", 18)) } }
                 }
                 (main)
+                div #end hidden {}
             }
         }
     }
@@ -110,8 +117,9 @@ fn side(s: &AppState, page: &str) -> Markup {
             }
             div.lists {
                 p.rebuilding role="status" hidden {}
-                section #mine hidden {
+                section #mine data-when="in" {
                     h2.cap { "Recent" }
+                    (outline("recent", 5))
                     ul #mine-list {}
                     p #mine-empty hidden { "Nothing pinned yet. Your pins will show up here." }
                 }
@@ -130,14 +138,14 @@ fn side(s: &AppState, page: &str) -> Markup {
                 a.signin href="/signin" title="Sign in" data-when="keyless" { (icon("key", 18)) span.word { "Sign in" } }
                 button.account #account type="button" popovertarget="side-menu" title="More" {
                     span.more data-when="out" { (icon("dots", 18)) span.word { "More" } }
-                    span.holder data-when="in" hidden {
+                    span.holder data-when="in" {
                         span.disc { (icon("key", 17)) }
-                        span.who { span.key {} span.usage { span.meter aria-hidden="true" { span {} } span.words {} } }
+                        span.who { span.key {} span.usage { (meter()) span.words {} } }
                     }
                 }
             }
             div.sidemenu #side-menu popover {
-                a href="/me" data-when="in" hidden { (icon("key", 18)) "Account and plan" }
+                a href="/me" data-when="in" { (icon("key", 18)) "Account and plan" }
                 button.js type="button" data-do="theme" { span.to-light { (icon("sun", 18)) } span.to-dark { (icon("moon", 18)) } span.word { "Switch theme" } }
                 a href="/cli" { (icon("term", 18)) "Get the CLI" }
                 a href="/about" { (icon("info", 18)) "About Kunai" }
@@ -146,6 +154,18 @@ fn side(s: &AppState, page: &str) -> Markup {
             }
         }
     }
+}
+
+/// How much of something is used: `fillMeter` in ui.js says how much.
+fn meter() -> Markup {
+    html! { span.meter aria-hidden="true" { svg viewBox="0 0 1 1" preserveAspectRatio="none" { rect width="1" height="1" transform="scale(0 1)" {} } } }
+}
+
+/// Rows that stand where a list will be, in the browser of whoever has one:
+/// theme.js says before the first paint how many of them to show. For everybody
+/// else, and without scripts, they are not there.
+fn outline(of: &str, rows: usize) -> Markup {
+    html! { ul.outline.(of) aria-hidden="true" { @for _ in 0..rows { li { span {} span {} } } } }
 }
 
 /// A few rows that the browser fills in, with a button for the others.
@@ -211,7 +231,9 @@ pub async fn editor(State(s): State<AppState>) -> Response {
                             span.type #type-label hidden {}
                         }
                         label.vh for="text" { "What you want to share" }
-                        textarea.mono #text spellcheck="false" placeholder="Write or paste anything. Or drop files here." {}
+                        // After the words of the field, where files can be dropped.
+                        span.dropwords.mono aria-hidden="true" { "Or drop files here." }
+                        textarea.mono #text spellcheck="false" placeholder="Write or paste anything." {}
                         div #preview hidden {}
                         div #folder hidden {}
                         div #diff hidden {}
@@ -330,15 +352,16 @@ pub async fn signin(State(s): State<AppState>) -> Response {
 pub async fn me(State(s): State<AppState>) -> Response {
     let main = html! {
         main.pane #main tabindex="-1" {
+            div.outline.account aria-hidden="true" { div { span {} p { span {} span {} } } @for _ in 0..6 { span {} } }
             div.scroll.accountpage {
                 h1.vh { "Account" }
                 section aria-label="Profile" {
                     div.me {
                         span.disc.xl #me-picture { (icon_labelled("mk", 40, "kunai")) }
-                        div.whoami { h2 #me-name hidden {} p #me-bio hidden {} p #ownership { "Your key lives in this browser." } }
-                        button.keycopy.js #copy-key type="button" aria-label="Copy key" hidden { span.mono {} (icon("copy", 15)) }
-                        button.ghost.strong.js #edit-profile type="button" aria-expanded="false" aria-controls="profile-form" hidden { (icon("pen", 16)) "Edit profile" }
-                        a.ghost.strong #signin-row href="/signin" hidden { (icon("key", 16)) "Sign in" }
+                        div.whoami { h2 #me-name hidden {} p #me-bio hidden {} p #ownership data-when="out" { span.js { "You have not pinned anything from this browser yet, so there is no key." } noscript { "Your key lives in this browser." } } }
+                        button.keycopy.js #copy-key type="button" aria-label="Copy key" data-when="in" { span.mono {} (icon("copy", 15)) }
+                        button.ghost.strong.js #edit-profile type="button" aria-expanded="false" aria-controls="profile-form" data-when="in" { (icon("pen", 16)) "Edit profile" }
+                        a.ghost.strong #signin-row href="/signin" data-when="out" { (icon("key", 16)) "Sign in" }
                     }
                     form #profile-form hidden {
                         div.picker {
@@ -366,11 +389,11 @@ pub async fn me(State(s): State<AppState>) -> Response {
                     }
                 }
                 p #key-status role="status" {}
-                section #plan-group aria-labelledby="plan-cap" hidden {
+                section #plan-group aria-labelledby="plan-cap" data-when="in" {
                     h2.cap #plan-cap { "Plan" }
                     div.group.plan {
                         div.line { b #plan-name {} span.mono #plan-pct {} a.ghost.strong href="/plans" { "See plans" } }
-                        span.meter aria-hidden="true" { span {} }
+                        (meter())
                         p.mono { span #pin-count {} span #plan-links {} }
                         p.strong #plan-problem hidden {}
                         details { summary { "What the plan holds" } div #plan {} }
@@ -383,7 +406,7 @@ pub async fn me(State(s): State<AppState>) -> Response {
                     li { button.js type="button" data-do="theme" { span.to-light { (icon("sun", 20)) } span.to-dark { (icon("moon", 20)) } span { "Switch theme" } } }
                     li { a href=(SOURCE_URL) { (icon("branch", 20)) span { "Open source on GitHub" } (icon("chev", 18)) } }
                 }
-                button.ghost.strong.js #sign-out type="button" hidden { (icon("out", 16)) "Sign out" }
+                button.ghost.strong.js #sign-out type="button" data-when="in" { (icon("out", 16)) "Sign out" }
                 (note_noscript("Your key and your pins are kept in this browser, so this page needs JavaScript."))
             }
         }
@@ -403,7 +426,11 @@ pub async fn pins(State(s): State<AppState>) -> Response {
                     @for (t, label, i) in types { button type="button" data-type=(t) aria-label=(label) title=(label) aria-pressed="false" { (icon(i, 20)) } }
                 }
             }
-            div.scroll { p.rebuilding #rebuilding role="status" hidden {} div.pinlist { (short_list("page-favorites", "Favorites")) (short_list("page-saved", "Saved links")) } h2.cap.page-cap { "All pins" } ul.pinlist.lane #pinlist {} p.none #pins-empty hidden { "Nothing pinned yet. Your pins will show up here." } p.none #pins-none hidden { (icon_labelled("search", 28, "Nothing found")) }
+            div.scroll { p.rebuilding #rebuilding role="status" hidden {}
+                div.pinlist.waiting aria-hidden="true" {
+                    section { h2.cap { "Favorites" } (outline("stars", 6)) } section { h2.cap { "Saved links" } (outline("saved", 6)) } h2.cap { "All pins" } (outline("pins", 9))
+                }
+                div.pinlist { (short_list("page-favorites", "Favorites")) (short_list("page-saved", "Saved links")) } h2.cap.page-cap { "All pins" } ul.pinlist.lane #pinlist {} p.none.js #pins-empty { "Nothing pinned yet. Your pins will show up here." } p.none #pins-none hidden { (icon_labelled("search", 28, "Nothing found")) }
                 (note_noscript("Your pins are listed from the key in this browser, so this page needs JavaScript."))
             }
         }
@@ -510,6 +537,8 @@ pub fn size(n: u64) -> String {
 /// The page at a pin's own address: fixed, and the same for every address.
 /// In the owner's browser the scripts open the pin on it.
 pub fn own_page(s: &AppState) -> Response {
+    // Two pages in one: the notice for anybody, and, in a browser that holds a
+    // key, the owner's page with an outline of its content (`data-own`).
     let f = Frame { owner: true, kind: "text", ..Default::default() };
     let main = html! {
         main.pane #main tabindex="-1" {
@@ -517,9 +546,10 @@ pub fn own_page(s: &AppState) -> Response {
                 (notice("lock", 30, "This pin is private", html! { "Its owner can create a share link for it." }, make_your_own()))
             }
             // Blank here; the owner's browser fills it.
-            div.view #view hidden {
+            div.view.owned #view {
                 (f.bar())
                 (Frame::share())
+                div.outline.page aria-hidden="true" { div { span {} p { span {} span {} } } @for _ in 0..7 { span {} } }
                 div.scroll #scroll {
                     (f.byline())
                     section #content {
@@ -572,6 +602,8 @@ pub struct LinkPage<'a> {
     /// The link names this version.
     pub fixed: bool,
     pub ends: Option<u64>,
+    /// The link allows a fork.
+    pub fork: bool,
     pub view: View,
 }
 
@@ -590,6 +622,8 @@ struct Frame<'a> {
     content: &'a str,
     versions: &'a [VersionRow],
     paged_from: Option<u64>,
+    /// The link allows a fork.
+    fork: bool,
     link: &'a str,
     name: &'a str,
     kind: &'static str,
@@ -609,7 +643,7 @@ impl Frame<'_> {
             header.bar.pinbar {
                 span.kind #kind-icon { (icon(kind_icon(self.kind), 20)) }
                 h1 #pin-title { (self.name) }
-                @if self.owner { button.ib.star.js #star type="button" aria-label="Favorite" aria-pressed="false" hidden { (icon("star", 18)) } }
+                @if self.owner { button.ib.star.js #star type="button" aria-label="Favorite" aria-pressed="false" { (icon("star", 18)) } }
                 @else { button.ib.star.js #save-link type="button" aria-label="Save this link" title="Save this link" aria-pressed="false" { (icon("star", 18)) } }
                 span.chip.old[self.n != self.latest] #version-chip { @if !self.owner { "v" (self.n) } }
                 span.meta #version-label {
@@ -702,8 +736,9 @@ impl Frame<'_> {
         history.sort_by_key(|v| std::cmp::Reverse(v.n));
         html! {
             button.scrim.js type="button" data-do="sheet-close" aria-label="Close" {}
-            aside.rail #details aria-label="Details" hidden[self.owner] {
+            aside.rail.owned[self.owner] #details aria-label="Details" {
                 span.grip aria-hidden="true" {}
+                @if self.owner { div.outline.versions aria-hidden="true" { @for _ in 0..8 { span {} } } }
                 section #history {
                     h2.cap { "Versions" span #version-count { @if !self.owner && !self.fixed { (self.latest) } } }
                     p.pager #newer-page hidden[self.owner || self.paged_from.is_none_or(|b| b > self.latest)] { a #newer-versions href=(self.link) { "Newest versions" } }
@@ -740,9 +775,9 @@ impl Frame<'_> {
                 button.signed.js #verify-toggle type="button" data-do="verify" aria-expanded="false" aria-controls="verified" { (icon("shield", 18)) span.verify-words { "Not checked yet" } }
                 (self.stamped())
                 // Filled in the browser, from what the pin holds sealed.
-                section.onipfs #forked hidden {}
-                @if !self.owner {
-                    button.signed #fork type="button" hidden { (icon("branch", 18)) span { "Fork" } }
+                @if self.owner { section.onipfs #forked hidden {} }
+                @if self.fork {
+                    button.signed.js #fork type="button" data-when="in" { (icon("branch", 18)) span { "Fork" } }
                     p.small #fork-says role="status" hidden {}
                 }
                 @if self.owner { button.signed #stamp type="button" hidden { (icon("hist", 18)) span { "Stamp this version" } } }
@@ -752,10 +787,12 @@ impl Frame<'_> {
                     p { "Only v" span #address-n { @if !self.owner { (self.n) } } (address("permalink", "Copy the address of this version", self.version)) }
                     p.kept { span #kept-until {} "These are addresses, not share links." }
                 }
+                // Under all that is there from the start, so that it moves nothing.
+                @if !self.owner { section.onipfs #forked hidden {} }
                 @if self.owner { button.unpin #unpin type="button" { (icon("x", 16)) "Unpin" } }
             }
-            nav.mnav.js aria-label="Pin" hidden[self.owner] {
-                button type="button" data-do="sheet-versions" aria-label="Versions" { (icon("hist", 22)) span #mnav-n { "v" (self.n) } }
+            nav.mnav.js.owned[self.owner] aria-label="Pin" {
+                button type="button" data-do="sheet-versions" aria-label="Versions" { (icon("hist", 22)) span #mnav-n { @if !self.owner { "v" (self.n) } } }
                 @if self.owner { button type="button" data-do="sheet-links" aria-label="Share" { (icon("link", 22)) span.upto { "Share" } } }
                 @else { button type="button" data-do="copy-link" aria-label="Copy link" { (icon("link", 22)) span.upto {} } }
                 button type="button" data-do="sheet-more" aria-label="More" { (icon("dots", 22)) }
@@ -801,6 +838,7 @@ pub fn link_page(s: &AppState, c: LinkPage) -> Response {
         content: &v.content_cid,
         versions: c.versions,
         paged_from: c.paged_from,
+        fork: c.fork,
         link: c.link,
         name,
         kind,

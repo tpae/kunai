@@ -6,9 +6,24 @@
 // known by name. Beside it, every change of the document is watched, painted
 // or not, since a list that is built three times costs the same time either way.
 
-/// Runs in the page. `readable` is the selector of what the page is for.
-function record(readable) {
+/// Runs in the page. `readable` is the selector of what the page is for. With
+/// `light` only the time is taken: looking at every element in each frame is
+/// itself work, which a slowed processor does slowly.
+function record({ readable, light }) {
   if (window.top !== window || !/^https?:$/.test(location.protocol)) return;
+  if (light) {
+    let at = null;
+    const look = (t) => {
+      const e = [...document.querySelectorAll(readable)].find((x) => (x.textContent.trim() || x.localName === 'textarea') && x.checkVisibility({ visibilityProperty: true }));
+      let o = e ? 1 : 0;
+      for (let x = e; x; x = x.parentElement) o *= Number(getComputedStyle(x).opacity);
+      if (o >= 0.5) at = t; else requestAnimationFrame(look);
+    };
+    requestAnimationFrame(look);
+    const paint = () => performance.getEntriesByName('first-paint')[0]?.startTime ?? null;
+    window.readableAt = () => (at === null || paint() === null ? null : { paint: paint(), readable: Math.max(at, paint()) });
+    return;
+  }
   const samples = [];
   const changes = [];
   const shifts = [];
@@ -29,18 +44,22 @@ function record(readable) {
   const seen = (e, box) => box.width > 1 && box.height > 1 && box.bottom > 0 && box.right > 0 && box.top < innerHeight && box.left < innerWidth
     && e.checkVisibility({ visibilityProperty: true });
 
-  const observer = new MutationObserver((all) => {
+  // What comes in with the page itself is not put in by anybody.
+  let parsing = true;
+  document.addEventListener('readystatechange', () => { if (parsing) { took(observer.takeRecords()); parsing = false; } });
+  const took = (all) => {
     const t = performance.now();
     const batch = new Map();
     const note = (n, what, at) => { if (n.nodeType === 1 && !n.closest?.('head')) changes.push({ t, what, id: id(n), name: at ? `${call(at)} > ${n.localName}` : call(n), out: standsIn(n) || !!at?.closest?.('.outline,.waiting') }); };
     for (const m of all) {
       if (m.type === 'attributes') { note(m.target, m.target.hidden ? 'hide' : 'show'); continue; }
-      for (const n of m.addedNodes) note(n, 'add', m.target);
+      if (!parsing) for (const n of m.addedNodes) note(n, 'add', m.target);
       for (const n of m.removedNodes) note(n, 'remove', m.target);
       if (m.target.matches?.('ul,ol') && !standsIn(m.target) && [...m.addedNodes].some((n) => n.nodeType === 1)) batch.set(m.target, true);
     }
     for (const list of batch.keys()) changes.push({ t, what: 'list', id: id(list), name: call(list) });
-  });
+  };
+  const observer = new MutationObserver(took);
   observer.observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['hidden'] });
   try { new PerformanceObserver((l) => { for (const s of l.getEntries()) shifts.push({ t: s.startTime, value: s.value, of: s.sources.map((x) => (x.node ? call(x.node.nodeType === 1 ? x.node : x.node.parentElement) : '?')) }); }).observe({ type: 'layout-shift', buffered: true }); } catch (_) { /* another browser */ }
 
@@ -53,7 +72,7 @@ function record(readable) {
         if (!seen(e, box)) continue;
         let words = '';
         for (const n of e.childNodes) if (n.nodeType === 3) words += n.data.trim();
-        now.set(id(e), { name: call(e), box: [box.x, box.y, box.width, box.height].map(Math.round).join(' '), words, out: standsIn(e) });
+        now.set(id(e), { name: call(e), box: [box.x, box.y, box.width, box.height].map(Math.round).join(' '), words, leaf: !e.childElementCount, out: standsIn(e) });
       }
       const text = [...document.querySelectorAll('#main h1')].filter((e) => e.checkVisibility({ visibilityProperty: true })).map((e) => e.textContent).join(' ');
       const shown = (s) => [...document.querySelectorAll(s)].some((e) => seen(e, e.getBoundingClientRect()));
@@ -82,8 +101,9 @@ function record(readable) {
     const looks = [];
     let was = null;
     const [came, went, moved] = [[], [], []];
-    // Where a thing begins and how tall it is. Words may get longer to the right.
-    const place = (x) => { const [l, top, , h] = x.box.split(' '); return `${l} ${top} ${h}`; };
+    // Where a thing begins and how tall it is. Words may get longer to the
+    // right, and a box that holds others may end lower when one is put under all of them.
+    const place = (x) => { const [l, top, , h] = x.box.split(' '); return `${l} ${top} ${x.leaf ? h : ''}`; };
     const visible = new Map(); // id -> whether it was seen, gone
     const flips = new Set();
     for (const s of painted) {

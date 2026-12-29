@@ -1,7 +1,7 @@
 // The frame around every page: your pins, search, shortcuts, the theme,
 // what works with scripts off, and the whole app from the keyboard alone.
 // Usage: node s5-shell.cjs <base-url>
-const { base, person, go, ready, pin, verdict, publish, folder, text, run, clipboard, assert, fs, accessible } = require('./lib.cjs');
+const { base, gone, still, person, go, ready, pin, verdict, publish, folder, text, run, clipboard, assert, fs, accessible } = require('./lib.cjs');
 
 run('s5-shell', async (browser, ok) => {
   const dir = folder('demo', { 'README.md': '# Demo\n', 'src/main.rs': 'fn main() {}\n' });
@@ -84,7 +84,7 @@ run('s5-shell', async (browser, ok) => {
   assert.strictEqual(await width(), 58, 'the menu left the sidebar alone');
   await accessible(page, 'Menu');
   await page.keyboard.press('Escape');
-  assert(!(await page.isVisible('#side-menu')));
+  await gone(page, '#side-menu');
   await page.click('#to-mine');
   await page.waitForURL(`${base}/pins`);
   await ready(page);
@@ -110,7 +110,7 @@ run('s5-shell', async (browser, ok) => {
   assert.deepStrictEqual(await list('#found'), []);
   assert(await page.isVisible('#found-none'));
   await page.mouse.click(20, 700);
-  assert(!(await page.isVisible('#find')), 'a press beside the box shuts it');
+  await gone(page, '#find'); // a press beside the box shuts it
   await page.waitForTimeout(300);
   assert.strictEqual(u.requests.length, before, 'searching sent a request');
   await page.keyboard.press('Control+k');
@@ -140,10 +140,11 @@ run('s5-shell', async (browser, ok) => {
   assert(await page.isVisible('#details'), 'it stays as it was left');
   assert.strictEqual(await page.locator('[data-do="rail"]:visible').count(), 1, 'one way out');
   await page.click('#details-toggle');
-  assert(!(await page.isVisible('#details')));
+  await gone(page, '#details');
   assert.strictEqual(await toggle(), 'false');
   assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'details-toggle');
   await page.click('#details-toggle');
+  await still(page);
   for (const w of [1041, 1100, 900, 780]) {
     await page.setViewportSize({ width: w, height: 800 });
     const over = await page.$eval('.pinbar', (b) => { const r = b.getBoundingClientRect(); return [...b.querySelectorAll('.acts > :not([hidden]), h1')].filter((x) => x.getBoundingClientRect().right > r.right + 1 || x.getBoundingClientRect().width < 24).map((x) => x.id); });
@@ -177,6 +178,8 @@ run('s5-shell', async (browser, ok) => {
 
   // --- The theme
   const back = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  // The browser takes a picture of the old theme first, and fades from it.
+  const turned = (to) => page.waitForFunction((c) => getComputedStyle(document.body).backgroundColor === c, to, { timeout: 400 });
   await page.emulateMedia({ colorScheme: 'light' });
   await go(page, note);
   const light = await back();
@@ -185,13 +188,13 @@ run('s5-shell', async (browser, ok) => {
   assert.notStrictEqual(light, dark);
   await page.click('#account');
   await page.click('#side-menu [data-do="theme"]');
-  assert.strictEqual(await back(), light);
+  await turned(light);
   await go(page, '/me');
   assert.strictEqual(await back(), light, 'the choice holds on the next page');
   await page.emulateMedia({ colorScheme: 'light' });
   await page.click('#account');
   await page.click('#side-menu [data-do="theme"]');
-  assert.strictEqual(await back(), dark);
+  await turned(dark);
   ok('the theme follows the system until it is switched, and the choice is kept');
 
   // --- One column: whatever a page shows, it starts and ends in the same place

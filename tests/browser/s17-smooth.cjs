@@ -1,12 +1,13 @@
 // How every page loads, as a person sees it: what is shown and taken away
-// again, what moves, what is built twice, and when the content can be read. The
-// processor is slowed four times. What each word below means is in
-// docs/smoothness.md.
+// again, what moves, and what is built twice. The processor is slowed four
+// times. What each word below means is in docs/smoothness.md, and whether the
+// content can be read as early as before is s17-times.cjs.
 //
-// Usage: node s17-smooth.cjs <base-url> [measure]
+// Usage: node s17-smooth.cjs <base-url> [measure|worker]
 //   measure                 only take the numbers, fail on none of them
+//   worker                  take the times that s17-times.cjs asks for
 //   KUNAI_SMOOTH_OUT=<file> write them there, as JSON
-//   KUNAI_SMOOTH_RUNS=<n>   load each page n times (1); times are medians
+//   KUNAI_SMOOTH_RUNS=<n>   look at each load n times (1)
 //   KUNAI_SMOOTH_ONLY=<re>  only the loads whose name matches
 const { base, person, go, ready, pin: pinText, newVersion, publish, cliFor, folder, run, assert, fs, path, execFileSync } = require('./lib.cjs');
 const { record } = require('./recorder.cjs');
@@ -78,10 +79,8 @@ async function fixtures(me) {
   };
 }
 
-const median = (l) => { const s = l.filter((x) => x !== null && x !== undefined).sort((a, b) => a - b); return s.length ? s[Math.floor((s.length - 1) / 2)] : null; };
-
 /// Refresh a page that was open, and say what was seen.
-async function load(who, at, { window, theme, cold }) {
+async function load(who, at, { window, theme, cold, light }) {
   const p = await who.ctx.newPage();
   const cdp = await who.ctx.newCDPSession(p);
   await p.setViewportSize(WINDOWS[window]);
@@ -89,12 +88,13 @@ async function load(who, at, { window, theme, cold }) {
   await go(p, at.to);
   await p.waitForTimeout(150);
   if (cold) await cdp.send('Network.clearBrowserCache');
-  await p.addInitScript(record, at.readable);
+  await p.addInitScript(record, { readable: at.readable, light: !!light });
   await cdp.send('Emulation.setCPUThrottlingRate', { rate: SLOWER });
   await p.reload();
   await ready(p);
-  await p.waitForFunction(() => performance.now() > 2000);
-  const seen = await p.evaluate(() => window.seenSoFar());
+  if (light) await p.waitForFunction(() => window.readableAt(), null, { timeout: 5000 }).catch(() => {});
+  else await p.waitForFunction(() => performance.now() > 2000);
+  const seen = await p.evaluate((l) => (l ? window.readableAt() : window.seenSoFar()), !!light);
   await p.close();
   return seen;
 }
@@ -104,7 +104,9 @@ function faults(at, s) {
   const bad = [];
   if (!at.stranger && s.signedOut) bad.push(`${s.signedOut} frames show the signed-out state`);
   if (!at.private && s.private) bad.push(`${s.private} frames show the "private" page`);
-  if (s.flips.length) bad.push(`shown and taken away: ${s.flips.slice(0, 6).join('; ')}`);
+  // The shape of an own pin's page gives way to that page, once.
+  const flips = s.flips.filter((f) => !(at.private && /^(\S*#view|#view |#share-link|button#share-link|button#details-toggle|#details|aside#details|nav\.mnav|\S*\.owned)/.test(f)));
+  if (flips.length) bad.push(`shown and taken away: ${flips.slice(0, 6).join('; ')}`);
   if (s.churn.length) bad.push(`put in and taken out: ${s.churn.slice(0, 6).join('; ')}`);
   const twice = Object.entries(s.lists).filter(([, n]) => n > 1);
   if (twice.length) bad.push(`built more than once: ${twice.map(([l, n]) => `${l} ${n} times`).join('; ')}`);
@@ -123,23 +125,35 @@ run('s17-smooth', async (browser, ok) => {
   await me.page.evaluate(() => localStorage.setItem('kunai-rail', 'open'));
   const pages = await fixtures(me);
   const stranger = await person(browser, { bodies: false });
+  if (process.argv[3] === 'worker') {
+    // One JSON line in, one out: a load, and when it could be read.
+    console.log(JSON.stringify({ pages: Object.keys(pages) }));
+    for await (const line of require('node:readline').createInterface({ input: process.stdin })) {
+      const o = JSON.parse(line);
+      console.log(JSON.stringify(await load(pages[o.page].stranger ? stranger : me, pages[o.page], { ...o, light: true })));
+    }
+    me.clean();
+    stranger.clean();
+    return;
+  }
   const rows = [];
   const broken = [];
   for (const [name, at] of Object.entries(pages)) {
-    for (const window of Object.keys(WINDOWS)) for (const theme of ['dark', 'light']) for (const cold of [false, true]) {
+    // The four looks of a page at once, each in a tab of its own; the cache is one for all.
+    for (const cold of [false, true]) await Promise.all(Object.keys(WINDOWS).flatMap((window) => ['dark', 'light'].map(async (theme) => {
       const what = `${name} | ${window} | ${theme} | ${cold ? 'cold' : 'warm'}`;
-      if (!ONLY.test(what)) continue;
+      if (!ONLY.test(what)) return;
       const all = [];
       for (let i = 0; i < RUNS; i++) all.push(await load(at.stranger ? stranger : me, at, { window, theme, cold }));
       const worst = all.reduce((a, b) => (faults(at, b).length > faults(at, a).length || b.changes > a.changes ? b : a));
-      const row = { page: name, window, theme, cache: cold ? 'cold' : 'warm', paint: Math.round(median(all.map((s) => s.paint))), readable: all.map((s) => (s.readable === null ? null : Math.round(s.readable))), looks: worst.looks, changes: worst.changes,
-        shift: Number(Math.max(...all.map((s) => s.shift)).toFixed(4)), signedOut: worst.signedOut, private: worst.private, flips: worst.flips, churn: worst.churn, lists: worst.lists, moved: worst.moved, animations: worst.animations };
+      const row = { page: name, window, theme, cache: cold ? 'cold' : 'warm', looks: worst.looks, changes: worst.changes,
+        shift: Number(Math.max(...all.map((s) => s.shift)).toFixed(4)), signedOut: worst.signedOut, private: worst.private, flips: worst.flips, churn: worst.churn, lists: worst.lists, came: worst.came, went: worst.went, shifts: worst.shifts, moved: worst.moved, animations: worst.animations };
       rows.push(row);
       const bad = [...new Set(all.flatMap((s) => faults(at, s)))];
-      console.log(`${what}: ${row.looks} looks, ${row.changes} changes, shift ${row.shift}, painted at ${row.paint}, read at ${median(row.readable)} ms${bad.length ? `\n     ${bad.join('\n     ')}` : ''}`);
+      console.log(`${what}: ${row.looks} looks, ${row.changes} changes, shift ${row.shift}${bad.length ? `\n     ${bad.join('\n     ')}` : ''}`);
       for (const b of bad) broken.push(`${what}: ${b}`);
-    }
-    if (!MEASURE && !broken.some((b) => b.startsWith(`${name} |`))) ok(`${name}: nothing flickers, moves or is built twice`);
+    })));
+    if (!MEASURE && rows.some((r) => r.page === name) && !broken.some((b) => b.startsWith(`${name} |`))) ok(`${name}: nothing flickers, moves or is built twice`);
   }
   if (process.env.KUNAI_SMOOTH_OUT) fs.writeFileSync(process.env.KUNAI_SMOOTH_OUT, `${JSON.stringify(rows)}\n`);
   if (MEASURE) return;

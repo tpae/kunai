@@ -194,6 +194,11 @@ async function verdict(page) {
   return page.$eval('#verified', (v) => ({ state: v.dataset.state, words: document.querySelector('#verified-status').textContent, problem: document.querySelector('#verify-problem').textContent }));
 }
 
+/// What was shut has left: it fades for 100 ms, a panel for 220, and no longer.
+const gone = (page, what) => page.waitForSelector(what, { state: 'hidden', timeout: 400 });
+/// What slid has arrived.
+const still = (page) => page.waitForSelector('html:not([data-moving])', { state: 'attached', timeout: 400 });
+
 /// Open the panel with versions and link, if it is not open already.
 async function details(page) {
   if (!(await page.isVisible('#unpin'))) await page.click('#details-toggle');
@@ -337,4 +342,4 @@ function run(name, body) {
   });
 }
 
-module.exports = { base, sealed, person, passkeys, ready, go, pin, landed, copyShare, newLink, newVersion, publish, learn, tokens, verdict, details, signature, sharing, cli, kunai, text, seen, cliFor, cliIn, folder, accessible, clipboard, run, assert, fs, os, path, execFileSync };
+module.exports = { base, gone, still, sealed, person, passkeys, ready, go, pin, landed, copyShare, newLink, newVersion, publish, learn, tokens, verdict, details, signature, sharing, cli, kunai, text, seen, cliFor, cliIn, folder, accessible, clipboard, run, assert, fs, os, path, execFileSync };

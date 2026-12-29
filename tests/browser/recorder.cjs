@@ -46,6 +46,7 @@ function record({ readable, light }) {
 
   // What comes in with the page itself is not put in by anybody.
   let parsing = true;
+  const parsed = new Set();
   document.addEventListener('readystatechange', () => { if (parsing) { took(observer.takeRecords()); parsing = false; } });
   const took = (all) => {
     const t = performance.now();
@@ -57,11 +58,15 @@ function record({ readable, light }) {
       for (const n of m.removedNodes) note(n, 'remove', m.target);
       if (m.target.matches?.('ul,ol') && !standsIn(m.target) && [...m.addedNodes].some((n) => n.nodeType === 1)) batch.set(m.target, true);
     }
-    for (const list of batch.keys()) changes.push({ t, what: 'list', id: id(list), name: call(list) });
+    for (const list of batch.keys()) {
+      // A list that comes with the page may come in two pieces: built once.
+      if (parsing) { if (parsed.has(list)) continue; parsed.add(list); }
+      changes.push({ t, what: 'list', id: id(list), name: call(list) });
+    }
   };
   const observer = new MutationObserver(took);
   observer.observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['hidden'] });
-  try { new PerformanceObserver((l) => { for (const s of l.getEntries()) shifts.push({ t: s.startTime, value: s.value, of: s.sources.map((x) => (x.node ? call(x.node.nodeType === 1 ? x.node : x.node.parentElement) : '?')) }); }).observe({ type: 'layout-shift', buffered: true }); } catch (_) { /* another browser */ }
+  try { new PerformanceObserver((l) => { for (const s of l.getEntries()) shifts.push({ t: s.startTime, value: s.value, of: s.sources.map((x) => (x.node ? call(x.node.nodeType === 1 ? x.node : x.node.parentElement) : '?')), rects: s.sources.map((x) => [x.previousRect, x.currentRect].map((r) => [r.x, r.y, r.width, r.height].map(Math.round).join()).join(' > ')) }); }).observe({ type: 'layout-shift', buffered: true }); } catch (_) { /* another browser */ }
 
   let readableAt = null;
   const frame = (t) => {

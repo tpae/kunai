@@ -19,7 +19,7 @@ if [ ${#TESTS[@]} -eq 0 ]; then
   for t in tests/browser/*.cjs; do
     case $t in
       */lib.cjs | */recorder.cjs | */s5-memory.cjs) ;; # memory is measured on its own, below
-      */s17-smooth.cjs | */s17-times.cjs | */s17-motion.cjs) ;; # they take times: scripts/smooth.sh
+      */s17-smooth.cjs | */s17-pieces.cjs | */s17-times.cjs | */s17-motion.cjs) ;; # they take times: scripts/smooth.sh
       */s5-screens.cjs | */s11-ways.cjs | */s11-work.cjs) TESTS+=("$t dark" "$t light") ;;
       *) TESTS+=("$t") ;;
     esac

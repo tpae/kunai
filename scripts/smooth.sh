@@ -26,7 +26,7 @@ export GIT_REMOTE_KUNAI_DIR=$PWD/target/debug KUNAI_CLI=$PWD/target/debug/kunai
 
 # serve <program> <port>: with room for one address to do what many people do
 serve() {
-  KUNAI_RATE_IP_BURST=100000 KUNAI_RATE_PIN_BURST=1000 KUNAI_DATA=$WORK/$2 KUNAI_BIND=127.0.0.1:$2 KUNAI_PUBLIC_URL=http://localhost:$2 RUST_LOG=warn \
+  KUNAI_RATE_IP_BURST=100000 KUNAI_RATE_PIN_BURST=100000 KUNAI_RATE_LINK_BURST=100000 KUNAI_DATA=$WORK/$2 KUNAI_BIND=127.0.0.1:$2 KUNAI_PUBLIC_URL=http://localhost:$2 RUST_LOG=warn \
     "$1" serve > "$WORK/$2.log" 2>&1 & SERVERS+=($!)
   for _ in $(seq 50); do curl -sf "http://127.0.0.1:$2/healthz" >/dev/null && return; sleep 0.2; done
   cat "$WORK/$2.log" >&2; return 1
@@ -34,7 +34,7 @@ serve() {
 for what; do
   case $what in
     looks) serve target/debug/kunai-server "$PORT"
-      KUNAI_CONFIG_DIR=$WORK/cli1 node tests/browser/s17-smooth.cjs "http://localhost:$PORT" ;;
+      for t in s17-smooth s17-pieces; do KUNAI_CONFIG_DIR=$WORK/cli1 node tests/browser/$t.cjs "http://localhost:$PORT"; done ;;
     motion) serve target/debug/kunai-server $((PORT + 1))
       KUNAI_CONFIG_DIR=$WORK/cli2 node tests/browser/s17-motion.cjs "http://localhost:$((PORT + 1))" ;;
     times)

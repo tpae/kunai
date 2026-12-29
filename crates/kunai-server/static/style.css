@@ -988,6 +988,14 @@ html[data-own="wait"] :is(#share-link,#details-toggle){visibility:visible}
 html[data-own="wait"] .pinbar{position:relative}
 /* Room for what is only known later: a text's own two buttons, how long the pin is kept. */
 .owned .acts{min-width:182px;justify-content:flex-end}
+/* A share link is painted as soon as its first words are there, which can be
+   before the end of the page is. Until the details have come, their place is kept;
+   a row of buttons that is still being read is not drawn, so that none moves.
+   (`:last-child` matches nothing while its parent is being read.) */
+@media (min-width:1041px){
+  html:is(:not(.js),[data-rail="open"]) [data-page="pin"]>.pane:not(:has(~.rail)){margin-right:300px}
+}
+.side:not(:has(~.mtop)) .foot,.pane:not(:has(~#end)) :is(.pinrow,.pinrow~*,#terminal-tip,.facts),[data-page="pin"] .pinbar:not(:has(~.scroll)) .acts,.rail:not(:has(~#end)) .onipfs,.mnav:not(:has(~#end)){visibility:hidden}
 .rail.owned .onipfs .kept{min-height:59px}
 html[data-own="wait"] .pinbar::after{content:"";visibility:visible;position:absolute;left:24px;top:25px;width:min(190px,40%);height:10px;background:var(--g1c);opacity:0;animation:show var(--mid) var(--arrive) 150ms forwards}
 .outline.page{position:absolute;inset:60px 0 0;width:100%;max-width:860px;margin:0 auto;padding:32px;flex-direction:column;gap:22px;overflow:hidden}

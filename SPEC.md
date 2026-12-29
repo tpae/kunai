@@ -1356,7 +1356,8 @@ Server-rendered pages, then plain ES modules on top. No framework, no bundler, n
 - With `kunai-key`, the page starts in its owner's shape: the sidebar signed in, with as many rows as last time, and on `/p/` and `/v/` an outline of the bar, the content and the details in their final sizes. The outline's bars are drawn after 150 ms. What is ready takes the outline's place in one step, and nothing around it moves.
 - If the key turns out not to open the pin, "This pin is private" is shown then, once. Without `kunai-key` the server's page is shown at once, as to anybody. If a script does not load, the outlines give way to the server's page.
 - Text and content can be read before the share links, the kept-until date and the proofs are there; those come into the details together.
-- The WebAssembly is compiled while it downloads. Its SHA-256 is compared with the one the page names before anything in it runs, and a file that differs is not run. A page that needs none of it, such as a share link without a key, does not load it.
+- The WebAssembly is compiled while it downloads. Its SHA-256 is compared with the one the page names before anything in it runs, and a file that differs is not run. A page that needs none of it, such as the list of pins in a browser without a key, does not load it; a share link does, to check the signatures.
+- A share link and home are painted before all of the page has come, if there is something to read. The place of the details is kept until they are there, and a row of buttons is drawn when all of it is.
 
 **Pinning**
 

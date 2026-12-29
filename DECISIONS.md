@@ -39,7 +39,7 @@ first line. "Iteration 1" is all before D71. The numbers D195 to D199 were never
 - [Session 14](#session-14): D362 to D371
 - [Session 15](#session-15): D372 to D388
 - [Session 16](#session-16): D389 to D401
-- [Session 17](#session-17): D402 to D413
+- [Session 17](#session-17): D402 to D414
 
 ## Process
 
@@ -4118,3 +4118,10 @@ A 304 may unwrap no key, and which branch or tag a link follows is sealed with t
 - How fast a page is depends on the machine and on what else it does. `scripts/smooth.sh times` builds the code of before and loads the same page from both in turn. A number written down on one machine would fail on another, or pass on a fast one.
 - Two browsers with the *same* program differed by 8 ms here. Later by less than one frame of 17 ms, or a twentieth, is therefore not told apart from that.
 - "Somebody else's pin" is let off: with a key, it says "private" only once the key was tried. The brief asked for that.
+
+### D414: a page that comes in pieces is painted when it can be read, and does not move
+
+- The browser may paint a page before all of it has come. For a share link that is wanted, since the text can be read. But the details come after the text, and with them open the text moved 150 px aside: 2 of 13 looks at that page, on the code of before as well.
+- Waiting for the whole page (`rel="expect"`) would put off the text of a long pin on a slow line. So the style sheet keeps the details' place until they are there, and does not draw a row of buttons that is half read. `tests/browser/s17-pieces.cjs` cuts the page before each of its elements.
+- The pages that begin as an outline do wait for their end: it is a few kilobytes, and there is nothing to read in half an outline. Home does not wait. There it cost 8 ms with the processor slowed four times.
+- Whether an element is the last one so far cannot be asked with `:last-child`: Chromium matches it only when the parent has been read to its end. `:not(:has(~ .next))` can.

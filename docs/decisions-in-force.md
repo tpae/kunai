@@ -435,3 +435,4 @@ line says what is left. What was replaced as a whole is not here.
 - **D399**: The fuzz corpus keeps an input only if it reaches code that no other does, 4,681 files in all.
 - **D401**: The clean-up kept the corpus at the same coverage, `permanent` as a JSON field and "protocol 1" in refusals of what it made.
 - **D413**: How early a page is readable is compared with the code of before on the same machine, and a frame's difference is not counted.
+- **D414**: A share link is painted as soon as it can be read; the place of what is still to come is kept, so nothing moves.

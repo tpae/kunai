@@ -13,11 +13,18 @@ Links go on working in a browser and with `curl`. A newer CLI cannot publish to 
 
 **The licence is MIT.**
 
+### A smaller web app
+
+- **One press gives a link.** Paste, or drop a file or a folder, press once: the link is there and copied. It ends in 7 days, or in 1 hour, 1 day or never. The instance can read a pin while a link to it lives, so for one made in the browser that is from the start; `kunai publish` still makes none.
+- A thin bar replaces the sidebar, and icons replace most words. Pages load less, and your own pins open sooner.
+- **Gone from the web, still in the CLI and git:** branches, comparing, editing or deleting single files, forks, timestamps, locking out past readers (`kunai rekey`), making a recovery phrase (`kunai key phrase`), removing one version (`kunai unpin --version`), and links with a label, for a branch, or that end after the first use.
+- **Gone altogether from the web:** favorites, saving links, the form for a profile. What an account holds of these is kept, and links that were saved are still listed at `/pins`.
+
 ### Forks, sources and agents
 
-- **`kunai fork <link>`** makes a pin of your own from a share link: a text, a folder, or a repository with the same commit IDs. The link has to allow it: `kunai share --allow-fork`, or the switch in the app. That is a permission, not a barrier: whoever can read can copy.
-- A fork says where it is from to everybody who can read it, in every version. The app, `kunai verify` and `kunai proof` show it. The instance does not see it.
-- The app has a Fork button on such links, for texts and folders of up to 64 MiB. Plans can cap a fork's size: `fork_size`.
+- **`kunai fork <link>`** makes a pin of your own from a share link: a text, a folder, or a repository with the same commit IDs. The link has to allow it: `kunai share --allow-fork`. That is a permission, not a barrier: whoever can read can copy.
+- A fork says where it is from to everybody who can read it, in every version. `kunai verify` and `kunai proof` show it. The instance does not see it.
+- Plans can cap a fork's size: `fork_size`.
 - `kunai publish --source <pin or link>` names what a version was made with, encrypted. `kunai publish --after` names a recent Bitcoin block: not made before it.
 - **`kunai key agent <name> <file>`** makes a seed for one agent from yours. `kunai pins --agent <name>`, and `--agent` with any command, opens its pins. It cannot be taken back for pins the agent already made.
 - Timestamps' proofs travel with the pin. Whoever has a link gets the proof of the version it shows.

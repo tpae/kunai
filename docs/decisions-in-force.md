@@ -293,27 +293,21 @@ line says what is left. What was replaced as a whole is not here.
 - **D42**: Scripts and styles are served under a path with the hash of the whole build and are immutable, so files of two builds do not mix.
 - **D43** *(in part)*: The browser checks signatures, links and hashes itself from raw blocks, and the version shown must be the one that verifies.
 - **D44** *(in part)*: Looking at pins never makes a key; the browser makes one at the first publish.
-- **D45** *(in part)*: The page of an own pin offers a new version of a text, and removing one version or the whole pin.
+- **D45** *(in part)*: The page of an own pin offers a new version of a text, and removing the whole pin.
 - **D96** *(in part)*: The browser checks a path in a repository with the CLI's own code, and a listing has to name exactly the verified entries.
 - **D130**: The app has a plain text area as editor, a small lexer of kunai's own for code, and three WebAssembly modules loaded on need.
 - **D132** *(in part)*: A browser gets an error as a page, other programs as text, with the same status.
-- **D133**: New pin is Alt+N and search Ctrl+K or Cmd+K, because browsers keep Cmd+N for themselves; the theme can follow the system again.
+- **D133** *(in part)*: New pin is Alt+N, because browsers keep Cmd+N for themselves; the theme can follow the system again.
 - **D135**: Text over 1 MiB stays out of the editor and is offered as a file; over the plan's limit it is refused.
 - **D136** *(in part)*: A browser does not tell a page about symlinks, so a folder that has some needs the CLI; .git can never be pinned.
 - **D137**: A folder is sealed in a worker a few MiB at a time, so memory does not grow with it; a cancelled upload starts over.
-- **D139** *(in part)*: "+a -b" beside versions and "vN" beside files are worked out in the browser, over at most 20 versions.
 - **D141**: All text has a contrast of at least 4.5 to 1, for which two greys of the design were moved.
 - **D151**: The app opens the owner's pins from ciphertext with the seed, with no link; ciphertext and records answer to anyone with the ID.
 - **D161**: A pin's own address is one fixed page that says nothing, whether or not the pin exists; a path in the pin stays behind the #.
-- **D162**: No link exists until the button is pressed; it is made and copied at the press and shown once the server has the grant.
-- **D164**: A link made on the page of an old version shows that version only; elsewhere a link follows the latest.
-- **D179**: The browser re-keys a folder piece by piece, never holding it whole, and makes the same blocks as the CLI.
+- **D164**: A link made in the app on the page of an old version shows that version only; elsewhere a link follows the latest.
 - **D188**: The WebAssembly files are shipped without function names, which makes them a third smaller.
 - **D189**: A saved link is marked as ended only when it is opened and found turned off; the instance is never asked about the list.
-- **D190**: The whole list of pins is read when the search field gets the focus, so that no request follows what is typed.
-- **D191**: The star in a pin's header is a favorite for its owner; in the same place a reader saves the link.
-- **D193** *(in part)*: Search opens a box over the page, Pins is a page of its own, and the details are behind one Details button.
-- **D194**: All pages have one content width of 796 px.
+- **D190**: The whole list of pins is read when the filter gets the focus, so that no request follows what is typed.
 - **D214**: Every page of the app names the block address itself, and its content policy allows exactly that one.
 - **D260**: A page loads the WebAssembly module only when something first needs it.
 - **D285**: The branch and path in the address of an own pin stay behind the #, so the server never sees a name.
@@ -323,29 +317,24 @@ line says what is left. What was replaced as a whole is not here.
 - **D324**: Only the CLI has a switch for compression; the app keeps to it and says nothing.
 - **D325**: A page lists the modules it will need, with their hashes, so that the browser loads them at once.
 - **D341**: Corners are square, surfaces have the page's own colour with 1px lines, and nothing has a shadow.
-- **D342**: The owner can edit one text file of a folder pin in the browser: one signed git commit, refused if the branch has moved.
-- **D343**: Share opens a panel under its button, or a sheet on a phone, with the links and the form for a new one.
-- **D344**: A new pin's page asks for one thing: to keep the key by passkey, phrase or file, which also puts the pin into the account.
-- **D345**: The account page has the profile, the ways back and the plan; removing a passkey asks in its row.
-- **D346**: Clone is a button that opens the lines for git and the CLI; without scripts the lines are simply there.
-- **D347**: Another person's pin says "Shared with you" and a short key; an official pin shows its author and badge.
-- **D349**: docs/design has the design's artboards and docs/screens a picture of each built screen; a test checks that none is missing.
-- **D350**: The owner can delete a file of a folder pin in the browser, as one commit after one question; an emptied folder goes too.
-- **D351**: Share and Details are icons, and the signature check is in the details unless it fails: then its panel opens by itself.
-- **D352**: The details show a pin's IPNS name and a version's CID as bare addresses, and tell the owner until when the pin is kept.
-- **D353**: The sidebar lists the five pins that changed last; favorites, saved links and all pins are at /pins.
-- **D385**: The browser forks texts and folders up to 64 MiB; for more, or a repository, it shows the command.
-- **D402**: `localStorage` says whether this browser holds a key and how many rows its lists had, so that a page starts in its owner's shape; never whose key.
+- **D402** *(in part)*: `localStorage` says whether this browser holds a key and how many rows its list had, so that a page starts in its owner's shape; never whose key.
 - **D403**: An outline takes its place in the first frame and is drawn only after 150 ms.
 - **D404**: The WebAssembly is compiled while it downloads, and run only if its hash is the one that the page names.
-- **D405**: An own pin can be read before its share links, proofs and README are there.
+- **D405** *(in part)*: An own pin can be read before its share links and README are there.
 - **D406**: What fades in starts at half opacity, so that it can be read from its first frame.
-- **D407**: Panels slide by a transform; width and height are never animated.
+- **D407** *(in part)*: Panels move by a transform; width and height are never animated.
 - **D408**: A pin's name is never stored for the next page; the browser's own picture of the old page bridges the change.
 - **D409**: The style sheet stands before the script in the head, or browsers drop some view transitions.
 - **D410**: A font that is not there in time is not swapped in later.
 - **D411**: A list that is refreshed keeps the rows that say the same.
 - **D412**: The mark for an action that takes a while is a turning square.
+- **D415**: The web app keeps what an average person would miss; the rest is in the CLI, and what is stored of it is kept.
+- **D416**: One press publishes, makes a share link that ends in 7 days unless told otherwise, and copies it; a new version makes none.
+- **D417**: Controls are icons with a name for screen readers and as a tooltip; words stay where a wrong guess costs data or privacy.
+- **D418**: One thin bar is the frame of every page, and all pages have one content width of 860 px.
+- **D419**: Addresses that name a branch, a tag or a path still open for the owner; a link made there shows that version only.
+- **D420**: docs/screens has a picture of each screen as the browser test saves it.
+- **D421**: Copying a text takes the bytes that were checked, or the lines that are selected.
 
 ## Rendering and secret scanning
 

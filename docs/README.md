@@ -46,5 +46,5 @@ the code does), [DECISIONS.md](../DECISIONS.md) (why), [CHANGELOG.md](../CHANGEL
 | [fuzzing.md](fuzzing.md) | The fuzz targets, their corpus and what they found |
 | [releases.md](releases.md) | Making and signing a release |
 | [design-rotation.md](design-rotation.md) | A design that is not built: changing a pin's key, and letting another key write |
-| [design/](design), [screens/](screens) | The drawings of the app, and pictures of it as it is |
+| [screens/](screens) | Pictures of the app as it is |
 | [history/](history/README.md) | The reports of earlier sessions, and older measurements, as they were written |

@@ -26,7 +26,7 @@ are not read: see "Schema versions" in the spec.
 | `crates/kunai-wasm`, `crates/kunai-render-wasm`, `crates/kunai-pick-wasm` | The browser builds of core, render and the `.gitignore` matcher |
 | `crates/kunai-server/static` | The app's scripts (plain ES modules), styles, fonts and the committed WASM builds |
 | `docs` | Everything else that is written down: [docs/README.md](docs/README.md) says what each file is for |
-| `docs/design`, `docs/screens` | The artboards the app was built from, and a picture of each built screen |
+| `docs/screens` | A picture of each screen of the app |
 | `docs/official` | The guides an instance can publish as its official pins |
 | `tools/kunai-tools` | The exit test and the IPNS measurement tool |
 | `deploy/` | Docker Compose for self-hosting |

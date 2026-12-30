@@ -4125,3 +4125,51 @@ A 304 may unwrap no key, and which branch or tag a link follows is sealed with t
 - Waiting for the whole page (`rel="expect"`) would put off the text of a long pin on a slow line. So the style sheet keeps the details' place until they are there, and does not draw a row of buttons that is half read. `tests/browser/s17-pieces.cjs` cuts the page before each of its elements.
 - The pages that begin as an outline do wait for their end: it is a few kilobytes, and there is nothing to read in half an outline. Home does not wait. There it cost 8 ms with the processor slowed four times.
 - Whether an element is the last one so far cannot be asked with `:last-child`: Chromium matches it only when the parent has been read to its end. `:not(:has(~ .next))` can.
+
+## The small web app
+
+The owner asked for a light pastebin that also takes whole folders: it had grown so many controls that the few that matter were hard to find. Each feature had to answer one question: would an average person, technical or not, miss it?
+
+### D415: the web app keeps what an average person would miss
+
+- **It stays:** pasting, dropping and picking; one link; reading texts, code, tables, pictures and folders; your pins; older versions; links listed and turned off; deleting; the ways to sign in.
+- **It went from the web, and from the web only:** the sidebar, the search box, the details, the switcher of branches, comparing, the clone lines, editing and deleting single files, forks, timestamps, IPFS addresses, favorites, saving links, the profile, filters by kind, "+a -b" and the version beside a file, locking out past readers, options of a link other than its end, and making a recovery phrase. The CLI has what this list needs, and its tests stay.
+- **Three things stay although few would ask for them,** since leaving them out harms somebody: the check of the signature, the warning about secrets, and reporting a link. Signing in with a recovery phrase stays too: for whoever has only that, it is the one way back.
+- **Nothing that is stored is lost.** Favorites and the profile are read and written back unseen, so that an older app or the CLI on another device still has them. Saved links are listed, because nothing else can list them.
+- This replaces D179 as far as the browser goes, D191, D193, D342, D345 to D347, D350 to D353 and D385 (the browser's part). D139 has no use any more.
+
+### D416: one press gives a link
+
+- It replaces D162, where no link existed before a second press, and D344. Whoever pastes something wants to pass it on; the second press was asked of everybody for the few who do not.
+- **The price:** the instance can read a pin made in the browser from the start, for as long as its link lives. Before, that began when the owner shared it. The CLI still publishes without a link. Turning the link off ends it for the instance as for everybody.
+- **The end is chosen before the press,** 7 days as it stands, so that no link lives for ever by accident.
+- **A copy can fail,** since browsers allow it only for a short time after a press, and an upload may take longer. The page never says "copied" when it was not. If the link fails the pin is there, and only the link is tried again.
+- **A warning about secrets has a button of its own** and the main one waits. Pressing the same button twice would be quicker, and would also be what an impatient person does without reading.
+- **A new version makes no link.** Those there are follow it, and one more each time would leave links that nobody remembers.
+
+### D417: icons with names, and words where a guess is dangerous
+
+- An icon is read in every country, a word is not. Each has a name for a screen reader and as a tooltip, in English for now.
+- Errors, the warning about secrets, the ways to sign in and reporting are words: an icon there can cost somebody a key.
+- What cannot be taken back turns into a yes and a no where it was pressed, with the focus on no, where there were questions in words. The names of both say what they do.
+
+### D418: a thin bar in place of the sidebar
+
+- Three icons do not need a column. The same bar serves a phone, which had a bar at the bottom and sheets.
+- The width of the content is 860 px, for all pages (it replaces D194).
+- The names of recent pins are no longer beside every page. A page of a pin therefore reads nothing of the list, which is most of why own pins can be read sooner.
+
+### D419: addresses from before still open
+
+- An address with a branch, a tag, a path or a comparison in it was bookmarked or sent between somebody's devices. The first three open as they did, though nothing in the app leads there; a comparison opens the pin.
+- A link made while a branch is in view shows that one version. The app cannot say in a word that a link follows a branch; `kunai share --branch` makes such links, and they work on the web.
+
+### D420: the pictures follow the app, not the artboards
+
+- It replaces D349. The artboards drew the old app and are taken out; git has them. `docs/screens` holds what `s5-screens.cjs` saves: each screen on a desk in the dark theme and on a phone in the light one. The test looks at all four.
+
+### D421: Copy takes the text that was checked
+
+- "Copy the text" on a text or a code file copies the bytes that the browser verified, not what is on the page, so that line numbers and rendering are not in it. A press on line numbers selects lines, and then it copies those.
+- The button is in the server's page when it shows a text. Put in by a script, it moved the others aside on every load; `s17-smooth.cjs` found that.
+

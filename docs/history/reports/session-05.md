@@ -4,7 +4,7 @@ The app from the canvas "Kunai app UI" is built: every artboard has a page or
 state, in dark and light and at phone width. All of milestones 0 and A to F
 are in. No record format, encoding rule or link format changed. Choices are
 D128 to D142 in [DECISIONS.md](../../../DECISIONS.md). The artboards are in
-[docs/design](../../../docs/design), and a picture of each built screen, under the same
+`docs/design`, and a picture of each built screen, under the same
 name, in [docs/screens](../../../docs/screens).
 
 ## How to check it

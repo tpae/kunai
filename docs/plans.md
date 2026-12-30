@@ -21,7 +21,7 @@ default for every pin and account.
 | `upload_per_hour`: bytes of upload budget regained per hour | 100 MiB | 2 GiB |
 | `grants_per_pin`: share links one pin has at a time | 25 | 500 |
 | `names_per_pin`: branches, tags and other refs of a pin | 1,000 | 5,000 |
-| `fork_size`: content of a fork, each file once. The instance does not know which pins are forks: `kunai fork` and the app keep to this | no limit | no limit |
+| `fork_size`: content of a fork, each file once. The instance does not know which pins are forks: `kunai fork` keeps to this | no limit | no limit |
 | `versions_per_pin`: versions a pin stores, also those no branch leads to until they are pruned | 10,000 | 200,000 |
 
 Sizes are those of the blocks that are stored, so after compression: text

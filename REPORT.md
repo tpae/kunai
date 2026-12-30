@@ -120,7 +120,7 @@ With the processor slowed four times, 20 kinds of motion on a page and one from 
 
 ## Pictures
 
-In [docs/screens/smooth](docs/screens/smooth): each page in both windows, dark and light, the outlines of six of them, and in `motion` six frames of each of 20 kinds of motion.
+In `docs/screens/smooth`, until session 18 cut the interface down (git has them): each page in both windows, dark and light, the outlines of six of them, and in `motion` six frames of each of 20 kinds of motion.
 
 - **Looked at myself:** all 48 page pictures, as contact sheets, and 13 of the 20 sequences: the sidebar shutting, the details opening and shutting, from pin to pin, the share panel, the menu, the search box and the branches opening, the theme, a new link, a revoked link, a star, and the sheet of a phone opening.
 - **Not looked at:** the sidebar opening, a pressed button, and the shutting of the share panel, the menu, the search box, the branches and the sheet. They passed the test.

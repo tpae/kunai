@@ -640,7 +640,7 @@ Every key a user needs derives from one 32-byte seed. The seed lives in the brow
 - **Browser, first use:** generated on first publish and stored in IndexedDB. The UI labels this state “saved on this device only”.
 - **CLI and agents:** a key file at `~/.config/kunai/seed` with mode 0600, or the `KUNAI_SEED` variable.
 - **Export:** the seed can be downloaded as a file at any time.
-- **Recovery phrase:** the seed as 24 words, by the encoding of BIP 39 with its English list: the 256 bits and the first 8 of their SHA-256, eleven bits a word. It is the seed itself; BIP 39's further step to a wallet's seed is not used. The app offers it at the first pin and `kunai key new` with a new key. It is shown once and three words are asked for.
+- **Recovery phrase:** the seed as 24 words, by the encoding of BIP 39 with its English list: the 256 bits and the first 8 of their SHA-256, eleven bits a word. It is the seed itself; BIP 39's further step to a wallet's seed is not used. `kunai key new` offers it with a new key and `kunai key phrase` shows it later; three words are asked for. The app signs in with one and makes none.
 
 **Passkey backup**
 
@@ -874,11 +874,11 @@ Every response is `Cache-Control: no-store` with `Referrer-Policy: no-referrer` 
 
 A fork is a new pin under the reader's own key, made from what a share link shows. It says in sealed data what it is a fork of.
 
-- **Allowing one.** `kunai share --allow-fork`, a switch in the app's Share panel, or `allow_fork` in the `share` tool set `fork` in the grant's sealed body. It is off by default, and `/about` answers it. **This is a permission and a record of it, not a barrier.** Whoever can read can copy; nothing here prevents that, and nothing can. What it does: kunai's own tools ask for it, and a fork they make says where it is from.
+- **Allowing one.** `kunai share --allow-fork`, or `allow_fork` in the `share` tool set `fork` in the grant's sealed body. It is off by default, and `/about` answers it. **This is a permission and a record of it, not a barrier.** Whoever can read can copy; nothing here prevents that, and nothing can. What it does: kunai's own tools ask for it, and a fork they make says where it is from.
 - **Making one.** `kunai fork <link>`, the `fork` tool, or the Fork button of the link's page. A text or a folder: the version that the link shows, sealed again under keys of the new pin. A repository: its history, as far as the link opens it, with the same commit IDs. `--no-history` takes the version alone. A link that does not allow it is refused with the advice to ask whoever sent it. A repository whose history the link does not open to its beginning (it was re-keyed) is refused and pointed to `--no-history`.
-- **In the app** a text or a folder of up to 64 MiB is forked in the browser. For more than that, and for a repository, the page shows the command.
+- **The app** neither makes forks nor says that a pin is one.
 - **The origin** is `{pin, version}`, a public key and a version record's CID, never a link. It is in the metadata of every version of the fork and in the sealed names of its head, and clients write it on in each. A link to a path of the fork has it in its sealed body. So every reader of the fork finds it, from any version. kunai's tools always show it, and have no flag to leave it out.
-- **What a reader can check of it** without a link to the origin: that the version's record exists, and that the origin's pin signed it; and by when it existed, if its proof can be fetched. Not what it holds, nor that the fork came from it: that is the word of whoever made the fork. The app asks only when the reader presses for it.
+- **What a reader can check of it** without a link to the origin: that the version's record exists, and that the origin's pin signed it; and by when it existed, if its proof can be fetched. Not what it holds, nor that the fork came from it: that is the word of whoever made the fork. The app does not ask.
 - **What the instance can see.** No request, row, log line or clear field of one pin holds an ID of the other. It is not told that a pin is a fork, so a plan's `fork_size`, the most bytes of distinct contents that a fork may hold, is checked by the client before it uploads anything. What stays: both come from one address within minutes, and the sealed sizes of equal files are equal. And a server that is asked to show a fork through a share link opens its metadata for that one answer, as it does its title.
 - **A fork is a full copy** and counts against the plan of whoever made it.
 - **In git a fork is another remote.** Fetch from the origin's link, merge, push to the fork.
@@ -935,7 +935,7 @@ A proof shows that a pin's key had signed one exact version by a given Bitcoin b
 
 1. `kunai stamp <pin>` sends that value to every calendar on the list, from the machine, and joins the answers into one proof. One answer is enough. The proof is kept under `proofs/` in the configuration directory, and uploaded. A version that has a proof is not sent again.
 2. `kunai share` and `publish --share` do the same for the version they share, if it has no proof. The link is made and printed before that, and all of it takes 5 seconds at the most. What fails is a warning.
-3. `POST /api/v1/proofs/stamp` has the instance do it, which is how the app does. The instance does the same with the calendars of its own list.
+3. `POST /api/v1/proofs/stamp` has the instance do it. The instance does the same with the calendars of its own list.
 4. Nothing else stamps. Publishing does not.
 
 **Completing one.** Bitcoin confirms within hours. The instance asks the calendars again about each pending proof it holds: after `KUNAI_STAMP_PAUSE_SECS` (30 minutes), then after twice as long each time, up to a day, and gives up after 60 tries, until its owner asks again. `kunai stamp <pin> --upgrade` does it from the machine, and `kunai stamp --upgrade` does it for every pending proof kept there. A pending proof proves nothing yet.
@@ -1314,72 +1314,68 @@ IPNS over the DHT can be slow and occasionally fails to resolve. Kunai does not 
 
 ## Web client
 
-Server-rendered pages, then plain ES modules on top. No framework, no bundler, no third-party scripts, no analytics, no request to another host. The look, layout and copy follow the artboards in `docs/design/`; a picture of each built screen is in `docs/screens/`.
+Server-rendered pages, then plain ES modules on top. No framework, no bundler, no third-party scripts, no analytics, no request to another host. It is a small pastebin: put something in, press once, get a link; what comes back is easy to read. A picture of each screen is in `docs/screens/`. What only a few need is in the CLI and git: branches, comparing, editing single files of a folder, forks, timestamps, re-keying, link options.
 
 **Pages**
 
 | Page | Path | What it does |
 | --- | --- | --- |
-| New pin | `/` | Write, paste, drop files or a folder, then pin |
-| Pin, for its owner | `/p/<pin id>` and version addresses | The content, versions, share links, and the verification. Opened in the browser with the owner's key; the server's page holds nothing |
-| Pin, for a reader | `/s/<token>` and below | The same content, versions and verification, without the owner's controls |
-| Your pins | `/pins` | The signed-in person's pins, search, filter by kind |
-| Account | `/me` | The profile and its form, the ways back in, the plan, sign out |
-| Sign in | `/signin` | With a passkey, by making one, or with a key file |
+| New pin | `/` | Write, paste, drop files or a folder, press once: a link |
+| Pin, for its owner | `/p/<pin id>` and version addresses | The content, its versions, its share links. Opened in the browser with the owner's key; the server's page holds nothing |
+| Pin, for a reader | `/s/<token>` and below | The same content and versions, without the owner's controls |
+| Your pins | `/pins` | The signed-in person's pins, with a filter by name |
+| Account | `/me` | The ways back in, usage, sign out |
+| Sign in | `/signin` | With a passkey, by making one, with a key file or a recovery phrase |
 | Plans | `/plans` | The limits of this instance's plans |
 | Guides | `/welcome`, `/cli`, `/about` | The official pin of that name, or the guide built into the server |
 
-**Without scripts** a share link shows its content, versions, clone line and downloads. Controls that need a script are not shown.
+**Without scripts** a share link shows its content, versions and downloads. Controls that need a script are not shown.
 
 **Content-Security-Policy** of every page: `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' <the block address, if it is another>; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`. No inline script or style. Images in a pin are shown from a `blob:` of bytes the browser fetched as ciphertext, checked and opened; no element is pointed at a URL that serves user bytes.
 
 **The token** of a share link is read from the page's own address and stays in the page. No request but those to the link's own address carries it: the page's verification asks for the grant by its lookup ID.
 
-**The list of pins.** At `/pins`: favorites, saved links, then every pin with the last changed first. Beside every page: the five that changed last, as "Recent". All of it comes from the [account pin](#the-account-pin); no pin is opened to list it.
+**The frame.** One bar at the top of every page, always in view: the logo, which starts a new pin, and the icons for your pins, the account and the theme; without a key, sign in instead of the first two. CLI, About, Source and the build are at the foot of the account and sign-in pages.
 
-- Favorites and saved links are read with the directory of the index, before any of its files. The page shows the first 5 of each and a button for the others.
-- The list reads the files with the newest changes first, as many as the rows in view need, and more as it is scrolled. Only rows in view, and a few around them, are elements. A place whose file was not read yet is drawn as an empty row.
-- Search and the filters by kind run in the browser. The whole list is read when the search field gets the focus, before the first letter, so that no request can depend on what is typed. Words match anywhere in a name, all of them have to.
-- A star is on each row and in the header of an own pin. In the same place a reader's page has "Save this link", which asks for a name.
-- A saved link is not looked up to list it. When it is opened and the instance says that it was turned off, the entry is marked as ended. Any other failure changes nothing.
+**Icons.** A control is an icon, and has its name for a screen reader (`aria-label`) and as a tooltip (`title`); the browser tests fail on one without. Words stay where a wrong guess could cost data or privacy: errors, the warning about secrets, the ways to sign in, reporting a link. What cannot be taken back asks in place: the button becomes a yes and a no, with the focus on no.
 
-**What the browser keeps.** The seed, the newest records of the account pin and the operations not yet written to it are in IndexedDB; the sealed blocks it read last are in the browser's caches (its HTTP cache, and up to 1,024 blocks of at most 64 KiB in one of the app's own, which signing out deletes). Search filters that list in the browser; nothing about it is sent. Usage comes from `/api/v1/usage`, for the account and for pins of this key not linked to it, as a share of the plan's `live_bytes_per_account`. The account pin is not in the figure.
+**The list of pins.** Every pin, the last changed first, from the [account pin](#the-account-pin); no pin is opened to list it.
+
+- The list reads the files of the index with the newest changes first, as many as the rows in view need, and more as it is scrolled. Only rows in view, and a few around them, are elements. A place whose file was not read yet is drawn as an empty row.
+- The filter runs in the browser. The whole list is read when its field gets the focus, before the first letter, so that no request can depend on what is typed. Words match anywhere in a name, all of them have to.
+- Links that were saved while the app still offered to are listed above the pins, and can be taken out. One is marked as ended when it is opened and the instance says that it was turned off; any other failure changes nothing.
+- Favorites and the profile, which an account may hold from earlier, are not shown. The app keeps them as they are when it writes the list.
+
+**What the browser keeps.** The seed, the newest records of the account pin and the operations not yet written to it are in IndexedDB; the sealed blocks it read last are in the browser's caches (its HTTP cache, and up to 1,024 blocks of at most 64 KiB in one of the app's own, which signing out deletes). Usage comes from `/api/v1/usage`, for the account and for pins of this key not linked to it, as a share of the plan's `live_bytes_per_account`. The account pin is not in the figure.
 
 **Before the first paint.** The server cannot know whether the browser that asks holds a key, so its page is for nobody. The app writes two values to the browser's `localStorage`, and a script in the page's head, `theme.js`, reads them before anything is painted:
 
 | Name | Value | Says |
 | --- | --- | --- |
 | `kunai-key` | `only` or `kept` | This browser holds a key; whether it is kept in another place too |
-| `kunai-rows` | Five digits, such as `5 1 0 5 3` | How many rows the lists had: beside every page, favorites, saved links, pins (9 at the most), and how many digits the count of pins has |
+| `kunai-rows` | One digit | How many rows the list of pins had, 9 at the most |
 
-- They are set when a key is made or restored and removed when it leaves the browser. They do not say whose key it is, and hold no name, address, link or key. Beside them are `kunai-theme`, `kunai-side` and `kunai-rail`: the theme, and which panels are open.
-- With `kunai-key`, the page starts in its owner's shape: the sidebar signed in, with as many rows as last time, and on `/p/` and `/v/` an outline of the bar, the content and the details in their final sizes. The outline's bars are drawn after 150 ms. What is ready takes the outline's place in one step, and nothing around it moves.
+- They are set when a key is made or restored and removed when it leaves the browser. They do not say whose key it is, and hold no name, address, link or key. Beside them is `kunai-theme`.
+- With `kunai-key`, the page starts in its owner's shape: the bar signed in, on `/pins` an outline with as many rows as last time, on `/me`, `/p/` and `/v/` an outline of the content. The outline's bars are drawn after 150 ms. What is ready takes the outline's place in one step, and nothing around it moves.
 - If the key turns out not to open the pin, "This pin is private" is shown then, once. Without `kunai-key` the server's page is shown at once, as to anybody. If a script does not load, the outlines give way to the server's page.
-- Text and content can be read before the share links, the kept-until date and the proofs are there; those come into the details together.
+- Text and content can be read before the share links are there.
 - The WebAssembly is compiled while it downloads. Its SHA-256 is compared with the one the page names before anything in it runs, and a file that differs is not run. A page that needs none of it, such as the list of pins in a browser without a key, does not load it; a share link does, to check the signatures.
-- A share link and home are painted before all of the page has come, if there is something to read. The place of the details is kept until they are there, and a row of buttons is drawn when all of it is.
+- A share link and home are painted before all of the page has come, if there is something to read. A row of buttons is drawn when all of it is there.
 
 **Pinning**
 
-1. The text is scanned for secrets while it is written. A finding names the line and the kind, and the button becomes "Pin anyway".
+1. The text is scanned for secrets while it is written. A finding names the line and the kind, and the button waits until "Share anyway" was pressed. That counts for the pin and for its link.
 2. The browser derives the pin key, encrypts, computes CIDs and signs, all in `kunai-core`.
-3. "Just pinned" has one main button, "Copy share link". It makes a link to the whole pin that ends in 7 days, and copies it. No link exists until it is pressed.
-4. While the key is in this browser only, one line below says until when the pin is kept, with a link that opens the ways to keep it: a passkey, the recovery phrase, the key file.
-5. Text over 1 MiB is not a text pin; the app offers to pin it as a file. Something over the plan is refused before upload.
+3. When the pin has landed, the app makes a share link to all of it, shows it and copies it. How long the link works is chosen beside the button: 1 hour, 1 day, 7 days (as it stands) or no end. So a pin made here can be read by the instance [while that link lives](#share-links); one made by the CLI cannot until it is shared.
+4. "Copied" is said when it was. A browser may refuse after a long upload; the copy button has the focus then. If the pin landed and the link failed, only the link is tried again.
+5. While the key is in this browser only, one line says until when the pin is kept, beside an icon that opens the ways to keep it: a passkey or the key file.
+6. Text over 1 MiB is not a text pin; the app offers to pin it as a file. Something over the plan is refused before upload.
 
-**Share links.** "Share" opens a panel under it, on a phone a sheet; "Details" has only the count. It lists the pin's live links: label, what each covers, when it ends, when it was last used, and Revoke. Beside Revoke is "Lock out past readers", which [re-keys](#re-keying-a-path) what that link covers: it asks first, and says that the links to it end, that everything under it is uploaded again, and that versions already published stay readable to whoever kept the old key. "New link" offers the whole pin or the file or folder in view; an end after 1 hour, 1 day, 7 days or none; a label; "ends 10 minutes after it is first opened"; and "Allow a fork", off, beside which it says that this is a permission and not a barrier: whoever can read can copy. When the pin has scan findings the link would reach, they are named first and the button becomes "Share anyway". A link is shown and copied once, when it is made: the server cannot give it back, and the browser does not keep it.
+**A pin's page** is one bar and the content. The bar has the name, the size, a menu of versions if there are several, the result of the check, copy the text, download, and for a reader copy the link, for the owner a new version (texts only), delete and the share links. A folder shows its files, a path to go back by, and its README. A pin is deleted whole; one version is removed with `kunai unpin --version`.
 
-**A new version** opens with the current text and shows the difference as it is edited. A folder gets new versions from the CLI, git, or by editing one of its files.
+**Share links.** The owner's link icon opens a panel under it with the links that work now: what each covers, when it ends, and a button that turns it off. A new one takes how long it works, and in a folder what it shows, all of it or the file or folder in view. It follows the newest version; made on the page of an older version or of a branch, it shows that version only, and the panel says so. When the pin has scan findings the link would reach, they are named first. A link is shown and copied once, when it is made: the server cannot give it back, and the browser does not keep it. Links made by the CLI with other options are listed, and turned off, like the others.
 
-**Editing a file in the browser.** The owner's view of a text file in a folder pin has "Edit". It turns the file into a text field, with the draft's difference one press away, and pins one version. Every file has "Delete", which asks once and pins one version without it.
-
-- The version is a git commit made in the browser on the tip of the branch in view: that tip is its only parent, one file differs or is gone, and the mode of an edited file is kept. `git pull` receives it, and it passes `check_tree_git` like any other. It is sealed and signed with the owner's key before anything is sent.
-- "What changed" is the commit's message; without one it is `Update <path>`. A deletion's is `Delete <path>`. The author is the profile's name, else the short key, with the address `<pin id>@kunai`. The name is in the history from then on, for whoever can clone the pin.
-- If the branch has a newer commit by then, nothing is pinned, and a draft stays. If only another branch moved, the version is built again on what is there.
-- A folder that never came from git gets an ordinary version, by "kunai", and no branch is shown.
-- The scan for secrets and the limits are those of a text pin. There is no Edit for files over 1 MiB, other encodings than UTF-8, symlinks and pictures; it is dimmed on a tag, on an older version, and for a file that mixes line endings. A draft is in the page only, and leaving asks first.
-- Delete takes files of any size, pictures and symlinks. It is dimmed on a tag and on an older version. A folder left empty goes too, as in git, and the page then opens the nearest folder that remains. The versions before still have the file, so this is not a way to take back what was published: that is unpinning.
-- Files are not added or renamed here.
+**A new version** opens with the current text. It makes no link: those there are follow it. A folder gets new versions from the CLI or git.
 
 **A folder from the browser**
 
@@ -1390,15 +1386,11 @@ Server-rendered pages, then plain ES modules on top. No framework, no bundler, n
 
 **Signed and unchanged**
 
-Verification runs in the browser against the raw blocks: the head and version records, then every directory on the shown path against the tree ID its parent names, the root against the version's signed commit, and a shown file against its git blob ID. The server's listing must name exactly the verified entries. For a link to one path the check follows the route (see [Verifying with one path's key](#verifying-with-one-paths-key)). The result is in the details, and a press on it opens the panel at the top of the page; a check that fails opens it by itself. The panel states the signer, the fingerprint, the `kunai verify` line, and that a signature proves which key published, not who holds it.
+Verification runs in the browser against the raw blocks: the head and version records, then every directory on the shown path against the tree ID its parent names, the root against the version's signed commit, and a shown file against its git blob ID. The server's listing must name exactly the verified entries. For a link to one path the check follows the route (see [Verifying with one path's key](#verifying-with-one-paths-key)). The result is a shield in the bar, with words for a screen reader and as a tooltip. A check that fails is said across the page, in words. `kunai verify` says who signed and shows the fingerprint; a signature proves which key published, not who holds it.
 
-**Branches, tags and history.** A repository pin's page has a switcher with the branches and the tags, each opened from the sealed names in the browser. The history shows the versions the branch in view reaches, newest first, and marks merges. "Compare" takes two branches, tags or versions and lists the files that differ, with a line diff for text files, skipping equal subtrees; all of it is worked out in the browser from sealed blocks. "New link" offers the branch in view, a tag, or this exact version. Beside it "Clone" opens the lines for git and the CLI. The app moves a branch only by [editing or deleting a file](#web-client) on it; it makes and merges none. A reader's page shows only what its link follows. Requests carry pin IDs and CIDs, never a name.
-
-**Timestamp.** Under the check in "Details": "Existed by <date>" with the block's height, or "Timestamp pending", or nothing, and beside the first two "Author says <date>". It says that this is what the instance reports, and has the `kunai proof` line that checks it. The page cannot: it makes no request to another host. An owner has "Stamp this version" there, for a version without a proof.
+**Branches and tags.** A repository opens on its default branch. The app has no switcher, but an address that names a branch or a tag still opens it on the owner's devices (`/p/<pin>#@<branch>/<path>`), and keeps to it from folder to file; the versions listed are those the branch reaches. A reader's page shows what its link follows. Requests carry pin IDs and CIDs, never a name.
 
 **Rendering.** Markdown through `pulldown-cmark`, sanitized with `ammonia`. Code is coloured by a small lexer in `kunai-render`, in weights and greys. CSV, TSV and JSON rows are a table, sorted in the browser, with the source one click away. HTML shows its source only and is never run. The same crate renders on the server for a share link and in WebAssembly for the owner.
-
-**Versions of files and pins in lists.** "+a −b" beside a version is computed in the browser from the texts of single-file pins. The version beside a file of a repository is found by walking back through at most 20 versions.
 
 **Official pins.** `KUNAI_OFFICIAL` names a TOML file:
 
@@ -1411,23 +1403,17 @@ link = "https://kunai.example/s/…"   # a share link for the whole pin, with no
 author = "Kunai"          # the default
 ```
 
-These pins are listed for signed-out visitors and carry a badge. Only this file gives the badge, to the pin it names; nothing in a pin, a title or a request can. They are ordinary pins signed by a key the operator holds, and the server never has it. The links in this file are the one place where an operator writes tokens down, and they are meant to be read by everyone. `kunai-server guides <dir>` writes the guides from `docs/official/`, filled in for the instance, and `scripts/official-pins.sh` publishes them, makes the links and writes the file.
+These pins carry a badge. Only this file gives the badge, to the pin it names; nothing in a pin, a title or a request can. They are ordinary pins signed by a key the operator holds, and the server never has it. The links in this file are the one place where an operator writes tokens down, and they are meant to be read by everyone. `kunai-server guides <dir>` writes the guides from `docs/official/`, filled in for the instance, and `scripts/official-pins.sh` publishes them, makes the links and writes the file.
 
-**Whose pin it is.** On another person's pin the author's line says "Shared with you", with the short key, version and date below. No profile name is shown. On an own pin it has the profile's name, or "You", on this device only. An own picture is shown wherever there is a place for one, else the initials of the name, else a key.
-
-**The account page** has the profile, "Ways back in" and the plan. The ways are the passkeys, the recovery phrase and the key file, with a count above them that warns at one and is a boxed notice at none. A passkey is removed with a question in its row. The phrase counts once three of its words were typed back.
-
-**Forks.** The page of a link that allows it has a Fork button for a reader who has a key in this browser. A text, a file or a folder of up to 64 MiB is fetched, checked and sealed again in the page, under a new pin of the reader's own; for more than that, and for a repository, the page shows the `kunai fork` command instead. A link that does not allow a fork has no button. In "Details" a fork has "Forked from", with the origin's pin and version, for its owner and for every link; a button there asks the instance whether that version's record exists and is signed by that pin, and says no more than that. See [Forks](#forks).
-
-**The frame.** On a wide screen a sidebar holds New pin, Search, Pins, the five pins that changed last, and a menu with the account, theme, CLI, About and source. It narrows to its icons, and only its own button does that. Search is a box over the page, for pins and saved links. A pin's versions, the result of the check, its addresses on IPFS and Unpin are in one panel behind the "Details" button. The addresses are the pin's IPNS name and the CID of the version in view; an owner also reads there until when the instance keeps the pin. The sidebar and that panel stay as they were left.
+**The account page** has the ways back in and the plan. The ways are the passkeys, the recovery phrase and the key file, with a count above them that warns at one and is a boxed notice at none. A passkey is removed with a question in its row. A recovery phrase signs in; making one is `kunai key phrase`.
 
 **The look.** Corners are square, surfaces are the page's own black or white with 1px lines between them, and nothing has a shadow. Only what is chosen or pressed is grey.
 
-**Motion.** Three durations and two curves, as custom properties in the style sheet: `--quick` 100 ms for a press, a pointer and what leaves; `--mid` 160 ms for what arrives and what opens; `--slow` 220 ms for the sidebar, the details and a phone's sheet; `--arrive` and `--leave`. Only opacity and transform are animated. Content fades in from half opacity, so it can be read from its first frame. From page to page the browser's own view transitions keep the sidebar and the bar in place, and a pin's title moves from its row to the bar; a browser without them changes the page as before. With `prefers-reduced-motion` nothing is animated and there are no view transitions. What is measured, and how, is in [docs/smoothness.md](docs/smoothness.md).
+**Motion.** Three durations and two curves, as custom properties in the style sheet: `--quick` 100 ms for a press, a pointer and what leaves; `--mid` 160 ms for what arrives and what opens; `--slow` 220 ms for what has just landed, a title on its way and the bar of an upload; `--arrive` and `--leave`. Only opacity and transform are animated. Content fades in from half opacity, so it can be read from its first frame. From page to page the browser's own view transitions keep the bar in place, and a pin's title moves from its row to the bar; a browser without them changes the page as before. With `prefers-reduced-motion` nothing is animated and there are no view transitions. What is measured, and how, is in [docs/smoothness.md](docs/smoothness.md).
 
-**Accessibility and themes.** Dark and light, following the system until switched. Every control is a button or a link with a visible focus and is reached by keyboard; text contrast is at least 4.5 to 1. New pin is Alt+N and search is Ctrl+K or ⌘K, because browsers keep ⌘N and Ctrl+N for themselves.
+**Accessibility and themes.** Dark and light, following the system until switched. Every control is a button or a link with a visible focus and is reached by keyboard; text contrast is at least 4.5 to 1. New pin is Alt+N, because browsers keep ⌘N and Ctrl+N for themselves.
 
-**Not built:** showing an HTML pin as a page, and counting views.
+**Not built:** showing an HTML pin as a page, counting views, and the app in other languages.
 
 ## CLI and agents
 

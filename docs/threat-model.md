@@ -54,7 +54,7 @@ What limits this today:
 - A release lists the SHA-256 of every file the app serves in a manifest, and the
   owner signs the manifest ([releases.md](releases.md)). `kunai check-app <instance>` fetches
   the manifest, every file and the pages, and says whether they are exactly a signed
-  release, and which. The app shows its build under "More". **It shows what the server gave the
+  release, and which. The app shows its build at the foot of the account page. **It shows what the server gave the
   machine that asked, when it asked.** A server that sends one person other code, or
   other code for an hour, is seen only by whoever asks from there and then. The build
   that the app shows is said by the app: other code can show any build it likes.
@@ -78,14 +78,14 @@ instance's page.
 
 ### What the browser's storage says beside the seed
 
-`localStorage` has `kunai-key` (`only` or `kept`) while this browser holds a key, and `kunai-rows`, five digits: how many rows the
-lists had. The page reads them before it is painted, so that an owner does not first see a stranger's page. Whoever can
+`localStorage` has `kunai-key` (`only` or `kept`) while this browser holds a key, and `kunai-rows`, one digit: how many rows the
+list of pins had, 9 at the most. The page reads them before it is painted, so that an owner does not first see a stranger's page. Whoever can
 read the storage learns that there is a key and roughly how many pins it has, which the sealed seed in IndexedDB and the size of the
 account's records beside it say already. No name, address, link or key is in them. Signing out removes both, and the next person on the device gets the page
 that everybody gets; `tests/browser/s17-key.cjs` compares the two. A flag set by hand shows empty outlines and then the same
 "private" page. It opens nothing.
 
-When one page changes to the next, the browser holds a picture of the old sidebar and title until the new page has its own, for a second at
+When one page changes to the next, the browser holds a picture of the old bar and title until the new page has its own, for a second at
 the most. It is in the browser's memory, never in storage, and only between two pages of this origin.
 
 ### The seed in the browser's storage
@@ -150,6 +150,9 @@ there is no newer version, only that a client never goes back behind one it has 
 A link opened in a browser or with plain HTTP sends its token to the instance, which decrypts in memory
 to answer. `kunai get`, `kunai wait` and `git clone` send only a lookup ID made from it.
 
+**A pin made in the browser has a link from the start** (D416), so the instance could read it from then until the link ends or is turned
+off. `kunai publish` makes no link unless it is told to. For something the instance must never be able to read, use that and share nothing.
+
 **A fork** ([SPEC.md](../SPEC.md#forks)). A link says whether its reader may make one. That is a permission and no barrier: whoever can read can copy, and somebody who writes their own
 tool can leave out where the copy is from. What kunai's tools do is ask for the permission and write the origin down where every reader of the fork finds it. "Forked from" is the word of whoever made the
 fork: a pin can name an origin it was never made from. The same holds for sources.
@@ -178,7 +181,7 @@ program of the user can. The command line of a running program is visible to oth
 
 Other parties that kunai speaks to for [timestamps](../SPEC.md#timestamps), when an owner stamps or shares, and when somebody checks a completed proof.
 
-**A calendar learns** a hash that is different for every stamp, when it was sent, and the address it came from: the owner's machine, or the instance when the app asks for it. The hash opens nothing.
+**A calendar learns** a hash that is different for every stamp, when it was sent, and the address it came from: the owner's machine, or the instance when it was asked to stamp. The hash opens nothing.
 It is the version's digest hashed with 16 random bytes (D372), so a calendar that also has the version's CID cannot tell that this version was stamped. It can once it has the proof, which holds those bytes: who can read the link can read the proof. What was stamped by session 14 was the digest itself, and a calendar may have kept it.
 It never gets a name, a title, a pin ID, a link or a token. **It can** refuse, answer late, or promise and never deliver. **It cannot** make a proof that checks for something that did not exist by then.
 
@@ -193,7 +196,7 @@ names a block it was made after, which is in the clear, and that a pin's signed 
 and by which calendars.
 
 **Asking about a source or an origin.** `kunai verify` and `kunai proof` ask the instance for the version records that a pin names as its sources or its origin. The instance sees one address
-ask for two pins, one after the other, and may think that they have to do with each other. The app asks only when the reader presses for it. Nothing about it is stored.
+ask for two pins, one after the other, and may think that they have to do with each other. The app never asks. Nothing about it is stored.
 
 **The instance** can withhold a proof or call a pending one completed in a header, on a page or in `/about`. `kunai proof` takes neither for an answer. A proof that somebody uploads is parsed within limits and refused if it names a calendar that is not on the list; no address in it is ever asked.
 
@@ -206,8 +209,8 @@ Had a link that ended, or was revoked.
 re-keys the path. After that, still open the versions from before.
 
 **Kunai promises** that a link that ended answers as if it never existed, and that
-re-keying locks a kept key out of everything sealed after it. Both the app and the CLI
-say what re-keying does not do. Revoking alone does not lock out a kept key.
+re-keying locks a kept key out of everything sealed after it. `kunai rekey` says what
+it does not do. Revoking alone does not lock out a kept key.
 
 ## An agent with a seed of its own
 

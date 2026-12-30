@@ -1,12 +1,12 @@
 # Share anything with a private link.
 
-Paste text or code, or drop a folder. It is yours alone until you make a share link, and you can turn the link off again.
+Paste text or code, or drop a folder, and get a link. Whoever has the link can read it, and you can turn it off again.
 
 ## Start here
 
-- Press **New pin** and paste what you want to share
-- Press **Pin it**. Only you can open it now
-- Press **Copy share link**, then send it to a person or give it to an AI agent. It ends in 7 days
+- Paste what you want to share, or drop files or a folder
+- Press the link button. The link is copied, and ends in 7 days unless you choose otherwise
+- Send it to a person or give it to an AI agent
 
 ## Why trust it
 

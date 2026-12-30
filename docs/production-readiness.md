@@ -156,7 +156,7 @@ here. *Deferred*: known and left. `scripts/docs-test.sh` checks that each test n
 
 1. **The cache in front is set wrong**: a removed pin goes on being served, or a link's answer is kept. Nothing here can see it. Do step 5 of the deploy runbook, again after each change at the CDN.
 2. **Somebody publishes something terrible and nobody tells you**, or somebody tells you and you have no lawyer's answer. The server cannot look.
-3. **Someone loses their key**, or gives it away, and learns that there is no way back. The app now offers a phrase and warns; many will click past it.
+3. **Someone loses their key**, or gives it away, and learns that there is no way back. The app offers a passkey and a key file and warns; many will click past it.
 4. **All clients share one address** because the proxy is not named in `KUNAI_TRUSTED_PROXIES`, and the first busy day everybody gets 429.
 5. **The disk fills**, by one person or by growth, and new pins are refused at 90%. Alert at 80%.
 6. **IPNS records run out** because puts on the DHT take longer than anyone measured. Pins still open here, and stop resolving on IPFS.

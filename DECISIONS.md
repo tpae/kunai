@@ -4157,7 +4157,7 @@ The owner asked for a light pastebin that also takes whole folders: it had grown
 
 - Three icons do not need a column. The same bar serves a phone, which had a bar at the bottom and sheets.
 - The width of the content is 860 px, for all pages (it replaces D194).
-- The names of recent pins are no longer beside every page. A page of a pin therefore reads nothing of the list, which is most of why own pins can be read sooner.
+- The names of recent pins are no longer beside every page. A pin's page therefore draws no list, and there is less on it to load.
 
 ### D419: addresses from before still open
 

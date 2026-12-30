@@ -58,7 +58,8 @@ async function byGit(pin, { access, target, version }) {
 /// "Fork", for a reader who has a key, at a link that allows it.
 export async function offer(got, d) {
   const b = $('#fork');
-  if (!b || !got.access.forks() || !(await kunai.getSeed())) return;
+  if (!b || !(await kunai.getSeed())) return; // the style sheet hides it
+  if (!got.access.forks()) { b.hidden = true; return; }
   const words = $('span', b);
   const says = $('#fork-says');
   const terminal = (why) => {
@@ -66,7 +67,6 @@ export async function offer(got, d) {
     says.hidden = false;
     says.replaceChildren(`${why} In a terminal: `, el('code', { id: 'fork-command' }, 'kunai fork <this link>'));
   };
-  b.hidden = false;
   b.addEventListener('click', async () => {
     if (b.disabled) return;
     b.disabled = true;

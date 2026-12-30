@@ -26,10 +26,21 @@ export async function own(name) {
   return r.ok ? r : stale();
 }
 
-/// The compiled module of `<name>_bg.wasm`.
+/// The compiled module of `<name>_bg.wasm`. It is compiled while it comes in,
+/// which `fetch` does not allow with an `integrity`: that hands over nothing
+/// before it has everything. So its hash is worked out here, beside it, and a
+/// module with another one is dropped before anything of it runs (D404).
 export async function module(name) {
-  const r = await own(`${name}_bg.wasm`);
-  return WebAssembly.compileStreaming ? WebAssembly.compileStreaming(r) : WebAssembly.compile(await r.arrayBuffer());
+  const file = `${name}_bg.wasm`;
+  if (!WebAssembly.compileStreaming || !globalThis.crypto?.subtle) return WebAssembly.compile(await (await own(file)).arrayBuffer());
+  const url = new URL(`./${file}`, import.meta.url);
+  const [compiled, bytes] = await fetch(url).then((r) => {
+    if (!r.ok) return stale();
+    const copy = r.clone();
+    return Promise.all([WebAssembly.compileStreaming(r), copy.arrayBuffer()]);
+  }).catch(stale);
+  const sum = await crypto.subtle.digest('SHA-256', bytes);
+  return HASHES[url.pathname] === `sha256-${btoa(String.fromCharCode(...new Uint8Array(sum)))}` ? compiled : stale();
 }
 
 /// A script that is loaded when something first needs it.
@@ -187,6 +198,16 @@ export async function pinExists(pin) {
 
 const sealing = (iv) => ({ name: 'AES-GCM', iv, additionalData: new TextEncoder().encode('kunai seed') });
 
+/// What the next page may know before it is painted (theme.js): that this
+/// browser holds a key, and whether it is kept anywhere else. Not whose.
+function flag(state) {
+  try {
+    if (state) { localStorage.setItem('kunai-key', state); return; }
+    for (const k of ['kunai-key', 'kunai-rows']) localStorage.removeItem(k);
+  } catch (_) { /* storage is off: the page finds out as it goes */ }
+  delete document.documentElement.dataset.key;
+}
+
 /// Keep `seed`. With `was`, only if that is what is there: another tab may
 /// have signed out or changed the key.
 async function keepSeed(seed, was = null) {
@@ -210,6 +231,7 @@ async function keepSeed(seed, was = null) {
     t.oncomplete = () => resolve();
     t.onerror = () => reject(t.error);
   });
+  if (!was) flag('only'); // until `ownership` knows more
 }
 
 export async function getSeed() {
@@ -222,7 +244,7 @@ export async function getSeed() {
     by.onsuccess = () => resolve([seed.result, by.result]);
     by.onerror = () => reject(by.error);
   });
-  if (!kept) return kept;
+  if (!kept) { flag(null); return kept; }
   if (kept instanceof Uint8Array) {
     // From before it was sealed, or from a place that cannot.
     if (crypto.subtle) await keepSeed(kept, kept);
@@ -1249,6 +1271,7 @@ export async function ownership() {
   // `device`: only this browser holds the key. `file`: there is a key file, or
   // the phrase is on paper.
   const file = (await kvGet('keyfile')) || (await kvGet('phrase'));
+  flag(passkey || file ? 'kept' : 'only');
   return { state: passkey ? 'secured' : file ? 'file' : 'device', passkey, pins };
 }
 
@@ -1274,6 +1297,7 @@ async function forget() {
     t.oncomplete = () => resolve();
     t.onerror = () => reject(t.error);
   });
+  flag(null);
 }
 
 export async function importSeed(text) {

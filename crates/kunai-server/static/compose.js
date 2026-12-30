@@ -1,7 +1,7 @@
 // A new pin, a new version of one, and the moment after. Keys, sealing and
 // signing happen in this browser; the server gets sealed blocks.
 import * as kunai from './kunai.js';
-import { $, $$, el, icon, copy, phone, count, day, bytesOf, TEXT_MAX, alertBox, secretWords, tooLongWords, tally, drawDiff, wireView, secretsIn, KIND_ICON, trusted } from './ui.js';
+import { $, $$, el, icon, setIcon, say as put, arrive, copy, count, day, bytesOf, TEXT_MAX, alertBox, secretWords, tooLongWords, tally, drawDiff, wireView, secretsIn, KIND_ICON, trusted } from './ui.js';
 import { addPasskey, saveKeyFile } from './account.js';
 
 const EXT = {
@@ -108,13 +108,17 @@ export async function editorPage() {
   function say(id, title, words, buttons = [], status) {
     note.hidden = false;
     note.dataset.note = id;
+    const same = note.dataset.said === title;
+    note.dataset.said = title;
     note.replaceChildren(alertBox(title, words, buttons));
+    if (!same) arrive(note.firstChild);
     if (status) note.dataset.status = status; else delete note.dataset.status;
   }
   const quiet = (id) => {
     if (id && note.dataset.note !== id) return;
     note.hidden = true;
     delete note.dataset.note;
+    delete note.dataset.said;
     delete note.dataset.status;
     note.replaceChildren();
   };
@@ -214,7 +218,6 @@ export async function editorPage() {
     if ($('#remove-folder')) $('#remove-folder').hidden = on;
     if (on) { blocked = publish.disabled; publish.disabled = true; } else publish.disabled = blocked;
   }
-  if (phone()) text.placeholder = 'Write or paste anything.'; // nothing to drop
   await kunai.ready;
   const K = kunai.K;
 
@@ -224,7 +227,7 @@ export async function editorPage() {
   const sample = () => (text.value.length > TEXT_MAX ? text.value.slice(0, 1 << 16) : text.value);
   const lang = () => K.lang_for(name.value.trim(), sample());
   const pinLabel = () => (base ? `Pin v${base.n + 1}` : hits.length && dismissed !== text.value ? 'Pin anyway' : 'Pin it');
-  function label(words) { $('span', publish).textContent = words; }
+  function label(words) { put($('span', publish), words); }
 
   function describe() {
     if (folder) return;
@@ -236,7 +239,7 @@ export async function editorPage() {
     // What most people write needs no name for its kind.
     $('#type-label').textContent = typeName(l);
     $('#type-label').hidden = l === 'markdown' || l === 'text';
-    $('#name-icon').replaceChildren(icon(KIND_ICON[K.kind_of(name.value.trim(), l)], 18));
+    setIcon($('#name-icon'), KIND_ICON[K.kind_of(name.value.trim(), l)]);
   }
 
   /// `n` bytes of text are more than a text pin holds.
@@ -376,7 +379,7 @@ export async function editorPage() {
     setReading(false);
     folder.draw();
     name.value = folder.name;
-    $('#name-icon').replaceChildren(icon('folder', 18));
+    setIcon($('#name-icon'), 'folder');
     $('#type-label').textContent = folder.type;
     $('#type-label').hidden = false;
     $('label[for="fname"]').textContent = 'Name';
@@ -531,9 +534,9 @@ export async function editorPage() {
     again.addEventListener('click', async () => {
       const done = await copy(link);
       $('span', again).textContent = done ? 'Copied' : 'Copy failed';
-      again.replaceChild(icon(done ? 'check' : 'copy', 16), $('svg', again));
+      setIcon(again, done ? 'check' : 'copy');
     });
-    box.replaceChildren(el('div', { class: 'landed-link' }, icon('link', 18), el('a', { id: 'share-link', href: link, 'data-status': 'live' }, link.replace(/^https?:\/\//, '')), again),
+    box.replaceChildren(el('div', { class: 'landed-link arrive' }, icon('link', 18), el('a', { id: 'share-link', href: link, 'data-status': 'live' }, link.replace(/^https?:\/\//, '')), again),
       el('p', { class: 'small', id: 'share-words', role: 'status' }, `${good ? 'Copied. ' : ''}It ends in 7 days, or when you revoke it on the pin's page. This is the only time it is shown.`));
     $('.landing h1').textContent = 'Pinned, and your link is ready';
     again.focus();
@@ -605,7 +608,7 @@ export async function editorPage() {
     const open = link('keep-open', can ? 'Add a passkey to keep it' : 'Save your key to keep it', (ev) => {
       ways.hidden = !ways.hidden;
       ev.currentTarget.setAttribute('aria-expanded', String(!ways.hidden));
-      if (!ways.hidden) $('button', ways).focus();
+      if (!ways.hidden) { arrive(ways); $('button', ways).focus(); }
     });
     $('button', open).setAttribute('aria-expanded', 'false');
     $('button', open).setAttribute('aria-controls', 'keep-ways');
@@ -636,9 +639,12 @@ export async function editorPage() {
       publish.disabled = false;
       describe();
       check();
+      document.documentElement.dataset.change = '';
+      arrive(text, $('#compose-title'), $('#compose-versions'));
       text.focus();
       text.setSelectionRange(0, 0);
     } catch (e) {
+      document.documentElement.dataset.change = '';
       say('no-version', 'No new version can be made here', e.message);
       text.disabled = true;
       return;

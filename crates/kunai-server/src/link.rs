@@ -707,6 +707,7 @@ async fn content(s: &AppState, ip: &str, r: &Req<'_>, n: Option<u64>, mut asked:
                     top: &o.top,
                     fixed: g.version.is_some(),
                     ends: g.ends(None),
+                    fork: o.fork,
                     view,
                 },
             )

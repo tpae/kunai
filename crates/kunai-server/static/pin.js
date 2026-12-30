@@ -5,7 +5,7 @@
 //
 // Longer than 1,000 lines on purpose: kunai.js says why.
 import * as kunai from './kunai.js';
-import { $, $$, el, icon, copy, copyBy, flash, size, count, day, short, span, phone, save, fileIcon, secretsIn, TEXT_MAX, KIND_ICON, wireView, wireLines, trusted } from './ui.js';
+import { $, $$, el, icon, setIcon, say as put, arrive, settle as ready, rows as drawRows, copy, copyBy, flash, size, count, day, short, span, phone, save, fileIcon, secretsIn, TEXT_MAX, KIND_ICON, wireView, wireLines, trusted } from './ui.js';
 import * as book from './book.js';
 import { forkedFrom, offer } from './fork.js';
 import { showStar, star } from './panel.js';
@@ -20,6 +20,14 @@ const quoted = (t) => `'${t.replaceAll("'", "'\\''")}'`;
 const encodePath = (p) => p.split('/').filter(Boolean).map(encodeURIComponent).join('/');
 const join = (a, b) => (a ? `${a}/${b}` : b);
 const utc = (ts) => `${new Date(ts * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+
+const root = document.documentElement;
+
+/// This browser does not open the pin: the page for everybody, once.
+function nobody() {
+  delete root.dataset.own;
+  for (const part of ['rail', 'main']) ready(part, part === 'main' ? $('.notice', $('#main')) : null);
+}
 
 /// `/s/<token>` and below.
 export async function pinPage() {
@@ -43,20 +51,26 @@ export async function pinPage() {
 
 /// `/p/<pin>`, `/p/<pin>/v/<n>` and `/v/<cid>`, in the browser of whoever
 /// owns the pin. The path in a folder is after the #, so that no file name
-/// is ever sent. For anybody else the page stays as the server sent it.
+/// is ever sent. For anybody else the page is as the server sent it.
+///
+/// Everything is worked out first, behind the outline that theme.js put there,
+/// and shown in one step (`reveal`); the details beside it in another.
 export async function ownPage() {
   await kunai.ready;
   const K = kunai.K;
   const at = location.pathname.split('/').filter(Boolean);
   let [pin, n, cid] = [at[1], at[2] === 'v' ? Number(at[3]) : null, null];
-  if (!(await kunai.getSeed())) return;
+  if (!(await kunai.getSeed())) { nobody(); return; }
   if (at[0] === 'v') {
     cid = at[1];
-    try { const v = K.verify_version('', cid, await kunai.getBlock(cid)); [pin, n] = [v.pin, v.n]; } catch (_) { return; }
+    try { const v = K.verify_version('', cid, await kunai.getBlock(cid)); [pin, n] = [v.pin, v.n]; } catch (_) { nobody(); return; }
   }
   let index;
-  try { index = await kunai.ownedIndex(pin); } catch (_) { return; } // not a pin's address
-  if (index === null) return;
+  try { index = await kunai.ownedIndex(pin); } catch (_) { index = null; } // not a pin's address
+  if (index === null) { nobody(); return; }
+  root.dataset.own = 'wait'; // a browser whose storage does not say so has the key all the same
+  // Asked for at once; read below, where one that failed is in its place.
+  const latestState = kunai.fetchState(pin).then((state) => ({ state }), (error) => ({ error }));
 
   const before = new URLSearchParams(location.search).get('before');
   const { ref, path, compare } = where(location.hash);
@@ -74,7 +88,9 @@ export async function ownPage() {
     // The newest that remains is what a link shows, and so does this.
     let list = learnRows(info.versions);
     if (!info.removed) {
-      state = await kunai.fetchState(pin);
+      const got = await latestState;
+      if (got.error) throw got.error;
+      ({ state } = got);
       names = state.v.tree ? await kunai.namesOf(index, state) : null;
       if (names && !compare) {
         view = pick(names, ref);
@@ -111,7 +127,7 @@ export async function ownPage() {
     const access = await kunai.ownerAccess(index);
     got = { access, ...(await kunai.openVersion(access, cid, state)) };
   } catch (e) { trouble(e); return; }
-  window.addEventListener('hashchange', () => { delete document.documentElement.dataset.ready; location.reload(); });
+  window.addEventListener('hashchange', () => { delete root.dataset.ready; location.reload(); });
 
   const meta = got.version.meta();
   const v = got.target.v;
@@ -119,18 +135,18 @@ export async function ownPage() {
   const box = $('#pin');
   Object.assign(box.dataset, { pin, version: cid, content: v.content, n, latest: old ? latest : n, link: `/p/${pin}`, base, path, ref: view?.full || '', name, lang: meta.lang, repo: v.tree, whole: 'true', fixed: 'false' });
   const hash = (p) => (view ? hashOf(view.full, names.default, p) : p ? `#/${encodePath(p)}` : '');
-  blanks({ pin, n, cid, v, name, old, info, latest, before, hash: hash(path) });
-  document.dispatchEvent(new Event('pins-changed'));
+  blanks({ pin, n, cid, v, name, old, info, latest, before, hash: hash(path), line: !!names });
+  document.dispatchEvent(new Event('own-pin')); // the sidebar marks its row
+  const beside = [kunai.proofs(index).then((all) => stamped(all[cid]))];
   if (names) {
     if (got.version && view) refBar({ pin, names, view, path, before: v.prev ? (await kunai.recordAt(pin, v.prev)).v.n : null });
     $('#newer-page').hidden = true;
     const line = tip || got.target;
     const shown = view || { full: names.default };
-    showHistory({ pin, access: got.access, tip: line, view: shown, names, path, n, rowOf }).catch((e) => { console.warn(e); $('#version-count').textContent = 'not read'; });
+    beside.push(showHistory({ pin, access: got.access, tip: line, view: shown, names, path, n, rowOf }).catch((e) => { console.warn(e); $('#version-count').textContent = 'not read'; }));
   }
-  stamped((await kunai.proofs(index))[cid]);
   const more = compare ? () => comparePage({ pin, access: got.access, names, sides: compare, tip: got.target, rowOf }) : null;
-  await page({ owner: true, index, names, view, d: box.dataset, href: (p) => `${base}${hash(p)}` || base, open: async () => got, old, instead: names ? more : null, tip });
+  await page({ owner: true, index, names, view, d: box.dataset, href: (p) => `${base}${hash(p)}` || base, open: async () => got, old, instead: names ? more : null, tip, beside });
 }
 
 /// The page of a pin that the instance removed, in its owner's browser.
@@ -154,20 +170,22 @@ function notHere(status, instance) {
   const box = $('#private-pin');
   box.id = 'unavailable';
   box.dataset.status = status;
-  $('.round', box).replaceChildren(icon('x', 30));
+  setIcon($('.round', box), 'x');
   $('h1', box).textContent = 'This pin is not available';
   $('p', box).textContent = instance ? 'The instance removed it.' : 'It may have been unpinned by its owner, or removed under our content policy.';
   document.title = 'This pin is not available · kunai';
+  nobody();
 }
 
 /// The address names a branch or tag that this pin does not have.
 function noName(pin, ref) {
   const box = $('#private-pin');
   box.id = 'no-name';
-  $('.round', box).replaceChildren(icon('branch', 30));
+  setIcon($('.round', box), 'branch');
   $('h1', box).textContent = 'No such branch or tag';
   $('p', box).replaceChildren(`This pin has no ${kindly(ref).replace(' ', ' “')}”. It may have been deleted. `, el('a', { href: `/p/${pin}` }, 'Open the default branch'));
   document.title = 'No such branch or tag · kunai';
+  nobody();
   window.addEventListener('hashchange', () => location.reload());
 }
 
@@ -175,13 +193,14 @@ function trouble(e) {
   console.warn(e);
   const box = $('#private-pin');
   box.dataset.state = 'failed';
-  $('.round', box).replaceChildren(icon('alert', 30));
+  setIcon($('.round', box), 'alert');
   $('h1', box).textContent = 'This pin could not be opened';
   $('p', box).textContent = `Your key is here, but the check failed: ${e.message}`;
+  nobody();
 }
 
 /// Fill what the server left blank.
-function blanks({ pin, n, cid, v, name, old, info, latest, before, hash }) {
+function blanks({ pin, n, cid, v, name, old, info, latest, before, hash, line }) {
   document.title = `${name} · kunai`;
   $('#pin-title').textContent = name;
   $('#version-chip').textContent = `v${n}`;
@@ -190,7 +209,7 @@ function blanks({ pin, n, cid, v, name, old, info, latest, before, hash }) {
   time.dateTime = utc(v.created);
   time.title = utc(v.created);
   time.textContent = day(v.created);
-  for (const at of ['#mby-key', '#author']) $(at).textContent = book.seen()?.profile?.name || 'You';
+  for (const at of ['#mby-key', '#author']) $(at).textContent = book.seen() ? book.seen().profile?.name || 'You' : ''; // or `showWho` does it
   $('#author-sub').textContent = `v${n} · ${day(v.created)}`;
   $('#signer').textContent = pin;
   $('#fingerprint').textContent = v.content;
@@ -200,7 +219,7 @@ function blanks({ pin, n, cid, v, name, old, info, latest, before, hash }) {
   $('#version-count').textContent = String(info.latest);
   $('#address-n').textContent = n;
   for (const [at, whole] of [['#latest-address', pin], ['#permalink', cid]]) { $(at).textContent = short(whole); $(at).title = whole; }
-  $('#history ol').replaceChildren(...info.versions.map((x) => {
+  if (!line) $('#history ol').replaceChildren(...info.versions.map((x) => {
     const gone = x.removed || x.denied;
     const current = x.n === n;
     const inner = gone ? el('span', { class: 'ver gone' }, el('span', { class: 'dot' }), el('span', {}, el('b', {}, `v${x.n}`), el('span', { class: 'mono' }, x.by_instance ? 'removed by the instance' : x.removed ? 'removed by you' : 'not served here')))
@@ -215,8 +234,14 @@ function blanks({ pin, n, cid, v, name, old, info, latest, before, hash }) {
   $('#newer-versions').href = `/p/${pin}`;
   $('#older-page').hidden = !info.page.next;
   if (info.page.next) $('#older-versions').href = `/p/${pin}?before=${info.versions[info.versions.length - 1].n}`;
+}
+
+/// What was worked out takes the place of its outline.
+function reveal() {
+  if (root.dataset.own !== 'wait') return;
+  root.dataset.own = 'open';
   $('#private-pin').remove();
-  for (const x of ['#view', '#details', '.mnav']) $(x).hidden = false;
+  ready('main', ...$$('.pinbar>:not(.acts)'), $('#scroll'), $('.mnav'));
 }
 
 /// The timestamp of the version in view, as the instance reports it.
@@ -230,7 +255,7 @@ function stamped(p) {
     : ['Timestamp pending']));
 }
 
-async function page({ owner, index, names, view, d, href, open, old, instead, tip }) {
+async function page({ owner, index, names, view, d, href, open, old, instead, tip, beside = [] }) {
   const K = kunai.K;
   const { pin } = d;
   const repo = d.repo === 'true';
@@ -242,8 +267,11 @@ async function page({ owner, index, names, view, d, href, open, old, instead, ti
 
   // --- Signed and unchanged -------------------------------------------------------
 
+  let checking = 0;
   const setVerdict = (state, words) => {
-    for (const w of status) w.textContent = words;
+    clearTimeout(checking);
+    for (const w of status) put(w, words);
+    if (state !== 'checking') arrive($('#verify-toggle .verify-words'));
     $('#verify-toggle').dataset.state = state;
     panel.dataset.state = state === 'bad' ? 'failed' : state === 'ok' ? 'verified' : 'checking';
     $('.mby').dataset.state = state;
@@ -264,14 +292,14 @@ async function page({ owner, index, names, view, d, href, open, old, instead, ti
   /// The panel is at the top of the page, and its button in the details,
   /// which lie over the page on all but a wide screen.
   const goToVerified = () => {
-    if (document.documentElement.dataset.sheet) openSheet(null);
+    if (root.dataset.sheet) openSheet(null);
     else if (matchMedia('(max-width:1040px)').matches) openRail(false);
     showVerified(true);
     panel.focus({ preventScroll: true });
   };
   document.addEventListener('click', (ev) => {
     if (!ev.target.closest('[data-do="verify"]')) return;
-    if (panel.hidden || document.documentElement.dataset.sheet) goToVerified(); else showVerified(false);
+    if (panel.hidden || root.dataset.sheet) goToVerified(); else showVerified(false);
   });
   document.addEventListener('click', (ev) => {
     const b = ev.target.closest('[data-copies]');
@@ -285,12 +313,20 @@ async function page({ owner, index, names, view, d, href, open, old, instead, ti
   });
 
   const step = (words, id) => {
-    const li = el('li', { id }, words);
+    const li = el('li', { id, class: 'arrive' }, words);
     list.append(li);
     return li;
   };
 
-  setVerdict('checking', 'Checking…');
+  if (owner) {
+    star0();
+    if (!repo) {
+      $('#new-version-link').hidden = false;
+      $('#new-version-link').href = `/#new-version=${pin}`;
+    }
+  }
+  // An answer that is there at once is not announced first.
+  if (!owner) checking = setTimeout(() => setVerdict('checking', 'Checking…'), 150);
   try {
     got = await open(d);
     const { state: s, target: t } = got;
@@ -311,6 +347,7 @@ async function page({ owner, index, names, view, d, href, open, old, instead, ti
     if (instead) await instead(); else await openPath();
     setVerdict('ok', 'Signed and unchanged');
   } catch (e) { failed(e); }
+  reveal();
 
   async function walkAll(button, t) {
     button.disabled = true;
@@ -327,7 +364,7 @@ async function page({ owner, index, names, view, d, href, open, old, instead, ti
 
   function setKind(kind) {
     $('#content').dataset.kind = kind;
-    $('#kind-icon').replaceChildren(icon(KIND_ICON[kind], 20));
+    setIcon($('#kind-icon'), KIND_ICON[kind]);
   }
 
   // --- What the page shows ------------------------------------------------------------
@@ -386,9 +423,10 @@ async function page({ owner, index, names, view, d, href, open, old, instead, ti
       : el('p', { class: 'none' }, 'This folder is empty.'));
     const readme = entries.find((e) => (e.kind === 'file' || e.kind === 'exec') && K.is_readme(e.name) && e.size <= 1 << 20);
     if (!readme) return;
+    reveal(); // it is under all else, and may come after
     const { result: f } = await kunai.readPath(got.version, join(path, readme.name));
     if (!f.text) return;
-    const div = el('div', { class: 'box', id: 'readme' }, el('p', { class: 'boxname' }, icon('doc', 16), readme.name));
+    const div = el('div', { class: 'box arrive', id: 'readme' }, el('p', { class: 'boxname' }, icon('doc', 16), readme.name));
     const body = el('div', {});
     body.innerHTML = trusted.createHTML((await kunai.renderer()).render(new TextDecoder().decode(f.bytes), f.lang)); // sanitized by kunai-render
     div.append(...body.childNodes);
@@ -425,14 +463,18 @@ async function page({ owner, index, names, view, d, href, open, old, instead, ti
       return;
     }
     const progress = el('p', { class: 'none', id: 'file-progress', role: 'status' }, 'Opening…');
-    if (owner) at.replaceChildren(progress);
     let f;
     try {
-      f = (await kunai.readPath(got.version, path, (n, of) => { progress.textContent = `Fetching and checking ${n} of ${count(of, 'block')}…`; })).result;
+      f = (await kunai.readPath(got.version, path, (n, of) => {
+        progress.textContent = `Fetching and checking ${n} of ${count(of, 'block')}…`;
+        // A file of many blocks takes a while: the page is there before it.
+        if (owner && of > 8 && !progress.isConnected) { at.replaceChildren(progress); reveal(); }
+      })).result;
     } catch (x) {
       if (x.status !== 404 && x.status !== 410) throw x;
       step('Its content was removed by its author');
       progress.textContent = 'Its content was removed.';
+      if (owner) at.replaceChildren(progress);
       return;
     }
     if (got.target.v.tree) step(`File ${f.name}: ${size(f.size)}, every block and its git blob ID checked`, 'verified-file-step');
@@ -561,7 +603,7 @@ async function page({ owner, index, names, view, d, href, open, old, instead, ti
     let p = null;
     try { p = JSON.parse(sessionStorage.getItem('kunai-pinned')); sessionStorage.removeItem('kunai-pinned'); } catch (_) { /* nothing was left */ }
     if (!p || p.pin !== pin || p.path !== d.path || String(p.n) !== d.n) return;
-    const line = el('div', { class: 'pinned-line', id: 'file-pinned', role: 'status' }, icon('check', 18));
+    const line = el('div', { class: 'pinned-line arrive', id: 'file-pinned', role: 'status' }, icon('check', 18));
     $('#crumbs').after(line);
     // After the line itself, so that it is read out.
     line.append(el('span', {}, el('b', {}, `v${p.n} is pinned`), `${p.branch ? ` on ${p.branch}` : ''}${p.gone ? `, without ${p.gone}. It is still in v${p.was}.` : `. v${p.was} is kept in ${phone() ? 'Versions' : 'Details'}.`}`),
@@ -604,7 +646,7 @@ async function page({ owner, index, names, view, d, href, open, old, instead, ti
     const open = new Map(entries.map((e) => [e.name, e.cid]));
     // Over the first parents: what came with a merge, changed there.
     let x = got.target;
-    const settle = (names) => { for (const name of names) { cells.get(name).textContent = `v${x.v.n}`; open.delete(name); } };
+    const settle = (names) => { for (const name of names) { put(cells.get(name), `v${x.v.n}`); arrive(cells.get(name)); open.delete(name); } };
     for (let i = 0; i < 20 && open.size; i++) {
       if (!x.v.prev) { settle([...open.keys()]); return; }
       let was;
@@ -633,7 +675,7 @@ async function page({ owner, index, names, view, d, href, open, old, instead, ti
   }
   if (codePage) {
     middle.dataset.do = 'copy-code';
-    middle.replaceChild(icon('copy', 22), $('svg', middle));
+    setIcon(middle, 'copy');
     middle.setAttribute('aria-label', 'Copy the code');
     labelCopy();
     middle.addEventListener('click', async () => { flash($('.upto', middle), (await copy(lines.text())) ? 'Copied' : 'Copy failed'); });
@@ -643,10 +685,9 @@ async function page({ owner, index, names, view, d, href, open, old, instead, ti
     clone.addEventListener('click', async () => {
       const good = await copy($('#clone-line').textContent.trim());
       flash($('span', clone), good ? 'Copied' : 'Copy failed');
-      const svg = $('svg', clone);
-      const mark = icon(good ? 'check' : 'x', 18);
-      svg.replaceWith(mark);
-      setTimeout(() => mark.replaceWith(svg), 1400);
+      setIcon(clone, good ? 'check' : 'x');
+      arrive($('svg', clone));
+      setTimeout(() => { setIcon(clone, 'link'); arrive($('svg', clone)); }, 1400);
     });
   }
 
@@ -660,10 +701,6 @@ async function page({ owner, index, names, view, d, href, open, old, instead, ti
   // --- The owner ------------------------------------------------------------------------
 
   if (owner) {
-    if (!repo) {
-      $('#new-version-link').hidden = false;
-      $('#new-version-link').href = `/#new-version=${pin}`;
-    }
     const unpin = $('#unpin');
     unpin.addEventListener('click', () => {
       const all = ['Unpin it', 'unpin-pin', async () => { await kunai.unpin(pin); location.href = '/pins'; }];
@@ -687,7 +724,7 @@ async function page({ owner, index, names, view, d, href, open, old, instead, ti
       }
       stamp.disabled = false;
     });
-    if (got) linkPanel({ pin, index, names, view, d, version: got.version, old });
+    if (got) beside.push(linkPanel({ pin, index, names, view, d, version: got.version, old }));
   }
 
   // --- The phone's "More" -------------------------------------------------------------------
@@ -725,7 +762,9 @@ async function page({ owner, index, names, view, d, href, open, old, instead, ti
         const diff = K.line_diff(n > 1 ? await textOf(prev) : '', await textOf(rows[i]));
         const added = diff.filter((l) => l.op === '+').length;
         const gone = diff.filter((l) => l.op === '-').length;
-        $('.diff', rows[i]).textContent = [added || !gone ? `+${added}` : '', gone ? `−${gone}` : ''].filter(Boolean).join(' ');
+        const cell = $('.diff', rows[i]);
+        cell.textContent = [added || !gone ? `+${added}` : '', gone ? `−${gone}` : ''].filter(Boolean).join(' ');
+        arrive(cell);
       } catch (e) {
         console.warn(e); // its content is gone; the others still count
       }
@@ -739,11 +778,14 @@ async function page({ owner, index, names, view, d, href, open, old, instead, ti
     try {
       const at = await kunai.removedAfter(index);
       $('#kept-until').textContent = at ? `Kept until ${day(at)}, unless somebody opens it through a link. ` : 'Kept until you unpin it. ';
+      arrive($('#kept-until'));
     } catch (e) { console.warn(e); asked = false; }
   }
-  const opened = () => { countChanges(); sayKept(); };
+  const opened = () => { countChanges(); return sayKept(); };
   document.addEventListener('details-open', opened);
-  if (document.documentElement.dataset.rail) opened();
+  if (root.dataset.rail) beside.push(opened());
+  // The details in one step, so that nothing in them makes room for the rest.
+  const all = owner ? Promise.allSettled(beside).then(() => ready('rail', ...$$('#details>:not(.outline)'))) : null;
 
   // The list of pins learns what this page found out about an own pin.
   if (owner && got && got.target.cid === got.state.h.version) {
@@ -751,14 +793,20 @@ async function page({ owner, index, names, view, d, href, open, old, instead, ti
   }
   if (owner && !K.is_account_index(index)) {
     const b = $('#star');
-    const show = () => { showStar(b, book.isFavorite(index)); b.hidden = !book.row(pin); };
     b.addEventListener('click', () => star(index, !book.isFavorite(index)).catch((e) => { b.title = e.message; }));
-    document.addEventListener('book-changed', show);
+    document.addEventListener('book-changed', star0);
     await book.isOpen();
     if (!book.row(pin)) await book.all();
-    show();
+    star0();
+    b.hidden = !book.row(pin); // a pin that the list does not have
   }
   if (!owner) keepLink(d, link);
+  await all;
+
+  function star0() {
+    const b = $('#star');
+    if (kunai.K.is_account_index(index)) b.hidden = true; else showStar(b, book.isFavorite(index));
+  }
 }
 
 /// A reader keeps this link, under a name of their own. It is a secret of
@@ -769,10 +817,12 @@ function keepLink(d, address) {
   const link = address.replace(/^(https?:\/\/[^/]+\/s\/[^/?#]+).*$/, '$1');
   const show = () => {
     const s = book.savedAt(link);
+    const words = s ? `Saved as ${s.name}` : 'Save this link';
+    if (b.title === words && b.getAttribute('aria-pressed') === String(!!s)) return;
     b.setAttribute('aria-pressed', String(!!s));
-    b.setAttribute('aria-label', s ? `Saved as ${s.name}` : 'Save this link');
-    b.title = s ? `Saved as ${s.name}` : 'Save this link';
-    b.replaceChildren(icon(s ? 'starf' : 'star', 18));
+    b.setAttribute('aria-label', words);
+    b.title = words;
+    setIcon(b, s ? 'starf' : 'star');
   };
   const close = () => { $('#save-form')?.remove(); b.setAttribute('aria-expanded', 'false'); b.focus(); };
   b.addEventListener('click', () => {
@@ -790,7 +840,7 @@ function keepLink(d, address) {
         show();
       } catch (e) { problem.textContent = e.message; }
     };
-    const form = el('form', { id: 'save-form', onsubmit: act(() => ({ op: 'save', link, name: name.value, at: kunai.now() })) },
+    const form = el('form', { id: 'save-form', class: 'arrive', onsubmit: act(() => ({ op: 'save', link, name: name.value, at: kunai.now() })) },
       el('label', { for: 'save-name' }, s ? 'Saved as' : 'Save this link as'), name,
       el('div', { class: 'two' }, el('button', { type: 'submit', class: 'solid', id: 'save-it' }, 'Save'),
         s ? el('button', { type: 'button', class: 'ghost strong', onclick: act(() => ({ op: 'forget', link, at: kunai.now() })) }, 'Remove') : null,
@@ -826,7 +876,7 @@ async function learn(index, got, names, shown) {
 function ask(where, words, buttons) {
   $('#ask')?.remove();
   const back = document.activeElement;
-  const box = el('div', { class: 'confirm', id: 'ask', role: 'group', 'aria-label': 'Are you sure?' }, el('p', { role: 'alert' }, ...[words].flat()));
+  const box = el('div', { class: 'confirm arrive', id: 'ask', role: 'group', 'aria-label': 'Are you sure?' }, el('p', { role: 'alert' }, ...[words].flat()));
   const close = () => { box.remove(); if (back && back.isConnected) back.focus(); };
   const problem = el('p', { class: 'strong', role: 'alert' });
   box.append(el('div', { class: 'two' }, ...buttons.map(([label, id, run]) => el('button', { type: 'button', id, class: 'sure', onclick: async (ev) => {
@@ -849,6 +899,7 @@ function linkPanel({ index, names, view, d, version, old }) {
   const path = d.path || '';
   const inView = path.split('/').pop();
   let rows = [];
+  const drawn = new Map();
 
   async function refresh() {
     try {
@@ -856,7 +907,7 @@ function linkPanel({ index, names, view, d, version, old }) {
       rows = links;
       $('#share-count span').textContent = rows.length ? count(rows.length, 'share link') : 'No share links';
       $('#link-count').textContent = limit === null ? String(rows.length) : `${rows.length} of ${limit}`;
-      $('#links').replaceChildren(...rows.map(row));
+      drawRows($('#links'), rows, drawn, { key: (l) => l.id, sign: (l) => row(l).textContent, draw: row });
       note.textContent = '';
     } catch (e) {
       note.textContent = `The share links could not be read: ${e.message}`;
@@ -939,6 +990,7 @@ function linkPanel({ index, names, view, d, version, old }) {
     add.hidden = open;
     add.setAttribute('aria-expanded', String(open));
     if (!open) { form.replaceChildren(); return; }
+    arrive(form);
     let anyway = false;
     const make = el('button', { type: 'submit', class: 'solid', id: 'make-link' }, icon('link', 16), el('span', {}, 'Copy new link'));
     const problem = el('p', { class: 'strong', id: 'link-problem', role: 'alert' });
@@ -1011,7 +1063,7 @@ function linkPanel({ index, names, view, d, version, old }) {
     $('#made-link')?.remove();
     const b = el('button', { type: 'button', class: 'ghost strong', id: 'copy-made' }, icon(good ? 'check' : 'copy', 16), el('span', {}, good ? 'Copied' : 'Copy'));
     b.addEventListener('click', async () => { const ok = await copy(link); $('span', b).textContent = ok ? 'Copied' : 'Copy failed'; });
-    add.after(el('div', { class: 'made', id: 'made-link', role: 'status' }, el('span', { class: 'linkbox', id: 'made-text' }, link), b, el('p', { class: 'small' }, 'This is the only time it is shown.')));
+    add.after(el('div', { class: 'made arrive', id: 'made-link', role: 'status' }, el('span', { class: 'linkbox', id: 'made-text' }, link), b, el('p', { class: 'small' }, 'This is the only time it is shown.')));
     b.focus();
   }
 
@@ -1024,5 +1076,5 @@ function linkPanel({ index, names, view, d, version, old }) {
   try { left = sessionStorage.getItem('kunai-note'); sessionStorage.removeItem('kunai-note'); } catch (_) { /* nothing was left */ }
   if (left) openShare(true, false);
   else if (!$('#share').hidden && !phone()) showForm(true); // pressed before this was here
-  refresh().then(() => { if (left) note.textContent = left; });
+  return refresh().then(() => { if (left) note.textContent = left; });
 }

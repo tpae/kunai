@@ -3,7 +3,7 @@
 // this reads one file at a time, moves the finished streams to the server
 // and says how far it is. Neither side ever holds the whole folder.
 import * as kunai from './kunai.js';
-import { $, $$, el, icon, size, human, count, limits, planName, fileIcon, trusted } from './ui.js';
+import { $, $$, el, icon, bar, fill, size, human, count, limits, planName, fileIcon, trusted } from './ui.js';
 
 /// Bytes of blocks in one stream, and streams on their way at once.
 const STREAM = 6 * 1024 * 1024;
@@ -384,7 +384,7 @@ export async function chooser(list, ui) {
       j.drawn = from;
       box.replaceChildren(
         el('div', { class: 'upload' }, el('div', { class: 'l' }, el('strong', {}), el('span', { class: 'bytes' }), el('span', { class: 'pct' })),
-          el('div', { class: 'track', role: 'progressbar', 'aria-label': 'Upload progress', 'aria-valuemin': 0, 'aria-valuemax': 100 }, el('div', {})),
+          el('div', { class: 'track', role: 'progressbar', 'aria-label': 'Upload progress', 'aria-valuemin': 0, 'aria-valuemax': 100 }, bar()),
           el('p', { class: 'how' })),
         el('ul', { class: 'picks', 'aria-label': 'Files' }, ...j.files.slice(from, from + WINDOW).map((f) => el('li', {}, el('span', { class: 'state' }),
           el('span', { class: 'what' }, icon(fileIcon(f.path), 18), el('span', { class: 'fname' }, f.path)), el('span', { class: 'bytes' }, size(f.bytes))))));
@@ -395,7 +395,7 @@ export async function chooser(list, ui) {
     $('.upload .bytes', box).textContent = `${size(bytes)} of ${size(j.total)}`;
     $('.upload .pct', box).textContent = `${pct}%`;
     $('.track', box).setAttribute('aria-valuenow', pct);
-    $('.track div', box).style.width = `${pct}%`;
+    fill($('.track', box), pct / 100);
     $$('.picks li', box).forEach((li, i) => {
       const at = from + i;
       const to = at < done ? 'done' : at === done ? 'now' : 'wait';

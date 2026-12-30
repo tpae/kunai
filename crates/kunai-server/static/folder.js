@@ -11,9 +11,6 @@ const AT_ONCE = 2;
 const STREAM_BLOCKS = 2000;
 /// How long one stream may be told to wait, in all.
 const PATIENCE = 5 * 60 * 1000;
-/// Rows drawn at a time while a large folder uploads.
-const WINDOW = 200;
-
 /// What the worker runs: kunai_wasm.js and seal.js as one script. No browser
 /// checks the hash of what a worker's address leads to, and the worker is given
 /// the seed. So the two files are fetched here, where the hash is checked, and
@@ -102,7 +99,9 @@ export async function chooser(list, ui) {
   const all = under(tree);
   const open = new Set();
   let job = null;
-  let accepted = null; // the selection whose warnings were read
+  let warned = null; // the selection with something like a key in it
+  let accepted = null; // the one that goes up all the same
+  let shown = false; // the row of what is left out is open
   let state = 'pick';
 
   const chosen = () => files.filter((f) => f.on && !f.never);
@@ -112,7 +111,7 @@ export async function chooser(list, ui) {
   function tick(some, label, disabled) {
     const on = some.filter((f) => f.on).length;
     const checked = on === 0 ? 'false' : on === some.length ? 'true' : 'mixed';
-    return el('button', { type: 'button', class: 'tick', role: 'checkbox', 'aria-checked': checked, 'aria-label': label, disabled, onclick: (ev) => {
+    return el('button', { type: 'button', class: 'tick', role: 'checkbox', 'aria-checked': checked, 'aria-label': label, title: label, disabled, onclick: (ev) => {
       const b = ev.currentTarget;
       const to = checked !== 'true';
       for (const f of some) f.on = to;
@@ -153,19 +152,19 @@ export async function chooser(list, ui) {
 
   function draw() {
     const some = chosen();
-    const n = some.length;
-    const room = max.bytes_per_version ? ` of ${human(max.bytes_per_version)}` : '';
     const at = $('.picks', box)?.scrollTop || 0;
-    box.replaceChildren(
-      el('div', { class: 'folderbar' }, tick(all, 'Select every file'), el('span', { class: 'count', role: 'status' }, `${count(n, 'file')} selected`), el('span', { class: 'bytes' }, `${size(total(some))}${room}`)),
-      el('ul', { class: 'picks', 'aria-label': 'Files' }, ...rowsOf(tree, 0),
-        skipped.size ? el('li', { class: 'head' }, 'Left out unless you tick them') : null, ...[...skipped.values()].sort(byName).map(skipRow)));
-    $('.picks', box).scrollTop = at;
     const over = overLimit(some);
-    if (over) ui.say('limit', `This is over the ${planName().toLowerCase()} limit`, over, [ui.plans()]); else ui.quiet('limit');
-    if (accepted !== null && accepted !== signature(some)) { accepted = null; ui.quiet('secret'); }
-    ui.publish.disabled = !n || !!over;
-    ui.label(n ? `Upload ${count(n, 'file')}${accepted === null ? '' : ' anyway'}` : 'Upload');
+    const left = [...skipped.values()].sort(byName);
+    box.replaceChildren(
+      el('div', { class: 'folderbar' }, tick(all, 'Every file'), icon('doc', 16), el('span', { class: 'count', role: 'status' }, String(some.length), el('span', { class: 'vh' }, ' files')), el('span', { class: 'bytes' }, size(total(some)))),
+      el('ul', { class: 'picks', 'aria-label': 'Files' }, ...rowsOf(tree, 0),
+        left.length ? el('li', {}, el('details', { id: 'left-out', open: shown, ontoggle: (ev) => { shown = ev.target.open; } },
+          el('summary', {}, icon('minus', 18), `Left out: ${left.reduce((n, s) => n + s.files.length, 0).toLocaleString('en-US')}`, marked('chev', 'turn')), el('ul', {}, ...left.map(skipRow)))) : null));
+    $('.picks', box).scrollTop = at;
+    if (over) ui.say('limit', `Over the ${planName().toLowerCase()} limit`, over, [ui.plans()]); else ui.quiet('limit');
+    if (warned !== signature(some)) { warned = null; accepted = null; ui.quiet('secret'); }
+    ui.publish.disabled = !some.length || !!over || warned !== accepted;
+    ui.idle();
   }
   const signature = (some) => some.map((f) => f.path).join('\n');
 
@@ -175,11 +174,11 @@ export async function chooser(list, ui) {
     const big = some.filter(tooBig);
     const plan = `the ${planName().toLowerCase()} plan`;
     if (big.length) {
-      return `${big[0].path} is ${size(big[0].bytes)}${big.length > 1 ? ` and ${count(big.length - 1, 'more file')} ${big.length === 2 ? 'is' : 'are'} too large` : ''}: ${plan} holds files up to ${human(max.file_size)}. Leave it out, or get more room.`;
+      return `${big[0].path} is ${size(big[0].bytes)}${big.length > 1 ? ` and ${count(big.length - 1, 'more file')} ${big.length === 2 ? 'is' : 'are'} too large` : ''}: ${plan} holds files up to ${human(max.file_size)}. Leave it out.`;
     }
-    if (max.files_per_version && some.length > max.files_per_version) return `You picked ${count(some.length, 'file')} and ${plan} holds ${max.files_per_version.toLocaleString('en-US')} in a pin. Leave some out, or get more room.`;
+    if (max.files_per_version && some.length > max.files_per_version) return `You picked ${count(some.length, 'file')} and ${plan} holds ${max.files_per_version.toLocaleString('en-US')} in a pin. Leave some out.`;
     const bytes = total(some);
-    if (max.bytes_per_version && bytes > max.bytes_per_version) return `This pin is ${size(bytes)} and ${plan} holds ${human(max.bytes_per_version)}. Remove something, or get more room.`;
+    if (max.bytes_per_version && bytes > max.bytes_per_version) return `This pin is ${size(bytes)} and ${plan} holds ${human(max.bytes_per_version)}. Leave something out.`;
     return null;
   }
 
@@ -192,7 +191,6 @@ export async function chooser(list, ui) {
         const f = some[i];
         if (!f.found) f.found = await w.ask('scan', f.path, f.file);
         found.push(...f.found);
-        if (i % 50 === 49) ui.label(`Checking ${i + 1} of ${some.length}…`);
       }
     } finally {
       w.close();
@@ -202,44 +200,48 @@ export async function chooser(list, ui) {
 
   // --- The upload -------------------------------------------------------------------------------
 
-  async function submit(title) {
+  /// `anyway`: the warning was read, and answered.
+  async function submit(title, anyway = false) {
     if (state === 'up') { cancel(); return; }
     if (state !== 'pick') return;
     const some = chosen();
     if (!some.length || overLimit(some)) return;
+    if (anyway) accepted = signature(some);
     if (!job) {
       state = 'check';
-      ui.setBusy(true, 'Checking…');
+      ui.setBusy(true);
+      ui.go('Checking', 'link', true);
       ui.publish.disabled = true;
       let found;
       try { found = await warnings(some); } catch (e) {
         state = 'pick';
         ui.setBusy(false);
         draw();
-        ui.say('failed', 'Not pinned', `${e.message}.`, [], 'failed');
+        ui.say('failed', 'Not uploaded', `${e.message}.`, [], 'failed');
         return;
       }
       state = 'pick';
       ui.setBusy(false);
       if (found.length && accepted !== signature(some)) {
-        accepted = signature(some);
         const first = found[0];
         ui.say('secret', found.length === 1 ? `${first.path}, line ${first.line} looks like a secret key` : `${found.length} lines look like secret keys`,
           [el('ul', {}, ...found.slice(0, 5).map((h) => el('li', {}, `${h.path}, line ${h.line}: ${h.kind}`))),
-            'Leave the file out, or take the key out of it first: every version is kept until you unpin it, and whoever reads it may keep a copy.']);
-        draw();
+            'Whoever has the link can read it and keep a copy.'], [ui.button('Share anyway', () => submit(title, true), 'anyway')]);
+        warned = signature(some);
+        ui.publish.disabled = true;
         return;
       }
     }
     ui.quiet();
     state = 'up';
-    ui.setBusy(true, 'Cancel');
+    ui.setBusy(true);
+    ui.go('Cancel', 'x');
     ui.publish.disabled = false;
     addEventListener('beforeunload', stay);
     try {
       if (!job) {
         const at = await kunai.takeIndex();
-        job = { at, title, files: some, total: total(some), seal: sealer(), i: 0, waiting: { bytes: 0, blocks: 0 }, whole: false, pause: 0, ends: [], pushed: 0, packed: 0, streams: [], sent: 0, flying: new Set(), stop: new AbortController(), drawn: -1 };
+        job = { at, title, files: some, total: total(some), seal: sealer(), i: 0, waiting: { bytes: 0, blocks: 0 }, whole: false, pause: 0, streams: [], sent: 0, flying: new Set(), stop: new AbortController() };
         job.seal.ask('open', at.seed, at.index).catch(() => {}); // a failure shows at the first file
       }
       job.stop = new AbortController();
@@ -257,10 +259,10 @@ export async function chooser(list, ui) {
       if (e.fatal) {
         await drop();
         draw();
-        ui.say('failed', 'Not pinned', `${e.message}.`, [], 'failed');
+        ui.say('failed', 'Not uploaded', `${e.message}.`, [], 'failed');
       } else {
         ui.say('failed', 'The upload stopped', `${e.message}. What has arrived is kept for now: try again to go on from there.`, [ui.button('Start over', async () => { await drop(); ui.quiet(); draw(); })], 'failed');
-        ui.label('Try again');
+        ui.go('Try again');
       }
     } finally {
       removeEventListener('beforeunload', stay);
@@ -294,7 +296,6 @@ export async function chooser(list, ui) {
     while (j.i < j.files.length) {
       const f = j.files[j.i];
       j.waiting = await j.seal.ask('add', f.path, f.file);
-      j.ends.push(j.packed + j.waiting.bytes);
       j.i++;
       while (j.waiting.bytes >= STREAM || j.waiting.blocks >= STREAM_BLOCKS) await pack(j);
     }
@@ -302,14 +303,13 @@ export async function chooser(list, ui) {
     while (j.waiting.blocks) await pack(j);
     await Promise.all([...j.flying]);
     if (j.failed) throw j.failed;
-    return kunai.publishFolder((title, now) => j.seal.ask('publish', title, now), j.at, j.title, j.total, { onRetry: (n) => ui.say('failed', 'Not up yet', `Everything has arrived. Trying again to publish it (${n})…`, [], 'unpublished') });
+    return kunai.publishFolder((title, now) => j.seal.ask('publish', title, now), j.at, j.title, j.total, { onRetry: (n) => ui.say('failed', 'Not up yet', `Everything has arrived. Trying again (${n})…`, [], 'unpublished') });
   }
 
   async function pack(j) {
     const { id, bytes, waiting } = await j.seal.ask('pack', STREAM);
     j.waiting = waiting;
-    j.packed += bytes;
-    const s = { id, bytes, end: j.packed, done: false };
+    const s = { id, bytes, done: false };
     j.streams.push(s);
     await send(j, s);
   }
@@ -368,46 +368,22 @@ export async function chooser(list, ui) {
     });
   }
 
-  /// Which files have arrived whole, and how far the rest is.
+  /// How far it is.
   function progress() {
     const j = job;
-    let end = 0;
-    for (const s of j.streams) { if (!s.done) break; end = s.end; }
-    let done = 0;
-    while (done < j.ends.length && j.ends[done] <= end) done++;
-    const part = Math.max(0, j.sent - (done ? j.ends[done - 1] : 0));
-    const bytes = done === j.files.length ? j.total : Math.min(j.total, total(j.files.slice(0, done)) + part);
+    // The blocks are a little more than the files: it is done when the rest is.
+    const bytes = j.whole && j.streams.every((s) => s.done) && !j.waiting.blocks ? j.total : Math.min(j.total, j.sent);
     const pct = j.total ? Math.floor((bytes / j.total) * 100) : 0;
-    const now = Math.min(done + 1, j.files.length);
-    const from = j.files.length <= WINDOW ? 0 : Math.max(0, Math.floor(done / (WINDOW / 2)) * (WINDOW / 2) - WINDOW / 4);
-    if (!$('.upload', box) || j.drawn !== from) {
-      j.drawn = from;
-      box.replaceChildren(
-        el('div', { class: 'upload' }, el('div', { class: 'l' }, el('strong', {}), el('span', { class: 'bytes' }), el('span', { class: 'pct' })),
-          el('div', { class: 'track', role: 'progressbar', 'aria-label': 'Upload progress', 'aria-valuemin': 0, 'aria-valuemax': 100 }, bar()),
-          el('p', { class: 'how' })),
-        el('ul', { class: 'picks', 'aria-label': 'Files' }, ...j.files.slice(from, from + WINDOW).map((f) => el('li', {}, el('span', { class: 'state' }),
-          el('span', { class: 'what' }, icon(fileIcon(f.path), 18), el('span', { class: 'fname' }, f.path)), el('span', { class: 'bytes' }, size(f.bytes))))));
+    if (!$('.upload', box)) {
+      box.replaceChildren(el('div', { class: 'upload' }, el('span', { class: 'mono pct' }),
+        el('div', { class: 'track', role: 'progressbar', 'aria-label': 'Upload', 'aria-valuemin': 0, 'aria-valuemax': 100 }, bar()), el('span', { class: 'mono bytes' })));
     }
-    $('.upload strong', box).textContent = `Uploading ${now} of ${j.files.length}`;
-    $('.upload .how', box).textContent = j.pause > Date.now() + 1500 ? 'The server asked for a short pause. The upload goes on by itself. Keep this tab open.'
-      : 'Each file is locked on this device, then sent. Keep this tab open.';
-    $('.upload .bytes', box).textContent = `${size(bytes)} of ${size(j.total)}`;
+    $('.upload', box).classList.toggle('paused', j.pause > Date.now() + 1500); // the server asked for it, and it goes on by itself
+    $('.upload .bytes', box).textContent = `${size(bytes)} / ${size(j.total)}`;
     $('.upload .pct', box).textContent = `${pct}%`;
     $('.track', box).setAttribute('aria-valuenow', pct);
     fill($('.track', box), pct / 100);
-    $$('.picks li', box).forEach((li, i) => {
-      const at = from + i;
-      const to = at < done ? 'done' : at === done ? 'now' : 'wait';
-      if (li.dataset.state === to) return;
-      li.dataset.state = to;
-      li.classList.toggle('off', to === 'wait');
-      const s = $('.state', li);
-      s.setAttribute('role', 'img');
-      s.setAttribute('aria-label', { done: 'Uploaded', now: 'Uploading now', wait: 'Waiting' }[to]);
-      s.replaceChildren(to === 'done' ? icon('check', 16) : el('span', { class: to === 'now' ? 'spin' : 'waits' }));
-    });
   }
 
-  return { name, type: one || files.length > 1 ? 'Folder' : 'File', submit, draw };
+  return { name, submit, draw };
 }

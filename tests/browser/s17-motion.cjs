@@ -7,7 +7,7 @@
 //
 // Usage: node s17-motion.cjs <base-url>
 //   KUNAI_MOTION_FRAMES=<dir>  keep a short sequence of pictures of each kind
-const { base, person, go, ready, pin, newVersion, cliFor, folder, sharing, run, assert, fs, path } = require('./lib.cjs');
+const { base, person, go, ready, pin, newVersion, sharing, run, assert, fs, path } = require('./lib.cjs');
 
 const SLOWER = 4;
 const LONGEST = 220;
@@ -67,30 +67,17 @@ function pace(frames) {
 
 /// `moves`: what must run, or the kind is not animated at all.
 const kinds = (at) => [
-  { name: 'the sidebar shuts', to: at.text, do: (p) => p.click('#side-toggle'), moves: /pane-from/, focus: '#side-toggle' },
-  { name: 'the sidebar opens', do: (p) => p.click('#side-toggle'), moves: /pane-from/, focus: '#side-toggle' },
-  { name: 'the details open', do: (p) => p.click('#details-toggle'), moves: /pane-in/, focus: '#details-toggle' },
-  { name: 'the details shut', do: (p) => p.click('#details-toggle'), moves: /pane-out/, focus: '#details-toggle' },
-  { name: 'the share panel opens', do: (p) => p.click('#share-link'), moves: /share/ },
-  { name: 'a new link takes its place', before: async (p) => { await sharing(p, true); await p.click('#make-link'); await p.waitForSelector('#made-text'); await sharing(p, true); }, do: (p) => p.click('#make-link'), after: (p) => p.waitForSelector('#made-text'), moves: /^li.*arrive/ },
-  { name: 'a link is revoked and the others close up', before: async (p) => { await p.click('#links .revoke >> nth=0'); await p.waitForSelector('#really-revoke'); }, do: (p) => p.click('#really-revoke'), after: (p) => p.waitForFunction(() => /Revoked/.test(document.querySelector('#links-note').textContent)), moves: /close-up/ },
-  { name: 'the share panel shuts', do: (p) => p.click('#share-link'), moves: /share/ },
-  { name: 'a button is pressed', do: async (p) => { await p.hover('#details-toggle'); await p.mouse.down(); await p.waitForTimeout(60); await p.mouse.up(); await p.waitForTimeout(260); await p.click('#details-toggle'); }, moves: /details-toggle.* transform/ },
-  { name: 'the menu opens', do: (p) => p.click('#account'), moves: /side-menu/ },
-  { name: 'the menu shuts', do: (p) => p.keyboard.press('Escape'), moves: /side-menu/, focus: '#account' },
-  { name: 'the search box opens', do: (p) => p.click('#open-search'), moves: /#find/, focus: '#q' },
-  { name: 'the search box shuts', do: (p) => p.keyboard.press('Escape'), moves: /#find/, focus: '#open-search' },
-  { name: 'the theme is switched', before: async (p) => { await p.click('#account'); await p.hover('#side-menu [data-do="theme"]'); }, do: (p) => p.click('#side-menu [data-do="theme"]'), moves: /view-transition/, still: true },
-  { name: 'the branches open', to: at.repo, do: (p) => p.click('#ref-button'), moves: /ref-menu/ },
-  { name: 'the branches shut', do: (p) => p.keyboard.press('Escape'), moves: /refmenu/, focus: '#ref-button' },
-  { name: 'a star is set', to: '/pins', do: (p) => p.click('#pinlist li >> nth=1 >> .star'), after: (p) => p.waitForSelector('#page-favorites li'), moves: /star|arrive|before/ },
-  { name: 'a link is copied', to: '/', before: async (p) => { await p.fill('#text', '# Rope\n'); await p.click('#publish'); await p.waitForSelector('.landing'); }, do: (p) => p.click('#copy-share'), after: (p) => p.waitForSelector('#share-link[data-status="live"]'), moves: /arrive/ },
+  { name: 'the links open', to: at.text, before: async (p) => { await sharing(p); await p.click('#make-link'); await p.waitForSelector('#made-text'); await p.keyboard.press('Escape'); }, do: (p) => p.click('#share-open'), moves: /#share/, focus: '#share' },
+  { name: 'a new link takes its place', do: (p) => p.click('#make-link'), after: (p) => p.waitForSelector('#made-text'), moves: /^li.*arrive/ },
+  { name: 'a question is asked in place', do: (p) => p.click('#links .revoke >> nth=0'), moves: /asks.*arrive/, focus: '.asks .no' },
+  { name: 'a link is revoked and the others close up', do: (p) => p.click('.asks .yes'), after: (p) => p.waitForSelector('.asks', { state: 'detached' }), moves: /close-up/ },
+  { name: 'the links shut', do: (p) => p.keyboard.press('Escape'), moves: /#share/, focus: '#share-open' },
+  { name: 'a button is pressed', do: async (p) => { await p.hover('#share-open'); await p.mouse.down(); await p.waitForTimeout(60); await p.mouse.up(); await p.waitForTimeout(260); await p.click('#share-open'); }, moves: /share-open.* transform/ },
+  { name: 'the theme is switched', before: (p) => p.hover('#theme'), do: (p) => p.click('#theme'), moves: /view-transition/ },
+  { name: 'a link is there and copied', to: '/', before: (p) => p.fill('#text', '# Rope\n'), do: (p) => p.click('#publish'), after: (p) => p.waitForSelector('#share-link[data-status="live"]'), moves: /arrive/ },
 ];
 
-const PHONE = (at) => [
-  { name: 'on a phone the sheet opens', to: at.text, do: (p) => p.click('.mnav [data-do="sheet-versions"]'), moves: /#details/ },
-  { name: 'on a phone the sheet shuts', do: (p) => p.keyboard.press('Escape'), moves: /#details/ },
-];
+const PHONE = (at) => kinds(at).slice(0, 5).map((k) => ({ ...k, name: `on a phone ${k.name}` }));
 
 run('s17-motion', async (browser, ok) => {
   const me = await person(browser, { signedIn: true, bodies: false });
@@ -99,11 +86,8 @@ run('s17-motion', async (browser, ok) => {
   await newVersion(page, text.pin, '# Field notes\n\nTwo herons, one otter.\n');
   await pin(page, 'Packing list.md', '# Packing list\n\nRope.\n', { share: false });
   await pin(page, 'Recipes.md', '# Recipes\n\nSoup.\n', { share: false });
-  const k = await cliFor(page);
-  const boat = JSON.parse(k('--json', 'publish', folder('boat', { 'README.md': '# Boat\n', 'src/main.rs': 'fn main() {}\n' })));
-  const at = { text: text.own, repo: `/p/${boat.pin}` };
+  const at = { text: text.own };
   await go(page, at.text);
-  await go(page, at.repo);
   const list = async (p, all, { reduced = false } = {}) => {
     const cdp = await me.ctx.newCDPSession(p);
     const bad = [];
@@ -165,7 +149,7 @@ run('s17-motion', async (browser, ok) => {
   ok('every kind of motion runs on opacity and transform, at 60 frames a second, and keeps the keyboard\'s place');
   const small = await tab({}, { width: 390, height: 844 });
   await paced(small, PHONE(at));
-  ok('so does the sheet of a phone');
+  ok('so does the panel of a phone');
 
   const calm = await tab({ reducedMotion: 'reduce' });
   assert.deepStrictEqual(await list(calm, kinds(at), { reduced: true }), []);
@@ -199,7 +183,7 @@ run('s17-motion', async (browser, ok) => {
     };
   };
   const across = async (p) => {
-    await go(p, at.text);
+    await go(p, '/pins');
     await p.waitForTimeout(600);
     await p.addInitScript(() => {
       window.crossed = null;
@@ -213,11 +197,11 @@ run('s17-motion', async (browser, ok) => {
       });
     });
     const cdp = await me.ctx.newCDPSession(p);
-    const film = SHOTS && p === wide ? await filming(cdp, 'from pin to pin') : null;
+    const film = SHOTS && p === wide ? await filming(cdp, 'from the list to a pin') : null;
     if (!film) await cdp.send('Emulation.setCPUThrottlingRate', { rate: SLOWER });
     const drawn = film ? null : await drawing();
-    await p.click('#mine-list a:has-text("Recipes")');
-    await p.waitForURL((u) => !u.href.includes(text.pin));
+    await p.click('#pinlist a:has-text("Recipes")');
+    await p.waitForURL('**/p/*');
     await ready(p);
     await p.waitForTimeout(500);
     if (film) await film();
@@ -229,13 +213,13 @@ run('s17-motion', async (browser, ok) => {
     return p.evaluate(() => window.crossed);
   };
   const crossed = await across(wide);
-  for (const part of ['old(root)', 'group(side)', 'group(bar)', 'group(pin-title)']) assert(crossed.some((a) => a.of.includes(part)), `${part} is not in ${JSON.stringify(crossed)}`);
+  for (const part of ['old(root)', 'group(top)', 'group(pin-title)']) assert(crossed.some((a) => a.of.includes(part)), `${part} is not in ${JSON.stringify(crossed)}`);
   for (const a of crossed) {
     assert(a.ms <= LONGEST, `${a.of} lasts ${a.ms} ms`);
     assert.deepStrictEqual(a.props.filter((x) => !['offset', 'computedOffset', 'easing', 'composite', 'opacity', 'transform'].includes(x)), [], a.of);
   }
   assert.deepStrictEqual(await across(calm), []);
-  ok('from page to page the sidebar and the bar are kept and the title moves; with reduced motion the page only changes');
+  ok('from page to page the bar is kept and the title moves; with reduced motion the page only changes');
   me.clean();
 });
 
@@ -246,7 +230,7 @@ async function filming(cdp, name) {
   await cdp.send('CSS.enable');
   const { frameTree } = await cdp.send('Page.getFrameTree');
   const { styleSheetId } = await cdp.send('CSS.createStyleSheet', { frameId: frameTree.frame.id });
-  await cdp.send('CSS.setStyleSheetText', { styleSheetId, text: '.linkbox,.linkbox *{color:transparent!important;background:#555!important}' });
+  await cdp.send('CSS.setStyleSheetText', { styleSheetId, text: '.landed-link a,.made span{color:transparent!important;background:#555!important}' });
   const shots = [];
   const got = ({ data, metadata, sessionId }) => { shots.push([metadata.timestamp, data]); cdp.send('Page.screencastFrameAck', { sessionId }).catch(() => {}); };
   cdp.on('Page.screencastFrame', got);

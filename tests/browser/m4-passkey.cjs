@@ -2,7 +2,7 @@
 // that supports PRF: publish without signing in, keep the pin with a
 // passkey, lose the device's storage, sign in again, carry on; the key
 // file; signing out. Usage: node m4-passkey.cjs <base-url>
-const { base, person, passkeys, go, ready, pin: publish, verdict, cliFor, kunai, text, run, assert, fs } = require('./lib.cjs');
+const { base, person, passkeys, go, ready, pin: publish, sharing, verdict, cliFor, kunai, text, run, assert, fs } = require('./lib.cjs');
 
 run('m4-passkey', async (browser, ok) => {
   const u = await person(browser, { expected: /NotAllowedError/ });
@@ -21,25 +21,25 @@ run('m4-passkey', async (browser, ok) => {
   assert.strictEqual(await r.text().then((t) => t.includes('Signed and sealed')), true);
   ok('the link answers a plain request with the text, and is not cacheable');
 
-  // "Add a passkey to keep it".
+  // Kept with a passkey, from the screen with the link.
   const before = await (await kunai(page)).evaluate((k) => k.getSeed().then((s) => [...s]));
   await page.click('#keep-open');
   await page.click('#keep-passkey');
-  await page.waitForFunction(() => /This pin is yours/.test(document.querySelector('#keep-it').textContent));
+  await page.waitForFunction(() => /Kept with your passkey/.test(document.querySelector('#keep-it').textContent));
   const creds = await auth.cdp.send('WebAuthn.getCredentials', { authenticatorId: auth.authenticatorId });
   assert.strictEqual(creds.credentials.length, 1);
   await go(page, '/me');
   await page.waitForSelector('#ways-list li');
   assert.match(await page.textContent('#ways-title'), /^1 way back into this account/);
-  ok('"Add a passkey to keep it" adds a passkey; the key is stored encrypted under it');
+  ok('behind the key on that screen a passkey is added; the key is stored encrypted under it');
 
   // A new device: this origin's storage gone, the passkey still there.
   await page.click('#sign-out');
-  await page.click('#really-out');
+  await page.click('.asks .yes');
   await page.waitForURL(`${base}/`);
   await ready(page);
   await go(page, '/me');
-  assert.match(await page.textContent('#ownership'), /not pinned anything/);
+  assert(await page.isVisible('#to-signin') && !(await page.isVisible('#copy-key')));
   ok('signing out leaves no key in the browser');
   await go(page, '/signin');
   await page.click('#passkey-go');
@@ -72,7 +72,8 @@ run('m4-passkey', async (browser, ok) => {
   await go(other.page, own);
   assert.strictEqual((await verdict(other.page)).state, 'verified');
   assert.match(await other.page.textContent('#rendered'), /version two/);
-  await other.page.waitForSelector('#links li', { state: 'attached' });
+  await sharing(other.page);
+  await other.page.waitForSelector('#links li');
   assert.strictEqual(await other.page.locator('#links li').count(), 1);
   ok('the key file opens the pins in another browser, which lists their links; a file that is no key says so');
 

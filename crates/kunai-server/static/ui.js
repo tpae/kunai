@@ -67,13 +67,9 @@ export const fill = (bar, part) => $('rect', bar).setAttribute('transform', `sca
 const root = document.documentElement;
 document.addEventListener('animationend', (ev) => { if (ev.target.classList) ev.target.classList.remove('arrive', 'room', 'close-up'); });
 
-/// Whether a part of the page is still an outline (`data-wait`, theme.js).
-export const waits = (part) => (root.dataset.wait || '').split(' ').includes(part);
-
-/// Put what is ready in the place of its outline: `nodes` fade in there.
-export function settle(part, ...nodes) {
-  const left = (root.dataset.wait || '').split(' ').filter((x) => x && x !== part);
-  if (left.length) root.dataset.wait = left.join(' '); else delete root.dataset.wait;
+/// Put what is ready in the place of the page's outline.
+export function settle(...nodes) {
+  delete root.dataset.wait;
   arrive(...nodes);
 }
 
@@ -144,19 +140,6 @@ export async function copy(text) {
   }
 }
 
-/// Say `text` in a node for a moment.
-export function flash(node, text, ms = 1400) {
-  if (node.dataset.was === undefined) node.dataset.was = node.textContent;
-  node.textContent = text;
-  arrive(node);
-  clearTimeout(node.flashing);
-  node.flashing = setTimeout(() => {
-    node.textContent = node.dataset.was;
-    arrive(node);
-    delete node.dataset.was;
-  }, ms);
-}
-
 /// `612 B`, `4.2 kB`, `84 MB`: as the server writes them.
 export function size(n) {
   if (n < 1000) return `${n} B`;
@@ -175,16 +158,6 @@ export function human(n) {
 }
 
 export const day = (ts) => new Date(ts * 1000).toISOString().slice(0, 10);
-/// The first letters of the first two words of a name, where no picture is.
-export function showInitials(disc, name) {
-  const words = (name || '').split(/\s+/).filter(Boolean).slice(0, 2);
-  const letters = words.map((w) => [...w][0]).join('').toUpperCase();
-  const old = $('.ini', disc);
-  if (old && letters) say(old, letters);
-  else if (old) old.remove();
-  else if (letters) disc.append(el('span', { class: 'ini', 'aria-hidden': 'true' }, letters));
-}
-
 export const short = (k) => (k.length <= 9 ? k : `${k.slice(0, 4)}…${k.slice(-4)}`);
 export const count = (n, one, many = `${one}s`) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
 
@@ -198,9 +171,6 @@ export function fileIcon(name) {
   if (['html', 'htm'].includes(e)) return 'win';
   return 'code';
 }
-
-export const mac = /Mac|iPhone|iPad/.test(navigator.platform || '');
-export const phone = () => matchMedia('(max-width:760px)').matches;
 
 /// Hand the person bytes to keep as a file.
 export function save(bytes, name, type = 'application/octet-stream') {
@@ -227,37 +197,9 @@ export function tooLongWords(n, instead = 'Pin it as a file instead, or remove s
     : { plan, title: 'This is too long for one text', words: `It is ${size(n)}, and a text holds ${human(1 << 20)}. ${instead}` };
 }
 
-/// Title and words for what the scan found in a text about to be pinned.
+/// Title and words for what the scan found in a text about to go out.
 export const secretWords = (hits) => [hits.length === 1 ? `Line ${hits[0].line} looks like a secret key` : `${hits.length} lines look like secret keys`,
-  `${hits.length === 1 ? `It looks like: ${hits[0].kind}.` : `${hits.slice(0, 5).map((h) => `Line ${h.line}: ${h.kind}`).join('. ')}.`} Take it out before you pin: every version is kept until you unpin it, and whoever reads it may keep a copy.`];
-
-/// `+2 −1` of a `K.line_diff`, or nothing.
-export function tally(diff) {
-  const n = (op) => diff.filter((l) => l.op === op).length;
-  return n('+') || n('-') ? `+${n('+')} −${n('-')}` : '';
-}
-
-/// A `K.line_diff` with three lines around each change, like every diff.
-export function drawDiff(box, diff) {
-  const near = new Set();
-  diff.forEach((l, i) => { if (l.op !== ' ') for (let j = i - 3; j <= i + 3; j++) near.add(j); });
-  const rows = [];
-  let a = 0;
-  let b = 0;
-  let skipped = 0;
-  const flush = () => { if (skipped) rows.push(el('div', { class: 'skip-lines' }, `${skipped} unchanged ${skipped === 1 ? 'line' : 'lines'}`)); skipped = 0; };
-  diff.forEach((l, i) => {
-    if (l.op !== '+') a++;
-    if (l.op !== '-') b++;
-    if (!near.has(i)) { skipped++; return; }
-    flush();
-    rows.push(el('div', { class: l.op === '+' ? 'add' : l.op === '-' ? 'del' : null }, el('span', { class: 'no' }, String(l.op === '-' ? a : b)),
-      el('span', { class: 'mark' }, l.op === '-' ? '−' : l.op), el('code', {}, l.text)));
-  });
-  flush();
-  if (diff.length && !near.size) { box.replaceChildren(el('p', { class: 'none' }, 'Only the end of the last line changed.')); return; }
-  box.replaceChildren(rows.length ? el('div', { class: 'diffs' }, ...rows.slice(0, 4000)) : el('p', { class: 'none' }, 'No changes yet.'));
-}
+  `${hits.length === 1 ? `It looks like: ${hits[0].kind}.` : `${hits.slice(0, 5).map((h) => `Line ${h.line}: ${h.kind}`).join('. ')}.`} Whoever has the link can read it and keep a copy.`];
 
 /// The warning before a link is made that reaches what the scans found.
 /// Older versions count too: a link that follows the latest opens them.
@@ -269,13 +211,15 @@ export function secretsIn(found) {
       el('span', {}, `Whoever has the link can read ${found.length === 1 ? 'it' : 'them'}, in older versions too.`)));
 }
 
-/// `3 minutes`, `7 days`: about how long.
+/// How long a link may live, as the choices of `ends` in pages.rs name it.
+const ENDS = { '1h': 3600, '1d': 86400, '7d': 7 * 86400 };
+export const endOf = (select) => ENDS[select.value] || null;
+
+/// `45m`, `7d`: about how long.
 export function span(secs) {
-  const n = (x, unit) => count(Math.floor(x), unit);
-  if (secs < 60) return 'less than a minute';
-  if (secs < 3600) return n(secs / 60, 'minute');
-  if (secs < 86400) return n(secs / 3600, 'hour');
-  return n(secs / 86400, 'day');
+  const [m, h] = [Math.round(secs / 60), Math.round(secs / 3600)];
+  if (m < 60) return `${Math.max(1, m)}m`;
+  return h < 24 ? `${h}h` : `${Math.round(secs / 86400)}d`;
 }
 
 /// What the instance's default plan allows: the plan of a new pin.
@@ -339,11 +283,10 @@ function sortable(table) {
 }
 
 /// Line numbers that select: press one, then another with shift. They are
-/// one stop for the keyboard; the arrows move between them. Returns what is
-/// selected (everything, when nothing is), or null when there are no lines.
-export function wireLines(root, changed) {
+/// one stop for the keyboard; the arrows move between them.
+export function wireLines(root) {
   const lines = $$('.ln', root);
-  if (!lines.length) return null;
+  if (!lines.length) return { text: () => null };
   let a = 0;
   let b = 0;
   const no = lines.map((l) => $('.no', l));
@@ -365,7 +308,6 @@ export function wireLines(root, changed) {
     const lo = Math.min(a, b);
     const hi = Math.max(a, b);
     lines.forEach((l, j) => l.classList.toggle('sel', lo > 0 && j + 1 >= lo && j + 1 <= hi));
-    if (changed) changed();
   };
   root.addEventListener('click', (ev) => {
     const i = no.indexOf(ev.target.closest('.no'));
@@ -387,15 +329,38 @@ export function wireLines(root, changed) {
     no[to].focus();
   });
   return {
-    label() {
-      if (!a) return lines.length === 1 ? '1' : `1–${lines.length}`;
-      return a === b ? `L${a}` : `L${Math.min(a, b)}–L${Math.max(a, b)}`;
-    },
+    /// The lines that are selected, or nothing.
     text() {
-      const some = lines.slice(a ? Math.min(a, b) - 1 : 0, a ? Math.max(a, b) : undefined);
+      if (!a) return null;
+      const some = lines.slice(Math.min(a, b) - 1, Math.max(a, b));
       return `${some.map((l) => $('code', l).textContent.replace(/\n$/, '')).join('\n')}\n`;
     },
   };
+}
+
+/// Name a button that is only an icon.
+export function name(b, words, i) {
+  b.setAttribute('aria-label', words);
+  b.title = words;
+  if (i) setIcon(b, i);
+}
+
+/// A button that is only an icon.
+export const iconButton = (i, words, attrs = {}, size = 18) => el('button', { type: 'button', class: 'ib', 'aria-label': words, title: words, ...attrs }, icon(i, size));
+
+/// Ask before something that cannot be taken back: yes and no stand where the
+/// button was, and the focus is on no. `run` does it; `failed` hears why not.
+export function asks(b, words, run, failed) {
+  const close = () => { box.remove(); b.hidden = false; b.focus(); };
+  const yes = iconButton('check', words, { class: 'ib yes', onclick: async () => {
+    yes.disabled = no.disabled = true;
+    try { await run(); } catch (e) { close(); failed(e); }
+  } });
+  const no = iconButton('x', 'No', { class: 'ib no', onclick: close });
+  const box = el('span', { class: 'asks arrive', role: 'group', 'aria-label': words, onkeydown: (ev) => { if (ev.key === 'Escape') { ev.stopPropagation(); close(); } } }, yes, no);
+  b.after(box);
+  b.hidden = true;
+  no.focus();
 }
 
 /// The one way for text to become HTML or a script's address, which the

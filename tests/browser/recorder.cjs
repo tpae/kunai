@@ -81,7 +81,7 @@ function record({ readable, light }) {
       }
       const text = [...document.querySelectorAll('#main h1')].filter((e) => e.checkVisibility({ visibilityProperty: true })).map((e) => e.textContent).join(' ');
       const shown = (s) => [...document.querySelectorAll(s)].some((e) => seen(e, e.getBoundingClientRect()));
-      samples.push({ t, now, private: /This pin is private/.test(text), signedOut: shown('.side [data-when="out"], #official') || (shown('.side .signin') && !shown('.side .holder')) });
+      samples.push({ t, now, private: /This pin is private/.test(text), signedOut: shown('#to-signin') });
       if (readableAt === null && readable) {
         const e = [...document.querySelectorAll(readable)].find((x) => (x.textContent.trim() || x.localName === 'textarea') && seen(x, x.getBoundingClientRect()));
         if (e && strength(e) >= 0.5) readableAt = t;

@@ -1,11 +1,10 @@
-// Branches, tags and history in a real browser: the switcher, a file on a
-// branch at an address of its own, the history with its merges, comparing,
-// links that follow a branch, a tag or one version, and that no name of any
-// of them is in a request. With KUNAI_SCREENS=<dir> it saves its screens.
+// Branches and tags in a real browser: the app offers no way to them, and an
+// address that names one still opens, on the owner's devices only; links that
+// follow a branch or a tag, made by the CLI, open for a stranger; and no name
+// of any of them is in a request.
 // Usage: node s10-refs.cjs <base-url>
-const { base, sealed, person, go, pin: pinText, ready, verdict, details, sharing, learn, cliFor, text, folder, accessible, run, assert, path, execFileSync } = require('./lib.cjs');
+const { base, sealed, person, go, pin: pinText, ready, verdict, newLink, learn, cliFor, text, folder, run, assert, path, execFileSync } = require('./lib.cjs');
 
-const OUT = process.env.KUNAI_SCREENS;
 const DEV = 'zebra/dev-line';
 const ODD = 'tags/okapi';
 const TAG = 'vole-1.0';
@@ -49,44 +48,23 @@ run('s10-refs', async (browser, ok) => {
   git('push', '-q', '--tags', 'origin');
   const pin = url.match(/k51[a-z0-9]+/)[0];
   const listed = () => page.$$eval('#listing > li', (ls) => ls.map((l) => l.dataset.name));
-  const history = () => page.$$eval('#history li', (ls) => ls.map((l) => [Number(l.dataset.parents), l.querySelector('.subject').textContent]));
-  const older = () => page.waitForFunction(() => /^\d+$/.test(document.querySelector('#version-count').textContent));
-  // What `act` does leads to `to`, which loads the page anew.
-  const reach = async (to, act) => { await page.evaluate(() => { window.before = true; }); await act(); await page.waitForURL(to); await page.waitForFunction(() => !window.before); await ready(page); const v = await verdict(page); assert.equal(v.state, 'verified', v.problem); };
-
   await go(page, `/p/${pin}`);
   let v = await verdict(page);
   assert.equal(v.state, 'verified', v.problem);
-  assert.match(await page.textContent('#ref-button'), /main/);
-  assert.match(await page.textContent('.refcount'), /3 branches · 2 tags/);
   assert.deepEqual(await listed(), ['src', 'README.md', 'logo.bin', 'side.txt'].sort((a, b) => (a === 'src' ? -1 : b === 'src' ? 1 : 0)));
-  await older();
-  assert.deepEqual(await history(), [[2, 'Bring the side in'], [1, 'Work at the side'], [1, 'More animals'], [0, 'Begin the zoo']]);
-  await details(page);
-  assert.equal(await page.locator('#history .chip.merge').count(), 1);
-  assert.match(await page.textContent('#verified-steps'), /with the versions before it as its parents/);
-  ok('a repository opens on its default branch, with its history over every parent and the merge marked');
+  assert.equal(await page.locator('#ref-button, #clone-toggle, #compare-link').count(), 0);
+  ok('a repository opens on its default branch, as files');
 
-  await page.click('#ref-button');
-  assert.deepEqual(await page.$$eval('#ref-menu li', (ls) => ls.map((l) => l.dataset.name).sort()), [DEV, ODD, 'main', TAG, PLAIN].sort());
-  await page.fill('#ref-find', 'ZEB');
-  assert.equal(await page.locator('#ref-menu li').count(), 1);
-  await page.keyboard.press('Escape');
-  assert.equal(await page.locator('#ref-menu').count(), 0);
-  assert.ok(await page.evaluate(() => document.activeElement.id === 'ref-button'), 'the button has the focus again');
-  await page.click('#ref-button');
-  await page.fill('#ref-find', 'zebra');
-  await reach(`${base}/p/${pin}#@zebra%2Fdev-line/`, () => page.keyboard.press('Enter'));
-  assert.deepEqual((await listed()).includes('side.txt'), false);
-  await older();
-  assert.deepEqual((await history())[0], [1, 'Rework main']);
+  await go(page, `/p/${pin}#@zebra%2Fdev-line/`);
+  assert.equal((await verdict(page)).state, 'verified');
+  assert.equal((await listed()).includes('side.txt'), false);
   await page.click('#listing a >> text=src');
   await page.waitForSelector('#listing [data-name="extra file.txt"]');
   await page.click('#listing a >> text=extra file.txt');
   await page.waitForFunction(() => /only on the branch/.test(document.querySelector('#at-path').textContent));
   assert.ok(page.url().endsWith('#@zebra%2Fdev-line/src/extra%20file.txt'));
   const there = page.url();
-  ok('the switcher finds a branch, and a file on it has an address of its own, behind the #');
+  ok('the address of a branch opens, and stays on it from folder to file');
 
   // Another device with the same key; and one with no key.
   const two = await person(browser);
@@ -101,10 +79,9 @@ run('s10-refs', async (browser, ok) => {
   ok("that address opens on the owner's other device, and says nothing to anyone else");
 
   await go(page, `/p/${pin}#@heads%2Ftags%2Fokapi/`);
-  assert.match(await page.textContent('#ref-button'), /tags\/okapi/);
+  assert.equal((await verdict(page)).state, 'verified');
   await go(page, `/p/${pin}#@tags%2Fvole-1.0/README.md`);
   assert.equal((await verdict(page)).state, 'verified');
-  assert.match(await page.textContent('#ref-button'), /vole-1\.0\s*tag/);
   assert.match(await page.textContent('#at-path'), /Many animals/);
   await go(page, `/p/${pin}#@gone-name/`);
   assert.match(await page.textContent('#no-name h1'), /No such branch or tag/);
@@ -112,68 +89,32 @@ run('s10-refs', async (browser, ok) => {
 
   // An older version, from the history of the branch in view.
   await go(page, `/p/${pin}#@zebra%2Fdev-line/README.md`);
-  await older();
-  await details(page);
-  await page.click('#history li:last-child a');
+  await page.click('#versions summary');
+  await page.click('#history li[data-n="1"] a');
   await page.waitForURL(/\/v\/\d+#@zebra/);
   await ready(page);
   assert.equal((await verdict(page)).state, 'verified');
   assert.match(await page.textContent('#at-path'), /Zoo\s+Animals/);
   ok('an older version of the branch, at the same file');
 
-  // Comparing.
-  await go(page, `/p/${pin}#@zebra%2Fdev-line/`);
-  await verdict(page);
-  await page.click('#compare-link');
-  await page.waitForURL(/#compare\/@main\/@zebra%2Fdev-line$/);
-  await ready(page);
-  // Moving behind the # loads the page anew.
-  const compared = (a, b) => page.waitForFunction(([x, y]) => document.querySelector('#compare-old')?.value === x && document.querySelector('#compare-new').value === y && document.querySelector('#changes > li'), [a, b]);
-  await compared('@main', '@zebra%2Fdev-line');
-  const changes = () => page.$$eval('#changes > li', (ls) => ls.map((l) => [l.dataset.change, l.dataset.path]).sort());
-  assert.deepEqual(await changes(), [['added', 'src/extra file.txt'], ['deleted', 'side.txt'], ['modified', 'src/main.rs']]);
-  assert.match(await page.textContent('#compare-total'), /3 files: 1 added, 1 changed, 1 deleted/);
-  assert.equal(await page.getAttribute('#content', 'data-kind'), 'folder');
-  const diff = page.locator('#changes [data-path="src/main.rs"]');
-  await diff.locator('.add').waitFor();
-  assert.deepEqual([await diff.locator('.del').allTextContents(), await diff.locator('.add').allTextContents()], [['-    old();\n'], ['+    new();\n']]);
-  await page.click('#compare-swap');
-  await compared('@zebra%2Fdev-line', '@main');
-  assert.deepEqual((await changes()).map((c) => c[0]), ['added', 'deleted', 'modified']);
-  await page.selectOption('#compare-old', 'v1');
-  await page.waitForURL(/#compare\/v1\/@main$/);
-  await compared('v1', '@main');
-  assert.deepEqual(await changes(), [['added', 'side.txt'], ['modified', 'README.md']]);
-  ok('two branches, and a version and a branch, compared in the browser');
+  // An address of the comparison there once was shows the pin.
+  await go(page, `/p/${pin}#compare/@main/@zebra%2Fdev-line`);
+  assert.equal((await verdict(page)).state, 'verified');
+  assert.ok((await listed()).includes('README.md'));
+  ok('an old address of a comparison shows the pin');
 
-  // Links.
-  const make = async (value, whole = true) => {
-    await sharing(page, true);
-    if (value !== undefined) await page.selectOption('#link-follows', value);
-    if (whole && await page.locator('#link-what').count()) await page.click('#link-what button >> nth=0');
-    // The link made before stays in view until this one is there.
-    const before = await page.locator('#made-text').count() ? await page.textContent('#made-text') : '';
-    await page.click('#make-link');
-    await page.waitForFunction((x) => { const m = document.querySelector('#made-text'); return m && m.textContent !== x; }, before);
-    const link = await page.textContent('#made-text');
-    learn(link);
-    return link;
-  };
+  // Links: the CLI's follow a branch or a tag, the app's what the pin shows.
+  const byCli = (...a) => { const l = k('share', pin, ...a).match(/http\S+\/s\/[\w-]{43}/)[0]; learn(l); return l; };
+  const onBranch = byCli('--branch', DEV);
+  const onFolder = byCli('src', '--branch', DEV);
+  const onTag = byCli('--tag', PLAIN);
   await go(page, `/p/${pin}#@zebra%2Fdev-line/`);
   await verdict(page);
-  await sharing(page, true);
-  assert.deepEqual(await page.$$eval('#link-follows optgroup', (gs) => gs.map((g) => g.label)), ['The branch in view', 'One version', 'Tags']);
-  await page.click('#link-cancel');
-  const onBranch = await make();
-  await page.waitForFunction(() => /branch zebra\/dev-line/.test(document.querySelector('#links').textContent));
-  await go(page, `/p/${pin}#@zebra%2Fdev-line/src`);
-  await verdict(page);
-  const onFolder = await make(undefined, false);
-  const onTag = await make(`refs/tags/${PLAIN}`);
-  const exact = await make('only');
+  const exact = await newLink(page);
+  assert.match(await page.textContent('#links li:first-child'), /v\d/, 'a link made on a branch shows that version alone, and says so');
   await go(page, `/p/${pin}`);
   await verdict(page);
-  const onMain = await make();
+  const onMain = await newLink(page);
   assert.match(await text(`${onBranch}/raw/src/main.rs`), /new\(\)/);
   assert.match(await text(`${onFolder}/raw/main.rs`), /new\(\)/);
   assert.match(await text(`${onTag}/raw/README.md`), /\nAnimals/);
@@ -189,71 +130,17 @@ run('s10-refs', async (browser, ok) => {
     await go(stranger.page, l);
     v = await verdict(stranger.page);
     assert.equal(v.state, 'verified', v.problem);
-    assert.equal(await stranger.page.locator('#ref-button, #ref-menu, #compare-link').count(), 0);
   }
   ok('links that follow the branch, a tag, the default branch or nothing, read by curl and by a stranger');
 
-  // After locking past readers out, a branch that has not moved is caught up.
-  k('rekey', pin);
-  await go(page, `/p/${pin}#@heads%2Ftags%2Fokapi/`);
-  assert.equal((await verdict(page)).state, 'verified');
-  const caught = await make();
-  await page.waitForFunction(() => /kunai added a commit of its own to .*: v\d+/.test(document.querySelector('#links-note').textContent));
-  assert.match(await text(`${caught}/raw/src/main.rs`), /old\(\)/);
-  await go(stranger.page, caught);
-  assert.equal((await verdict(stranger.page)).state, 'verified');
-  ok('a link to a branch from before a re-key');
-
-  const last = await make();
+  const last = byCli('--branch', ODD);
+  assert.match(await text(`${last}/raw/src/main.rs`), /old\(\)/);
   git('push', '-q', 'origin', '--delete', ODD);
   assert.equal((await fetch(last)).status, 404);
   await go(stranger.page, last);
   assert.match(await stranger.page.textContent('main'), /link|Link/);
   ok('a link to a branch that was deleted has ended');
 
-  await go(page, '/pins');
-  await page.waitForFunction(() => /2 branches, 2 tags/.test(document.body.innerText));
-  ok('the list of pins shows how many branches and tags there are');
-
-  // Every new screen, in both themes, wide and on a phone.
-  const seed = fs.readFileSync(path.join(k.env.KUNAI_CONFIG_DIR, 'seed'), 'utf8').trim();
-  for (const theme of ['dark', 'light']) {
-    for (const phone of [false, true]) {
-      const p = await person(browser, { theme, phone, scale: OUT ? 2 : 1, viewport: phone ? { width: 390, height: 844 } : { width: 1440, height: 900 } });
-      await go(p.page, '/');
-      await p.page.evaluate(async (s) => { const m = await import(document.querySelector('script[type=module]').src.replace(/app\.js$/, 'kunai.js')); await m.ready; await m.importSeed(s); }, seed);
-      const shot = async (name) => {
-        const full = `${phone ? 'M' : 'App'}${name}-${theme}`;
-        await accessible(p.page, full);
-        if (OUT) await p.page.screenshot({ path: path.join(OUT, `${full}.png`) });
-      };
-      await go(p.page, `/p/${pin}#@zebra%2Fdev-line/`);
-      assert.equal((await verdict(p.page)).state, 'verified');
-      await shot('Branch');
-      await p.page.click('#ref-button');
-      await shot('BranchSwitch');
-      await p.page.keyboard.press('Escape');
-      await p.page.waitForFunction(() => document.querySelector('#history li'));
-      if (phone) await p.page.click('[data-do="sheet-versions"]'); else await details(p.page);
-      await p.page.waitForTimeout(300);
-      await shot('BranchHistory');
-      if (phone) { await p.page.keyboard.press('Escape'); await p.page.click('[data-do="sheet-links"]'); }
-      if (phone) await p.page.click('#new-link'); else await sharing(p.page, true);
-      await p.page.locator('#link-follows').scrollIntoViewIfNeeded();
-      await shot('LinkFollows');
-      await go(p.page, `/p/${pin}#compare/@main/@zebra%2Fdev-line`);
-      await p.page.waitForSelector('#changes .add');
-      await shot('Compare');
-      await go(p.page, `/p/${pin}#@nothing/`);
-      await shot('NoSuchBranch');
-      await go(p.page, '/pins');
-      await p.page.waitForFunction(() => /2 branches, 2 tags/.test(document.body.innerText));
-      await shot('PinsCounts');
-      await p.clean(`${theme}, ${phone ? 'phone' : 'wide'}`);
-      await p.ctx.close();
-    }
-  }
-  ok('every new screen in both themes, wide and on a phone: names, contrast, width');
   await u.clean();
   await stranger.clean();
   ok('no console errors, no other hosts, and no token, key, branch or tag name in any request');

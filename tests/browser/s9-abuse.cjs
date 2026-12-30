@@ -12,22 +12,21 @@ run('s9-abuse', async (browser, ok) => {
   const { page } = A;
 
   const one = await publish(page, 'a.txt', 'the first');
-  assert.match(await page.textContent('#keep-words'), /^Kept until \d{4}-\d\d-\d\d, and only this browser can edit it\.$/);
+  assert.match(await page.textContent('#keep-words'), /^Kept until \d{4}-\d\d-\d\d\. Only this browser can change it\.$/);
   await page.click('#keep-open');
-  assert.match(await page.textContent('#keep-ways'), /into your account.*unless somebody opens it through a link/s);
   await accessible(page, 'the notice');
   await Promise.all([page.waitForEvent('download'), page.click('#keep-file')]);
-  await page.waitForFunction(() => /It stays/.test(document.querySelector('#keep-words').textContent));
+  await page.waitForFunction(() => /The pin is in your account/.test(document.querySelector('#keep-words').textContent));
   assert.ok(op('owned', one.pin).includes(one.pin));
   assert.match(op('owned', one.pin), /account/);
   ok('after publishing, the page says until when a pin without an account stays, and keeping the key keeps it');
 
   const next = await publish(page, 'a2.txt', 'the next');
-  assert.match(await page.textContent('#keep-it'), /^Kept until [\d-]+\.Add it to my account$/);
+  assert.match(await page.textContent('#keep-it'), /^Kept until [\d-]+\.\s*Add it to my account$/);
   await page.click('#claim-pin');
-  await page.waitForFunction(() => /It stays/.test(document.querySelector('#keep-words').textContent));
+  await page.waitForFunction(() => /The pin is in your account/.test(document.querySelector('#keep-words').textContent));
   assert.match(op('owned', next.pin), /account/);
-  ok('with the key kept elsewhere only the day and one link are left');
+  ok('with the key kept elsewhere only the day and one button are left');
 
   const two = await publish(page, 'b.txt', 'the second');
   await go(B.page, two.link);
@@ -50,6 +49,7 @@ run('s9-abuse', async (browser, ok) => {
   assert.match(await B.page.textContent('main'), /the instance removed it/);
   await go(page, two.own);
   assert.match(await page.textContent('main'), /the instance removed it. Its owner is told the same/);
+  await go(page, '/pins');
   await page.waitForFunction((p) => !document.querySelector(`a[href="/p/${p}"]`), two.pin);
   assert.ok(await page.locator(`a[href="/p/${one.pin}"]`).count());
   ok('a visitor and the owner read that the instance removed it');

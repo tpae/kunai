@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The web app does not flicker, moves quietly and is as fast as before
-# session 17: docs/smoothness.md says what is measured and how. The code of
+# The web app does not flicker, moves quietly and is as fast as before its
+# interface was cut down: docs/smoothness.md says what is measured and how. The code of
 # before is built once, in a worktree that is taken away again.
 #
 # Usage: scripts/smooth.sh [looks|motion|times]...   (all three)
@@ -9,7 +9,7 @@
 # The machine should have nothing else to do: these take times.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-OLD=f06c15ea # claude/kunai-v1 when session 17 began
+OLD=02436723 # the last commit with the sidebar
 PORT=${KUNAI_BROWSER_PORT:-8091}
 [ $# -gt 0 ] || set -- looks motion times
 WORK=$(mktemp -d)

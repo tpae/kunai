@@ -102,14 +102,6 @@ struct RowsOut {
 }
 
 #[derive(Serialize)]
-struct PictureOut {
-    #[serde(with = "serde_bytes")]
-    bytes: Vec<u8>,
-    #[serde(rename = "type")]
-    kind: String,
-}
-
-#[derive(Serialize)]
 struct RecordsOut {
     generation: u64,
     #[serde(with = "serde_bytes")]
@@ -243,17 +235,6 @@ impl Account {
     /// The first pin number that the index does not know of.
     pub fn next(&self) -> R<JsValue> {
         answer(with_blocks(&self.blocks, |s| self.core.next(s))?)
-    }
-
-    /// The profile's picture, or nothing.
-    pub fn avatar(&self) -> R<JsValue> {
-        answer(match with_blocks(&self.blocks, |s| self.core.avatar(s))? {
-            Step::Need(n) => Step::Need(n),
-            Step::Done(a) => Step::Done(a.and_then(|bytes| {
-                let kind = kunai_core::lang::image_type("", &bytes)?.to_string();
-                Some(PictureOut { bytes, kind })
-            })),
-        })
     }
 
     fn keep(&mut self, core: Core, made: Vec<Block>) {

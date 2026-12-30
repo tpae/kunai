@@ -2,7 +2,7 @@
 // code, pictures and files with no preview, the check of the path from the
 // signed root, a server that lies about a listing, and an own folder opened
 // only in the browser. Usage: node m7-repo.cjs <base-url>
-const { base, person, go, ready, verdict, publish, landed, folder, run, clipboard, assert, fs, path } = require('./lib.cjs');
+const { base, person, go, ready, verdict, publish, landed, folder, run, assert, fs, path } = require('./lib.cjs');
 
 run('m7-repo', async (browser, ok) => {
   const big = Buffer.alloc(2 * 1024 * 1024 + 99);
@@ -28,31 +28,18 @@ run('m7-repo', async (browser, ok) => {
   await go(page, link);
   let v = await verdict(page);
   assert.equal(v.state, 'verified', v.problem);
-  assert.match(await page.textContent('#verified-path-step'), /Path \/: 1 directory checked/);
   assert.deepEqual(await names(), NAMES);
-  assert.match(await page.textContent('#verified-steps'), /gives the signed commit/);
   assert.match(await page.textContent('#readme'), /Hello from a repository/);
   ok('a folder at a share link: the server lists it, the browser checks the list against the signed root and commit');
-  assert(!(await page.isVisible('#clone')), 'the clone line is not in the way');
-  await page.click('#clone-toggle');
-  await page.click('#copy-clone');
-  const line = await clipboard(page);
-  assert.strictEqual(line, `git clone ${link.replace(/^http/, 'kunai')}`);
-  await page.click('#clone-toggle');
-  assert(!(await page.isVisible('#clone')));
-  ok('"Clone" opens the git clone line, which is copied whole, and closes it again');
-
   await page.click('#listing a >> text=src');
   await page.waitForURL(`${link}/files/src`);
   await ready(page);
   await verdict(page);
-  assert.match(await page.textContent('#verified-path-step'), /Path \/src: 2 directories checked/);
   await page.click('#listing a >> text=main.rs');
   await page.waitForURL(/main\.rs$/);
   await ready(page);
   assert.equal((await verdict(page)).state, 'verified');
   assert.match(await page.textContent('#rendered'), /println!\("hi"\)/);
-  assert.match(await page.textContent('#verified-file-step'), /git blob ID checked/);
   ok('directory, then file: the path and the bytes are checked in the browser');
 
   await go(page, `${link}/files/docs/a%20b.md`);
@@ -124,9 +111,6 @@ run('m7-repo', async (browser, ok) => {
   const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#download-big')]);
   assert.equal(dl.suggestedFilename(), 'big.bin');
   assert.ok(Buffer.compare(fs.readFileSync(await dl.path()), big) === 0, 'downloaded bytes match');
-  await go(page, mine.own);
-  await verdict(page);
-  assert.strictEqual(await page.textContent('#clone-url'), `kunai://${base.replace('http://', '')}/${mine.pin}`);
   assert(u.requests.length - from > 20);
   for (const w of ['main.rs', 'README', 'big.bin', 'demo']) assert(!u.requests.slice(from).some((r) => r.includes(w)), `${w} is in a request`);
   ok("the owner's folder: names, text and download only in the browser; no request holds a name");

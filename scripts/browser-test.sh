@@ -38,14 +38,10 @@ one() {
     export KUNAI_PLANS=$dir/plans.toml KUNAI_BLOCK_URL=http://127.0.0.1:$port KUNAI_LINK_MAX_BYTES=2097152 ;; esac
   # A policy of its own, and the server's directory for the operator's commands.
   case $file in */s9-*) export KUNAI_TEST_DATA=$dir/data ;; esac
-  # One owner pushes, makes links and re-keys one pin within seconds here.
+  # One owner pushes and makes links to one pin within seconds here.
   # Proof of work before a pin without an account.
   case $file in */s11-work*) export KUNAI_WORK_BITS=20 ;; esac
-  case $file in */s10-* | */s13-* | */s5-screens*) export KUNAI_RATE_PIN_BURST=1000 ;; esac
-  # Two calendars and two sources of block headers, which the test runs itself.
-  case $file in */s14-stamp*) export KUNAI_TEST_SKY=$((port * 4 % 20000 + 20000)) KUNAI_STAMP_PAUSE_SECS=1
-    export KUNAI_CALENDARS=http://127.0.0.1:$KUNAI_TEST_SKY,http://127.0.0.1:$((KUNAI_TEST_SKY + 1))
-    export KUNAI_BITCOIN_SOURCES=http://127.0.0.1:$((KUNAI_TEST_SKY + 2)),http://127.0.0.1:$((KUNAI_TEST_SKY + 3)) ;; esac
+  case $file in */s10-* | */s5-screens*) export KUNAI_RATE_PIN_BURST=1000 ;; esac
   # Everybody in a test comes from one address, which no real instance sees.
   KUNAI_RATE_IP_BURST=1000 KUNAI_DATA=$dir/data KUNAI_BIND=127.0.0.1:$port KUNAI_PUBLIC_URL=http://localhost:$port RUST_LOG=warn \
     target/debug/kunai-server serve > "$dir/server" 2>&1 & server=$!

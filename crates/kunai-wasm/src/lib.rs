@@ -6,11 +6,8 @@
 //! Tokens and lookup IDs are base64url strings. Times are Unix seconds.
 
 pub mod account;
-pub mod compare;
 mod folder;
-mod fork;
 pub mod outbox;
-pub mod rekey;
 
 use kunai_core::access::{Access as CoreAccess, Found};
 use kunai_core::build::{self, Draft, Prepared, find_index as core_find_index, prepare_publish as core_publish, prepare_unpin as core_unpin};
@@ -90,12 +87,6 @@ pub fn seed_to_text(s: &[u8]) -> R<String> {
 #[wasm_bindgen]
 pub fn seed_from_text(t: &str) -> R<Vec<u8>> {
     Ok(Seed::from_any(t).map_err(err)?.as_bytes().to_vec())
-}
-
-/// The seed as the 24 words of its recovery phrase.
-#[wasm_bindgen]
-pub fn seed_to_phrase(s: &[u8]) -> R<String> {
-    Ok(seed(s)?.to_phrase().to_string())
 }
 
 #[wasm_bindgen]
@@ -324,27 +315,7 @@ pub fn verify_version(pin_id: &str, cid_s: &str, bytes: &[u8]) -> R<JsValue> {
     js(&version_out(&c, &v)?)
 }
 
-/// Check that the child names the parent as one of its parents.
-#[wasm_bindgen]
-pub fn verify_link(child_cid: &str, child: &[u8], parent_cid: &str, parent: &[u8]) -> R<()> {
-    let (c, p) = (cid(child_cid)?, cid(parent_cid)?);
-    let (_, cv) = verify::verify_version_any(&c, child).map_err(err)?;
-    let (_, pv) = verify::verify_version_any(&p, parent).map_err(err)?;
-    verify::verify_link(&cv, &p, &pv).map_err(err)
-}
-
-#[wasm_bindgen]
-pub fn check_block(cid_s: &str, bytes: &[u8]) -> R<()> {
-    cids::check(&cid(cid_s)?, bytes).map_err(err)
-}
-
 // --- Links and text helpers --------------------------------------------------
-
-/// The address of a pin: its owner's page.
-#[wasm_bindgen]
-pub fn pin_link(base: &str, pin_id: &str) -> R<String> {
-    Ok(links::format(base, &Target::Latest(pin(pin_id)?)))
-}
 
 /// A share link, from its token.
 #[wasm_bindgen]
@@ -389,31 +360,8 @@ pub fn is_readme(name: &str) -> bool {
 }
 
 #[wasm_bindgen]
-pub fn langs() -> R<JsValue> {
-    js(&lang::LANGS)
-}
-
-#[wasm_bindgen]
 pub fn scan_secrets(text: &str) -> R<JsValue> {
     js(&kunai_core::scan::scan(text))
-}
-
-/// The changed parts of a text as `diff -u` shows them, three lines around each.
-#[wasm_bindgen]
-pub fn text_hunks(old: &str, new: &str) -> Vec<String> {
-    kunai_core::diff::hunks(old, new)
-}
-
-#[wasm_bindgen]
-pub fn line_diff(old: &str, new: &str) -> R<JsValue> {
-    js(&kunai_core::diff::line_diff(old, new))
-}
-
-/// A short fingerprint of a version CID for the "sealed" state.
-#[wasm_bindgen]
-pub fn fingerprint(cid_s: &str) -> R<String> {
-    let d = cids::sha256(&cid(cid_s)?.to_bytes());
-    Ok(d[..6].iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().chunks(2).map(|c| c.concat()).collect::<Vec<_>>().join("-"))
 }
 
 // --- Passkey keychain ----------------------------------------------------------
@@ -474,18 +422,6 @@ pub fn prepare_grants(s: &[u8], index: u32, origin: &str, now: f64) -> R<Vec<u8>
 #[wasm_bindgen]
 pub fn prepare_unshare(s: &[u8], index: u32, origin: &str, grant_cid: &str, now: f64) -> R<Vec<u8>> {
     Ok(build::prepare_unshare(&seed(s)?, index as u64, origin, &cid(grant_cid)?, now as u64).map_err(err)?.encode())
-}
-
-/// Ask the instance to have this version of a pin stamped.
-#[wasm_bindgen]
-pub fn prepare_stamp(s: &[u8], index: u32, origin: &str, version_cid: &str, now: f64) -> R<Vec<u8>> {
-    Ok(build::prepare_stamp(&seed(s)?, index as u64, origin, &cid(version_cid)?, now as u64).map_err(err)?.encode())
-}
-
-/// Ask what the instance holds of the timestamps of a pin.
-#[wasm_bindgen]
-pub fn prepare_proof_read(s: &[u8], index: u32, origin: &str, now: f64) -> R<Vec<u8>> {
-    Ok(build::prepare_proof_read(&seed(s)?, index as u64, origin, None, now as u64).map_err(err)?.encode())
 }
 
 #[derive(Serialize)]
@@ -587,16 +523,6 @@ impl Access {
         }
         .map(|c| c.to_string()))
     }
-
-    /// Whether the link allows its reader a fork.
-    pub fn forks(&self) -> bool {
-        matches!(&self.access, CoreAccess::Shared(s) if s.fork)
-    }
-
-    /// The last name of the one path this opens; nothing for a whole pin.
-    pub fn path_name(&self) -> Option<String> {
-        self.access.path_name().map(Into::into)
-    }
 }
 
 /// One version, verified, opened with an [`Access`], and the blocks fetched
@@ -672,12 +598,6 @@ struct SharedOut {
     token: String,
     id: String,
     short: String,
-}
-
-#[derive(Serialize)]
-struct OriginOut {
-    pin: String,
-    version: String,
 }
 
 #[derive(Serialize)]
@@ -787,12 +707,6 @@ impl Version {
         js(&self.access.meta(&self.record).map_err(err)?.as_ref().map(meta_out))
     }
 
-    /// What the pin is a fork of, `{pin, version}`, or nothing.
-    pub fn forked(&self) -> R<JsValue> {
-        let o = self.access.forked(&self.record).map_err(err)?;
-        js(&o.map(|o| Ok::<_, JsError>(OriginOut { pin: o.pin_id().map_err(err)?.to_string(), version: o.version.to_string() })).transpose()?)
-    }
-
     /// Possible secrets that the scans up to this version have found under
     /// `path`, for its owner: `{n, path, line, kind}`.
     pub fn findings(&self, path: &str) -> R<JsValue> {
@@ -891,16 +805,6 @@ impl Version {
 }
 
 impl Version {
-    fn parts(&self) -> (CoreAccess, Cid, VersionRecord) {
-        (self.access.clone(), self.cid, self.record.clone())
-    }
-
-    /// The same version, without the blocks fetched for it.
-    fn again(&self) -> Version {
-        let (access, record, parents) = (self.access.clone(), self.record.clone(), self.parents.clone());
-        Version { pin: self.pin, access, cid: self.cid, record, blocks: Default::default(), parents }
-    }
-
     fn find(&self, src: &mut tree::Fetch, path: &str) -> kunai_core::Result<Option<Found>> {
         self.access.find(src, &self.record, path)
     }

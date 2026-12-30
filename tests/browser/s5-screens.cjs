@@ -1,17 +1,13 @@
-// Every screen of the canvas in docs/design, in both themes, desktop and
-// phone: each is reached the way a person reaches it, held against the
-// accessibility checks in lib.cjs, and, with KUNAI_SCREENS=<dir>, saved
-// under its artboard's name. Usage: node s5-screens.cjs <base-url> [dark|light]
-const { person, go, pin, landed, copyShare, newLink, newVersion, verdict, cliFor, kunai, folder, accessible, sharing, details, signature, execFileSync, os, run, assert, fs, path, base } = require('./lib.cjs');
+// Every screen of the app in both themes, on a desktop and on a phone: each is
+// reached the way a person reaches it, held against the checks in lib.cjs and,
+// with KUNAI_SCREENS=<dir>, saved as `<screen>-<size>-<theme>.png`.
+// Usage: node s5-screens.cjs <base-url> [dark|light]
+const { person, go, pin, landed, newLink, newVersion, verdict, cliFor, folder, accessible, sharing, sure, unpin, run, assert, fs, path, base } = require('./lib.cjs');
 const zlib = require('zlib');
 
 const OUT = process.env.KUNAI_SCREENS;
 const THEMES = process.argv[3] ? [process.argv[3]] : ['dark', 'light'];
-
-/// Screens the app has and the canvas does not draw (DECISIONS D349).
-const NO_BOARD = ['AppFavorites', 'AppPrivate', 'AppShareSecret', 'MFavorites', 'MProfileEdit'];
-/// Artboards whose screens s11-ways.cjs reaches and saves.
-const BY_WAYS = ['AppPhrase', 'AppPhraseCheck', 'AppWaysNone', 'AppWaysRemove', 'MPhrase', 'MWaysNone'];
+const SIZES = { desk: { viewport: { width: 1280, height: 800 } }, phone: { phone: true, viewport: { width: 390, height: 844 } } };
 
 const SPEC = (more) => `# Kunai v1 spec
 
@@ -69,403 +65,157 @@ const REPO = {
   'src/main.rs': 'mod pin;\n\nfn main() {\n    println!("pinned");\n}\n',
   'assets/og-card.png': png(1200, 630),
   'assets/logo.svg': '<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"><circle cx="256" cy="256" r="200"/></svg>\n',
+  'model.safetensors': Buffer.alloc(300_000, 0xfe),
   'tests/fixture.bin': Buffer.from([0, 1, 2, 3, 255, 254, 0, 9]),
   'tests/vectors.json': '{ "version": 1 }\n',
 };
 
 run('s5-screens', async (browser, ok) => {
-  // The owner of the pins the screens show. One browser signs in and pins;
-  // its profile is copied into each theme and size.
+  // The owner of the pins that readers see.
   const owner = await person(browser, { signedIn: true });
   const p = owner.page;
-  const { pin: specPin, own: spec, link: specLink } = await pin(p, 'spec.md', SPEC(''));
-  await newVersion(p, specPin, SPEC('- Created from the site or the CLI\n'));
-  await newVersion(p, specPin, SPEC('- Created from the site or the CLI\n- Every version kept until you unpin it\n'));
-  const { own: code } = await pin(p, 'pin.rs', PIN_RS, { share: false });
-  const { own: data } = await pin(p, 'bench.csv', BENCH, { share: false });
-  const { own: html } = await pin(p, 'counter.html', COUNTER, { share: false });
+  const spec = await pin(p, 'spec.md', SPEC(''));
+  await newVersion(p, spec.pin, SPEC('- Created from the site or the CLI\n'));
+  await newVersion(p, spec.pin, SPEC('- Created from the site or the CLI\n- Every version kept until you delete it\n'));
+  await go(p, spec.own);
+  await newLink(p, { ends: '1h' });
+  const offLink = await pin(p, 'draft.md', 'A draft.\n');
+  await go(p, offLink.own);
+  await sharing(p);
+  await sure(p, '#links .revoke');
+  await p.waitForSelector('#links li', { state: 'detached' });
+  const pins = {};
+  for (const [name, text] of [['pin.rs', PIN_RS], ['bench.csv', BENCH], ['counter.html', COUNTER]]) pins[name] = await pin(p, name, text);
   const dir = folder('kunai-cli', REPO);
   await go(p, '/');
   await p.setInputFiles('#dir', dir);
   await p.waitForSelector('#folder .picks');
   await p.click('#publish');
-  const { own: repo, link: repoLink } = await landed(p, true, 60000);
+  const repo = await landed(p, true, 60000);
+  const leak = await pin(p, 'deploy.md', '# Deploy\n\n    AWS_ACCESS_KEY_ID=AKIAQQQQQQQQQQQQQQQQ\n', { anyway: true });
+  const gone = await pin(p, 'gone.md', 'gone\n');
+  await go(p, gone.own);
+  await unpin(p);
   const cli = await cliFor(p);
-  fs.writeFileSync(path.join(dir, 'src/main.rs'), 'mod pin;\n\nfn main() {\n    println!("pinned, and signed");\n}\n');
-  cli('update', `${base}${repo}`, dir, '--title', 'kunai-cli');
-  // Branches and tags, by git.
-  const work = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'kunai-screens-')), 'work');
-  const env = { ...cli.env, PATH: `${process.env.GIT_REMOTE_KUNAI_DIR}:${process.env.PATH}`, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
-  const git = (...a) => execFileSync('git', ['-c', 'user.name=Ann', '-c', 'user.email=ann@example.org', '-c', 'maintenance.auto=false', ...a], { cwd: fs.existsSync(work) ? work : os.tmpdir(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env });
-  git('clone', '-q', `kunai://${base.replace('http://', '')}${repo.replace('/p/', '/')}`, work);
-  git('tag', 'v0.4.0'); git('tag', 'v0.5.0'); git('branch', 'feature/big-files');
-  git('switch', '-qc', 'dev');
-  fs.writeFileSync(path.join(work, 'src/chunk.rs'), '/// One block of a large file.\npub struct Chunk(Vec<u8>);\n');
-  fs.writeFileSync(path.join(work, 'src/pin.rs'), PIN_RS.replace('blocks.seal(', 'chunk::split(&blocks).seal('));
-  git('add', '-A'); git('commit', '-qm', 'Split large files');
-  git('push', '-q', '--all', 'origin'); git('push', '-q', '--tags', 'origin');
-  // The links the panel shows: one more on the spec, with a label.
-  await go(p, spec);
-  const off = await newLink(p, { label: 'Old draft' });
-  await sharing(p);
-  await p.locator('#links li', { hasText: 'Old draft' }).locator('.revoke').click();
-  await p.click('#really-revoke');
-  await p.waitForFunction(() => document.querySelectorAll('#links li').length === 1);
-  await newLink(p, { label: 'For the design team', ends: 'Never' });
-  const { own: gone } = await pin(p, 'gone.md', 'gone\n', { share: false });
-  cli('unpin', `${base}${gone}`);
-  const leak = await pin(p, 'deploy.md', '# Deploy\n\n    AWS_ACCESS_KEY_ID=AKIAQQQQQQQQQQQQQQQQ\n', { share: false, anyway: true });
-  await go(p, '/me');
-  await p.click('#edit-profile');
-  await p.fill('#profile-name', 'Ada Lindqvist');
-  await p.click('#save-profile');
-  await p.waitForFunction(() => document.querySelector('.account .ini')?.textContent === 'AL');
-  const state = await profile(p);
+  const seed = fs.readFileSync(path.join(cli.env.KUNAI_CONFIG_DIR, 'seed'));
   owner.clean('while pinning');
-  // Somebody with favorites, saved links and a profile. Not the owner above:
-  // the canvas shows a panel without them.
-  const fan = await person(browser, { signedIn: true });
-  const f = fan.page;
-  const fans = {};
-  for (const [name, text] of [['trip.md', '# Trip\n\nTrain at nine.\n'], ['budget.csv', 'item,cost\ntrain,40\n'], ['deploy.rs', 'fn main() {}\n'], ['reading.md', '# Reading\n\nThree books for the train.\n']]) fans[name] = await pin(f, name, text, { share: false });
-  await go(f, fans['reading.md'].own);
-  await newLink(f, { label: 'For the family' });
-  const keep = async (link, name) => { await go(f, link); await f.click('#save-link'); await f.fill('#save-name', name); await f.click('#save-it'); await f.waitForSelector('#save-link[aria-pressed="true"]'); };
-  await go(p, spec);
-  const soon = await newLink(p, { label: 'Soon off' });
-  await keep(specLink, 'The spec, from Ada');
-  await keep(repoLink, 'kunai-cli');
-  await keep(soon, 'Notes from the meeting');
-  await go(p, spec);
-  await sharing(p);
-  await p.locator('#links li', { hasText: 'Soon off' }).locator('.revoke').click();
-  await p.click('#really-revoke');
-  await p.waitForFunction(() => !/Soon off/.test(document.querySelector('#links').textContent));
-  await go(f, soon);
-  await f.waitForSelector('#was-saved');
-  for (const name of ['deploy.rs', 'reading.md']) { await go(f, fans[name].own); await f.click('#star'); await f.waitForSelector('#star[aria-pressed="true"]'); }
-  await go(f, '/me');
-  await f.click('#edit-profile');
-  await f.fill('#profile-name', 'Zanzibar Quill');
-  await f.fill('#profile-bio', 'Keeps notes on tides, trains and small tools.');
-  await f.setInputFiles('#profile-picture', { name: 'me.png', mimeType: 'image/png', buffer: png(256, 256) });
-  await f.waitForSelector('#profile-form .disc img');
-  await f.click('#save-profile');
-  await f.waitForSelector('#me-picture img');
-  await (await f.evaluateHandle(() => import(document.querySelector('script[type=module]').src.replace(/app\.js$/, 'book.js')))).evaluate((b) => b.sync(true));
-  const fanState = await profile(f);
-  // One of these requests is for a link that was revoked: the page is a 410.
-  fan.clean('while saving links');
-  ok('pinned a text with three versions, code, data, HTML and a folder with two versions');
+  ok('pinned a text with three versions, code, data, HTML and a folder');
 
-  for (const theme of THEMES) await screens(theme);
+  for (const theme of THEMES) for (const size of Object.keys(SIZES)) await screens(theme, size);
 
-  /// Copy a signed-in profile: its key and pins, not its passkey.
-  async function profile(page) {
-    // The seed is stored sealed, under a key that cannot be copied like this.
-    const seed = [...await (await kunai(page)).evaluate(async (k) => [...await k.getSeed()])];
-    return page.evaluate((raw) => new Promise((resolve, reject) => {
-      const r = indexedDB.open('kunai', 1);
-      r.onerror = () => reject(r.error);
-      r.onsuccess = () => {
-        const s = r.result.transaction('kv').objectStore('kv');
-        const out = {};
-        s.openCursor().onsuccess = (ev) => {
-          const c = ev.target.result;
-          if (!c) { r.result.close(); delete out['seed-key']; out.seed = new Uint8Array(raw); resolve(JSON.stringify(out, (k, v) => (v instanceof Uint8Array ? { u8: [...v] } : v))); return; }
-          out[c.key] = c.value;
-          c.continue();
-        };
-      };
-    }), seed);
-  }
-  async function assume(page, saved) {
-    await go(page, '/about');
-    await page.evaluate((t) => new Promise((resolve, reject) => {
-      const all = JSON.parse(t, (k, v) => (v && v.u8 ? new Uint8Array(v.u8) : v));
-      const r = indexedDB.open('kunai', 1);
-      r.onerror = () => reject(r.error);
-      r.onsuccess = () => {
-        const tx = r.result.transaction('kv', 'readwrite');
-        for (const [k, v] of Object.entries(all)) tx.objectStore('kv').put(v, k);
-        tx.oncomplete = () => { r.result.close(); resolve(); };
-      };
-    }), saved);
-  }
-
-  function listed(page) { return page.waitForFunction(() => [...document.querySelectorAll('#listing .v')].every((v) => v.textContent)); }
-
-  /// From a file in view to a version with one line of it changed.
-  async function editing(page, shot, size) {
-    await page.click('#edit-file');
-    await page.waitForSelector('#file-text');
-    const was = await page.inputValue('#file-text');
-    await page.fill('#file-text', was.replace(/    \/\/ Only.*/, `    // Only sealed blocks leave this device. Checked in session ${was.length % 89}.`));
-    await page.waitForFunction(() => document.querySelector('#file-tally').textContent === '+1 −1');
-    await shot(`${size}FileEdit`);
-    await page.click('#show-changes');
-    await shot(`${size}FileChanges`, '#file-diff .add');
-    // A long line scrolls in its own box, and takes no button out of view.
-    for (const id of ['#show-edit', '#file-cancel', '#file-pin']) {
-      const box = await page.locator(id).boundingBox();
-      assert(box && box.x >= 0 && box.x + box.width <= page.viewportSize().width, `${id} is out of view: ${JSON.stringify(box)}`);
-    }
-    await page.fill('#file-message', 'Say what was checked');
-    await page.click('#file-pin');
-    await page.waitForSelector('#file-pinned b');
-    await verdict(page);
-    await shot(`${size}FilePinned`);
-  }
-
-  /// Another file deleted. Each theme and size has one of its own.
-  async function deleting(page, shot, size, theme) {
-    const file = { App: ['ipfs', 'keys'], M: ['chunks', 'names'] }[size][theme === 'light' ? 1 : 0];
-    await go(page, `${repo}#/src/${file}.rs`); await verdict(page);
-    await page.click('#delete-file');
-    await shot(`${size}FileDelete`, '#file-delete');
-    for (const id of ['#keep-file-here', '#really-delete', '#edit-file', '#delete-file', '#download']) {
-      const box = await page.locator(id).boundingBox();
-      assert(box && box.x >= 0 && box.x + box.width <= page.viewportSize().width, `${id} is out of view: ${JSON.stringify(box)}`);
-    }
-    await page.click('#really-delete');
-    await page.waitForSelector('#file-pinned b');
-    await verdict(page);
-    await listed(page);
-    await shot(`${size}FileDeleted`, '#listing');
-  }
-
-  /// From choosing a folder to its pin, with the upload held half way.
-  async function uploading(page, shot, size) {
-    const drop = folder('kunai-cli', { ...REPO, '.git/HEAD': 'ref: refs/heads/main\n', 'target/debug/kunai': Buffer.alloc(3_000_000), '.env': 'TOKEN=1\n', '.DS_Store': Buffer.alloc(6148) });
-    await go(page, '/');
-    await page.setInputFiles('#dir', drop);
-    await shot(`${size}Pick`, '#folder .picks');
-    // Hold the second stream back to see the upload half done.
-    fs.writeFileSync(path.join(drop, 'src/zz.bin'), require('crypto').randomBytes(9_000_000));
-    fs.writeFileSync(path.join(drop, 'tests/zz.bin'), require('crypto').randomBytes(9_000_000));
-    await page.click('#remove-folder');
-    await page.setInputFiles('#dir', drop);
+  async function screens(theme, size) {
+    const desk = { theme, scale: OUT ? 2 : 1, ...SIZES[size] };
     let n = 0;
-    let release;
-    const held = new Promise((r) => { release = r; });
-    await page.route('**/api/v1/stage/car', async (r) => { if (++n > 2) await held; await r.continue(); });
-    await page.click('#publish');
-    await page.waitForFunction(() => { const t = document.querySelector('.track'); return t && Number(t.getAttribute('aria-valuenow')) > 30; });
-    await shot(`${size}Upload`, '.upload');
-    release();
-    await page.waitForSelector('.landing');
-    await page.unroute('**/api/v1/stage/car');
-    await shot(`${size}Landed`, '#keep-it');
-  }
-
-  async function screens(theme) {
-    const suffix = theme === 'light' ? 'Light' : '';
-    const seen = [];
     const at = (who) => async (name, wait) => {
       if (wait) await who.page.waitForSelector(wait);
-      await who.page.waitForTimeout(450); // the landing and the meters settle
-      await accessible(who.page, `${name}${suffix}`);
-      if (OUT) await who.page.screenshot({ path: path.join(OUT, `${name}${suffix}.png`) });
-      seen.push(name);
+      await who.page.waitForTimeout(400); // what arrives has settled
+      await accessible(who.page, `${name}, ${size}, ${theme}`);
+      if (OUT) await who.page.screenshot({ path: path.join(OUT, `${name}-${size}-${theme}.png`) });
+      n++;
     };
-    const desk = { theme, scale: OUT ? 2 : 1 };
-    const me = await person(browser, desk);
-    await assume(me.page, state);
-    const shot = at(me);
-    const q = me.page;
 
-    await go(q, spec); await verdict(q);
-    await shot('App', '#rendered h1');
-    await q.click('#details-toggle');
-    await q.waitForFunction(() => document.querySelector('#history .diff').textContent !== '' && /2 share links/.test(document.querySelector('#share-count').textContent) && document.querySelector('#kept-until').textContent);
-    await shot('AppOpen');
-    await q.click('#details-toggle');
+    // --- Whoever has the key ---
+    const me = await person(browser, desk);
+    const q = me.page;
+    const mine = at(me);
+    await go(q, '/signin');
+    await q.setInputFiles('#seed-import', { name: 'key.txt', mimeType: 'text/plain', buffer: seed });
+    await q.waitForURL('**/pins');
+    await mine('pins', '#pinlist li:not(.wait)');
+    await go(q, spec.own); await verdict(q);
+    await mine('own-text', '#rendered h1');
+    await q.click('#versions summary');
+    await mine('versions', '#history li');
+    await q.keyboard.press('Escape');
     await sharing(q);
-    await shot('AppShare', '#links li');
-    await q.keyboard.press('Escape');
-    await q.click('#account');
-    await shot('AppMenu', '#side-menu:popover-open');
-    await q.keyboard.press('Escape');
-    await q.click('#side-toggle');
-    await shot('AppNarrow');
-    await q.click('#open-search');
-    await shot('AppSearch', '#find[open]');
-    await q.keyboard.press('Escape');
-    await q.evaluate(() => { localStorage.removeItem('kunai-side'); localStorage.removeItem('kunai-rail'); });
-    await go(q, code); await verdict(q);
-    await shot('AppCode', '#rendered .ln');
-    await go(q, data); await verdict(q);
-    await shot('AppData', '#rendered table.rows');
-    await go(q, html); await verdict(q);
-    assert.strictEqual(await q.locator('#content button', { hasText: 'Count' }).count(), 0, 'pin HTML is never part of the page');
-    await shot('AppHtml', '#rendered .ln');
-    const files = (x) => `${repo}#/${x}`;
-    await go(q, files('src/pin.rs')); await verdict(q);
-    await shot('AppFile', '#edit-file');
-    await editing(q, shot, 'App');
-    await deleting(q, shot, 'App', theme);
-    await go(q, repo); await verdict(q);
-    await listed(q);
-    await q.click('#ref-button');
-    await shot('AppBranches', '#ref-menu');
-    await go(q, `${repo}#compare/@main/@dev`);
-    await shot('AppCompare', '#changes .add');
-    await go(q, files('assets/og-card.png')); await verdict(q);
-    await shot('AppImage', '#picture');
-    await go(q, files('tests/fixture.bin')); await verdict(q);
-    await shot('AppBin', '#binary');
-    await go(q, `/#new-version=${specPin}`);
-    await q.fill('#text', SPEC('- Created from the site, the CLI or git\n- Every version kept until you unpin it\n'));
-    await q.waitForFunction(() => document.querySelector('#draft-diff').textContent === '+1 −1');
-    await shot('AppEdit');
+    await mine('links', '#links li');
+    await q.click('#links .revoke >> nth=0');
+    await mine('links-sure', '.asks .no');
+    await go(q, `${repo.own}#/src/pin.rs`); await verdict(q);
+    await sharing(q);
+    await mine('links-file', '#link-what');
     await go(q, leak.own); await verdict(q);
     await newLink(q, {}, false);
-    await shot('AppShareSecret', '#share-secrets');
-    await go(q, gone);
-    await shot('AppGone', '#unavailable[data-status="410"]');
-    await go(q, '/');
-    await q.fill('#text', '# Everything we logged\n\nPasting the rest below.\n');
-    await q.evaluate(() => navigator.clipboard.writeText('a line of text that goes on\n'.repeat(1e6)));
-    await q.focus('#text');
-    await q.keyboard.press('ControlOrMeta+V');
-    await shot('AppLimit', '#note[data-note="limit"]');
-    me.clean(theme);
+    await mine('links-secret', '#anyway');
+    await go(q, `/#new-version=${spec.pin}`);
+    await q.waitForSelector('html[data-change=""]', { state: 'attached' });
+    await mine('new-version');
+    await go(q, '/me');
+    await q.waitForFunction(() => document.querySelector('#plan-pct').textContent !== '');
+    await mine('account');
+    await go(q, gone.own);
+    await mine('gone', '#unavailable[data-status="410"]');
+    me.clean(`${theme} ${size}, with the key`);
     await me.ctx.close();
 
-    // Signed in, nothing pinned.
-    const none = await person(browser, { ...desk, signedIn: true });
-    await go(none.page, '/');
-    await at(none)('AppEmpty', '#mine-empty:not([hidden])');
-    none.clean(theme);
-    await none.ctx.close();
-
-    // Signed out.
-    const out = await person(browser, desk);
-    const o = out.page;
-    const them = at(out);
-    await go(o, '/');
-    await them('AppNew');
-    await o.fill('#text', '# Deploy notes\n\n1. Build the release\n2. Set the key on the server:\n\n   API_KEY=sk_live_4f9a2c7e81b05d3a4f9a2c7e\n\n3. Restart the service\n');
-    await o.fill('#fname', 'deploy.md');
-    await them('AppSecret', '#note[data-note="secret"]');
-    await go(o, repoLink); await verdict(o);
-    await listed(o);
-    await them('AppRepo', '#listing');
-    await o.click('#clone-toggle');
-    await them('AppClone', '#clone');
-    await go(o, specLink); await verdict(o);
-    await signature(o);
-    await o.click('#details-toggle');
-    await them('AppVerify', '#verified:not([hidden])');
+    // --- Everybody else ---
+    const other = await person(browser, desk);
+    const o = other.page;
+    const theirs = at(other);
+    await go(o, spec.link); await verdict(o);
+    await theirs('text', '#rendered h1');
+    await go(o, pins['pin.rs'].link); await verdict(o);
+    await theirs('code', '#rendered .ln');
+    await go(o, pins['bench.csv'].link); await verdict(o);
+    await theirs('table', '#rendered table.rows');
+    await go(o, pins['counter.html'].link); await verdict(o);
+    assert.strictEqual(await o.locator('#content button', { hasText: 'Count' }).count(), 0, 'pin HTML is never part of the page');
+    await theirs('html', '#rendered .ln');
+    await go(o, repo.link); await verdict(o);
+    await theirs('folder', '#readme');
+    for (const [name, file, wait] of [['file', 'src/pin.rs', '#rendered .ln'], ['image', 'assets/og-card.png', '#picture'], ['binary', 'tests/fixture.bin', '#binary']]) {
+      await go(o, `${repo.link}/files/${file}`); await verdict(o);
+      await theirs(name, wait);
+    }
+    await go(o, spec.own);
+    await theirs('private', '#private-pin');
+    await go(o, repo.link.slice(0, -8));
+    await theirs('not-complete', '#not-complete');
+    await go(o, offLink.link);
+    await theirs('off', '#turned-off');
     await go(o, '/signin');
-    await them('AppSignin');
-    await go(o, spec);
-    await them('AppPrivate', '#private-pin');
-    await go(o, repoLink.slice(0, -8));
-    await them('AppLocked', '#not-complete');
-    await go(o, off);
-    await them('AppOff', '#turned-off:not([hidden])');
-    await uploading(o, them, 'App');
-    await copyShare(o);
-    await them('AppLandedLink', '#share-link');
-    out.clean(theme);
-    await out.ctx.close();
+    await theirs('signin');
+    await go(o, '/pins');
+    await theirs('pins-signed-out');
+    await go(o, '/about');
+    await theirs('about');
+    await go(o, '/cli');
+    await theirs('cli');
 
-    // Session 7: favorites, saved links, the profile, locking out.
-    const kept = await person(browser, desk);
-    const k = kept.page;
-    const its = at(kept);
-    await assume(k, fanState);
-    await go(k, '/pins');
-    await its('AppFavorites', '#page-saved li.ended');
-    await go(k, fans['reading.md'].own); await verdict(k);
-    await sharing(k);
-    await k.click('#links .lockout');
-    await its('AppRekey', '#really-lock');
-    await go(k, specLink); await verdict(k);
-    await k.click('#save-link');
-    await its('AppSaveLink', '#save-form');
-    await go(k, soon);
-    await its('AppSavedOff', '#was-saved');
-    await go(k, '/me');
-    await k.waitForFunction(() => document.querySelector('#plan-pct').textContent !== '');
-    await its('AppAccount', '#me-picture img');
-    await k.click('#edit-profile');
-    await its('AppAccountEdit', '#profile-form .disc img');
-    kept.clean(theme);
-    await kept.ctx.close();
-    const held2 = await person(browser, { theme, phone: true, viewport: { width: 390, height: 844 }, scale: OUT ? 2 : 1 });
-    const g = held2.page;
-    const tiny = at(held2);
-    await assume(g, fanState);
-    await go(g, '/pins');
-    await tiny('MFavorites', '#page-saved li.ended');
-    await go(g, specLink); await verdict(g);
-    await g.click('#save-link');
-    await tiny('MSaveLink', '#save-form');
-    await go(g, '/me');
-    await g.waitForFunction(() => document.querySelector('#plan-pct').textContent !== '');
-    await tiny('MAccount', '#me-picture img');
-    await g.click('#edit-profile');
-    await tiny('MProfileEdit', '#profile-form .disc img');
-    held2.clean(theme);
-    await held2.ctx.close();
-    const fresh = await person(browser, { theme, phone: true, viewport: { width: 390, height: 844 }, scale: OUT ? 2 : 1 });
-    await uploading(fresh.page, at(fresh), 'M');
-    fresh.clean(theme);
-    await fresh.ctx.close();
-
-    // On a phone.
-    const pocket = await person(browser, { theme, phone: true, viewport: { width: 390, height: 844 }, scale: OUT ? 2 : 1 });
-    const h = pocket.page;
-    const small = at(pocket);
-    await assume(h, state);
-    await go(h, spec); await verdict(h);
-    await small('MText', '#rendered h1');
-    await h.click('[data-do="sheet-versions"]');
-    await h.waitForFunction(() => document.querySelector('#history .diff').textContent !== '');
-    await small('MVersions');
-    await h.keyboard.press('Escape');
-    await h.click('[data-do="sheet-links"]');
-    await small('MShare', '#links li');
-    await h.click('#new-link');
-    await small('MShareNew', '#make-link');
-    await h.keyboard.press('Escape');
-    await go(h, code); await verdict(h);
-    await small('MCode');
-    await go(h, repo); await verdict(h);
-    await listed(h);
-    await small('MFolder', '#readme');
-    await h.click('#clone-toggle');
-    await small('MClone', '#clone');
-    await h.click('#ref-button');
-    await small('MBranches', '#ref-menu');
-    await go(h, files('src/pin.rs')); await verdict(h);
-    await small('MFile', '#edit-file');
-    await editing(h, small, 'M');
-    await deleting(h, small, 'M', theme);
-    await go(h, '/pins');
-    await small('MPins', '#pinlist li:not(.wait)');
-    await go(h, '/');
-    await h.fill('#text', SPEC(''));
-    await small('MNew');
-    await go(h, `/#new-version=${specPin}`);
-    await accessible(h, 'a new version on a phone');
-    await go(h, files('assets/logo.svg')); await verdict(h);
-    await accessible(h, 'a picture on a phone');
-    await go(h, specLink); await verdict(h);
-    await accessible(h, "a reader's page on a phone");
-    await h.goto('about:blank');
-    await go(h, off);
-    await accessible(h, 'a link that was turned off, on a phone');
-    await go(h, data); await verdict(h);
-    await accessible(h, 'a table on a phone');
-    pocket.clean(theme);
-    await pocket.ctx.close();
-
-    const boards = fs.readdirSync(path.join(__dirname, '../../docs/design')).filter((f) => /^(App|M)[A-Z]?.*\.dc\.html$/.test(f) && !/Light\.dc/.test(f)).map((f) => f.replace('.dc.html', '')).sort();
-    assert.deepStrictEqual([...seen.filter((x) => !NO_BOARD.includes(x)), ...BY_WAYS].sort(), boards, 'every artboard has its screen');
-    assert.deepStrictEqual(seen.filter((x) => NO_BOARD.includes(x)).sort(), NO_BOARD);
-    ok(`${theme}: ${seen.length} screens, each with names, contrast, no foreign request and no token in a request`);
+    // --- From nothing to a link ---
+    await go(o, '/');
+    await theirs('home');
+    await o.fill('#fname', 'deploy.md');
+    await o.fill('#text', '# Deploy notes\n\n1. Build the release\n2. Set the key on the server:\n\n   API_KEY=sk_live_4f9a2c7e81b05d3a4f9a2c7e\n\n3. Restart the service\n');
+    await theirs('secret', '#note[data-note="secret"]');
+    await o.click('#show-preview');
+    await theirs('preview', '#preview h1');
+    await go(o, '/');
+    await o.evaluate(() => navigator.clipboard.writeText('a line of text that goes on\n'.repeat(1e6)));
+    await o.focus('#text');
+    await o.keyboard.press('ControlOrMeta+V');
+    await theirs('limit', '#note[data-note="limit"]');
+    const drop = folder('kunai-cli', { ...REPO, '.git/HEAD': 'ref: refs/heads/main\n', 'target/debug/kunai': Buffer.alloc(3_000_000), '.env': 'TOKEN=1\n', '.DS_Store': Buffer.alloc(6148),
+      'src/zz.bin': require('crypto').randomBytes(9_000_000), 'tests/zz.bin': require('crypto').randomBytes(9_000_000) });
+    await go(o, '/');
+    await o.setInputFiles('#dir', drop);
+    await theirs('pick', '#folder .picks');
+    // Hold a stream back to see the upload half done.
+    let sent = 0;
+    let release;
+    const held = new Promise((r) => { release = r; });
+    await o.route('**/api/v1/stage/car', async (r) => { if (++sent > 2) await held; await r.continue(); });
+    await o.click('#publish');
+    await o.waitForFunction(() => Number(document.querySelector('.track')?.getAttribute('aria-valuenow')) > 30);
+    await theirs('upload', '.upload');
+    release();
+    await landed(o, true, 60000);
+    await o.unroute('**/api/v1/stage/car');
+    await theirs('landed', '#keep-it');
+    await o.click('#keep-open');
+    await theirs('landed-keep', '#keep-passkey');
+    other.clean(`${theme} ${size}, without it`);
+    await other.ctx.close();
+    ok(`${theme}, ${size}: ${n} screens, each with names, contrast, no foreign request and no token in a request`);
   }
 });

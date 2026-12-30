@@ -10,7 +10,7 @@
 //   KUNAI_SMOOTH_OUT=<file> write them there, as JSON
 //   KUNAI_SMOOTH_RUNS=<n>   look at each load n times (1)
 //   KUNAI_SMOOTH_ONLY=<re>  only the loads whose name matches
-const { base, person, go, ready, pin: pinText, newVersion, publish, cliFor, folder, run, assert, fs, path, execFileSync } = require('./lib.cjs');
+const { base, person, go, ready, publish, cliFor, folder, run, assert, fs, path, execFileSync } = require('./lib.cjs');
 const { record } = require('./recorder.cjs');
 
 const MEASURE = process.argv[3] === 'measure';
@@ -24,14 +24,16 @@ const LONGEST = 220;
 const TEXT = '# Field notes\n\nThe river was high this morning, and the ferry did not run.\n\n- two herons\n- one otter\n\nWe walked back over the hill.\n';
 const FILES = { 'README.md': '# Tools\n\nSmall scripts for the boat.\n', 'plan.md': '# Plan\n\nGo.\n', 'src/main.rs': 'fn main() {\n    println!("hi");\n}\n', 'src/lib.rs': 'pub fn a() {}\n', 'data/log.csv': 'day,cm\n1,40\n2,43\n', 'notes.txt': 'rope\n' };
 
-/// Everything the pages of the table show: `{name: {to, readable, who}}`.
+/// Everything the pages of the table show: `{name: {to, readable, who}}`. All
+/// of it by the CLI with this browser's key, so that the same is made for the
+/// app of before, whose buttons were others.
 async function fixtures(me) {
   const { page } = me;
-  for (const n of ['Packing list.md', 'Reading list.md', 'Recipes.md']) await pinText(page, n, `# ${n}\n\nThings.\n`, { share: false });
-  const text = await pinText(page, 'Field notes.md', TEXT, { share: false });
-  await newVersion(page, text.pin, `${TEXT}\nThe otter came back.\n`);
-  await newVersion(page, text.pin, `${TEXT}\nThe otter came back twice.\n`);
   const k = await cliFor(page);
+  const file = (name, text) => path.join(folder('texts', { [name]: text }), name);
+  for (const n of ['Packing list.md', 'Reading list.md', 'Recipes.md']) k('publish', file(n, `# ${n}\n\nThings.\n`));
+  const text = JSON.parse(k('--json', 'publish', file('Field notes.md', TEXT)));
+  for (const more of ['The otter came back.', 'The otter came back twice.']) k('update', text.pin, file('Field notes.md', `${TEXT}\n${more}\n`));
   const own = JSON.parse(k('--json', 'publish', folder('boat', FILES)));
   const dir = folder('ferry', FILES);
   const env = { ...k.env, PATH: `${process.env.GIT_REMOTE_KUNAI_DIR}:${process.env.PATH}`, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
@@ -50,26 +52,12 @@ async function fixtures(me) {
   git('push', '-q', '--tags', 'origin');
   const repo = url.match(/k51[a-z0-9]+/)[0];
   const theirs = publish('-', '# A letter\n\nThe harbour is quiet in winter, and the boats are up on the slip.\n');
-  // What a person who uses it has: a name, a favorite, a saved link.
-  await go(page, '/me');
-  await page.click('#edit-profile');
-  await page.fill('#profile-name', 'Ada Moor');
-  await page.click('#save-profile');
-  await page.waitForFunction(() => document.querySelector('#me-name').textContent === 'Ada Moor');
-  await go(page, new URL(theirs.link).pathname);
-  await page.click('#save-link');
-  await page.fill('#save-name', 'The letter');
-  await page.click('#save-it');
-  await page.waitForSelector('#save-link[aria-pressed="true"]');
-  await go(page, '/pins');
-  await page.click('#pinlist li:has-text("Reading list") .star');
-  await page.waitForSelector('#page-favorites li');
   // Each once, so that what is learned on a first visit is in the list, and the list up.
-  for (const to of [text.own, `/p/${own.pin}`, `/p/${repo}`, '/pins', '/me', '/']) { await go(page, to); await page.waitForTimeout(600); }
+  for (const to of [`/p/${text.pin}`, `/p/${own.pin}`, `/p/${repo}`, '/pins', '/me', '/']) { await go(page, to); await page.waitForTimeout(600); }
   const link = new URL(theirs.link).pathname;
   return {
     home: { to: '/', readable: '#text' },
-    text: { to: text.own, readable: '#rendered', own: true },
+    text: { to: `/p/${text.pin}`, readable: '#rendered', own: true },
     folder: { to: `/p/${own.pin}`, readable: '#listing .name', own: true },
     repository: { to: `/p/${repo}`, readable: '#listing .name', own: true },
     pins: { to: '/pins', readable: '#pinlist .name' },
@@ -105,8 +93,8 @@ function faults(at, s) {
   const bad = [];
   if (!at.stranger && s.signedOut) bad.push(`${s.signedOut} frames show the signed-out state`);
   if (!at.private && s.private) bad.push(`${s.private} frames show the "private" page`);
-  // The shape of an own pin's page gives way to that page, once.
-  const flips = s.flips.filter((f) => !(at.private && /^(\S*#view|#view |#share-link|button#share-link|button#details-toggle|#details|aside#details|nav\.mnav|\S*\.owned)/.test(f)));
+  // The shape of an own pin's page gives way to the notice, once.
+  const flips = s.flips.filter((f) => !(at.private && /^(\S*#view|#view |\S*\.owned|\S*pinbar|\S*outline)/.test(f)));
   if (flips.length) bad.push(`shown and taken away: ${flips.slice(0, 6).join('; ')}`);
   if (s.churn.length) bad.push(`put in and taken out: ${s.churn.slice(0, 6).join('; ')}`);
   const twice = Object.entries(s.lists).filter(([, n]) => n > 1);
@@ -122,8 +110,6 @@ function faults(at, s) {
 
 run('s17-smooth', async (browser, ok) => {
   const me = await person(browser, { signedIn: true, bodies: false });
-  // As somebody has it who looks at details: on a wide window the rail is open.
-  await me.page.evaluate(() => localStorage.setItem('kunai-rail', 'open'));
   const pages = await fixtures(me);
   const stranger = await person(browser, { bodies: false });
   if (process.argv[3] === 'worker') {

@@ -486,13 +486,14 @@ export async function publishVersion(pin, text, lang, title, { onRetry } = {}) {
   throw new Error('The pin kept changing. Try again.');
 }
 
-export async function unpin(pin, versionCid) {
+/// Delete a pin with every version and link of it.
+export async function unpin(pin) {
   const seed = await ensureSeed();
   const index = await indexOf(seed, pin);
   if (K.is_account_index(index)) throw new Error('This is your account pin: it holds the list of your pins, and only kunai itself changes it');
-  const body = K.prepare_unpin(seed, index, location.origin, versionCid || undefined, now());
+  const body = K.prepare_unpin(seed, index, location.origin, undefined, now());
   const r = await postCBOR('/api/v1/unpin', body);
-  if (!versionCid) await book.change({ op: 'gone', i: index }).catch((e) => console.warn(e));
+  await book.change({ op: 'gone', i: index }).catch((e) => console.warn(e));
   await kvSet('usage', null);
   return r;
 }
@@ -501,12 +502,6 @@ export async function unpin(pin, versionCid) {
 /// an index, of one of its pins. Signed by the account's or the pin's key.
 async function usageOf(seed, index) {
   return postCBOR('/api/v1/usage', K.prepare_usage(seed, index, location.origin, now()));
-}
-
-/// When the instance removes an own pin that is in no account and that nobody
-/// opened, or null.
-export async function removedAfter(index) {
-  return (await usageOf(await getSeed(), index)).unclaimed?.removed_after || null;
 }
 
 const USAGE_MINUTES = 10;
@@ -539,12 +534,12 @@ export async function usage() {
 
 /// Make a share link for `path` of a version this seed opens: whatever the
 /// link covers must have been resolved already, so that nothing is waited
-/// for. With `follow`, the full name of a branch or tag that `version` is the
-/// tip of (see `caughtUp`), the link goes where that goes. Returns the link at once, to copy while the press still counts, and
-/// `made`, which settles when the server has the grant. The token is in
-/// this answer only; the request carries the wrapped key.
-export function share(version, path, { label, expires, window, fixed, follow, epoch, fork } = {}) {
-  const ask = new K.Ask(label || undefined, expires === undefined || expires === null ? undefined : now() + expires, window || undefined, !!fixed, follow || undefined, epoch, !!fork);
+/// for. `expires` in seconds, or null for no end; `fixed` when it shows this
+/// version alone. Returns the link at once, to copy while the press still
+/// counts, and `made`, which settles when the server has the grant. The token
+/// is in this answer only; the request carries the wrapped key.
+export function share(version, path, { expires = null, fixed = false } = {}) {
+  const ask = new K.Ask(undefined, expires === null ? undefined : now() + expires, undefined, fixed, undefined, undefined, false);
   const g = version.share(path, ask, location.origin, now());
   if (g.need) throw new Error('This part of the pin has not been opened yet.');
   const send = async () => {
@@ -571,22 +566,11 @@ export async function shareLinks(index) {
   return { links, limit: r.limit };
 }
 
-/// Ask the instance to have a version stamped. It answers with what it holds
-/// about the version then: a promise by the calendars, or more.
-export async function stamp(index, versionCid) {
-  return postCBOR('/api/v1/proofs/stamp', K.prepare_stamp(await getSeed(), index, location.origin, versionCid, now()));
-}
-
-/// What the instance says of each version of an own pin that has a timestamp.
-export async function proofs(index) {
-  return (await postCBOR('/api/v1/proofs/list', K.prepare_proof_read(await getSeed(), index, location.origin, now()))).proofs;
-}
-
 export async function unshare(index, id) {
   await postCBOR('/api/v1/grants/revoke', K.prepare_unshare(await getSeed(), index, location.origin, id, now()));
 }
 
-/// Send every block that `from` (a `K.Rekey` or the account pin's writer)
+/// Send every block that `from`, the account pin's writer,
 /// has waiting, in signed streams, one after the other.
 const STREAM = 4 << 20;
 export async function stage(from) {
@@ -611,153 +595,10 @@ export async function stage(from) {
   }
 }
 
-/// A listed row as an operation names it.
-const rowOf = ({ index: i, name, kind, size, n, branches, tags, created, updated }) => ({ i, name, kind, size, n, branches, tags, created, updated });
-
-/// Lock out past readers of `path` ('' for the whole pin): fetch what is
-/// under it, seal it again under new keys, end the links to it, publish.
-/// Links end before the new version is out; a run that stops can be made
-/// again. `progress(sealed, all)`. Returns `{n, ended}`.
-export async function rekey(index, path, progress) {
-  const seed = await getSeed();
-  const pin = K.pin_id(seed, index);
-  let ended = 0;
-  for (let tries = 0; tries < 3; tries++) {
-    const s = await fetchState(pin);
-    const job = new K.Rekey(seed, index, s.ipns, s.head, s.version, path, now());
-    try {
-      await sealAgain(job, progress);
-      await stage(job);
-      for (const l of (await shareLinks(index)).links.filter((x) => K.rekey_ends(x.path, path))) { await unshare(index, l.id); ended++; }
-      const p = job.publish(now());
-      await upload(p);
-      recordSeq(pin, p.seq);
-      const was = book.row(pin);
-      if (was) await book.change({ op: 'put', row: { ...rowOf(was), n: p.n, updated: now() } }).catch((e) => console.warn(e));
-      await kvSet('usage', null);
-      return { n: p.n, ended };
-    } catch (e) {
-      if (e.status === 409) continue; // someone published in between
-      if (ended) e.message = `${e.message}. The links to it have ended, but it is not locked yet: do it again to finish`;
-      throw e;
-    } finally {
-      job.free();
-    }
-  }
-  throw new Error('The pin kept changing. Try again.');
-}
-
 /// The branches and tags of an own pin, opened here from its sealed names.
 /// What is done with them is never told to the server.
 export async function namesOf(index, state) {
   return K.names_of(await getSeed(), index, state.ipns, state.head, state.version, now());
-}
-
-/// The version that the branch or tag `full` is at, a branch's under the
-/// keys the pin has now, and the epoch of those: `{at, epoch, added}`, `added` the number of
-/// the version that this had to publish, if it did. A branch that has not moved since a re-key is not: its files are
-/// sealed again and published on it, so that a link to it is worth its name.
-export async function caughtUp(index, full) {
-  const seed = await getSeed();
-  const pin = K.pin_id(seed, index);
-  for (let tries = 0; tries < 3; tries++) {
-    const s = await fetchState(pin);
-    const names = K.names_of(seed, index, s.ipns, s.head, s.version, now());
-    const at = [...names.branches, ...names.tags].find((r) => r.full === full)?.at;
-    if (!at) throw new Error('It is not in the pin any more.');
-    const record = await getBlock(at);
-    const v = K.verify_version(pin, at, record);
-    const { epoch } = names;
-    // A tag stays at the version it names.
-    if (!v.tree || (v.epoch === epoch && !names.rekeyed) || full.startsWith('refs/tags/')) return { at, epoch };
-    const job = K.Rekey.catch_up(seed, index, s.ipns, s.head, s.version, full, at, record, now());
-    try {
-      await sealAgain(job);
-      await stage(job);
-      const next = job.next(now());
-      if (!next) return { at, epoch };
-      await postCBOR('/api/v1/publish/batch', next.body);
-      recordSeq(pin, next.seq);
-      return { at: next.version, epoch, added: next.n };
-    } catch (e) {
-      if (e.status !== 409) throw e; // someone published in between
-    } finally {
-      job.free();
-    }
-  }
-  throw new Error('The pin kept changing. Try again.');
-}
-
-/// Put `text` in one file of an own folder pin, or without a `text` take the
-/// file out: one commit on the branch
-/// `full`, which has to be at the version `base` still. Otherwise nothing is
-/// published, and the error says `moved` and the `n` it is at. What the edit
-/// needs that is sealed under an older key is sealed again in the same version.
-export async function editFile({ index, full, base, path, text, author, message, git }) {
-  const seed = await getSeed();
-  const pin = K.pin_id(seed, index);
-  let sent = null;
-  for (let tries = 0; ; tries++) {
-    const s = await fetchState(pin);
-    const names = K.names_of(seed, index, s.ipns, s.head, s.version, now());
-    const at = names.branches.find((r) => r.full === full)?.at;
-    // The answer to what was sent before was lost, and it did arrive.
-    if (sent && at === sent.version) return remember(sent);
-    if (at !== base) throw Object.assign(new Error('There is a newer version'), { moved: true, n: at ? (await recordAt(pin, at)).v.n : null });
-    const job = K.Rekey.edit(seed, index, s.ipns, s.head, s.version, full, at, await getBlock(at), path, text, author, message, git, now());
-    try {
-      await sealAgain(job);
-      await stage(job);
-      sent = job.next(now());
-      await postCBOR('/api/v1/publish/batch', sent.body);
-      return await remember(sent);
-    } catch (e) {
-      // 409: something else in the pin changed, perhaps this branch too.
-      if (tries >= 3 || (e.status && e.status < 500 && e.status !== 409 && e.status !== 429)) throw e;
-      if (e.status !== 409) await new Promise((r) => setTimeout(r, 1000 * 2 ** tries));
-    } finally {
-      job.free();
-    }
-  }
-  async function remember(p) {
-    recordSeq(pin, p.seq);
-    await kvSet('usage', null);
-    return p;
-  }
-}
-
-/// Make a new pin of this key's with what `version`, opened by a share link,
-/// shows: sealed again here, block by block. `bytes` is what it holds. The pin
-/// says in sealed data where it is from.
-export async function fork(version, bytes, progress) {
-  const at = await takeIndex();
-  let job = null;
-  try {
-    const { limits, plan } = await usageOf(at.seed, at.index);
-    // The instance is not told that this is a fork, so its limit is kept here.
-    if (limits.fork_size !== null && bytes > limits.fork_size) throw new Error(`it holds ${bytes} bytes, and the ${plan} plan allows forks of ${limits.fork_size}. Nothing was sent`);
-    job = new K.Fork(at.seed, at.index, version);
-    await sealAgain(job, progress);
-    await stage(job);
-    const kind = job.folder() ? 'folder' : K.kind_of(job.title() || '', job.lang());
-    return await retryNew({ ...job.publish(now()), index: at.index, title: job.title() || null, kind, size: bytes });
-  } catch (e) {
-    await returnIndex(at.index);
-    throw e;
-  } finally {
-    job?.free();
-  }
-}
-
-/// Fetch what a re-key job asks for and hand it over, sending what it sealed.
-async function sealAgain(job, progress) {
-  for (let want = job.want(PARALLEL); want.length; want = job.want(PARALLEL)) {
-    const got = await getBlocks(want);
-    want.forEach((c, i) => job.put(c, got[i]));
-    if (job.waiting() >= STREAM) await stage(job);
-    if (progress) progress(...job.progress());
-  }
-  job.finish();
 }
 
 // --- Opening a pin ----------------------------------------------------------------------
@@ -808,49 +649,6 @@ async function versionAt(access, cid, bytes, v) {
 export async function recordAt(pin, cid) {
   const bytes = await getBlock(cid);
   return { cid, bytes, v: K.verify_version(pin, cid, bytes) };
-}
-
-/// The versions that `tip` follows from over all of its parents, itself
-/// first, the newest first: each call of `more(k)` gives up to `k` more.
-/// Every record and every link is checked. Only addresses of blocks are asked for.
-export function history(pin, tip) {
-  const seen = new Set([tip.cid]);
-  let open = [tip];
-  return {
-    get done() { return !open.length; },
-    async more(k) {
-      const out = [];
-      while (open.length && out.length < k) {
-        // Parents have lower numbers, so the highest one is next.
-        open.sort((a, b) => a.v.n - b.v.n);
-        const x = open.pop();
-        out.push(x);
-        const next = x.v.parents.filter((p) => !seen.has(p));
-        next.forEach((p) => seen.add(p));
-        open.push(...await Promise.all(next.map(async (p) => {
-          const r = await recordAt(pin, p);
-          K.verify_link(x.cid, x.bytes, p, r.bytes);
-          return r;
-        })));
-      }
-      return out;
-    },
-  };
-}
-
-/// What differs between two opened versions: `[{path, change, old, new, same_bytes}]`.
-export async function compare(older, newer) {
-  const c = new K.Compare(older, newer);
-  try {
-    return (await untilDone(c, () => c.step())).result.changes;
-  } finally {
-    c.free();
-  }
-}
-
-/// Another version of the same pin, by its record's CID.
-export async function olderVersion(access, cid) {
-  return new K.Version(access, cid, await getBlock(cid));
 }
 
 /// The newest text of an owned pin, for a new version of it.
@@ -1089,23 +887,6 @@ export function readPath(version, path, onFetch) {
   return untilDone(version, () => version.read(path), onFetch);
 }
 
-/// Walk from `tip` back over every parent to version 1, verifying every
-/// record and every link, and check that `target` is among them. Calls
-/// `progress(n)` as it goes. Returns the number of records.
-export async function walkHistory(pin, tip, target, progress) {
-  const line = history(pin, tip);
-  let [found, count] = [false, 0];
-  while (!line.done) {
-    for (const x of await line.more(25)) {
-      count++;
-      if (x.cid === target.cid) found = true;
-    }
-    if (progress) progress(count);
-  }
-  if (!found) throw new Error(`version ${target.v.n} is not in this history`);
-  return count;
-}
-
 // --- Passkey keychain -----------------------------------------------------------------------
 
 export function passkeySupported() {
@@ -1239,13 +1020,6 @@ export async function passkeyRemove(credential) {
   await ok(await ask('/api/v1/passkeys/remove', { method: 'POST', body }));
   if ((await kvGet('passkey'))?.credential === credential) await kvSet('passkey', null);
 }
-
-/// The key as 24 words, and that somebody has them on paper.
-export async function phrase() {
-  await ready;
-  return K.seed_to_phrase(await ensureSeed());
-}
-export const phraseKept = () => kvSet('phrase', now());
 
 /// Refuse to replace a key that has pins here.
 async function replaceable(seed) {

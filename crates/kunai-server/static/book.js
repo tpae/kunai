@@ -120,16 +120,8 @@ export function row(pin) {
   return (top && top.favorites.find((x) => x.pin === pin)) || null;
 }
 
-export const isFavorite = (index) => !!top && top.stars.has(index);
-
 /// The saved link at an address of this page's host, or nothing.
 export const savedAt = (link) => top?.saved.find((s) => s.link === link);
-
-/// The profile's picture as `{bytes, type}`, or null.
-export async function avatar() {
-  await isOpen();
-  return inTurn(() => (account ? need(account, () => account.avatar()) : null));
-}
 
 /// The first pin number that the index does not know of.
 export async function next() {

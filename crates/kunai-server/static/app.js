@@ -12,8 +12,8 @@ const pages = {
   own: () => kunai.part('pin.js').then((m) => m.ownPage()),
   me: () => kunai.part('account.js').then((m) => m.mePage()),
   signin: () => kunai.part('account.js').then((m) => m.signinPage()),
-  notice: () => (document.querySelector('#removed') ? kunai.part('pin.js').then((m) => m.offTheList()) : kunai.part('account.js').then((m) => m.deadPage())),
-  pins: () => kunai.part('account.js').then((m) => m.pinsPage()),
+  notice: () => (document.querySelector('#removed') ? kunai.part('pin.js').then((m) => m.offTheList()) : kunai.part('pins.js').then((m) => m.deadPage())),
+  pins: () => kunai.part('pins.js').then((m) => m.pinsPage()),
 };
 
 const page = pages[document.body.dataset.page];

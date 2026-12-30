@@ -23,18 +23,18 @@ run('s5-drop', async (browser, ok) => {
   // The first drop on a fresh page: nothing the drop needs is loaded yet.
   await go(page, '/');
   await drop([at('notes.md')], '#text', false);
-  assert(await page.locator('#main.dropping').count(), 'the page does not show that it takes the file');
+  assert(await page.locator('body.dropping').count(), 'the page does not show that it takes the file');
   await drop([at('notes.md')]);
   await page.waitForFunction(() => document.querySelector('#text').value === '# Dropped notes\n');
   assert.strictEqual(await page.inputValue('#fname'), 'notes.md');
-  assert.strictEqual(await page.locator('#main.dropping').count(), 0);
+  assert.strictEqual(await page.locator('body.dropping').count(), 0);
   ok('a text file dropped on a fresh page is in the editor, under its name');
 
   await go(page, '/');
   await drop([dir]);
   await page.waitForSelector('#folder .picks');
   assert.strictEqual(await page.inputValue('#fname'), 'demo');
-  assert.strictEqual(await chosen(), '3 files selected');
+  assert.strictEqual(await chosen(), '3 files');
   await page.click('#publish');
   const { link } = await landed(page);
   const out = path.join(fs.mkdtempSync(path.join(path.dirname(loose), 'out-')), 'copy');
@@ -49,7 +49,7 @@ run('s5-drop', async (browser, ok) => {
   await go(page, '/');
   await drop([at('notes.md'), at('b.txt'), dir]);
   await page.waitForSelector('#folder .picks');
-  assert.strictEqual(await chosen(), '5 files selected');
+  assert.strictEqual(await chosen(), '5 files');
   ok('so do a file that is not text, and several files with a folder');
 
   fs.mkdirSync(at('empty'));
@@ -88,17 +88,15 @@ run('s5-drop', async (browser, ok) => {
   assert.strictEqual(await page.locator('#folder .picks').count(), 0, 'a cancelled folder came back');
   await drop([many]);
   await page.waitForSelector('#folder .picks');
-  assert.strictEqual(await chosen(), '3,000 files selected');
+  assert.strictEqual(await chosen(), '3000 files');
   assert.strictEqual(await page.locator('#reading').count(), 0);
   assert(await page.isEnabled('#publish'));
   ok('a folder that takes a while shows that it is being read, counts its files, and can be cancelled without losing the draft');
 
   // Beside the editor a browser would open the file in place of the page.
   await go(page, '/');
-  await page.fill('#text', 'a draft');
-  await drop([at('b.txt')], 'nav.side');
-  await page.waitForTimeout(500);
+  await drop([at('b.txt')], '#top');
+  await page.waitForFunction(() => document.querySelector('#text').value === 'b\n');
   assert.strictEqual(page.url(), `${base}/`);
-  assert.strictEqual(await page.inputValue('#text'), 'a draft');
-  ok('a file dropped beside the editor does not take the page and its draft away');
+  ok('a file dropped beside the editor is taken like one dropped on it');
 });

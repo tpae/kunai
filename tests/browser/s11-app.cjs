@@ -158,10 +158,9 @@ run('s11-app', async (browser, ok) => {
   ok('a changed folder worker or WebAssembly is refused before it gets the seed, and the page says to reload');
 
   // The build, where people find it.
-  await go(page, '/');
-  await page.click('#account');
-  const build = await page.textContent('#side-menu .build .mono');
+  await go(page, '/me');
+  const build = (await page.textContent('#build')).trim();
   const text2 = await (await page.request.get(`${base}/static/manifest.txt`)).body();
   assert.strictEqual(build, require('crypto').createHash('sha256').update(text2).digest('hex').slice(0, 16));
-  ok('the menu shows the build, which is the hash of the manifest');
+  ok('the account page shows the build, which is the hash of the manifest');
 });

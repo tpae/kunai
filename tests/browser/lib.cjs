@@ -133,42 +133,34 @@ async function go(page, to) {
   await ready(page);
 }
 
-/// Pin a text from the page, as a person would, and press "Copy share link"
-/// unless `share` is false: `{ pin, own, link }`.
+/// Put a text in the page and press the one button, as a person would:
+/// `{ pin, own, link }`. `share` false leaves the link out of the answer.
 async function pin(page, name, text, { share = true, anyway = false } = {}) {
   await go(page, '/');
   await page.fill('#fname', name);
   await page.fill('#text', text);
-  await page.click('#publish');
   if (anyway) {
     await page.waitForSelector('#note[data-note="secret"]');
-    await page.click('#publish');
-  }
+    await page.click('#anyway');
+  } else await page.click('#publish');
   return landed(page, share);
 }
 
-/// The screen after pinning: what was pinned, and its link once asked for.
+/// The screen after the press: what was pinned, and its link.
 async function landed(page, share = true, timeout = 15000) {
   await page.waitForSelector('.landing', { timeout });
   const id = await page.getAttribute('.landing', 'data-pin');
-  return { pin: id, own: `/p/${id}`, link: share ? await copyShare(page) : null };
-}
-
-async function copyShare(page) {
-  await page.click('#copy-share');
-  await page.waitForSelector('#share-link[data-status="live"]');
+  await page.waitForSelector('#share-link[data-status="live"]', { timeout });
   const link = await page.getAttribute('#share-link', 'href');
   learn(link);
-  return link;
+  return { pin: id, own: `/p/${id}`, link: share ? link : null };
 }
 
-/// Make a link in the owner's panel, on a pin's page that is open.
-async function newLink(page, { whole = false, ends = '7 days', window = false, label = '' } = {}, wait = true) {
-  await sharing(page, true);
+/// Make a link in the owner's panel, on a pin's page that is open. `ends`: 1h, 1d, 7d or never.
+async function newLink(page, { whole = false, ends = '7d' } = {}, wait = true) {
+  await sharing(page);
   if (whole && await page.locator('#link-what').count()) await page.click('#link-what button >> nth=0');
-  await page.click(`#link-ends button:has-text("${ends}")`);
-  if (window) await page.check('#link-window');
-  await page.fill('#link-label', label);
+  await page.selectOption('#link-ends', ends === 'never' ? '' : ends);
   await page.click('#make-link');
   if (!wait) return null;
   await page.waitForSelector('#made-text');
@@ -179,10 +171,11 @@ async function newLink(page, { whole = false, ends = '7 days', window = false, l
 
 async function newVersion(page, pin, text) {
   await go(page, `/#new-version=${pin}`);
-  await page.waitForSelector('#compose-versions:not([hidden])');
+  await page.waitForSelector('html[data-change=""]', { state: 'attached' });
   await page.fill('#text', text);
   await page.click('#publish');
-  await page.waitForSelector('.landing');
+  await page.waitForURL(`**/p/${pin}`);
+  await ready(page);
 }
 
 /// The page's verdict on the pin it shows.
@@ -194,28 +187,24 @@ async function verdict(page) {
   return page.$eval('#verified', (v) => ({ state: v.dataset.state, words: document.querySelector('#verified-status').textContent, problem: document.querySelector('#verify-problem').textContent }));
 }
 
-/// What was shut has left: it fades for 100 ms, a panel for 220, and no longer.
+/// What was shut has left: it fades for 100 ms, and no longer.
 const gone = (page, what) => page.waitForSelector(what, { state: 'hidden', timeout: 400 });
-/// What slid has arrived.
-const still = (page) => page.waitForSelector('html:not([data-moving])', { state: 'attached', timeout: 400 });
 
-/// Open the panel with versions and link, if it is not open already.
-async function details(page) {
-  if (!(await page.isVisible('#unpin'))) await page.click('#details-toggle');
+/// Open the owner's panel of share links, if it is not open already.
+async function sharing(page) {
+  if (!(await page.isVisible('#share'))) await page.click('#share-open');
 }
 
-/// Open what was checked, by its button in the details.
-async function signature(page) {
-  if (!(await page.isVisible('#verify-toggle'))) await page.click('#details-toggle');
-  await page.click('#verify-toggle');
-  await page.waitForSelector('#verified:not([hidden])');
+/// Press a button that asks first, and then yes, which stands in its place.
+async function sure(page, button) {
+  await page.click(button);
+  await page.click('.asks .yes');
 }
 
-/// Open the owner's Share panel, with the form for a new link or without.
-async function sharing(page, form = false) {
-  if (!(await page.isVisible('#share'))) await page.click('#share-link');
-  const open = await page.isVisible('#link-form');
-  if (form !== open) await page.click(form ? '#new-link' : '#link-cancel');
+/// Delete the pin whose page is open.
+async function unpin(page) {
+  await sure(page, '#unpin');
+  await page.waitForURL('**/pins');
 }
 
 /// The CLI holding the key of a browser profile.
@@ -266,7 +255,7 @@ function folder(name, files) {
 }
 
 /// What every screen owes its reader: names on everything that can be
-/// pressed, text that stands out 4.5 to 1 (3 to 1 when large), and nothing
+/// pressed, also in words where it is only an icon, text that stands out 4.5 to 1 (3 to 1 when large), and nothing
 /// hanging over the side.
 async function accessible(page, name) {
   const found = await page.evaluate(() => {
@@ -282,10 +271,12 @@ async function accessible(page, name) {
       for (let x = e; x; x = x.parentElement) { const c = rgba(getComputedStyle(x).backgroundColor); if (c[3] === 1) return c; }
       return [255, 255, 255, 1];
     };
-    for (const e of document.querySelectorAll('a[href],button,input,select,textarea,[role=button],[role=checkbox]')) {
+    for (const e of document.querySelectorAll('a[href],button,summary,input,select,textarea,[role=button],[role=checkbox]')) {
       if (!shown(e)) continue;
       const label = e.getAttribute('aria-label') || (e.labels && [...e.labels].map((l) => l.textContent).join('')) || e.textContent.trim() || e.title || [...e.querySelectorAll('[aria-label]')].map((x) => x.getAttribute('aria-label')).join('');
       if (!label) out.push(`no name: ${e.outerHTML.slice(0, 120)}`);
+      // An icon alone says what it does to a screen reader and under the pointer.
+      if (e.matches('a,button,summary') && e.querySelector('svg') && !e.innerText.trim() && !(e.getAttribute('aria-label') && e.title)) out.push(`an icon without a label and a title: ${e.outerHTML.slice(0, 120)}`);
     }
     const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     const seen = new Set();
@@ -342,4 +333,4 @@ function run(name, body) {
   });
 }
 
-module.exports = { base, gone, still, sealed, person, passkeys, ready, go, pin, landed, copyShare, newLink, newVersion, publish, learn, tokens, verdict, details, signature, sharing, cli, kunai, text, seen, cliFor, cliIn, folder, accessible, clipboard, run, assert, fs, os, path, execFileSync };
+module.exports = { base, gone, sealed, person, passkeys, ready, go, pin, landed, newLink, newVersion, publish, learn, tokens, verdict, sharing, sure, unpin, cli, kunai, text, seen, cliFor, cliIn, folder, accessible, clipboard, run, assert, fs, os, path, execFileSync };

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Milestone gates. Each gate must pass before work on the next milestone
-# starts. Usage: scripts/verify.sh lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|s13|s14|s15|s16|s17|all
+# starts. Usage: scripts/verify.sh lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|s13|s14|s15|s16|s17|s18|all
 # Requires Docker (offline Kubo), the wasm32 target, wasm-bindgen-cli, Node
 # with Playwright, and the Python venv for the reference vectors
 # (KUNAI_VECTOR_PYTHON, see crates/kunai-core/vectors/gen_vectors.py).
@@ -293,11 +293,11 @@ s5() {
   scripts/install-test.sh
   step "S5 0: /healthz is 200 with only Kubo down, 503 when the index takes no writes"
   t -p kunai-server --test e2e -- healthz_is
-  step "S5 A-D, F: what a folder leaves out; every browser test: each artboard's screen in both themes and at phone width, keyboard-only use, folders, memory"
+  step "S5 A-D, F: what a folder leaves out; every browser test: each screen in both themes and at phone width, keyboard-only use, folders, memory"
   t -p kunai-core --features pick -- pick
   t -p kunai-wasm -- folder
   scripts/browser-test.sh
-  step "S5 E: official pins: the file is checked; published by script, listed, badged only by configuration"
+  step "S5 E: official pins: the file is checked; published by script, badged only by configuration"
   t -p kunai-server --lib -- official
   scripts/official-test.sh
 }
@@ -329,13 +329,12 @@ s7() {
   t -p kunai-core -- rekey
   t -p kunai-cli -- rekey
   t -p kunai-server --test links -- rekey
-  t -p kunai-wasm
   step "S7 A-C: the account pin: found from the seed, two devices, a removed pin stays removed, only the profile can be shared,"
   step "    a broken or missing list, the CLI keeps it in step"
   t -p kunai-core --test account
   t -p kunai-cli --test account
-  step "S7: browser: lock out past readers; profile, devices, rebuild; favorites, saved links, a long list, search (headless Chromium)"
-  scripts/browser-test.sh tests/browser/s7-rekey.cjs tests/browser/s7-account.cjs tests/browser/s7-panel.cjs
+  step "S7: browser: two devices, a rebuild; links that were saved, a long list, the filter (headless Chromium)"
+  scripts/browser-test.sh tests/browser/s7-account.cjs tests/browser/s7-panel.cjs
   step "S7 E: 10,000 pins: every target"
   scripts/many-pins.sh
 }
@@ -455,7 +454,7 @@ s10() {
   t -p kunai-cli --test refs
   t -p kunai-cli --test git
   t -p kunai-server --test transfer
-  step "S10 E: branches, tags, history, comparing and what a link follows, in the browser"
+  step "S10 E: addresses that name a branch or tag, and links that follow one, in the browser"
   scripts/browser-test.sh tests/browser/s10-refs.cjs
   scripts/docs-test.sh
 }
@@ -465,7 +464,7 @@ s11() {
   t -p kunai-server --test app
   t -p kunai-cli --test app
   scripts/browser-test.sh tests/browser/s11-app.cjs
-  step "S11 B: the recovery phrase, several passkeys, the ways back, in both themes and at phone width"
+  step "S11 B: signing in with a recovery phrase, several passkeys, the ways back, in both themes and at phone width"
   t -p kunai-core --lib -- phrase
   t -p kunai-server --test passkeys
   t -p kunai-cli --test keys
@@ -538,8 +537,6 @@ s14() {
   step "S14 C: /proof, the header, /about, the guides, the codes, and the tools"
   t -p kunai-server --test agents
   t -p kunai-cli --test mcp
-  step "S14 D: the row in Details, and stamping from the app"
-  scripts/browser-test.sh tests/browser/s14-stamp.cjs
   step "S14 E: a link alone, and no link among the arguments"
   t -p kunai-cli --lib -- given:: no_argument_holds_a_link
   t -p kunai-cli --test cli -- a_link_is_revoked_with_the_link_alone a_link_need_not_be_an_argument
@@ -561,7 +558,6 @@ s15() {
   t -p kunai-cli --test forks --test mcp
   t -p kunai-server --test waits
   t -p kunai-wasm --lib
-  scripts/browser-test.sh tests/browser/s15-fork.cjs
   step "S15 G: a seed for each agent"
   t -p kunai-cli --test seeds
   step "S15 H: a store of session 14, on local disk and in MinIO; and every input of the fuzz targets"
@@ -602,12 +598,17 @@ s17() {
   step "S17: no page flickers, moves or is built twice; what moves does so quietly; nothing is readable later than before"
   scripts/smooth.sh looks motion times
 }
+# The small web app.
+s18() {
+  step "S18: one press gives a link; a reader opens a folder, a file and an older version; revoke, delete, a phone, the keyboard, no scripts"
+  scripts/browser-test.sh tests/browser/s18-simple.cjs
+}
 
 case "${1:-all}" in
-  i2m0) i2m0 ;; i2b) i2b ;; i2c) i2c ;; s2) s2 ;; s3) s3 ;; s4) s4 ;; s5) s5 ;; s6) s6 ;; s7) s7 ;; s8) s8 ;; s9) s9 ;; s10) s10 ;; s11) s11 ;; s12) s12 ;; s13) s13 ;; s14) s14 ;; s15) s15 ;; s16) s16 ;; s17) s17 ;;
+  i2m0) i2m0 ;; i2b) i2b ;; i2c) i2c ;; s2) s2 ;; s3) s3 ;; s4) s4 ;; s5) s5 ;; s6) s6 ;; s7) s7 ;; s8) s8 ;; s9) s9 ;; s10) s10 ;; s11) s11 ;; s12) s12 ;; s13) s13 ;; s14) s14 ;; s15) s15 ;; s16) s16 ;; s17) s17 ;; s18) s18 ;;
   fuzz) fuzz ;; lint) lint ;; deps) deps ;; debug) debug ;; release) release ;; web) web ;;
   1) m1 ;; 2) m2 ;; 3) m3 ;; 4) m4 ;; 5) m5 ;; 6) m6 ;; 7) m7 ;; fixes) fixes ;;
-  all) all lint deps debug release web fuzz m1 m2 m3 m4 m5 m6 m7 fixes i2m0 i2b i2c s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13 s14 s15 s16 s17 ;;
-  *) echo "usage: $0 lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|s13|s14|s15|s16|s17|all" >&2; exit 2 ;;
+  all) all lint deps debug release web fuzz m1 m2 m3 m4 m5 m6 m7 fixes i2m0 i2b i2c s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13 s14 s15 s16 s17 s18 ;;
+  *) echo "usage: $0 lint|deps|debug|release|web|fuzz|1|2|3|4|5|6|7|fixes|i2m0|i2b|i2c|s2|s3|s4|s5|s6|s7|s8|s9|s10|s11|s12|s13|s14|s15|s16|s17|s18|all" >&2; exit 2 ;;
 esac
 echo; echo "verify ${1:-all}: passed"

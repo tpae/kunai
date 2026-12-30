@@ -40,27 +40,26 @@ run('s17-pieces', async (browser, ok) => {
   const text = publish('-', '# A letter\n\nThe harbour is quiet in winter, and the boats are up on the slip.\n').link;
   const dir = publish(folder('boat', { 'README.md': '# Tools\n\nSmall scripts.\n', 'src/main.rs': 'fn main() {}\n', 'plan.md': '# Plan\n' })).link;
   for (const [name, to, looks] of [
-    ['a text by its link', new URL(text).pathname, [[1440, 'open'], [1440, ''], [1000, 'open'], [390, '']]],
-    ['a folder by its link', new URL(dir).pathname, [[1440, 'open'], [390, '']]],
-    ['home', '/', [[1440, ''], [390, '']]],
+    ['a text by its link', new URL(text).pathname, [1440, 1000, 390]],
+    ['a folder by its link', new URL(dir).pathname, [1440, 390]],
+    ['home', '/', [1440, 390]],
   ]) {
     const html = await (await fetch(base + to, { headers: { accept: 'text/html' } })).text();
     const cuts = [...new Set([...html.slice(html.indexOf('<body')).matchAll(/<(div|main|aside|nav|header|h1|p|ul|section|button|textarea)\b[^>]*>/g)].map((m) => m[0]))];
-    assert(cuts.length > 40, `${name}: only ${cuts.length} places to cut`);
+    assert(cuts.length > 10, `${name}: only ${cuts.length} places to cut`);
     const bad = [];
-    await Promise.all(looks.map(async ([width, rail]) => {
+    await Promise.all(looks.map(async (width) => {
       const me = await person(browser, { viewport: { width, height: 844 }, bodies: false });
       const { page } = me;
       const mine = { at: null };
       const own = await pieces(mine);
       await page.goto(`http://localhost:${own.address().port}${to}`);
-      await page.evaluate((v) => localStorage.setItem('kunai-rail', v), rail);
       await page.addInitScript(watch);
       for (const c of cuts) {
         mine.at = c;
         await page.reload();
         await page.waitForTimeout(90);
-        for (const m of await page.evaluate(() => window.moved)) bad.push(`${width} ${rail || 'shut'}, cut before ${c.slice(0, 60)}: ${m}`);
+        for (const m of await page.evaluate(() => window.moved)) bad.push(`${width}, cut before ${c.slice(0, 60)}: ${m}`);
       }
       own.close();
       own.closeAllConnections();

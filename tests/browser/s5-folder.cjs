@@ -28,23 +28,29 @@ run('s5-folder', async (browser, ok) => {
   const dir = folder('demo', { ...FILES, ...LEFT });
 
   await pick(page, dir);
-  assert.strictEqual(await count(page), `${Object.keys(FILES).length} files selected`);
+  assert.strictEqual(await count(page), `${Object.keys(FILES).length} files`);
   const left = await page.$$eval('#folder .picks li[data-skip]', (ls) => ls.map((l) => l.textContent));
   for (const n of ['.git', 'node_modules', 'build', 'debug.log', '.env', '.DS_Store']) assert(left.some((l) => l.includes(n)), `${n} not listed as left out: ${left}`);
   ok(`the chooser takes ${Object.keys(FILES).length} files and shows what is left out, and why`);
   const mine = await pinIt(page);
   // Every pin has keys of its own, so the same folder has other blocks in
   // another pin: what is compared is the git tree, which both pin whole.
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'kunai-clone-'));
+  const env = { PATH: `${process.env.GIT_REMOTE_KUNAI_DIR}:${process.env.PATH}`, HOME: work, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', KUNAI_CONFIG_DIR: path.join(work, 'k') };
+  const git = (...args) => execFileSync('git', args, { cwd: work, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  let clones = 0;
   const root = async (l) => {
     await go(page, l);
     assert.strictEqual((await verdict(page)).state, 'verified');
-    return (await page.textContent('#verified-steps')).match(/git tree ID ([0-9a-f]{12})/)[1];
+    git('clone', '-q', l.replace(/^http/, 'kunai::http'), `t${++clones}`);
+    return git('-C', `t${clones}`, 'rev-parse', 'HEAD^{tree}').trim().slice(0, 12);
   };
   const byCli = async (...more) => root(JSON.parse(cli(['publish', dir, '--title', 'demo', '--share', '1h', '--allow-secrets', ...more])).share.link);
   const tree = await root(mine.link);
   assert.strictEqual(tree, await byCli());
   ok(`the browser and the CLI take the same files of a folder by default, as the same git tree: ${tree}…`);
   await pick(page, dir);
+  await page.click('#left-out summary');
   for (const n of ['.env', '.DS_Store', 'node_modules', 'build', 'debug.log']) await page.click(`#folder li[data-skip] .tick[aria-label="Include ${n}"]`);
   assert.strictEqual(await root((await pinIt(page)).link), await byCli('--include-all'));
   ok('with everything ticked back in, it is the tree of kunai publish --include-all');
@@ -55,9 +61,7 @@ run('s5-folder', async (browser, ok) => {
   const priv = await pinIt(page);
   const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'kunai-out-')), 'copy');
   cli(['get', priv.link, '-o', out]);
-  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'kunai-clone-'));
-  const env = { PATH: `${process.env.GIT_REMOTE_KUNAI_DIR}:${process.env.PATH}`, HOME: work, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', KUNAI_CONFIG_DIR: path.join(work, 'k') };
-  execFileSync('git', ['clone', '-q', priv.link.replace(/^http/, 'kunai::http'), 'c'], { cwd: work, env });
+  git('clone', '-q', priv.link.replace(/^http/, 'kunai::http'), 'c');
   for (const at of [out, path.join(work, 'c')]) {
     for (const [p, data] of Object.entries(FILES)) assert(Buffer.from(data).equals(fs.readFileSync(path.join(at, p))), `${p} differs in ${at}`);
     for (const p of Object.keys(LEFT)) if (!(p.startsWith('.git/') && at.endsWith('c'))) assert(!fs.existsSync(path.join(at, p)), `${p} was uploaded`);
@@ -71,9 +75,10 @@ run('s5-folder', async (browser, ok) => {
 
   // --- Ticks: left-out things on request, `.git` never
   await pick(page, dir);
+  await page.click('#left-out summary');
   assert.strictEqual(await page.locator('#folder li[data-skip]', { hasText: '.git' }).first().locator('.tick:visible').count(), 0);
   await page.locator('#folder li[data-skip]', { hasText: 'debug.log' }).locator('.tick').click();
-  assert.strictEqual(await count(page), `${Object.keys(FILES).length + 1} files selected`);
+  assert.strictEqual(await count(page), `${Object.keys(FILES).length + 1} files`);
   await page.click('.folderbar .tick');
   await page.click('.folderbar .tick');
   ok('a file left out can be ticked back in; .git cannot');

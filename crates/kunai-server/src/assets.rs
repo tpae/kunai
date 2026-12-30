@@ -30,12 +30,9 @@ static FILES: &[(&str, &[u8], &str)] = &files![
     "seal.js", "seal.js", JS;
     "pin.js", "pin.js", JS;
     "account.js", "account.js", JS;
-    "phrase.js", "phrase.js", JS;
+    "pins.js", "pins.js", JS;
     "book.js", "book.js", JS;
-    "panel.js", "panel.js", JS;
     "repo.js", "repo.js", JS;
-    "edit.js", "edit.js", JS;
-    "fork.js", "fork.js", JS;
     "kunai.js", "kunai.js", JS;
     "kunai_wasm.js", "kunai_wasm.js", JS;
     "kunai_render_wasm.js", "kunai_render_wasm.js", JS;
@@ -132,7 +129,8 @@ fn part(page: &str) -> Option<&'static str> {
     match page {
         "editor" => Some("compose.js"),
         "pin" | "own" => Some("pin.js"),
-        "me" | "signin" | "pins" => Some("account.js"),
+        "me" | "signin" => Some("account.js"),
+        "pins" => Some("pins.js"),
         _ => None,
     }
 }
@@ -142,7 +140,7 @@ fn part(page: &str) -> Option<&'static str> {
 /// at once and does not learn of each from the one before.
 pub fn modules(page: &str) -> &'static [&'static str] {
     static ALL: LazyLock<BTreeMap<Option<&'static str>, Vec<&'static str>>> =
-        LazyLock::new(|| [None, Some("compose.js"), Some("pin.js"), Some("account.js")].map(|p| (p, imported(p))).into());
+        LazyLock::new(|| [None, Some("compose.js"), Some("pin.js"), Some("account.js"), Some("pins.js")].map(|p| (p, imported(p))).into());
     ALL.get(&part(page)).map_or(&[], |m| m)
 }
 
@@ -272,7 +270,7 @@ mod tests {
             let loads = line.split_once("kunai.part('").unwrap().1.split_once('\'').unwrap().0;
             assert_eq!(part(page), Some(loads), "{page}");
             let all = modules(page);
-            for m in ["app.js", loads, "kunai.js", "kunai_wasm.js", "shell.js", "panel.js", "book.js", "ui.js"] {
+            for m in ["app.js", loads, "kunai.js", "kunai_wasm.js", "shell.js", "book.js", "ui.js"] {
                 assert!(all.contains(&m), "{page} lacks {m}: {all:?}");
             }
         }

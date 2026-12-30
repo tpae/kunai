@@ -1,5 +1,5 @@
 // What a page knows before it is painted: that this browser holds a key, and
-// how many rows its lists had. Not whose key it is. It is written when a key
+// how many rows its list had. Not whose key it is. It is written when a key
 // is made or restored and taken away with it, and whoever comes to the device
 // after that sees the page of a stranger at once.
 //
@@ -13,7 +13,7 @@ function watch() {
   const shown = (s) => [...document.querySelectorAll(s)].some((e) => e.checkVisibility({ visibilityProperty: true }));
   const look = (t) => {
     if (document.querySelector('main')) {
-      const now = [['private', shown('#private-pin')], ['signed out', shown('.side [data-when="out"], #official') || (shown('.side .signin') && !shown('.side .holder'))], ['content', shown('#rendered')], ['outline', shown('.outline.page')]].filter(([, on]) => on).map(([n]) => n).join(', ');
+      const now = [['private', shown('#private-pin')], ['signed out', shown('#to-signin')], ['content', shown('#rendered')], ['outline', shown('.outline.page')]].filter(([, on]) => on).map(([n]) => n).join(', ');
       if (window.looks.at(-1) !== now) window.looks.push(now);
     }
     if (t < 3000) requestAnimationFrame(look);
@@ -38,26 +38,27 @@ run('s17-key', async (browser, ok) => {
   await pin(page, 'Second.md', '# Second\n\nMore.\n', { share: false });
   assert.strictEqual((await flag(page))[0], 'only');
   await go(page, '/pins');
-  await page.waitForFunction(() => /^2 /.test(localStorage.getItem('kunai-rows') || ''));
+  await page.waitForFunction(() => localStorage.getItem('kunai-rows') === '2');
   ok('a first pin makes a key, and the flag says that only this browser has it');
 
-  // Everything that is kept for the first paint is a word or five digits.
+  // Everything that is kept for the first paint is a word and a digit.
   const kept = await all(page);
   assert.match(kept['kunai-key'], /^(kept|only)$/);
-  assert.match(kept['kunai-rows'], /^\d( \d){4}$/);
+  assert.match(kept['kunai-rows'], /^\d$/);
   const words = JSON.stringify(kept);
   for (const secret of ['Harbour', 'Second', 'Quiet', '/s/', 'kunai-seed-v1']) assert(!words.includes(secret), `${secret} is in the browser's storage`);
-  ok('what is stored for it is one word and five digits: no name, title, link or key');
+  ok('what is stored for it is one word and one digit: no name, title, link or key');
 
   // The owner's page, from its first frame; and from one pin to another.
   assert((await seen(page, note.own)).every((l) => !/private|signed out/.test(l)));
-  await page.click('#mine-list a:has-text("Second")');
+  await go(page, '/pins');
+  await page.click('#pinlist a:has-text("Second")');
   await page.waitForURL((u) => !u.href.includes(note.pin));
   await ready(page);
   await page.waitForTimeout(400);
   const looks = await page.evaluate(() => window.looks);
   assert(looks.length && looks.every((l) => !/private|signed out/.test(l)), JSON.stringify(looks));
-  ok('no frame of an own pin says "private" or signed out, nor does one on the way from pin to pin');
+  ok('no frame of an own pin says "private" or signed out, nor does one on the way from the list');
 
   // The key is kept elsewhere too: the flag says so. Then it leaves the browser.
   const k = await cliFor(page);
@@ -66,7 +67,7 @@ run('s17-key', async (browser, ok) => {
   const [file] = await Promise.all([page.waitForEvent('download'), page.click('#seed-export')]);
   await page.waitForFunction(() => localStorage.getItem('kunai-key') === 'kept');
   await page.click('#sign-out');
-  await page.click('#really-out');
+  await page.click('.asks .yes');
   await page.waitForURL(`${base}/`);
   await ready(page);
   assert.deepStrictEqual(await flag(page), [null, null]);

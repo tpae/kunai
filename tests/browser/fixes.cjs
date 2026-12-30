@@ -1,7 +1,7 @@
 // Review fixes in a real browser: rollback detection (should 3), long
 // histories (should 4) and a removed latest version (should 6).
 // Usage: node fixes.cjs <base-url>   (see scripts/browser-test.sh)
-const { base, person, go, verdict, signature, cli, publish, run, assert } = require('./lib.cjs');
+const { base, person, go, verdict, cli, publish, run, assert } = require('./lib.cjs');
 
 const make = (text) => publish('-', text);
 const update = (pin, text) => JSON.parse(cli(['update', pin, '-'], text));
@@ -16,8 +16,6 @@ run('fixes', async (browser, ok) => {
   await go(page, p1.link);
   let v = await verdict(page);
   assert.strictEqual(v.state, 'verified', v.problem);
-  assert.match(await page.textContent('#verified'), /not that no newer one exists: that is the instance's word/);
-  ok("the signature panel says that freshness is the instance's word");
   // The instance (or a cache) now serves the older, correctly signed record.
   await page.route(`**/api/v1/ipns/${pin}`, (r) => r.fulfill({ status: 200, contentType: 'application/vnd.ipfs.ipns-record', body: old }));
   await go(page, p1.link);
@@ -38,14 +36,6 @@ run('fixes', async (browser, ok) => {
   // Head, latest version record, this version record, its content.
   assert(blocks.length <= 4, `fetched ${blocks.length} blocks before walking the history`);
   ok(`an old version verifies first, without walking the history (${blocks.length} blocks)`);
-  await signature(page);
-  await page.click('#verified details summary');
-  await page.click('#verify-history');
-  await page.waitForFunction(() => /15 version records, each signed and linked/.test(document.querySelector('#verified-steps').textContent));
-  assert(blocks.length >= 15, 'walking the history fetched the version records');
-  assert.match(await page.textContent('#verified-steps'), /version 2 is in this pin's history/);
-  ok('"Check the full history" walks every version on demand');
-
   // The newest version taken out: the link shows the newest that remains.
   const r1 = make('still here\n');
   update(r1.pin, 'removed soon\n');
@@ -54,7 +44,7 @@ run('fixes', async (browser, ok) => {
   v = await verdict(page);
   assert.strictEqual(v.state, 'verified', v.problem);
   assert.match(await page.textContent('#rendered'), /still here/);
-  assert.match(await page.textContent('#verified-steps'), /The newest version, v2, is not shown here/);
+  assert.match(v.words, /newest version, v2/);
   ok('with the newest version removed, the link shows the one before, and the check says so');
   clean();
 });

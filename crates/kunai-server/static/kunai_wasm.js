@@ -34,14 +34,6 @@ export class Access {
         return v1;
     }
     /**
-     * Whether the link allows its reader a fork.
-     * @returns {boolean}
-     */
-    forks() {
-        const ret = wasm.access_forks(this.__wbg_ptr);
-        return ret !== 0;
-    }
-    /**
      * The one version a link shows; nothing when it follows the latest.
      * @returns {string | undefined}
      */
@@ -68,19 +60,6 @@ export class Access {
             throw takeFromExternrefTable0(ret[1]);
         }
         return Access.__wrap(ret[0]);
-    }
-    /**
-     * The last name of the one path this opens; nothing for a whole pin.
-     * @returns {string | undefined}
-     */
-    path_name() {
-        const ret = wasm.access_path_name(this.__wbg_ptr);
-        let v1;
-        if (ret[0] !== 0) {
-            v1 = getStringFromWasm0(ret[0], ret[1]);
-            wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-        }
-        return v1;
     }
     /**
      * @returns {string}
@@ -200,17 +179,6 @@ export class Account {
      */
     arrived(id) {
         wasm.account_arrived(this.__wbg_ptr, id);
-    }
-    /**
-     * The profile's picture, or nothing.
-     * @returns {any}
-     */
-    avatar() {
-        const ret = wasm.account_avatar(this.__wbg_ptr);
-        if (ret[2]) {
-            throw takeFromExternrefTable0(ret[1]);
-        }
-        return takeFromExternrefTable0(ret[0]);
     }
     /**
      * @param {number} id
@@ -537,67 +505,6 @@ export class Ask {
 }
 if (Symbol.dispose) Ask.prototype[Symbol.dispose] = Ask.prototype.free;
 
-/**
- * The files that differ between an old version and a new one.
- */
-export class Compare {
-    __destroy_into_raw() {
-        const ptr = this.__wbg_ptr;
-        this.__wbg_ptr = 0;
-        CompareFinalization.unregister(this);
-        return ptr;
-    }
-    free() {
-        const ptr = this.__destroy_into_raw();
-        wasm.__wbg_compare_free(ptr, 0);
-    }
-    /**
-     * @param {Version} old
-     * @param {Version} _new
-     */
-    constructor(old, _new) {
-        _assertClass(old, Version);
-        _assertClass(_new, Version);
-        const ret = wasm.compare_new(old.__wbg_ptr, _new.__wbg_ptr);
-        this.__wbg_ptr = ret;
-        CompareFinalization.register(this, this.__wbg_ptr, this);
-        return this;
-    }
-    /**
-     * @param {string} cid_s
-     * @param {Uint8Array | number[]} bytes
-     */
-    put(cid_s, bytes) {
-        let ptr0, len0, ptr1, len1;
-        try {
-            ptr0 = passStringToWasm0(cid_s, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-            len0 = WASM_VECTOR_LEN;
-            ptr1 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
-            len1 = WASM_VECTOR_LEN;
-        } catch (e) {
-            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
-            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
-            throw e;
-        }
-        const ret = wasm.compare_put(this.__wbg_ptr, ptr0, len0, ptr1, len1);
-        if (ret[1]) {
-            throw takeFromExternrefTable0(ret[0]);
-        }
-    }
-    /**
-     * `{need: [cid, ...]}` until it is done, then `{changes}`, by path.
-     * @returns {any}
-     */
-    step() {
-        const ret = wasm.compare_step(this.__wbg_ptr);
-        if (ret[2]) {
-            throw takeFromExternrefTable0(ret[1]);
-        }
-        return takeFromExternrefTable0(ret[0]);
-    }
-}
-if (Symbol.dispose) Compare.prototype[Symbol.dispose] = Compare.prototype.free;
-
 export class Folder {
     __destroy_into_raw() {
         const ptr = this.__wbg_ptr;
@@ -757,531 +664,6 @@ export class Folder {
 }
 if (Symbol.dispose) Folder.prototype[Symbol.dispose] = Folder.prototype.free;
 
-export class Fork {
-    __destroy_into_raw() {
-        const ptr = this.__wbg_ptr;
-        this.__wbg_ptr = 0;
-        ForkFinalization.unregister(this);
-        return ptr;
-    }
-    free() {
-        const ptr = this.__destroy_into_raw();
-        wasm.__wbg_fork_free(ptr, 0);
-    }
-    /**
-     * @param {number} id
-     */
-    arrived(id) {
-        wasm.fork_arrived(this.__wbg_ptr, id);
-    }
-    /**
-     * @param {number} id
-     * @returns {Uint8Array}
-     */
-    body(id) {
-        const ret = wasm.fork_body(this.__wbg_ptr, id);
-        if (ret[3]) {
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-        return v1;
-    }
-    /**
-     * @param {number} id
-     * @param {string} instance
-     * @param {number} now
-     * @returns {string}
-     */
-    command(id, instance, now) {
-        let deferred5_0;
-        let deferred5_1;
-        try {
-            const val2 = +id;
-            const val3 = +now;
-            const ptr0 = passStringToWasm0(instance, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-            const len0 = WASM_VECTOR_LEN;
-            const ret = wasm.fork_command(this.__wbg_ptr, val2, ptr0, len0, val3);
-            var ptr4 = ret[0];
-            var len4 = ret[1];
-            if (ret[3]) {
-                ptr4 = 0; len4 = 0;
-                throw takeFromExternrefTable0(ret[2]);
-            }
-            deferred5_0 = ptr4;
-            deferred5_1 = len4;
-            return getStringFromWasm0(ptr4, len4);
-        } finally {
-            wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
-        }
-    }
-    finish() {
-        const ret = wasm.fork_finish(this.__wbg_ptr);
-        if (ret[1]) {
-            throw takeFromExternrefTable0(ret[0]);
-        }
-    }
-    /**
-     * `text`, or `folder`, and the title it gets; after `finish`.
-     * @returns {boolean}
-     */
-    folder() {
-        const ret = wasm.fork_folder(this.__wbg_ptr);
-        return ret !== 0;
-    }
-    /**
-     * How many possible secrets the scan found.
-     * @returns {number}
-     */
-    found() {
-        const ret = wasm.fork_found(this.__wbg_ptr);
-        return ret >>> 0;
-    }
-    /**
-     * @returns {string}
-     */
-    lang() {
-        let deferred1_0;
-        let deferred1_1;
-        try {
-            const ret = wasm.fork_lang(this.__wbg_ptr);
-            deferred1_0 = ret[0];
-            deferred1_1 = ret[1];
-            return getStringFromWasm0(ret[0], ret[1]);
-        } finally {
-            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
-        }
-    }
-    /**
-     * Of a version that a share link opens, for the unused pin `index`.
-     * @param {Uint8Array | number[]} seed
-     * @param {number} index
-     * @param {Version} version
-     */
-    constructor(seed, index, version) {
-        _assertClass(version, Version);
-        const val2 = +index;
-        const ptr0 = passArray8ToWasm0(seed, wasm.__wbindgen_malloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.fork_new(ptr0, len0, val2, version.__wbg_ptr);
-        if (ret[2]) {
-            throw takeFromExternrefTable0(ret[1]);
-        }
-        this.__wbg_ptr = ret[0];
-        ForkFinalization.register(this, this.__wbg_ptr, this);
-        return this;
-    }
-    /**
-     * @param {number} max
-     * @returns {Uint32Array}
-     */
-    pack(max) {
-        const ret = wasm.fork_pack(this.__wbg_ptr, max);
-        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
-        return v1;
-    }
-    /**
-     * `[sealed, all]`.
-     * @returns {Uint32Array}
-     */
-    progress() {
-        const ret = wasm.fork_progress(this.__wbg_ptr);
-        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
-        return v1;
-    }
-    /**
-     * @param {number} now
-     * @returns {any}
-     */
-    publish(now) {
-        const ret = wasm.fork_publish(this.__wbg_ptr, now);
-        if (ret[2]) {
-            throw takeFromExternrefTable0(ret[1]);
-        }
-        return takeFromExternrefTable0(ret[0]);
-    }
-    /**
-     * @param {string} cid
-     * @param {Uint8Array | number[]} bytes
-     */
-    put(cid, bytes) {
-        let ptr0, len0, ptr1, len1;
-        try {
-            ptr0 = passStringToWasm0(cid, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-            len0 = WASM_VECTOR_LEN;
-            ptr1 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
-            len1 = WASM_VECTOR_LEN;
-        } catch (e) {
-            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
-            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
-            throw e;
-        }
-        const ret = wasm.fork_put(this.__wbg_ptr, ptr0, len0, ptr1, len1);
-        if (ret[1]) {
-            throw takeFromExternrefTable0(ret[0]);
-        }
-    }
-    /**
-     * @returns {number | undefined}
-     */
-    size() {
-        const ret = wasm.fork_size(this.__wbg_ptr);
-        return ret[0] === 0 ? undefined : ret[1];
-    }
-    /**
-     * @returns {string | undefined}
-     */
-    title() {
-        const ret = wasm.fork_title(this.__wbg_ptr);
-        let v1;
-        if (ret[0] !== 0) {
-            v1 = getStringFromWasm0(ret[0], ret[1]);
-            wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-        }
-        return v1;
-    }
-    /**
-     * @returns {number}
-     */
-    waiting() {
-        const ret = wasm.fork_waiting(this.__wbg_ptr);
-        return ret;
-    }
-    /**
-     * @param {number} max
-     * @returns {string[]}
-     */
-    want(max) {
-        const ret = wasm.fork_want(this.__wbg_ptr, max);
-        if (ret[3]) {
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        var v1 = getArrayJsValueFromWasm0(ret[0], ret[1]);
-        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
-        return v1;
-    }
-}
-if (Symbol.dispose) Fork.prototype[Symbol.dispose] = Fork.prototype.free;
-
-export class Rekey {
-    static __wrap(ptr) {
-        const obj = Object.create(Rekey.prototype);
-        obj.__wbg_ptr = ptr;
-        RekeyFinalization.register(obj, obj.__wbg_ptr, obj);
-        return obj;
-    }
-    __destroy_into_raw() {
-        const ptr = this.__wbg_ptr;
-        this.__wbg_ptr = 0;
-        RekeyFinalization.unregister(this);
-        return ptr;
-    }
-    free() {
-        const ptr = this.__destroy_into_raw();
-        wasm.__wbg_rekey_free(ptr, 0);
-    }
-    /**
-     * @param {number} id
-     */
-    arrived(id) {
-        wasm.rekey_arrived(this.__wbg_ptr, id);
-    }
-    /**
-     * @param {number} id
-     * @returns {Uint8Array}
-     */
-    body(id) {
-        const ret = wasm.rekey_body(this.__wbg_ptr, id);
-        if (ret[3]) {
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-        return v1;
-    }
-    /**
-     * To bring the branch or tag `name` up to the keys the pin has now.
-     * `at` is the version it is at, and `record` that version's record.
-     * @param {Uint8Array | number[]} seed
-     * @param {number} index
-     * @param {Uint8Array | number[]} ipns
-     * @param {Uint8Array | number[]} head
-     * @param {Uint8Array | number[]} version
-     * @param {string} name
-     * @param {string} at
-     * @param {Uint8Array | number[]} record
-     * @param {number} now
-     * @returns {Rekey}
-     */
-    static catch_up(seed, index, ipns, head, version, name, at, record, now) {
-        const val8 = +index;
-        const val9 = +now;
-        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6;
-        try {
-            ptr0 = passArray8ToWasm0(seed, wasm.__wbindgen_malloc);
-            len0 = WASM_VECTOR_LEN;
-            ptr1 = passArray8ToWasm0(ipns, wasm.__wbindgen_malloc);
-            len1 = WASM_VECTOR_LEN;
-            ptr2 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
-            len2 = WASM_VECTOR_LEN;
-            ptr3 = passArray8ToWasm0(version, wasm.__wbindgen_malloc);
-            len3 = WASM_VECTOR_LEN;
-            ptr4 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-            len4 = WASM_VECTOR_LEN;
-            ptr5 = passStringToWasm0(at, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-            len5 = WASM_VECTOR_LEN;
-            ptr6 = passArray8ToWasm0(record, wasm.__wbindgen_malloc);
-            len6 = WASM_VECTOR_LEN;
-        } catch (e) {
-            if (ptr6) { wasm.__wbindgen_free(ptr6, len6 * 1, 1); }
-            if (ptr5) { wasm.__wbindgen_free(ptr5, len5 * 1, 1); }
-            if (ptr4) { wasm.__wbindgen_free(ptr4, len4 * 1, 1); }
-            if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
-            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
-            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
-            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
-            throw e;
-        }
-        const ret = wasm.rekey_catch_up(ptr0, len0, val8, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, val9);
-        if (ret[2]) {
-            throw takeFromExternrefTable0(ret[1]);
-        }
-        return Rekey.__wrap(ret[0]);
-    }
-    /**
-     * @param {number} id
-     * @param {string} instance
-     * @param {number} now
-     * @returns {string}
-     */
-    command(id, instance, now) {
-        let deferred5_0;
-        let deferred5_1;
-        try {
-            const val2 = +id;
-            const val3 = +now;
-            const ptr0 = passStringToWasm0(instance, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-            const len0 = WASM_VECTOR_LEN;
-            const ret = wasm.rekey_command(this.__wbg_ptr, val2, ptr0, len0, val3);
-            var ptr4 = ret[0];
-            var len4 = ret[1];
-            if (ret[3]) {
-                ptr4 = 0; len4 = 0;
-                throw takeFromExternrefTable0(ret[2]);
-            }
-            deferred5_0 = ptr4;
-            deferred5_1 = len4;
-            return getStringFromWasm0(ptr4, len4);
-        } finally {
-            wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
-        }
-    }
-    /**
-     * To put `text` in the file at `path` of the branch `name`, or with no
-     * `text` to take the file out. The branch is at the version `at`, whose record is `record`. `author` and `message` go
-     * into the commit; an empty message says which file changed.
-     * @param {Uint8Array | number[]} seed
-     * @param {number} index
-     * @param {Uint8Array | number[]} ipns
-     * @param {Uint8Array | number[]} head
-     * @param {Uint8Array | number[]} version
-     * @param {string} name
-     * @param {string} at
-     * @param {Uint8Array | number[]} record
-     * @param {string} path
-     * @param {string | null | undefined} text
-     * @param {string} author
-     * @param {string} message
-     * @param {boolean} from_git
-     * @param {number} now
-     * @returns {Rekey}
-     */
-    static edit(seed, index, ipns, head, version, name, at, record, path, text, author, message, from_git, now) {
-        const val12 = +index;
-        const val13 = +from_git;
-        const val14 = +now;
-        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7, ptr8, len8, ptr9, len9, ptr10, len10;
-        try {
-            ptr0 = passArray8ToWasm0(seed, wasm.__wbindgen_malloc);
-            len0 = WASM_VECTOR_LEN;
-            ptr1 = passArray8ToWasm0(ipns, wasm.__wbindgen_malloc);
-            len1 = WASM_VECTOR_LEN;
-            ptr2 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
-            len2 = WASM_VECTOR_LEN;
-            ptr3 = passArray8ToWasm0(version, wasm.__wbindgen_malloc);
-            len3 = WASM_VECTOR_LEN;
-            ptr4 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-            len4 = WASM_VECTOR_LEN;
-            ptr5 = passStringToWasm0(at, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-            len5 = WASM_VECTOR_LEN;
-            ptr6 = passArray8ToWasm0(record, wasm.__wbindgen_malloc);
-            len6 = WASM_VECTOR_LEN;
-            ptr7 = passStringToWasm0(path, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-            len7 = WASM_VECTOR_LEN;
-            ptr8 = isLikeNone(text) ? 0 : passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-            len8 = WASM_VECTOR_LEN;
-            ptr9 = passStringToWasm0(author, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-            len9 = WASM_VECTOR_LEN;
-            ptr10 = passStringToWasm0(message, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-            len10 = WASM_VECTOR_LEN;
-        } catch (e) {
-            if (ptr10) { wasm.__wbindgen_free(ptr10, len10 * 1, 1); }
-            if (ptr9) { wasm.__wbindgen_free(ptr9, len9 * 1, 1); }
-            if (ptr8) { wasm.__wbindgen_free(ptr8, len8 * 1, 1); }
-            if (ptr7) { wasm.__wbindgen_free(ptr7, len7 * 1, 1); }
-            if (ptr6) { wasm.__wbindgen_free(ptr6, len6 * 1, 1); }
-            if (ptr5) { wasm.__wbindgen_free(ptr5, len5 * 1, 1); }
-            if (ptr4) { wasm.__wbindgen_free(ptr4, len4 * 1, 1); }
-            if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
-            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
-            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
-            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
-            throw e;
-        }
-        const ret = wasm.rekey_edit(ptr0, len0, val12, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7, ptr8, len8, ptr9, len9, ptr10, len10, val13, val14);
-        if (ret[2]) {
-            throw takeFromExternrefTable0(ret[1]);
-        }
-        return Rekey.__wrap(ret[0]);
-    }
-    finish() {
-        const ret = wasm.rekey_finish(this.__wbg_ptr);
-        if (ret[1]) {
-            throw takeFromExternrefTable0(ret[0]);
-        }
-    }
-    /**
-     * Of the version these three records name as the latest.
-     * @param {Uint8Array | number[]} seed
-     * @param {number} index
-     * @param {Uint8Array | number[]} ipns
-     * @param {Uint8Array | number[]} head
-     * @param {Uint8Array | number[]} version
-     * @param {string} path
-     * @param {number} now
-     */
-    constructor(seed, index, ipns, head, version, path, now) {
-        const val6 = +index;
-        const val7 = +now;
-        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4;
-        try {
-            ptr0 = passArray8ToWasm0(seed, wasm.__wbindgen_malloc);
-            len0 = WASM_VECTOR_LEN;
-            ptr1 = passArray8ToWasm0(ipns, wasm.__wbindgen_malloc);
-            len1 = WASM_VECTOR_LEN;
-            ptr2 = passArray8ToWasm0(head, wasm.__wbindgen_malloc);
-            len2 = WASM_VECTOR_LEN;
-            ptr3 = passArray8ToWasm0(version, wasm.__wbindgen_malloc);
-            len3 = WASM_VECTOR_LEN;
-            ptr4 = passStringToWasm0(path, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-            len4 = WASM_VECTOR_LEN;
-        } catch (e) {
-            if (ptr4) { wasm.__wbindgen_free(ptr4, len4 * 1, 1); }
-            if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
-            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
-            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
-            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
-            throw e;
-        }
-        const ret = wasm.rekey_new(ptr0, len0, val6, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, val7);
-        if (ret[2]) {
-            throw takeFromExternrefTable0(ret[1]);
-        }
-        this.__wbg_ptr = ret[0];
-        RekeyFinalization.register(this, this.__wbg_ptr, this);
-        return this;
-    }
-    /**
-     * `{body, seq, version, n}` for `POST /api/v1/publish/batch`, or nothing
-     * when the branch needs no new version.
-     * @param {number} now
-     * @returns {any}
-     */
-    next(now) {
-        const ret = wasm.rekey_next(this.__wbg_ptr, now);
-        if (ret[2]) {
-            throw takeFromExternrefTable0(ret[1]);
-        }
-        return takeFromExternrefTable0(ret[0]);
-    }
-    /**
-     * @param {number} max
-     * @returns {Uint32Array}
-     */
-    pack(max) {
-        const ret = wasm.rekey_pack(this.__wbg_ptr, max);
-        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
-        return v1;
-    }
-    /**
-     * `[sealed, all]`.
-     * @returns {Uint32Array}
-     */
-    progress() {
-        const ret = wasm.rekey_progress(this.__wbg_ptr);
-        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
-        return v1;
-    }
-    /**
-     * @param {number} now
-     * @returns {any}
-     */
-    publish(now) {
-        const ret = wasm.rekey_publish(this.__wbg_ptr, now);
-        if (ret[2]) {
-            throw takeFromExternrefTable0(ret[1]);
-        }
-        return takeFromExternrefTable0(ret[0]);
-    }
-    /**
-     * @param {string} cid
-     * @param {Uint8Array | number[]} bytes
-     */
-    put(cid, bytes) {
-        let ptr0, len0, ptr1, len1;
-        try {
-            ptr0 = passStringToWasm0(cid, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-            len0 = WASM_VECTOR_LEN;
-            ptr1 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
-            len1 = WASM_VECTOR_LEN;
-        } catch (e) {
-            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
-            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
-            throw e;
-        }
-        const ret = wasm.rekey_put(this.__wbg_ptr, ptr0, len0, ptr1, len1);
-        if (ret[1]) {
-            throw takeFromExternrefTable0(ret[0]);
-        }
-    }
-    /**
-     * Bytes sealed and not yet in a stream.
-     * @returns {number}
-     */
-    waiting() {
-        const ret = wasm.rekey_waiting(this.__wbg_ptr);
-        return ret;
-    }
-    /**
-     * @param {number} max
-     * @returns {string[]}
-     */
-    want(max) {
-        const ret = wasm.rekey_want(this.__wbg_ptr, max);
-        if (ret[3]) {
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        var v1 = getArrayJsValueFromWasm0(ret[0], ret[1]);
-        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
-        return v1;
-    }
-}
-if (Symbol.dispose) Rekey.prototype[Symbol.dispose] = Rekey.prototype.free;
-
 /**
  * One version, verified, opened with an [`Access`], and the blocks fetched
  * for it so far. JavaScript fetches blocks; every one is hash-checked
@@ -1313,17 +695,6 @@ export class Version {
         const ptr0 = passStringToWasm0(path, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.version_findings(this.__wbg_ptr, ptr0, len0);
-        if (ret[2]) {
-            throw takeFromExternrefTable0(ret[1]);
-        }
-        return takeFromExternrefTable0(ret[0]);
-    }
-    /**
-     * What the pin is a fork of, `{pin, version}`, or nothing.
-     * @returns {any}
-     */
-    forked() {
-        const ret = wasm.version_forked(this.__wbg_ptr);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
@@ -1551,28 +922,6 @@ export function b64url_encode(b) {
 }
 
 /**
- * @param {string} cid_s
- * @param {Uint8Array | number[]} bytes
- */
-export function check_block(cid_s, bytes) {
-    let ptr0, len0, ptr1, len1;
-    try {
-        ptr0 = passStringToWasm0(cid_s, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len0 = WASM_VECTOR_LEN;
-        ptr1 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
-        len1 = WASM_VECTOR_LEN;
-    } catch (e) {
-        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
-        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
-        throw e;
-    }
-    const ret = wasm.check_block(ptr0, len0, ptr1, len1);
-    if (ret[1]) {
-        throw takeFromExternrefTable0(ret[0]);
-    }
-}
-
-/**
  * Why an operation can never be applied; nothing when it can.
  * @param {any} op
  * @returns {string | undefined}
@@ -1614,32 +963,6 @@ export function find_index(s, pin_id, limit) {
         throw takeFromExternrefTable0(ret[1]);
     }
     return ret[0] === Number.MAX_SAFE_INTEGER ? undefined : ret[0];
-}
-
-/**
- * A short fingerprint of a version CID for the "sealed" state.
- * @param {string} cid_s
- * @returns {string}
- */
-export function fingerprint(cid_s) {
-    let deferred3_0;
-    let deferred3_1;
-    try {
-        const ptr0 = passStringToWasm0(cid_s, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.fingerprint(ptr0, len0);
-        var ptr2 = ret[0];
-        var len2 = ret[1];
-        if (ret[3]) {
-            ptr2 = 0; len2 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred3_0 = ptr2;
-        deferred3_1 = len2;
-        return getStringFromWasm0(ptr2, len2);
-    } finally {
-        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
-    }
 }
 
 /**
@@ -1882,41 +1205,6 @@ export function lang_for(name, text) {
 }
 
 /**
- * @returns {any}
- */
-export function langs() {
-    const ret = wasm.langs();
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
-    }
-    return takeFromExternrefTable0(ret[0]);
-}
-
-/**
- * @param {string} old
- * @param {string} _new
- * @returns {any}
- */
-export function line_diff(old, _new) {
-    let ptr0, len0, ptr1, len1;
-    try {
-        ptr0 = passStringToWasm0(old, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len0 = WASM_VECTOR_LEN;
-        ptr1 = passStringToWasm0(_new, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len1 = WASM_VECTOR_LEN;
-    } catch (e) {
-        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
-        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
-        throw e;
-    }
-    const ret = wasm.line_diff(ptr0, len0, ptr1, len1);
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
-    }
-    return takeFromExternrefTable0(ret[0]);
-}
-
-/**
  * The branches and tags of a pin this seed owns, opened from its sealed
  * names. Names that lead to no commit are left out.
  * @param {Uint8Array | number[]} s
@@ -1967,42 +1255,6 @@ export function pin_id(s, index) {
         const ptr0 = passArray8ToWasm0(s, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.pin_id(ptr0, len0, val2);
-        var ptr3 = ret[0];
-        var len3 = ret[1];
-        if (ret[3]) {
-            ptr3 = 0; len3 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred4_0 = ptr3;
-        deferred4_1 = len3;
-        return getStringFromWasm0(ptr3, len3);
-    } finally {
-        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
-    }
-}
-
-/**
- * The address of a pin: its owner's page.
- * @param {string} base
- * @param {string} pin_id
- * @returns {string}
- */
-export function pin_link(base, pin_id) {
-    let deferred4_0;
-    let deferred4_1;
-    try {
-        let ptr0, len0, ptr1, len1;
-        try {
-            ptr0 = passStringToWasm0(base, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-            len0 = WASM_VECTOR_LEN;
-            ptr1 = passStringToWasm0(pin_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-            len1 = WASM_VECTOR_LEN;
-        } catch (e) {
-            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
-            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
-            throw e;
-        }
-        const ret = wasm.pin_link(ptr0, len0, ptr1, len1);
         var ptr3 = ret[0];
         var len3 = ret[1];
         if (ret[3]) {
@@ -2148,37 +1400,6 @@ export function prepare_passkeys(s, origin, now) {
 }
 
 /**
- * Ask what the instance holds of the timestamps of a pin.
- * @param {Uint8Array | number[]} s
- * @param {number} index
- * @param {string} origin
- * @param {number} now
- * @returns {Uint8Array}
- */
-export function prepare_proof_read(s, index, origin, now) {
-    const val3 = +index;
-    const val4 = +now;
-    let ptr0, len0, ptr1, len1;
-    try {
-        ptr0 = passArray8ToWasm0(s, wasm.__wbindgen_malloc);
-        len0 = WASM_VECTOR_LEN;
-        ptr1 = passStringToWasm0(origin, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len1 = WASM_VECTOR_LEN;
-    } catch (e) {
-        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
-        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
-        throw e;
-    }
-    const ret = wasm.prepare_proof_read(ptr0, len0, val3, ptr1, len1, val4);
-    if (ret[3]) {
-        throw takeFromExternrefTable0(ret[2]);
-    }
-    var v5 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
-    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-    return v5;
-}
-
-/**
  * Build a publish. For a new version, pass the pin's current IPNS record,
  * head record and latest version record: they are verified here before
  * anything is signed on top of them. For a new pin pass empty arrays.
@@ -2227,41 +1448,6 @@ export function prepare_publish(s, index, text, lang, title, ipns, head, version
         throw takeFromExternrefTable0(ret[1]);
     }
     return takeFromExternrefTable0(ret[0]);
-}
-
-/**
- * Ask the instance to have this version of a pin stamped.
- * @param {Uint8Array | number[]} s
- * @param {number} index
- * @param {string} origin
- * @param {string} version_cid
- * @param {number} now
- * @returns {Uint8Array}
- */
-export function prepare_stamp(s, index, origin, version_cid, now) {
-    const val4 = +index;
-    const val5 = +now;
-    let ptr0, len0, ptr1, len1, ptr2, len2;
-    try {
-        ptr0 = passArray8ToWasm0(s, wasm.__wbindgen_malloc);
-        len0 = WASM_VECTOR_LEN;
-        ptr1 = passStringToWasm0(origin, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len1 = WASM_VECTOR_LEN;
-        ptr2 = passStringToWasm0(version_cid, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len2 = WASM_VECTOR_LEN;
-    } catch (e) {
-        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
-        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
-        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
-        throw e;
-    }
-    const ret = wasm.prepare_stamp(ptr0, len0, val4, ptr1, len1, ptr2, len2, val5);
-    if (ret[3]) {
-        throw takeFromExternrefTable0(ret[2]);
-    }
-    var v6 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
-    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-    return v6;
 }
 
 /**
@@ -2391,28 +1577,6 @@ export function read_grant(s, index, record) {
 }
 
 /**
- * Whether a share link to `path` ends when `rekeyed` is re-keyed.
- * @param {string} path
- * @param {string} rekeyed
- * @returns {boolean}
- */
-export function rekey_ends(path, rekeyed) {
-    let ptr0, len0, ptr1, len1;
-    try {
-        ptr0 = passStringToWasm0(path, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len0 = WASM_VECTOR_LEN;
-        ptr1 = passStringToWasm0(rekeyed, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len1 = WASM_VECTOR_LEN;
-    } catch (e) {
-        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
-        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
-        throw e;
-    }
-    const ret = wasm.rekey_ends(ptr0, len0, ptr1, len1);
-    return ret !== 0;
-}
-
-/**
  * Possible secrets in one file of a folder.
  * @param {string} path
  * @param {Uint8Array | number[]} data
@@ -2479,32 +1643,6 @@ export function seed_new() {
 }
 
 /**
- * The seed as the 24 words of its recovery phrase.
- * @param {Uint8Array | number[]} s
- * @returns {string}
- */
-export function seed_to_phrase(s) {
-    let deferred3_0;
-    let deferred3_1;
-    try {
-        const ptr0 = passArray8ToWasm0(s, wasm.__wbindgen_malloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.seed_to_phrase(ptr0, len0);
-        var ptr2 = ret[0];
-        var len2 = ret[1];
-        if (ret[3]) {
-            ptr2 = 0; len2 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred3_0 = ptr2;
-        deferred3_1 = len2;
-        return getStringFromWasm0(ptr2, len2);
-    } finally {
-        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
-    }
-}
-
-/**
  * @param {Uint8Array | number[]} s
  * @returns {string}
  */
@@ -2563,30 +1701,6 @@ export function share_link(base, token) {
     } finally {
         wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
     }
-}
-
-/**
- * The changed parts of a text as `diff -u` shows them, three lines around each.
- * @param {string} old
- * @param {string} _new
- * @returns {string[]}
- */
-export function text_hunks(old, _new) {
-    let ptr0, len0, ptr1, len1;
-    try {
-        ptr0 = passStringToWasm0(old, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len0 = WASM_VECTOR_LEN;
-        ptr1 = passStringToWasm0(_new, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len1 = WASM_VECTOR_LEN;
-    } catch (e) {
-        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
-        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
-        throw e;
-    }
-    const ret = wasm.text_hunks(ptr0, len0, ptr1, len1);
-    var v3 = getArrayJsValueFromWasm0(ret[0], ret[1]);
-    wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
-    return v3;
 }
 
 /**
@@ -2668,37 +1782,6 @@ export function verify_ipns(pin_id, bytes, now) {
         throw takeFromExternrefTable0(ret[1]);
     }
     return takeFromExternrefTable0(ret[0]);
-}
-
-/**
- * Check that the child names the parent as one of its parents.
- * @param {string} child_cid
- * @param {Uint8Array | number[]} child
- * @param {string} parent_cid
- * @param {Uint8Array | number[]} parent
- */
-export function verify_link(child_cid, child, parent_cid, parent) {
-    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
-    try {
-        ptr0 = passStringToWasm0(child_cid, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len0 = WASM_VECTOR_LEN;
-        ptr1 = passArray8ToWasm0(child, wasm.__wbindgen_malloc);
-        len1 = WASM_VECTOR_LEN;
-        ptr2 = passStringToWasm0(parent_cid, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len2 = WASM_VECTOR_LEN;
-        ptr3 = passArray8ToWasm0(parent, wasm.__wbindgen_malloc);
-        len3 = WASM_VECTOR_LEN;
-    } catch (e) {
-        if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
-        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
-        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
-        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
-        throw e;
-    }
-    const ret = wasm.verify_link(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3);
-    if (ret[1]) {
-        throw takeFromExternrefTable0(ret[0]);
-    }
 }
 
 /**
@@ -2843,10 +1926,6 @@ function __wbg_get_imports() {
             const ret = Object.entries(arg0);
             return ret;
         },
-        __wbg_fromCodePoint_84793ae8d520c4b9: function() { return handleError(function (arg0) {
-            const ret = String.fromCodePoint(arg0 >>> 0);
-            return ret;
-        }, arguments); },
         __wbg_from_eac91875c8a5ffa4: function(arg0) {
             const ret = Array.from(arg0);
             return ret;
@@ -2998,18 +2077,9 @@ const AccountFinalization = (typeof FinalizationRegistry === 'undefined')
 const AskFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_ask_free(ptr, 1));
-const CompareFinalization = (typeof FinalizationRegistry === 'undefined')
-    ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_compare_free(ptr, 1));
 const FolderFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_folder_free(ptr, 1));
-const ForkFinalization = (typeof FinalizationRegistry === 'undefined')
-    ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_fork_free(ptr, 1));
-const RekeyFinalization = (typeof FinalizationRegistry === 'undefined')
-    ? { register: () => {}, unregister: () => {} }
-    : new FinalizationRegistry(ptr => wasm.__wbg_rekey_free(ptr, 1));
 const VersionFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_version_free(ptr, 1));
@@ -3082,17 +2152,6 @@ function debugString(val) {
         // Per MDN: 'This list of values is exhaustive.'
         // https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/typeof#description
     }
-}
-
-function getArrayJsValueFromWasm0(ptr, len) {
-    ptr = ptr >>> 0;
-    const mem = getDataViewMemory0();
-    const result = [];
-    for (let i = ptr; i < ptr + 4 * len; i += 4) {
-        result.push(wasm.__wbindgen_externrefs.get(mem.getUint32(i, true)));
-    }
-    wasm.__externref_drop_slice(ptr, len);
-    return result;
 }
 
 function getArrayU32FromWasm0(ptr, len) {

@@ -580,9 +580,8 @@ fn pin_pages() {
     assert_eq!(html.matches(&map).count(), 1);
     let html = html.replace(&map, "");
     assert!(!html.contains("<script>") && html.matches("<script").count() == html.matches(r#"src="/static/"#).count(), "only kunai's own scripts, by address");
-    // The way back to the latest version: there on an old one, else hidden.
-    let newer = |hidden: &str| format!(r#"id="newer" href="{path}"{hidden}>"#);
-    assert!(html.contains(&newer(" hidden")), "latest has no newer-version note");
+    // A pin with one version has no menu of versions.
+    assert!(!html.contains(r#"id="versions""#), "one version needs no menu");
     // Raw is still the exact bytes, as plain text.
     let raw = c.get(&latest).send().unwrap();
     assert_eq!((h(&raw, "content-type"), h(&raw, "x-content-type-options")), ("text/plain; charset=utf-8", "nosniff"));
@@ -594,10 +593,13 @@ fn pin_pages() {
     let p2 = prepare_publish(&seed, 0, Some(&state), &d2, kunai_cli::now()).unwrap();
     inst.publish(&p2).unwrap();
     let old = page(&format!("{latest}/v/1")).text().unwrap();
-    assert!(old.contains("<h1>Hello</h1>") && old.contains(&newer("")), "old version links to latest");
+    assert!(
+        old.contains("<h1>Hello</h1>") && old.contains(">v1/2<") && old.contains(&format!(r#"<li data-n="2"><a href="{path}""#)),
+        "old version says so and links to latest"
+    );
     assert!(old.contains(r#"data-n="1""#));
     let new = page(&latest).text().unwrap();
-    assert!(new.contains(&newer(" hidden")) && new.contains(r#"data-n="2""#) && new.contains("Hello again"));
+    assert!(new.contains(">v2<") && new.contains(r#"data-n="2""#) && new.contains("Hello again"));
     let (i2, i1) = (new.find(r#"<li data-n="2""#).unwrap(), new.find(&format!(r#"href="{path}/v/1""#)).unwrap());
     assert!(i2 < i1, "history lists both, newest first");
     // A link that names version 1 shows it with no way to another.
@@ -2101,7 +2103,7 @@ fn a_removed_latest_version_shows_the_newest_remaining() {
     kunai_cli::update(&inst, &seed, &pin, b"four\n", None, &[]).unwrap();
     let html = page(&l).text().unwrap();
     let row3 = html.split("<li data-n=\"3\"").nth(1).expect("version 3 is in the list").split("</li>").next().unwrap();
-    assert!(row3.contains("removed by its author") && !row3.contains("href"), "{row3}");
+    assert!(row3.contains("Removed by its author") && !row3.contains("<a "), "{row3}");
 
     // Remove 4 and 2 as well: the link moves to 1.
     kunai_cli::unpin(&inst, &seed, &pin, Some(4)).unwrap();

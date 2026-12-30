@@ -1,11 +1,11 @@
 // The editor and the pin page in a real browser: publishing with failures
 // and retries, verification that catches a lying server, new versions with
-// their diff, a reader with a link and one without, your pins, unpinning.
+// a reader with a link and one without, your pins, deleting one.
 // Usage: node m5-web.cjs <base-url>
-const { base, person, go, ready, pin: publish, copyShare, newLink, verdict, details, signature, kunai, text, run, clipboard, assert } = require('./lib.cjs');
+const { base, person, go, ready, pin: publish, landed, newLink, unpin, verdict, kunai, text, run, clipboard, assert } = require('./lib.cjs');
 
 const busy = (r) => r.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"busy","message":"server busy"}' });
-const type = (page) => page.textContent('#type-label');
+const kind = (page) => page.getAttribute('#name-icon use', 'href');
 
 run('m5-web', async (browser, ok) => {
   const A = await person(browser);
@@ -15,24 +15,26 @@ run('m5-web', async (browser, ok) => {
   await go(page, '/');
   assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'text');
   assert.strictEqual(await page.locator('#private, #public').count(), 0);
-  assert.match(await page.textContent('.pinrow'), /Only you can open it until you share it/);
-  ok('the home page is a new pin, with the cursor in the text and no choice of private or public');
+  ok('the home page is a new pin, with the cursor in the text');
   await page.fill('#text', 'fn main() {\n    let x = 1;\n}\n');
-  assert.strictEqual(await type(page), 'Rust');
+  assert.strictEqual(await kind(page), '#i-code');
   assert.strictEqual(await page.inputValue('#fname'), 'untitled.rs');
   await page.fill('#text', '{"typed": true}');
-  assert.strictEqual(await type(page), 'JSON');
-  ok('the type follows the text while the name is not chosen');
+  assert.strictEqual(await page.inputValue('#fname'), 'untitled.json');
+  ok('the name follows the text while it is not chosen');
   await page.fill('#fname', 'tool.py');
   await page.fill('#text', '# heading\n\nprose\n');
-  assert.strictEqual(await type(page), 'Python');
-  ok('a name the user chose decides the type, whatever the text looks like');
+  await page.waitForTimeout(400);
+  assert.strictEqual(await page.inputValue('#fname'), 'tool.py');
+  assert.strictEqual(await kind(page), '#i-code');
+  ok('a name the user chose decides the kind, whatever the text looks like');
   await page.fill('#fname', 'x.md');
   await page.fill('#text', '# Title\n\n**bold** <script>alert(1)</script>\n');
   await page.click('#show-preview');
   assert.strictEqual(await page.textContent('#preview h1'), 'Title');
   assert.strictEqual(await page.locator('#preview script').count(), 0);
-  await page.click('#write');
+  await page.click('#show-preview');
+  assert(await page.isVisible('#text') && !(await page.isVisible('#preview')));
   ok('the preview shows what readers will see, sanitized');
 
   // --- Failures
@@ -47,12 +49,11 @@ run('m5-web', async (browser, ok) => {
   await page.waitForSelector('#note[data-status="unpublished"]');
   assert.strictEqual(await page.locator('.landing').count(), 0);
   ok('a failed upload is not shown as pinned');
-  await page.waitForSelector('.landing');
-  const pin1 = await page.getAttribute('.landing', 'data-pin');
-  assert.strictEqual(await clipboard(page), 'mine', 'pinning copies nothing');
-  const link = await copyShare(page);
+  assert.strictEqual(await clipboard(page), 'mine', 'nothing is copied before there is a link');
+  const { pin: pin1, link } = await landed(page);
   assert.strictEqual(await text(link), md1);
-  ok('after two failed uploads it is pinned, and nothing was copied before "Copy share link"');
+  assert.strictEqual(await clipboard(page), link);
+  ok('after two failed uploads it is up, and its link is copied');
   await page.unroute('**/api/v1/publish');
 
   await page.route('**/api/v1/publish', busy);
@@ -60,11 +61,10 @@ run('m5-web', async (browser, ok) => {
   await page.fill('#text', 'second pin, private\n');
   await page.click('#publish');
   await page.waitForSelector('#note[data-status="failed"]');
-  assert.match(await page.textContent('#note'), /Not pinned/);
+  assert.match(await page.textContent('#note'), /Not uploaded/);
   await page.unroute('**/api/v1/publish');
   await page.click('#publish');
-  await page.waitForSelector('.landing');
-  assert.strictEqual(await text(await copyShare(page)), 'second pin, private\n');
+  assert.strictEqual(await text((await landed(page)).link), 'second pin, private\n');
   ok('a publish that fails for good says so; "Try again" pins it');
 
   // A server that asks for a pause gets one.
@@ -81,12 +81,10 @@ run('m5-web', async (browser, ok) => {
   assert(await page.locator('#rendered pre [class^="hl-"]').count(), 'code highlighted');
   let v = await verdict(page);
   assert.deepStrictEqual([v.state, v.words], ['verified', 'Signed and unchanged'], v.problem);
-  await signature(page);
-  await page.click('#verified details summary');
-  await page.click('#show-verified');
-  assert.strictEqual(await page.textContent('#verified-text'), md1);
-  assert(await page.$eval('#rendered', (e) => e.hidden));
-  ok('the page renders Markdown and code, and can show exactly the text that was checked');
+  await page.click('#copy-text');
+  await page.waitForSelector('#copy-text[data-said]');
+  assert.strictEqual(await clipboard(page), md1);
+  ok('the page renders Markdown and code, and copies exactly the text that was checked');
 
   const info = await (await fetch(`${base}/api/v1/pins/${pin1}`)).json();
   const block = `**/ipfs/${info.versions[0].content_cid}`;
@@ -113,51 +111,38 @@ run('m5-web', async (browser, ok) => {
   await B.page.unroute(at);
   ok('a page that misdescribes the version fails the check');
 
-  // --- A new version, with its diff
+  // --- A new version
   await go(page, `/p/${pin1}`);
-  await page.click('#new-version-link');
-  await page.waitForSelector('#compose-versions:not([hidden])');
+  await page.click('#new-version');
+  await page.waitForSelector('html[data-change=""]', { state: 'attached' });
   assert.strictEqual(await page.inputValue('#text'), md1);
   assert.strictEqual(await page.inputValue('#fname'), 'first.md');
-  assert.strictEqual(await page.textContent('#from-v') + await page.textContent('#to-v'), 'v1v2');
-  ok('"New version" opens the editor with the text and name');
+  assert.strictEqual(await page.textContent('#to-v'), 'v2');
+  ok('the pencil opens the editor with the text and name');
   await page.click('#publish');
   await page.waitForSelector('#note[data-note="same"]');
-  ok('pinning an unchanged text makes no version');
+  ok('publishing an unchanged text makes no version');
   const md2 = `${md1.replace('Hello **world**.', 'Hello **everyone**.')}\nA new line.\n`;
   await page.fill('#text', md2);
-  await page.waitForFunction(() => document.querySelector('#draft-diff').textContent === '+3 −1');
-  await page.click('#draft-diff');
-  const diff = await page.$$eval('#diff .diffs > div', (ds) => ds.map((d) => [d.className, d.querySelector('code')?.textContent]));
-  assert(diff.some(([c, t]) => c === 'del' && t === 'Hello **world**.'), JSON.stringify(diff));
-  assert(diff.some(([c, t]) => c === 'add' && t === 'Hello **everyone**.'));
-  assert(diff.some(([c, t]) => c === 'add' && t === 'A new line.'));
-  assert.strictEqual(await text(link), md1, 'nothing pinned yet');
-  assert.strictEqual((await page.textContent('#publish')).trim(), 'Pin v2');
+  assert.strictEqual(await text(link), md1, 'nothing published yet');
+  assert.strictEqual(await page.getAttribute('#publish', 'aria-label'), 'Publish version 2');
   await page.click('#publish');
-  await page.waitForSelector('.landing');
-  assert.match(await page.textContent('.landing h1'), /Pinned as v2/);
+  await page.waitForURL(`${base}/p/${pin1}`);
   assert.strictEqual(await text(link), md2);
-  ok('the diff is there before pinning; then the link serves version 2');
+  ok('a new version is published, and the link serves it');
 
   await go(page, `/p/${pin1}/v/1`);
-  await page.waitForSelector('#newer:visible');
-  assert.strictEqual(await page.textContent('#newer'), 'Back to latest');
-  assert.strictEqual(await page.getAttribute('#newer', 'href'), `/p/${pin1}`);
   assert.strictEqual((await verdict(page)).state, 'verified');
-  await go(page, `/p/${pin1}`);
-  assert.strictEqual(await page.locator('#newer:visible').count(), 0);
-  assert.deepStrictEqual(await page.$$eval('#history li', (ls) => ls.map((l) => l.dataset.n)), ['2', '1']);
-  await details(page);
-  await page.waitForFunction(() => document.querySelector('#history li .diff').textContent === '+3 −1');
-  ok('version 1 leads back to the latest; the panel lists both with what changed');
+  assert.strictEqual((await page.innerText('#versions summary')).trim(), 'v1/2');
+  assert.deepStrictEqual(await page.$$eval('#history li a', (ls) => ls.map((l) => l.getAttribute('href'))), [`/p/${pin1}`, `/p/${pin1}`].map((h, i) => (i ? `${h}/v/1` : h)));
+  ok('version 1 says that it is an older one, and its menu leads to the latest');
 
   // --- A pin nobody else has a link to
   const { pin: pin3, own: own3 } = await publish(page, 'plan.md', '# Launch plan\n\nShip on **Tuesday**.\n', { share: false });
   await go(page, own3);
   await page.waitForSelector('#rendered[data-source="browser"] h1');
   assert.strictEqual(await page.textContent('#pin-title'), 'plan.md');
-  assert(await page.isVisible('#new-version-link'));
+  assert(await page.isVisible('#new-version'));
   ok('the owner reads their own pin at its address, opened in the browser');
   const said = [];
   for (const u of [own3, `${own3}/files/x`, '/p/nothing']) {
@@ -174,7 +159,7 @@ run('m5-web', async (browser, ok) => {
   assert.strictEqual(await B.page.textContent('#rendered h1'), 'Launch plan');
   assert.strictEqual(await B.page.textContent('#rendered strong'), 'Tuesday');
   assert.strictEqual((await verdict(B.page)).state, 'verified');
-  assert.strictEqual(await B.page.locator('#new-version-link:visible, #unpin:visible, #new-link:visible').count(), 0);
+  assert.strictEqual(await B.page.locator('#new-version:visible, #unpin:visible, #share-open:visible').count(), 0);
   assert.strictEqual(await (await kunai(B.page)).evaluate(async (k) => (await k.getSeed()) ?? null), null);
   ok('a reader with a link sees it, checked; no owner actions, and reading makes no key on their device');
 
@@ -188,33 +173,17 @@ run('m5-web', async (browser, ok) => {
   await go(page, '/me');
   await page.waitForSelector('#ways:not([hidden])');
   assert.match(await page.textContent('#ways'), /No way back into this account/);
-  await page.waitForFunction(() => document.querySelector('#plan dl'));
-  await page.click('#plan-group summary');
-  assert.match(await page.textContent('#plan-group .line'), /Free.*\d+% of .* used/);
-  assert.match(await page.textContent('#plan-group'), /4 pins.*up to 25 share links a pin/s);
-  assert.match(await page.textContent('#plan'), /Largest file\s*25 MiB/);
-  assert.match(await page.textContent('#plan'), /Pins linked to this account\s*0/);
+  await page.waitForFunction(() => document.querySelector('#plan-pct').textContent);
+  assert.match(await page.textContent('#plan-group'), /Free.* \/ 1 GiB/s);
   ok('the account page shows the plan and its use, from a request signed in the browser');
 
-  // --- Unpinning
-  await go(page, `/p/${pin1}/v/1`);
-  await details(page);
-  await page.click('#unpin');
-  await page.click('#unpin-version');
-  await page.waitForURL(`${base}/p/${pin1}`);
-  await ready(page);
-  assert.strictEqual((await fetch(`${link}/v/1/raw`)).status, 404);
-  assert.match(await page.textContent('#history li[data-n="1"]'), /unpinned|removed/i);
-  assert.strictEqual((await verdict(page)).state, 'verified');
-  ok('one version can be unpinned; the history says so and still checks out');
-  await details(page);
-  await page.click('#unpin');
-  await page.click('#unpin-pin');
-  await page.waitForURL(`${base}/pins`);
+  // --- Deleting
+  await go(page, `/p/${pin1}`);
+  await unpin(page);
   await ready(page);
   assert.strictEqual((await fetch(link, { headers: { accept: 'text/plain' } })).status, 404);
   assert(!(await page.textContent('#pinlist')).includes('first.md'));
-  ok('a whole pin can be unpinned: its links end, and it leaves the list');
+  ok('a pin is deleted: its links end, and it leaves the list');
 
   A.clean();
   B.clean();

@@ -335,7 +335,14 @@ fn an_upload_goes_on_where_it_was_cut() {
     }
     c.kill().unwrap();
     c.wait().unwrap();
-    // What the server has read by now is stored; ask until that stands still.
+    // What it had sent may still be on its way, for longer than the wait below
+    // when the disk is slow, and would count as sent by the next one.
+    let start = Instant::now();
+    while s.open.load(Ordering::SeqCst) > 0 {
+        assert!(start.elapsed() < Duration::from_secs(60), "the server still reads what the killed command sent");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // What the server has read is stored; ask until that stands still.
     let seed = Seed::from_text(std::fs::read_to_string(s.at("owner/seed")).unwrap().trim()).unwrap();
     let inst = Instance::new(&s.base);
     let stored = || inst.usage(&seed, Some(0)).unwrap()["usage"]["staged_bytes"].as_u64().unwrap();

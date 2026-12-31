@@ -43,6 +43,8 @@ pub struct Srv {
     pub sent: Arc<AtomicU64>,
     /// Bytes the server was sent.
     pub got: Arc<AtomicU64>,
+    /// Connections to the server through which bytes may still come or go.
+    pub open: Arc<AtomicUsize>,
     pub home: tempfile::TempDir,
 }
 
@@ -96,16 +98,28 @@ pub fn front(cfg: &Config, l: TcpListener) -> Arc<Front> {
     f
 }
 
-/// Copies both ways. Counts what comes back from `to`, and what goes there.
-pub fn relay(l: TcpListener, to: std::net::SocketAddr) -> (Arc<AtomicU64>, Arc<AtomicU64>) {
-    let (sent, got) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
-    let (s2, g2) = (sent.clone(), got.clone());
+/// Copies both ways. Counts what comes back from `to`, what goes there, and
+/// the connections that are not over.
+pub fn relay(l: TcpListener, to: std::net::SocketAddr) -> (Arc<AtomicU64>, Arc<AtomicU64>, Arc<AtomicUsize>) {
+    /// Counted down when both directions have ended.
+    struct Open(Arc<AtomicUsize>);
+    impl Drop for Open {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    let (sent, got, open) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (s2, g2, o2) = (sent.clone(), got.clone(), open.clone());
     std::thread::spawn(move || {
         for c in l.incoming().flatten() {
             let Ok(s) = TcpStream::connect(to) else { continue };
             let (mut cr, mut sw) = (c.try_clone().unwrap(), s.try_clone().unwrap());
             let got = g2.clone();
+            o2.fetch_add(1, Ordering::SeqCst);
+            let up = Arc::new(Open(o2.clone()));
+            let down = up.clone();
             std::thread::spawn(move || {
+                let _up = up;
                 let mut buf = [0u8; 65536];
                 while let Ok(n) = cr.read(&mut buf) {
                     if n == 0 || sw.write_all(&buf[..n]).is_err() {
@@ -117,6 +131,7 @@ pub fn relay(l: TcpListener, to: std::net::SocketAddr) -> (Arc<AtomicU64>, Arc<A
             });
             let (mut sr, mut cw, sent) = (s, c, s2.clone());
             std::thread::spawn(move || {
+                let _down = down;
                 let mut buf = [0u8; 65536];
                 while let Ok(n) = sr.read(&mut buf) {
                     if n == 0 || cw.write_all(&buf[..n]).is_err() {
@@ -128,7 +143,7 @@ pub fn relay(l: TcpListener, to: std::net::SocketAddr) -> (Arc<AtomicU64>, Arc<A
             });
         }
     });
-    (sent, got)
+    (sent, got, open)
 }
 
 pub fn start(tweak: impl FnOnce(&mut Config)) -> Srv {
@@ -141,7 +156,7 @@ pub fn start(tweak: impl FnOnce(&mut Config)) -> Srv {
     cfg.block_url = Some(format!("http://{}", blocks.local_addr().unwrap()));
     tweak(&mut cfg);
     std::fs::create_dir_all(&cfg.data).unwrap();
-    let (sent, got) = relay(public, server.local_addr().unwrap());
+    let (sent, got, open) = relay(public, server.local_addr().unwrap());
     server.set_nonblocking(true).unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     let c = cfg.clone();
@@ -154,7 +169,7 @@ pub fn start(tweak: impl FnOnce(&mut Config)) -> Srv {
     });
     rx.recv().unwrap();
     let front = front(&cfg, blocks);
-    Srv { base, cfg, front, sent, got, home }
+    Srv { base, cfg, front, sent, got, open, home }
 }
 
 pub struct Out {

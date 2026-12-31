@@ -34,6 +34,15 @@ function watch() {
   window.moved = [];
   const at = (r) => `${Math.round(r.x)},${Math.round(r.y)}`;
   new PerformanceObserver((l) => { for (const e of l.getEntries()) window.moved.push(`${e.value.toFixed(4)} ${e.sources.map((x) => `${x.node?.id || x.node?.className || x.node?.nodeName}: ${at(x.previousRect)} > ${at(x.currentRect)}`).join('; ')}`); }).observe({ type: 'layout-shift', buffered: true });
+  // The browser's own number leaves out a box that only gets less tall.
+  let was = null;
+  const look = () => {
+    const tall = document.querySelector('#text')?.getBoundingClientRect().height;
+    if (was && tall !== was) window.moved.push(`#text: ${was} > ${tall} tall`);
+    was = tall;
+    requestAnimationFrame(look);
+  };
+  requestAnimationFrame(look);
 }
 
 run('s17-pieces', async (browser, ok) => {
@@ -45,7 +54,7 @@ run('s17-pieces', async (browser, ok) => {
     ['home', '/', [1440, 390]],
   ]) {
     const html = await (await fetch(base + to, { headers: { accept: 'text/html' } })).text();
-    const cuts = [...new Set([...html.slice(html.indexOf('<body')).matchAll(/<(div|main|aside|nav|header|h1|p|ul|section|button|textarea)\b[^>]*>/g)].map((m) => m[0]))];
+    const cuts = [...new Set([...html.slice(html.indexOf('<body')).matchAll(/<(?:div|main|aside|nav|header|h1|p|ul|section|button|textarea|svg\b[^>]*><use)\b[^>]*>/g)].map((m) => m[0]))];
     assert(cuts.length > 10, `${name}: only ${cuts.length} places to cut`);
     const bad = [];
     await Promise.all(looks.map(async (width) => {

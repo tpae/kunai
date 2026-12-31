@@ -48,7 +48,8 @@ services:
   minio:
     image: $MIMG
     entrypoint: $MINIO
-    healthcheck: { disable: true }
+    # \`up --wait\` refuses a container whose check is turned off.
+    healthcheck: { test: ["CMD", "minio", "--version"], interval: 2s }
     environment: { MINIO_ROOT_USER: kunaitest, MINIO_ROOT_PASSWORD: kunaitestsecret, MINIO_UPDATE: "off" }
     ports: ["127.0.0.1:$((PORT + 2)):9000"]
     $MNT

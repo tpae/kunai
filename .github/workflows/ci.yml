@@ -103,6 +103,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 180 # with nothing in the cache it was still compiling after 60
     steps:
+      # What the runner has for Android, .NET and Haskell is most of a small disk. Without
+      # this the large files of gate s8 filled it, and kunai refused new pins.
+      - &room
+        name: Room on the disk
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h /
       - uses: actions/checkout@v4
       - *rust
       - *cache
@@ -147,6 +154,7 @@ jobs:
       matrix:
         gate: [web, "1", "2", "3", "4", "5", "6", "7", fixes, i2m0, i2b, i2c, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s17, s18]
     steps:
+      - *room
       - uses: actions/checkout@v4
         # Gate s5 clones the repository, which a shallow checkout refuses, and
         # gate s17 builds the code of before it.

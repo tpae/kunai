@@ -4125,6 +4125,7 @@ A 304 may unwrap no key, and which branch or tag a link follows is sealed with t
 - The browser may paint a page before all of it has come. For a share link that is wanted, since the text can be read. But the details come after the text, and with them open the text moved 150 px aside: 2 of 13 looks at that page, on the code of before as well.
 - Waiting for the whole page (`rel="expect"`) would put off the text of a long pin on a slow line. So the style sheet keeps the details' place until they are there, and does not draw a row of buttons that is half read. `tests/browser/s17-pieces.cjs` cuts the page before each of its elements.
 - The pages that begin as an outline do wait for their end: it is a few kilobytes, and there is nothing to read in half an outline. Home does not wait. There it cost 8 ms with the processor slowed four times.
+- So home keeps the place of its row of buttons, and draws the three icons of the empty field when the page is there. CI painted it with two of the three on 2026-12-31: the test had cut before elements, but not between icons, and the browser's number for what moves leaves out a field that only gets less tall.
 - Whether an element is the last one so far cannot be asked with `:last-child`: Chromium matches it only when the parent has been read to its end. `:not(:has(~ .next))` can.
 
 ## The small web app

@@ -153,6 +153,10 @@ impl World {
             .env("KUNAI_CONFIG_DIR", self.t.path().join(if owner { "owner" } else { "reader" }))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            // git tidies up after a fetch, and does not wait for that: the next command, such as
+            // fsck, would find packs that are being replaced.
+            .envs([("GIT_CONFIG_COUNT", "2"), ("GIT_CONFIG_KEY_0", "maintenance.autoDetach"), ("GIT_CONFIG_VALUE_0", "false")])
+            .envs([("GIT_CONFIG_KEY_1", "gc.autoDetach"), ("GIT_CONFIG_VALUE_1", "false")])
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_AUTHOR_DATE", format!("{tick} +0200"))
             .env("GIT_COMMITTER_DATE", format!("{tick} -0330"));

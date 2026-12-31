@@ -238,7 +238,7 @@ li[data-kind="dir"] .row>svg{color:var(--gff)}
 #preview :is(.doc,pre.plain){padding:22px 24px 40px}
 #preview #rendered,#preview .view-as{margin:14px}
 #note .alert{border-width:1px 0 0}
-.pinrow{padding:8px;border-top:1px solid var(--g1f);display:flex;align-items:center}
+.pinrow{min-height:61px;padding:8px;border-top:1px solid var(--g1f);display:flex;align-items:center}
 .pinrow select{margin-right:8px;border-color:transparent}
 .pinrow select:hover{border-color:var(--g3a)}
 
@@ -393,8 +393,10 @@ html:is(:not([data-rows]),[data-rows="0"]) .outline.pins,html[data-rows="1"] .ou
 html[data-own="wait"] :is(.pinbar,#content){visibility:hidden}
 html[data-own="wait"] .outline.page{position:absolute;inset:0 0 auto;max-width:860px;margin:0 auto}
 /* A page is painted as soon as its first words are there. A row of buttons that
-   is still being read is not drawn, so that none moves. */
-#top:not(:has(~#main)) .ib,[data-page="pin"] .pinbar:not(:has(~#content)),main:not(:has(~#end)) .pinrow{visibility:hidden}
+   is still being read is not drawn, so that none moves. The home page's has its
+   place from the start, so that the text field above it keeps its height. */
+#top:not(:has(~#main)) .ib,[data-page="pin"] .pinbar:not(:has(~#content)),main:not(:has(~#end)) :is(.pinrow,.hint){visibility:hidden}
+.card:not(:has(.pinrow)){padding-bottom:61px}
 /* A new version of a pin: its text comes from the pin, so the field is empty
    until it is there, and what does not apply is not shown first. */
 html[data-change] :is(#pick-files,#pick-folder,#ends,.hint){display:none}

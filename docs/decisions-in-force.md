@@ -394,6 +394,9 @@ line says what is left. What was replaced as a whole is not here.
 - **D308**: The alert for a replica that is behind compares changes with uploads, because Litestream does not count its errors.
 - **D318**: The browser runs the same C zstd as the CLI, so building its module needs clang 18.
 - **D397**: kunai is under the MIT licence; the notices of the libraries in it are still to be gathered before the first release.
+- **D422** *(in part)*: kunai.io on a server of its own is behind Caddy on the host's network.
+- **D423**: On Fly.io, kunai and Kubo are two containers of one Machine, which do not start unless both see its disk.
+- **D424**: A merge into `main` deploys kunai.io once the fast jobs of CI have passed; the slow gates do not hold it up.
 
 ## Tests, measurements and tools
 

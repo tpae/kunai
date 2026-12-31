@@ -169,6 +169,10 @@ fn git_in(dir: &Path, who: &Who, args: &[&str]) -> Out {
         .env("HOME", &home)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        // git tidies up after a fetch, and does not wait for that: the next command, such as
+        // fsck, would find packs that are being replaced.
+        .envs([("GIT_CONFIG_COUNT", "2"), ("GIT_CONFIG_KEY_0", "maintenance.autoDetach"), ("GIT_CONFIG_VALUE_0", "false")])
+        .envs([("GIT_CONFIG_KEY_1", "gc.autoDetach"), ("GIT_CONFIG_VALUE_1", "false")])
         .env("KUNAI_CONFIG_DIR", cfg.path().join(format!("kunai-{}", who.seed.is_some())))
         .env("GIT_AUTHOR_NAME", "A U Thor")
         .env("GIT_AUTHOR_EMAIL", "author@example.test")

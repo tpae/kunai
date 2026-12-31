@@ -42,11 +42,12 @@ fn traced(s: &Server, f: impl FnOnce()) -> Vec<Did> {
     f();
     std::thread::sleep(Duration::from_millis(200));
     unsafe { libc::kill(t.id() as i32, libc::SIGINT) };
-    drop(e);
+    let mut said = String::new();
+    std::io::Read::read_to_string(&mut e, &mut said).unwrap();
     t.wait().unwrap();
     let text = std::fs::read_to_string(&out).unwrap();
     let v = parse(&text);
-    assert!(v.iter().any(|d| matches!(d, Did::Answered(_))), "no answer in the trace:\n{text}");
+    assert!(v.iter().any(|d| matches!(d, Did::Answered(_))), "no answer in the trace:\n{text}\nstrace said: {}{said}", b[0] as char);
     v
 }
 

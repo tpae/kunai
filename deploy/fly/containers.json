@@ -1,0 +1,43 @@
+{
+  "containers": [
+    {
+      "name": "kubo",
+      "image": "ipfs/kubo:v0.41.0",
+      "user": "root",
+      "restart": { "policy": "always" },
+      "env": { "IPFS_PROFILE": "server", "KUNAI_PUBLIC_URL": "https://kunai.io" },
+      "entrypoint": ["/bin/sh", "/etc/kunai/kubo.sh"],
+      "files": [
+        { "guest_path": "/etc/kunai/kubo.sh", "local_path": "deploy/fly/kubo.sh" },
+        { "guest_path": "/container-init.d/001-kunai.sh", "local_path": "deploy/kubo-init/001-kunai.sh" },
+        { "guest_path": "/container-init.d/002-fly.sh", "local_path": "deploy/fly/002-fly.sh" }
+      ],
+      "healthchecks": [
+        {
+          "name": "ipfs",
+          "interval": 30,
+          "timeout": 10,
+          "grace_period": 60,
+          "exec": { "command": ["ipfs", "--api=/ip4/127.0.0.1/tcp/5001", "id"] }
+        }
+      ]
+    },
+    {
+      "name": "kunai",
+      "user": "root",
+      "restart": { "policy": "always" },
+      "depends_on": [{ "name": "kubo", "condition": "healthy" }],
+      "entrypoint": ["/bin/sh", "/etc/kunai/run.sh"],
+      "cmd": ["serve"],
+      "secrets": [
+        { "env_var": "AWS_ACCESS_KEY_ID", "name": "AWS_ACCESS_KEY_ID" },
+        { "env_var": "AWS_SECRET_ACCESS_KEY", "name": "AWS_SECRET_ACCESS_KEY" }
+      ],
+      "files": [
+        { "guest_path": "/etc/kunai/run.sh", "local_path": "deploy/fly/run.sh" },
+        { "guest_path": "/etc/kunai/kunai.env", "local_path": "deploy/fly/kunai.env" },
+        { "guest_path": "/etc/kunai/plans.toml", "local_path": "deploy/kunai.io.plans.toml" }
+      ]
+    }
+  ]
+}

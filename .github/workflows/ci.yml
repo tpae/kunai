@@ -15,10 +15,12 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Never on main: a deploy that is cut off can leave the instance down.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
-  RUSTUP_TOOLCHAIN: "1.97.0"
+  # The one that built the committed WebAssembly: another gives other bytes (D233).
+  RUSTUP_TOOLCHAIN: "1.100.1"
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   # A runner's disk is small, and is often fuller than an instance's may be.
@@ -69,18 +71,49 @@ jobs:
       - uses: actions/checkout@v4
       - *rust
       - *cache
+      # crates/kunai-server/tests/durable.rs reads the server's system calls. A runner lets
+      # strace see only what strace itself started.
+      - &strace
+        name: strace may attach
+        run: sudo sysctl -w kernel.yama.ptrace_scope=0
       - run: scripts/verify.sh debug
+
+  # What is merged into main goes to kunai.io (docs/runbook-fly.md). It waits for the
+  # fast jobs, which run every test once, and not for the hours of the slow ones.
+  deploy:
+    name: "deploy kunai.io"
+    needs: [lint, deps, debug]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    concurrency: { group: deploy-kunai-io, cancel-in-progress: false }
+    steps:
+      - uses: actions/checkout@v4
+      # By commit and not by tag: the next step holds the key to the instance.
+      - uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # v1
+        with: { version: 0.5.45 }
+      - run: scripts/deploy-fly.sh
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
 
   release:
     name: "slow: every test, release"
     needs: lint
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 180 # with nothing in the cache it was still compiling after 60
     steps:
+      # What the runner has for Android, .NET and Haskell is most of a small disk. Without
+      # this the large files of gate s8 filled it, and kunai refused new pins.
+      - &room
+        name: Room on the disk
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h /
       - uses: actions/checkout@v4
       - *rust
       - *cache
+      - *strace
       - run: scripts/verify.sh release
 
   # Half a minute for each target, from the corpus in fuzz/. Long runs are by
@@ -121,6 +154,7 @@ jobs:
       matrix:
         gate: [web, "1", "2", "3", "4", "5", "6", "7", fixes, i2m0, i2b, i2c, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s17, s18]
     steps:
+      - *room
       - uses: actions/checkout@v4
         # Gate s5 clones the repository, which a shallow checkout refuses, and
         # gate s17 builds the code of before it.
@@ -132,4 +166,5 @@ jobs:
           scripts/setup.sh
           scripts/setup.sh --env | sed 's/^export //' >> "$GITHUB_ENV"
           echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
+      - *strace
       - run: scripts/verify.sh "${{ matrix.gate }}"

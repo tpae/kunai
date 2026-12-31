@@ -1,0 +1,14 @@
+# TLS in front of kunai-server (compose.https.yaml).
+{
+	admin off
+	# A share link's address holds its token. There is no access log, and Caddy's
+	# errors name the address of the request, so they are left out as well.
+	log default {
+		exclude http.log.error http.handlers.reverse_proxy
+	}
+}
+
+kunai.io {
+	header Strict-Transport-Security "max-age=86400"
+	reverse_proxy 127.0.0.1:8080
+}

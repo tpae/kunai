@@ -118,7 +118,8 @@ function record({ readable, light }) {
         for (const [i, x] of s.now) {
           const y = was.get(i);
           if (!y) { came.push(x.name); if (visible.get(i) === 'gone' && !x.out) flips.add(`${x.name}: shown, hidden, shown`); }
-          else if (place(y) !== place(x) && !x.out) moved.push(`${x.name}: ${y.box} -> ${x.box}`);
+          // A box that gets its first child is no leaf from then on, and has not moved.
+          else if (y.box !== x.box && place(y) !== place(x) && !x.out) moved.push(`${x.name}: ${y.box} -> ${x.box}`);
         }
         for (const [i, y] of was) if (!s.now.has(i)) { went.push(y.name); visible.set(i, 'gone'); if (!y.out) flips.add(`${y.name}: shown, then gone`); }
       }

@@ -196,6 +196,6 @@ run('m6-links', async (browser, ok) => {
   assert(A.requests.length > 50 && A.requests.some((b) => b.length > 1000), 'the requests were recorded');
   for (const x of secrets) assert(!A.requests.some((b) => b.includes(x)), 'a request from the author carried a seed, key or token');
   ok(`no seed, key or token in any of the author's ${A.requests.length} requests`);
-  for (const u of [A, B]) u.clean();
+  for (const u of [A, B]) await u.clean();
   fs.rmSync(dir, { recursive: true, force: true });
 });

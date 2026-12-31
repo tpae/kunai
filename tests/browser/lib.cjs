@@ -103,7 +103,12 @@ async function person(browser, { signedIn = false, theme = null, viewport = { wi
   people.push({ page, bad });
   page.setDefaultTimeout(15000);
   const auth = await passkeys(ctx, page);
-  Object.assign(me, { page, auth, clean: (what) => assert.deepStrictEqual([...bad, ...(refused ? [refused] : []), ...leaks(me.sent)], [], what || 'no console errors, broken policy, foreign requests or tokens in requests') });
+  // The page may still be merging and publishing when a test has seen all it wants.
+  const clean = async (what) => {
+    for (let i = 0; refused && i < 50; i++) await new Promise((r) => setTimeout(r, 100));
+    assert.deepStrictEqual([...bad, ...(refused ? [refused] : []), ...leaks(me.sent)], [], what || 'no console errors, broken policy, foreign requests or tokens in requests');
+  };
+  Object.assign(me, { page, auth, clean });
   if (signedIn) {
     await go(page, '/signin');
     await page.click('#passkey-new');

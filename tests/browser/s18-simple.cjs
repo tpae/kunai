@@ -225,5 +225,5 @@ run('s18-simple', async (browser, ok) => {
   await n.waitForSelector('#rendered h1');
   ok('with scripts off a link still opens');
 
-  for (const x of [A, B, C, D, K, F]) x.clean();
+  for (const x of [A, B, C, D, K, F]) await x.clean();
 });

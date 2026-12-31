@@ -83,7 +83,7 @@ run('s8-blocks', async (browser, ok) => {
   assert.equal((await verdict(r.page)).state, 'verified');
   assert(r.requests.some((x) => x.toString().startsWith(`${AT}/ipfs/`)));
   ok('at a share link the same, above what the server reads out for a link');
-  r.clean('the reader');
+  await r.clean('the reader');
 
   // One byte of one block is wrong, at the address and nowhere else.
   // A large one: a small one that the address lacks may share an object with
@@ -123,5 +123,5 @@ run('s8-blocks', async (browser, ok) => {
   await go(page, `${own}#/mid.bin`);
   assert.equal((await verdict(page)).state, 'verified');
   ok('a large block missing at the address: the server is asked why; a small one it gives; a 503 is tried again');
-  u.clean('the owner');
+  await u.clean('the owner');
 });

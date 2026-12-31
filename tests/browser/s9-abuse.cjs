@@ -54,7 +54,7 @@ run('s9-abuse', async (browser, ok) => {
   assert.ok(await page.locator(`a[href="/p/${one.pin}"]`).count());
   ok('a visitor and the owner read that the instance removed it');
 
-  A.clean();
+  await A.clean();
   // The form sends the link it is about, and nothing else does.
   assert.deepStrictEqual(B.bad, []);
 });

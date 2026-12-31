@@ -130,7 +130,7 @@ run('s5-shell', async (browser, ok) => {
   }
   await page.setViewportSize({ width: 1440, height: 900 });
   ok('every page keeps to one column, with the same edge');
-  u.clean();
+  await u.clean();
 
   // --- The keyboard alone: a new pin, a passkey, reading, a folder
   const k = await person(browser);
@@ -227,7 +227,7 @@ run('s5-shell', async (browser, ok) => {
   await verdict(p);
   assert.deepStrictEqual(await p.$$eval('#listing > li', (l) => l.map((x) => x.dataset.name)), ['src']);
   ok('a folder is picked, a file unticked and the rest uploaded, from the keyboard alone');
-  k.clean();
+  await k.clean();
 
   fs.rmSync(dir, { recursive: true, force: true });
 });

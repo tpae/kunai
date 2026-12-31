@@ -125,5 +125,5 @@ run('s7-panel', async (browser, ok) => {
   assert(await drawn() < 40);
   await accessible(p.page, 'pins on a phone');
   ok('the same on a phone');
-  u.clean(); r.clean(); p.clean();
+  await u.clean(); await r.clean(); await p.clean();
 });

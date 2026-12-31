@@ -49,5 +49,5 @@ run('s2-git', async (browser, ok) => {
     try { fs.rmSync(work, { recursive: true, force: true }); break; } catch (e) { if (i === 100) throw e; }
     await new Promise((r) => setTimeout(r, 100));
   }
-  clean();
+  await clean();
 });

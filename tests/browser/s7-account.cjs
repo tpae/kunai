@@ -99,5 +99,5 @@ run('s7-account', async (browser, ok) => {
   assert.deepStrictEqual(Object.keys(info).sort(), Object.keys(other).sort());
   assert.strictEqual((await fetch(`${base}/p/${account}`)).status, (await fetch(`${base}/p/${c.pin}`)).status);
   ok('no request holds a name, and to the server the account pin is a pin like the others');
-  u.clean(); t.clean(); v.clean(); w.clean();
+  await u.clean(); await t.clean(); await v.clean(); await w.clean();
 });

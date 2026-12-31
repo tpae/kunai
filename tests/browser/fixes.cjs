@@ -46,5 +46,5 @@ run('fixes', async (browser, ok) => {
   assert.match(await page.textContent('#rendered'), /still here/);
   assert.match(v.words, /newest version, v2/);
   ok('with the newest version removed, the link shows the one before, and the check says so');
-  clean();
+  await clean();
 });

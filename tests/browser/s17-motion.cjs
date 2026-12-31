@@ -236,7 +236,7 @@ run('s17-motion', async (browser, ok) => {
   }
   assert.deepStrictEqual(await across(calm), []);
   ok('from page to page the bar is kept and the title moves; with reduced motion the page only changes');
-  me.clean();
+  await me.clean();
 });
 
 /// Pictures of what the browser shows from now on, a handful of them kept.

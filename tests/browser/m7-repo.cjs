@@ -120,6 +120,6 @@ run('m7-repo', async (browser, ok) => {
   assert(await other.page.isVisible('#private-pin'));
   assert.equal((await fetch(`${base}${mine.own}/raw/src/main.rs`)).status, 403);
   ok('without a link a folder is private to anybody else');
-  u.clean();
-  other.clean();
+  await u.clean();
+  await other.clean();
 });

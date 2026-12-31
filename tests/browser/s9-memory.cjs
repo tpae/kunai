@@ -30,7 +30,7 @@ run('s9-memory', async (browser, ok) => {
   ok('a visitor without a key reads the pages that inform without loading any WebAssembly');
   await go(page, '/');
   assert(asked.some((p) => p.endsWith('/kunai_wasm_bg.wasm')), 'the editor loads the module');
-  clean();
+  await clean();
   await page.context().close();
 
   if (process.platform !== 'linux') return;

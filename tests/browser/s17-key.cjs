@@ -112,7 +112,7 @@ run('s17-key', async (browser, ok) => {
   assert.strictEqual(not.filter((l) => /private/.test(l)).length, 1, JSON.stringify(not));
   assert(/private/.test(not.at(-1)), JSON.stringify(not));
   ok('somebody else\'s pin says "private" once');
-  me.clean();
-  stranger.clean();
-  other.clean();
+  await me.clean();
+  await stranger.clean();
+  await other.clean();
 });

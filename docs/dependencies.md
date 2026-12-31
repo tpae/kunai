@@ -4,8 +4,8 @@ What kunai is built from, how it is checked, and when an exception is allowed.
 
 ## The checks
 
-`scripts/verify.sh deps` runs both, and CI runs it on every push, every pull
-request and every morning, because an advisory can appear without a change here:
+`scripts/verify.sh deps` runs both, and CI runs it on every pull
+request, every merge and every Monday, because an advisory can appear without a change here:
 
 - `cargo audit` compares `Cargo.lock` with the RustSec advisory database.
 - `cargo deny check` (`deny.toml`) does the same with the reasons for

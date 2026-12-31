@@ -152,8 +152,8 @@ Let a monitor ask for `https://kunai.io/healthz` every minute.
 ## 9. A new version
 
 **A merge into `main` deploys.** The job `deploy` of `.github/workflows/ci.yml` waits for the fast jobs,
-runs `scripts/deploy-fly.sh` and fails if the site does not come back. The slow gates go on beside it:
-look at them too. The site is away for a short time at each deploy. By hand it is the same script.
+runs `scripts/deploy-fly.sh` and fails if the site does not come back. The slow gates run once a month
+and by hand (`gh workflow run CI`), so run the ones that a larger change concerns. The site is away for a short time at each deploy. By hand it is the same script.
 
 It needs a token that can do nothing but deploy this app. Once, and again before it ends after a year:
 

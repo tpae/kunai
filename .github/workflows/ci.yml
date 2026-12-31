@@ -1,20 +1,35 @@
-# Every push and every pull request. `lint`, `deps` and `debug` answer in
-# minutes; the rest starts once `lint` has passed. Each job is one gate of
-# scripts/verify.sh, so whatever fails here can be run the same way by hand.
+# A pull request runs `lint`, `deps` and `debug`, and what is merged into main runs
+# them once more and is deployed. Minutes of a private repository cost money, and
+# the slow jobs take 500 of them: they run once a month and by hand, before a
+# release or after a change to what they test (DECISIONS.md, D431):
+#
+#   gh workflow run CI --ref <branch>              every slow job
+#   gh workflow run CI --ref <branch> -f gate=s8   one gate
+#
+# Each job is one gate of scripts/verify.sh, so whatever fails here can be run the
+# same way by hand, which costs nothing.
 name: CI
 on:
   push:
+    branches: [main]
   pull_request:
   schedule:
     # An advisory can appear without a change here.
-    - cron: "17 5 * * *"
+    - cron: "17 5 * * 1"
+    # The slow jobs.
+    - cron: "17 4 1 * *"
   workflow_dispatch:
+    inputs:
+      gate:
+        description: One gate of scripts/verify.sh, or all slow jobs
+        default: all
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # By event too, so that a merge is not kept waiting for the slow jobs.
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   # Never on main: a deploy that is cut off can leave the instance down.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
@@ -30,6 +45,7 @@ env:
 jobs:
   lint:
     name: "fast: fmt and clippy"
+    if: github.event.schedule != '17 5 * * 1'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -65,8 +81,9 @@ jobs:
 
   debug:
     name: "fast: every test, debug"
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - *rust
@@ -77,9 +94,18 @@ jobs:
         name: strace may attach
         run: sudo sysctl -w kernel.yama.ptrace_scope=0
       - run: scripts/verify.sh debug
+      # Here and not in a job of their own: the programs are built already. What is
+      # merged was tested in its pull request, and a deploy does not wait for this.
+      - name: Every browser test, and the pages' smoothness
+        if: github.event_name == 'pull_request'
+        run: |
+          npm install -g playwright
+          npx playwright install --with-deps chromium
+          scripts/browser-test.sh
+          scripts/smooth.sh looks motion
 
   # What is merged into main goes to kunai.io (docs/runbook-fly.md). It waits for the
-  # fast jobs, which run every test once, and not for the hours of the slow ones.
+  # fast jobs, which run every test once.
   deploy:
     name: "deploy kunai.io"
     needs: [lint, deps, debug]
@@ -99,7 +125,7 @@ jobs:
   release:
     name: "slow: every test, release"
     needs: lint
-    if: github.event_name != 'schedule'
+    if: github.event.schedule == '17 4 1 * *' || (github.event_name == 'workflow_dispatch' && inputs.gate == 'all')
     runs-on: ubuntu-24.04
     timeout-minutes: 180 # with nothing in the cache it was still compiling after 60
     steps:
@@ -121,7 +147,7 @@ jobs:
   fuzz:
     name: "slow: a short fuzz run"
     needs: lint
-    if: github.event_name != 'schedule'
+    if: github.event.schedule == '17 4 1 * *' || (github.event_name == 'workflow_dispatch' && inputs.gate == 'all')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -146,13 +172,13 @@ jobs:
   gates:
     name: "slow: gate ${{ matrix.gate }}"
     needs: lint
-    if: github.event_name != 'schedule'
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '17 4 1 * *'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        gate: [web, "1", "2", "3", "4", "5", "6", "7", fixes, i2m0, i2b, i2c, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s17, s18]
+        gate: ${{ fromJSON(inputs.gate && inputs.gate != 'all' && format('["{0}"]', inputs.gate) || '["web", "1", "2", "3", "4", "5", "6", "7", "fixes", "i2m0", "i2b", "i2c", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "s12", "s17", "s18"]') }}
     steps:
       - *room
       - uses: actions/checkout@v4

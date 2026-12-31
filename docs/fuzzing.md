@@ -36,7 +36,7 @@ scripts/fuzz.sh 60 tree    # one target, one minute
 
 `fuzz/corpus` is a small set of inputs that reaches every edge of the code reached so far.
 An ordinary test on the stable compiler runs all of it (`cargo test
---no-default-features` in `fuzz/`), as does CI on every push, before a short run of each
+--no-default-features` in `fuzz/`), as does CI once a month, before a short run of each
 target. An input that ever failed is kept in `fuzz/regressions/<target>` and runs with
 them. After a long run, `scripts/fuzz.sh --minimize` makes the corpus small again.
 

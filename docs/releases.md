@@ -28,7 +28,7 @@ Announce the key somewhere that is not GitHub too: a site of your own, a profile
 
 ## Release a version
 
-1. Set the version in `Cargo.toml`, write its section in `CHANGELOG.md`, run `scripts/build-web.sh` and `scripts/verify.sh all`.
+1. Set the version in `Cargo.toml`, write its section in `CHANGELOG.md`, run `scripts/build-web.sh` and `scripts/verify.sh all` (or `gh workflow run CI`, for about 500 paid minutes).
 2. Sign the app's manifest and commit the signature. Any later change to a script, a style, a font, the WebAssembly or the version makes it wrong, and
    `kunai check-app` says so.
 

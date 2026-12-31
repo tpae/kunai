@@ -4233,3 +4233,10 @@ The owner asked for a light pastebin that also takes whole folders: it had grown
 
 - While a pin is encrypted and signed the page's thread is busy, for longer on a slow machine. The motion runs beside it, on `opacity` and `transform`, and no frame of it was missed at a processor slowed eight times. The page's own clock said otherwise, and gate `s17` failed on GitHub's machines. The other kinds are still judged by the page's clock.
 - A frame that had nothing new to show is not a missed one.
+
+### D431: the slow gates run once a month and by hand
+
+- A full run took about 510 minutes of a private repository's allowance, and a change ran it up to three times: for the push, for the pull request and for the merge. Every morning all the tests ran again for the sake of the advisories. On 2026-12-31 the allowance was gone and GitHub started no job, a deploy's included.
+- A pull request runs lint, the advisories, every test in debug, every browser test and the smoothness of the pages, once. A merge runs the first three and is deployed. The advisories are looked at each Monday.
+- What this gives up: a fault that only release builds, Docker, the fuzzer or the large files show is found up to a month later. Whoever changes these runs their gate by hand, `-f gate=s8`, or on their own machine. A release still needs them all.
+- It narrows D424. If the repository becomes public its runners are free, and the slow jobs can go back to every pull request.

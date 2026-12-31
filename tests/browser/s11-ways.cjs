@@ -113,5 +113,5 @@ run(`s11-ways ${theme}`, async (browser, ok) => {
   await look(w.page, 'SignOutLast');
   await w.page.click('.asks .no');
   ok('with no way back the account says so plainly, and so does signing out');
-  u.clean(); v.clean(); w.clean();
+  await u.clean(); await v.clean(); await w.clean();
 });

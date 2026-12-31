@@ -119,8 +119,8 @@ run('s17-smooth', async (browser, ok) => {
       const o = JSON.parse(line);
       console.log(JSON.stringify(await load(pages[o.page].stranger ? stranger : me, pages[o.page], { ...o, light: true })));
     }
-    me.clean();
-    stranger.clean();
+    await me.clean();
+    await stranger.clean();
     return;
   }
   if (process.argv[3] === 'screens') {
@@ -170,7 +170,7 @@ run('s17-smooth', async (browser, ok) => {
   }
   if (process.env.KUNAI_SMOOTH_OUT) fs.writeFileSync(process.env.KUNAI_SMOOTH_OUT, `${JSON.stringify(rows)}\n`);
   if (MEASURE) return;
-  me.clean();
-  stranger.clean();
+  await me.clean();
+  await stranger.clean();
   assert.deepStrictEqual(broken, [], 'what a person sees while a page loads');
 });

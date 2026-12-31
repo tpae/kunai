@@ -59,7 +59,7 @@ run('s12-together', async (browser, ok) => {
 
   await (await part(b.page, 'kunai.js')).evaluate((k) => k.signOut());
   assert.strictEqual(await kept(b.page), -1);
-  b.clean('the second device');
+  await b.clean('the second device');
   ok('a browser that signed out keeps none');
 
   // One byte of each answer is wrong.
@@ -90,6 +90,6 @@ run('s12-together', async (browser, ok) => {
     return K && out;
   });
   assert.deepStrictEqual(wrong, []);
-  c.clean('the third device');
+  await c.clean('the third device');
   ok('a block that is not what its hash says is not taken from an answer nor kept: it is fetched on its own');
 });

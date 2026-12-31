@@ -51,5 +51,5 @@ run('rollback', async (browser, ok) => {
   assert.strictEqual((await verdict(page)).state, 'verified');
   assert(!asked, 'no second confirmation');
   ok('after accepting, the restored state verifies without asking again');
-  clean();
+  await clean();
 });

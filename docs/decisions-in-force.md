@@ -340,6 +340,8 @@ line says what is left. What was replaced as a whole is not here.
 - **D427**: A client that names `text/markdown` gets the text and not the page, for links, the first page and the guides.
 - **D428**: Without a key in the browser the first page says below its field what kunai is; its microdata adds no script.
 - **D429**: The icons and the card are drawn by a script, committed, and part of the manifest that a release signs.
+- **D430**: The motion after a press is judged by the frames the browser drew, not by the clock of the page's busy thread.
+- **D431**: The slow gates run once a month and by hand; a pull request runs every test in debug and every browser test, once.
 
 ## Rendering and secret scanning
 

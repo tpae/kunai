@@ -83,7 +83,7 @@ select{height:44px;border:1px solid var(--g2e);padding:0 8px;background:var(--g0
 
 /* Every page: one bar, and one column of 796 px under it */
 .top{position:sticky;top:0;z-index:10;height:48px;flex-shrink:0;padding:0 8px 0 0;border-bottom:1px solid var(--g1f);background:var(--g00);display:flex;align-items:center}
-.top .logo{height:48px;padding:0 16px;display:flex;align-items:center}
+.top .logo{height:48px;min-width:116px;padding:0 16px;display:flex;align-items:center}
 main{flex:1;min-width:0;width:100%;display:flex;flex-direction:column}
 main>:not(.center),.pinbar,#content{width:100%;max-width:860px;margin-left:auto;margin-right:auto}
 .center{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:40px 24px;text-align:center}
@@ -407,7 +407,7 @@ html[data-own="wait"] .outline.page{position:absolute;inset:0 0 auto;max-width:8
 /* A page is painted as soon as its first words are there. A row of buttons that
    is still being read is not drawn, so that none moves. The home page's has its
    place from the start, so that the text field above it keeps its height. */
-#top:not(:has(~#main)) .ib,[data-page="pin"] .pinbar:not(:has(~#content)),main:not(:has(~#end)) :is(.pinrow,.hint){visibility:hidden}
+#top:not(:has(~#main)) .ib,[data-page="pin"] .pinbar:not(:has(~#content)),main:not(:has(~#end)) :is(.pinrow,.hint,.foot){visibility:hidden}
 .card:not(:has(.pinrow)){padding-bottom:61px}
 /* A new version of a pin: its text comes from the pin, so the field is empty
    until it is there, and what does not apply is not shown first. */

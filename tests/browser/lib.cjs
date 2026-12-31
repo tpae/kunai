@@ -103,7 +103,12 @@ async function person(browser, { signedIn = false, theme = null, viewport = { wi
   people.push({ page, bad });
   page.setDefaultTimeout(15000);
   const auth = await passkeys(ctx, page);
-  Object.assign(me, { page, auth, clean: (what) => assert.deepStrictEqual([...bad, ...(refused ? [refused] : []), ...leaks(me.sent)], [], what || 'no console errors, broken policy, foreign requests or tokens in requests') });
+  // The page may still be merging and publishing when a test has seen all it wants.
+  const clean = async (what) => {
+    for (let i = 0; refused && i < 50; i++) await new Promise((r) => setTimeout(r, 100));
+    assert.deepStrictEqual([...bad, ...(refused ? [refused] : []), ...leaks(me.sent)], [], what || 'no console errors, broken policy, foreign requests or tokens in requests');
+  };
+  Object.assign(me, { page, auth, clean });
   if (signedIn) {
     await go(page, '/signin');
     await page.click('#passkey-new');
@@ -240,6 +245,15 @@ const publish = (what, input, ...more) => {
 
 /// A module of the page, to call what the page calls.
 const kunai = (page) => page.evaluateHandle(() => import(document.querySelector('script[type=module]').src.replace(/app\.js$/, 'kunai.js')));
+/// Whether the body of a publish is the account's own list of pins, which the
+/// page saves in its own time after a pin has landed: `(body) => boolean`.
+async function listOf(page) {
+  const id = await (await kunai(page)).evaluate(async (k) => k.K.pin_id(await k.ensureSeed(), k.K.account_number(0)));
+  let n = 0n;
+  for (const c of id.slice(1)) n = n * 36n + BigInt(parseInt(c, 36));
+  const key = Buffer.from(n.toString(16).padStart(80, '0').slice(-64), 'hex');
+  return (body) => Boolean(body) && body.includes(key);
+}
 const text = async (url) => (await fetch(url, { headers: { accept: 'text/plain' } })).text();
 const seen = (page, pin) => page.evaluate((p) => localStorage.getItem(`kunai-seen-seq:${p}`), pin);
 
@@ -333,4 +347,4 @@ function run(name, body) {
   });
 }
 
-module.exports = { base, gone, sealed, person, passkeys, ready, go, pin, landed, newLink, newVersion, publish, learn, tokens, verdict, sharing, sure, unpin, cli, kunai, text, seen, cliFor, cliIn, folder, accessible, clipboard, run, assert, fs, os, path, execFileSync };
+module.exports = { base, gone, sealed, person, passkeys, ready, go, pin, landed, newLink, newVersion, publish, learn, tokens, verdict, sharing, sure, unpin, cli, kunai, listOf, text, seen, cliFor, cliIn, folder, accessible, clipboard, run, assert, fs, os, path, execFileSync };

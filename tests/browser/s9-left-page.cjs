@@ -30,19 +30,34 @@ run('s9-left-page', async (browser, ok) => {
   const list = await A.page.textContent('#pinlist');
   assert(answers.includes(409), `the pages did not meet: ${answers}`);
   assert(names.every((x) => list.includes(x)), list);
-  A.clean();
+  await A.clean();
   ok('a list that two pages wrote at once is merged, and no pin is missing');
+
+  // Seen all it wants while the list is still on its way for the second time.
+  const D = await person(browser, { signedIn: true });
+  let first = true;
+  await D.ctx.route('**/api/v1/publish', async (r) => {
+    if (first) { first = false; return r.fulfill({ status: 409, contentType: 'application/json', body: '{"error":"conflict","message":"x"}' }); }
+    await new Promise((later) => setTimeout(later, 1000));
+    return r.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+  });
+  const post = () => fetch('/api/v1/publish', { method: 'POST', body: 'x' });
+  await D.page.evaluate(post);
+  const again = D.page.evaluate(post);
+  await D.clean();
+  await again;
+  ok('a refusal is forgiven when the second try is only late');
 
   // A refusal that nothing follows, and one of another address.
   const B = await person(browser, { signedIn: true });
   await B.ctx.route('**/api/v1/publish', (r) => r.fulfill({ status: 409, contentType: 'application/json', body: '{"error":"conflict","message":"x"}' }));
   await B.page.evaluate(() => fetch('/api/v1/publish', { method: 'POST', body: 'x' }));
-  assert.throws(() => B.clean(), /not made again/);
+  await assert.rejects(B.clean(), /not made again/);
   const C = await person(browser);
   await C.ctx.route('**/api/v1/stage', (r) => r.fulfill({ status: 409, contentType: 'application/json', body: '{}' }));
   await go(C.page, '/about');
   await C.page.evaluate(() => fetch('/api/v1/stage', { method: 'POST', body: 'x' }));
   await C.page.waitForTimeout(200);
-  assert.throws(() => C.clean(), /status of 409/);
+  await assert.rejects(C.clean(), /status of 409/);
   ok('any other refusal still fails a test');
 });

@@ -1,6 +1,6 @@
 // The app as a pastebin: something in, one press, a link out; and a reader who
 // finds their way in it. Everything else in the page has to earn its place.
-const { person, go, ready, pin, landed, newVersion, verdict, sharing, sure, unpin, clipboard, folder, accessible, gone, learn, base, run, assert } = require('./lib.cjs');
+const { person, go, ready, pin, landed, listOf, newVersion, verdict, sharing, sure, unpin, clipboard, folder, accessible, gone, learn, base, run, assert } = require('./lib.cjs');
 
 run('s18-simple', async (browser, ok) => {
   const A = await person(browser);
@@ -47,18 +47,19 @@ run('s18-simple', async (browser, ok) => {
   // The pin lands and the link does not: only the link is asked for again.
   let refuse = true;
   let sent = 0;
+  const list = await listOf(p);
   await p.route('**/api/v1/grants', (x) => (refuse ? x.fulfill({ status: 429, contentType: 'application/json', body: '{"message":"slow down"}' }) : x.continue()));
-  await p.route('**/api/v1/publish', (x) => { sent++; return x.continue(); });
+  await p.route('**/api/v1/publish', (x) => { if (!list(x.request().postDataBuffer())) sent++; return x.continue(); });
   await go(p, '/');
   await p.fill('#text', 'the link comes later');
   await p.click('#publish');
   await p.waitForSelector('#retry-link');
   assert.match(await p.textContent('#share-problem'), /slow down/);
-  await p.waitForTimeout(1500); // the list of pins follows on its own
   const was = sent;
   refuse = false;
   await p.click('#retry-link');
   const later = await landed(p);
+  assert.equal(was, 1);
   assert.equal(sent, was, 'nothing is published again');
   await go(r, later.link);
   assert.match(await r.textContent('#content'), /the link comes later/);
@@ -224,5 +225,5 @@ run('s18-simple', async (browser, ok) => {
   await n.waitForSelector('#rendered h1');
   ok('with scripts off a link still opens');
 
-  for (const x of [A, B, C, D, K, F]) x.clean();
+  for (const x of [A, B, C, D, K, F]) await x.clean();
 });

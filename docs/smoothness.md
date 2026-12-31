@@ -33,8 +33,9 @@ of before that.
   each of its elements in turn, and nothing that was painted may move.
 - **Motion** (`smooth.sh motion`): each kind of motion is done once with the
   processor slowed. A frame is missed when the animation's own clock went on by
-  more than one step between two frames. From page to page the browser's trace
-  says which frames were drawn.
+  more than one step between two frames. From page to page, and while a new pin
+  is encrypted and signed, the page's own thread is busy with something else: there
+  the browser's trace says which frames were drawn.
 - **Times** (`smooth.sh times`): the same page from the code of before and from
   this one, in turn, two browsers each. *Readable* is when the content that the
   page is for was there, at least half opaque; the middle one of 16 loads or

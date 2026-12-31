@@ -55,6 +55,8 @@ run('s17-pieces', async (browser, ok) => {
   ]) {
     const html = await (await fetch(base + to, { headers: { accept: 'text/html' } })).text();
     const cuts = [...new Set([...html.slice(html.indexOf('<body')).matchAll(/<(?:div|main|aside|nav|header|h1|p|ul|section|button|textarea|svg\b[^>]*><use)\b[^>]*>/g)].map((m) => m[0]))];
+    // And between an icon and the word beside it.
+    cuts.push(...new Set([...html.matchAll(/<\/svg>(\w[^<]*<\/a>)/g)].map((m) => m[1])));
     assert(cuts.length > 10, `${name}: only ${cuts.length} places to cut`);
     const bad = [];
     await Promise.all(looks.map(async (width) => {

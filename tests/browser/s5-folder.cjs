@@ -133,5 +133,5 @@ run('s5-folder', async (browser, ok) => {
   ok('all of it opens with kunai get');
 
   for (const x of [dir, leaky, near, got, out, work]) fs.rmSync(x, { recursive: true, force: true });
-  u.clean();
+  await u.clean();
 });

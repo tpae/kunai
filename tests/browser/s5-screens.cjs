@@ -98,7 +98,7 @@ run('s5-screens', async (browser, ok) => {
   await unpin(p);
   const cli = await cliFor(p);
   const seed = fs.readFileSync(path.join(cli.env.KUNAI_CONFIG_DIR, 'seed'));
-  owner.clean('while pinning');
+  await owner.clean('while pinning');
   ok('pinned a text with three versions, code, data, HTML and a folder');
 
   for (const theme of THEMES) for (const size of Object.keys(SIZES)) await screens(theme, size);
@@ -145,7 +145,7 @@ run('s5-screens', async (browser, ok) => {
     await mine('account');
     await go(q, gone.own);
     await mine('gone', '#unavailable[data-status="410"]');
-    me.clean(`${theme} ${size}, with the key`);
+    await me.clean(`${theme} ${size}, with the key`);
     await me.ctx.close();
 
     // --- Everybody else ---
@@ -214,7 +214,7 @@ run('s5-screens', async (browser, ok) => {
     await theirs('landed', '#keep-it');
     await o.click('#keep-open');
     await theirs('landed-keep', '#keep-passkey');
-    other.clean(`${theme} ${size}, without it`);
+    await other.clean(`${theme} ${size}, without it`);
     await other.ctx.close();
     ok(`${theme}, ${size}: ${n} screens, each with names, contrast, no foreign request and no token in a request`);
   }

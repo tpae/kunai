@@ -185,6 +185,6 @@ run('m5-web', async (browser, ok) => {
   assert(!(await page.textContent('#pinlist')).includes('first.md'));
   ok('a pin is deleted: its links end, and it leaves the list');
 
-  A.clean();
-  B.clean();
+  await A.clean();
+  await B.clean();
 });

@@ -83,6 +83,6 @@ run('m4-passkey', async (browser, ok) => {
   const msg = await (await kunai(page)).evaluate(async (k) => { try { await k.passkeyRestore(); return 'restored'; } catch (e) { return e.name; } });
   assert.strictEqual(msg, 'NotAllowedError');
   ok('a different authenticator has no credential to sign in with');
-  u.clean();
-  other.clean();
+  await u.clean();
+  await other.clean();
 });

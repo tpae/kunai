@@ -817,7 +817,8 @@ A request to a link's address presents the token. The server derives the lookup 
 
 | Request | Answer |
 | --- | --- |
-| `<link>`, `Accept: text/html` | The app's page |
+| `<link>`, `Accept: text/html` without `text/markdown` | The app's page |
+| `<link>` or `<link>/files/<path>`, from a program that draws previews of links (by its `User-Agent`) | One fixed page with a card, the same for every link. The link is not looked at and not used |
 | `<link>`, otherwise, or `<link>/raw` | The exact text of a single file; a plain-text index of a folder |
 | `<link>/files/<path>` | A page, or bytes when the client does not ask for HTML |
 | `<link>/raw/<path>` | The bytes |
@@ -1009,6 +1010,9 @@ Writes are authenticated by the signed records themselves, so the API has no ses
 | `POST /api/v1/usage` | A pin's or account's plan, limits and usage |
 | `GET /s/<token>` and below | Read through a share link (see [Share links](#share-links)) |
 | `GET /agents.txt`, `/agents/skill.md` | How an agent reads and follows a link here |
+| `GET /llms.txt` | What there is to read on this instance, for a program that knows its address alone. `/` answers the same to `Accept: text/markdown` |
+| `GET /welcome`, `/cli`, `/about` | The guides, as a page, or as markdown to `Accept: text/markdown` and at `/welcome.md`, `/cli.md`, `/about.md` |
+| `GET /robots.txt`, `/sitemap.xml`, `/favicon.ico` | For search engines and browsers. The map has the public pages alone. robots.txt closes `/s/` to crawlers, and not to named fetchers that open one link for a person |
 | `GET /p/<pin id>`, `/v/<version CID>` and below | That the pin is private; the owner's page in a browser |
 | `GET /api/v1/car/<version CID>` | One version's record, trees and blocks as a CAR stream of ciphertext (see One-stream fetch) |
 | `POST /api/v1/blocks` | Up to 256 blocks in one answer (see Several blocks in one request) |

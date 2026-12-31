@@ -602,6 +602,8 @@ s17() {
 s18() {
   step "S18: one press gives a link; a reader opens a folder, a file and an older version; revoke, delete, a phone, the keyboard, no scripts"
   scripts/browser-test.sh tests/browser/s18-simple.cjs
+  step "S18: how it is found: titles, icons, the card, the map; no preview tells or uses a link; markdown for agents"
+  t -p kunai-server --test found
 }
 
 case "${1:-all}" in

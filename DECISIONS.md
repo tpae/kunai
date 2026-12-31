@@ -4199,3 +4199,32 @@ The owner asked for a light pastebin that also takes whole folders: it had grown
 - The deploy waits for the fast jobs, which run every test once, and not for the slow gates: those take hours, and what they find is mended by the next merge. While kunai.io is an alpha that is a fair price.
 - On `main` a newer push does not cancel a run: a deploy that is cut off can leave the instance down. Deploys wait for each other.
 - CI's token can only deploy this one app. The bucket's key stays with Fly.
+
+## Being found
+
+### D425: a preview of a share link is one card for all links
+
+- What draws the preview of a link in a chat (Slack, X, WhatsApp and others, by their `User-Agent`) gets a page that is made without looking at the link: the same for every one, whether or not it works. So the picture appears, what the link opens goes to no chat's server, and a preview does not start the time of a link that ends after its first use.
+- A title in the picture would be nicer to look at. But a preview stands where others read, and whoever pastes a link did not say that its name may be shown there.
+- The page that a browser gets has the same card in its head, for what draws previews and does not say so.
+- The name of a program is easy to forge. Whoever does gets less than others.
+
+### D426: assistants may open links, crawlers may not
+
+- robots.txt kept everybody from `/s/`. Some assistants obey it also when a person hands them a link, and to be handed over is what a link is for. The fetchers that act for a person are named and let in, and so is what draws previews. What crawls by itself still is not, and every answer says `noindex`.
+
+### D427: `Accept: text/markdown` gets the text
+
+- The fetch tools of some agents accept HTML and markdown. The page they got for a link was the app around the text. No browser names markdown, so whoever does gets what `curl` gets, and at `/` and the guides a text in the place of the page.
+- `/llms.txt` lists what there is to read; `/agents.txt` stays the one guide to links.
+
+### D428: the first page has words, for whoever has no key yet
+
+- It narrows D417 and D418. A page of icons told a newcomer, a search engine and an agent nothing. The words are under the field, whose height gives way by one line; in a browser with a key they are not there.
+- What they are is said in microdata and not in JSON-LD: that is a `script`, and a page has three of those and no other, which `kunai check-app` holds an instance to.
+- Pages that are about somebody's own pins are `noindex`. A self-hosted instance names its own address as the canonical one.
+
+### D429: the icons and the card are files of the app
+
+- They are drawn by `scripts/brand-images.cjs` from the mark and the font that the app has, and committed, as the WebAssembly is: the build needs no browser. They are in the manifest that a release signs.
+- The mark is on a black square, which shows on a light and on a dark tab without a style sheet in the picture.

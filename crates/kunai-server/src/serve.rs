@@ -14,8 +14,14 @@ use axum::response::{IntoResponse, Response};
 
 pub const PRIVATE: &str = "this pin is private. Its owner can create a share link for it.";
 
+/// A browser. The fetch tools of agents take HTML too, but name markdown, which
+/// no browser does: they get the text itself and not a page around it (D427).
 pub fn wants_html(h: &HeaderMap) -> bool {
-    h.get(header::ACCEPT).and_then(|v| v.to_str().ok()).is_some_and(|a| a.contains("text/html"))
+    !wants_markdown(h) && h.get(header::ACCEPT).and_then(|v| v.to_str().ok()).is_some_and(|a| a.contains("text/html"))
+}
+
+pub fn wants_markdown(h: &HeaderMap) -> bool {
+    h.get(header::ACCEPT).and_then(|v| v.to_str().ok()).is_some_and(|a| a.contains("text/markdown"))
 }
 
 /// Whether the instance removed the pin or version at this address, by its

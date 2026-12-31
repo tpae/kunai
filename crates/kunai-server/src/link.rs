@@ -388,8 +388,12 @@ pub async fn serve(
     let rest = rest.map(|p| p.0).unwrap_or_default();
     let req = parse(&rest);
     let short = no_end(&rest);
+    let shown = req.as_ref().is_none_or(|r| r.mode == Mode::Negotiated);
+    if shown && crate::assets::draws_previews(&headers) {
+        return pages::card(&s);
+    }
     // `/raw`, `/ls` and the like are for programs, whatever they accept.
-    let page = crate::serve::wants_html(&headers) && req.as_ref().is_none_or(|r| r.mode == Mode::Negotiated);
+    let page = crate::serve::wants_html(&headers) && shown;
     let tags: Vec<&str> = headers.get_all(header::IF_NONE_MATCH).iter().filter_map(|v| v.to_str().ok()).collect();
     let asked = Asked {
         head: method == Method::HEAD,

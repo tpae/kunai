@@ -23,7 +23,7 @@ every = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "*.md"],
 for d in sorted({d for d in every if os.path.exists(d)}):
     text = re.sub(r"```.*?```", "", open(d).read(), flags=re.S)
     for to in re.findall(r"\]\(([^)\s]+)\)", text):
-        if re.match(r"[a-z]+:", to): continue
+        if re.match(r"[a-z]+:|\{\{URL\}\}", to): continue # {{URL}} is the instance, in its own guides
         links += 1
         path, _, at = to.partition("#")
         p = os.path.normpath(os.path.join(os.path.dirname(d), path)) if path else d

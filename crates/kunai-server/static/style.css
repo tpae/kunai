@@ -222,6 +222,16 @@ li[data-kind="dir"] .row>svg{color:var(--gff)}
 
 /* The home page */
 .composer{flex:1;padding:24px 32px 32px;display:flex;flex-direction:column}
+/* Without a key there are words under it. The field keeps the height of the
+   window but for their first line, which says that there is more: from the start,
+   so that it does not move when they come. */
+html:not([data-key]) .composer{flex:none;min-height:calc(100dvh - 48px - 60px)}
+.what{padding:8px 32px 48px;color:var(--ga8);font-size:15px;line-height:1.6}
+.what h2{font-size:22px;font-weight:500;line-height:1.3;letter-spacing:-.01em;color:var(--gff);margin-bottom:14px}
+.what dl{margin:28px 0 0;display:grid;grid-template-columns:repeat(3,1fr);gap:20px 28px}
+.what dt{color:var(--gff);font-weight:500}
+.what dd{margin:4px 0 0;font-size:14px}
+.what .elsewhere{margin-top:28px}
 .card{position:relative;flex:1;min-height:340px;display:flex;flex-direction:column;border:1px solid var(--g26)}
 .card:has(#text:focus-visible){border-color:var(--g80)}
 .dropping .card{border:1px dashed var(--gff)}
@@ -355,6 +365,8 @@ li[data-kind="dir"] .row>svg{color:var(--gff)}
   .foot{padding:4px 16px 12px}
   .composer{padding:0}
   .card{border:0}
+  .what{padding:16px 16px 32px}
+  .what dl{grid-template-columns:1fr}
   .dropping .card{border-width:1px}
   .namerow{padding-left:16px}
   #fname,#text{font-size:16px}

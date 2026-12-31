@@ -81,6 +81,7 @@ and `s2` to `s18` are what each milestone and session had to pass, and keep thos
 | `docker-build.sh` | Builds the `kunai:local` image that `deploy/compose.yaml` runs. Behind a proxy that opens TLS, set `KUNAI_BUILD_CA` to its CA bundle | Docker | `7` `s11` |
 | `deploy-fly.sh` | Puts the code that is checked out on kunai.io and waits until it works (`docs/runbook-fly.md`) | flyctl, signed in or with `FLY_API_TOKEN` | the job `deploy` in CI |
 | `build-web.sh`, with `rustc-remap.sh` | Builds the browser's WebAssembly, the same bytes on every machine | wasm-bindgen, clang | `web` |
+| `brand-images.cjs` | Draws the icons and the card for previews of links from the app's mark and font, into `crates/kunai-server/static` | Node, Playwright | by hand, when the mark changes |
 | `backup.sh`, `restore.sh` | `docs/runbook-backup.md`, `docs/runbook-restore.md` | The instance | `7`, `s11` |
 | `official-pins.sh` | Publishes the instance's own pages as pins of its operator | The instance and the operator's key | `s5` |
 | `release-sign.sh key\|app\|archives\|release\|verify` | `docs/releases.md` | **The owner's own machine**, with the release key | by hand; `install-test.sh` uses it |

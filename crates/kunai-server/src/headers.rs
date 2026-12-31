@@ -86,6 +86,9 @@ pub async fn security(State(at): State<Arc<Addresses>>, req: Request, next: Next
     // Share links are for the people they were given to, not for search.
     let link = ["/s/", "/api/v1/grants"].iter().any(|p| req.uri().path().starts_with(p));
     let shared = path.starts_with("/s/");
+    let public = crate::pages::Public::at(path).is_some();
+    // Shown by what draws a preview of a page, on a page of its own.
+    let card = path.starts_with("/static/") && path.ends_with("/og.png");
     let json = crate::error::wants_json(req.headers());
     let started = Instant::now();
     let mut res = next.run(req).await;
@@ -117,12 +120,12 @@ pub async fn security(State(at): State<Arc<Addresses>>, req: Request, next: Next
     }
     // Who may load this into a page of their own. A picture behind a share
     // link may be shown elsewhere, as it always could: that is not decided here.
-    if gateway {
+    if gateway || card {
         set(h, HeaderName::from_static("cross-origin-resource-policy"), "cross-origin");
     } else if !shared {
         set(h, HeaderName::from_static("cross-origin-resource-policy"), "same-origin");
     }
-    if shared {
+    if shared || public {
         // Where whoever has nothing but this answer learns the rest.
         set(h, header::LINK, "</agents.txt>; rel=\"help\"");
     }
@@ -130,8 +133,8 @@ pub async fn security(State(at): State<Arc<Addresses>>, req: Request, next: Next
         set(h, HeaderName::from_static("x-robots-tag"), "noindex");
         set(h, header::CACHE_CONTROL, "no-store");
     }
-    let public = h.get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()).is_some_and(|v| v.contains("public"));
-    if !h.contains_key(header::CACHE_CONTROL) || (public && !canonical) {
+    let kept = h.get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()).is_some_and(|v| v.contains("public"));
+    if !h.contains_key(header::CACHE_CONTROL) || (kept && !canonical) {
         set(h, header::CACHE_CONTROL, "no-store");
     }
     // Neither a query string nor an address is ever logged.

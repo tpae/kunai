@@ -15,6 +15,7 @@ use std::sync::{LazyLock, OnceLock};
 const JS: &str = "text/javascript; charset=utf-8";
 const WASM: &str = "application/wasm";
 const FONT: &str = "font/woff2";
+const PNG: &str = "image/png";
 
 macro_rules! files {
     ($($name:literal, $path:literal, $ctype:expr;)*) => { [$(($name, include_bytes!(concat!("../static/", $path)) as &'static [u8], $ctype)),*] };
@@ -45,6 +46,11 @@ static FILES: &[(&str, &[u8], &str)] = &files![
     "space-grotesk-latin-ext-wght-normal.woff2", "fonts/space-grotesk-latin-ext-wght-normal.woff2", FONT;
     "jetbrains-mono-latin-wght-normal.woff2", "fonts/jetbrains-mono-latin-wght-normal.woff2", FONT;
     "jetbrains-mono-latin-ext-wght-normal.woff2", "fonts/jetbrains-mono-latin-ext-wght-normal.woff2", FONT;
+    // Drawn by scripts/brand-images.cjs.
+    "favicon.ico", "favicon.ico", "image/x-icon";
+    "favicon.svg", "favicon.svg", "image/svg+xml";
+    "apple-touch-icon.png", "apple-touch-icon.png", PNG;
+    "og.png", "og.png", PNG;
     "fonts.licenses.txt", "fonts/licenses.txt", "text/plain; charset=utf-8";
 ];
 
@@ -219,11 +225,45 @@ pub async fn unversioned(Path(name): Path<String>, asked: HeaderMap) -> Response
     serve(&name, false, &asked)
 }
 
+/// `/favicon.ico`, for whoever asks for it without having read a page.
+pub async fn favicon(asked: HeaderMap) -> Response {
+    let mut r = serve("favicon.ico", false, &asked);
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=86400"));
+    r
+}
+
+/// Fetchers that open one address because a person gave it to their assistant.
+/// They obey robots.txt, and what a share link is for is to be given to them.
+/// What crawls by itself is not among them (D426).
+const ASSISTANTS: [&str; 4] = ["ChatGPT-User", "Claude-User", "Perplexity-User", "MistralAI-User"];
+
+/// What draws the preview of a link that somebody put into a chat or a post.
+/// It gets the card and never what the link opens (D425).
+const PREVIEWERS: [&str; 9] =
+    ["Twitterbot", "facebookexternalhit", "Slackbot-LinkExpanding", "Slackbot", "Discordbot", "LinkedInBot", "TelegramBot", "WhatsApp", "SkypeUriPreview"];
+
+pub fn draws_previews(h: &HeaderMap) -> bool {
+    let agent = h.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or_default().to_ascii_lowercase();
+    PREVIEWERS.iter().any(|p| agent.contains(&p.to_ascii_lowercase()))
+}
+
 /// Pins and links are for whoever has their address.
-pub async fn robots() -> Response {
-    let text: String = ["/p/", "/v/", "/s/", "/api/", "/ipfs/", "/ipns/", "/report"].iter().map(|p| format!("Disallow: {p}\n")).collect();
-    let h = [(header::CONTENT_TYPE, "text/plain; charset=utf-8"), (header::CACHE_CONTROL, "public, max-age=86400")];
-    (h, format!("User-agent: *\n{text}")).into_response()
+pub async fn robots(axum::extract::State(s): axum::extract::State<crate::state::AppState>) -> Response {
+    let closed = |but: &str| -> String {
+        ["/p/", "/v/", "/s/", "/api/", "/ipfs/", "/ipns/", "/report"].iter().filter(|p| **p != but).map(|p| format!("Disallow: {p}\n")).collect()
+    };
+    // A fetcher takes the one group that names it, so that group repeats the rest.
+    let assistants: String = ASSISTANTS.iter().chain(&PREVIEWERS).map(|a| format!("User-agent: {a}\n")).collect();
+    guide("text/plain; charset=utf-8", format!("User-agent: *\n{}\n{assistants}{}\nSitemap: {}\n", closed(""), closed("/s/"), s.url("/sitemap.xml")))
+}
+
+/// `/llms.txt`: what there is to read here, for a program that knows the address alone.
+pub async fn llms(axum::extract::State(s): axum::extract::State<crate::state::AppState>) -> Response {
+    guide("text/plain; charset=utf-8", llms_text(&s))
+}
+
+pub fn llms_text(s: &crate::state::AppState) -> String {
+    include_str!("../../../docs/agents/llms.txt").replace("{{URL}}", s.cfg.public_url.trim_end_matches('/'))
 }
 
 /// What an agent reads that knows nothing but a link: the same for everybody.
@@ -243,7 +283,7 @@ pub async fn skill() -> Response {
     guide("text/markdown; charset=utf-8", include_str!("../../../docs/agents/SKILL.md").into())
 }
 
-fn guide(ctype: &'static str, text: String) -> Response {
+pub fn guide(ctype: &'static str, text: String) -> Response {
     ([(header::CONTENT_TYPE, ctype), (header::CACHE_CONTROL, "public, max-age=86400")], text).into_response()
 }
 

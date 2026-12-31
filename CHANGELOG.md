@@ -20,6 +20,13 @@ Links go on working in a browser and with `curl`. A newer CLI cannot publish to 
 - **Gone from the web, still in the CLI and git:** branches, comparing, editing or deleting single files, forks, timestamps, locking out past readers (`kunai rekey`), making a recovery phrase (`kunai key phrase`), removing one version (`kunai unpin --version`), and links with a label, for a branch, or that end after the first use.
 - **Gone altogether from the web:** favorites, saving links, the form for a profile. What an account holds of these is kept, and links that were saved are still listed at `/pins`.
 
+### Being found
+
+- An icon for the browser's tab and a phone's home screen, and a card for previews of links. The preview of a share link shows the same card for every link: not the name of what it opens, and a preview does not count as a use.
+- Search engines get a title, a description and a canonical address for each public page, `/sitemap.xml`, and microdata. Your own pages and share links ask not to be listed.
+- The first page says what kunai is, below the field, in a browser without a key.
+- **For agents:** `/llms.txt`, and the guides as markdown (`/about.md`). A client that accepts `text/markdown`, as fetch tools of agents do, gets the exact text of a link and not a page. robots.txt lets assistants open a link that a person gave them.
+
 ### Forks, sources and agents
 
 - **`kunai fork <link>`** makes a pin of your own from a share link: a text, a folder, or a repository with the same commit IDs. The link has to allow it: `kunai share --allow-fork`. That is a permission, not a barrier: whoever can read can copy.

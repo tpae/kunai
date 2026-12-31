@@ -335,6 +335,11 @@ line says what is left. What was replaced as a whole is not here.
 - **D419**: Addresses that name a branch, a tag or a path still open for the owner; a link made there shows that version only.
 - **D420**: docs/screens has a picture of each screen as the browser test saves it.
 - **D421**: Copying a text takes the bytes that were checked, or the lines that are selected.
+- **D425**: What draws a preview of a share link gets one card that is the same for all, made without looking at the link.
+- **D426**: robots.txt lets named fetchers that act for a person, and what draws previews, open share links; crawlers stay out.
+- **D427**: A client that names `text/markdown` gets the text and not the page, for links, the first page and the guides.
+- **D428**: Without a key in the browser the first page says below its field what kunai is; its microdata adds no script.
+- **D429**: The icons and the card are drawn by a script, committed, and part of the manifest that a release signs.
 
 ## Rendering and secret scanning
 

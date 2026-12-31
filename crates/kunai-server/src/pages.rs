@@ -5,7 +5,7 @@ use crate::assets;
 use crate::db::VersionRow;
 use crate::state::AppState;
 use axum::extract::State;
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{Html as AxumHtml, IntoResponse, Response};
 use kunai_core::links::encode_path;
 use kunai_core::tree::{Child, Kind};
@@ -44,10 +44,101 @@ pub fn short_key(k: &str) -> String {
     }
 }
 
+/// A page that anybody may find, and what is said of it where it is found.
+pub struct Public {
+    path: &'static str,
+    title: &'static str,
+    /// One or two sentences: a search engine shows some 160 letters.
+    says: &'static str,
+}
+
+static PUBLIC: [Public; 5] = [
+    Public {
+        path: "/",
+        title: "kunai · Private links for people and AI agents",
+        says: "Paste text or drop a file, a folder or a repo, and get a private link for a person or an AI agent. Encrypted, signed, versioned and open source.",
+    },
+    Public {
+        path: "/welcome",
+        title: "Share anything with a private link · kunai",
+        says: "How kunai works: paste or drop something, press once, and send the link. What is encrypted, who can read it, and how to turn a link off again.",
+    },
+    Public {
+        path: "/cli",
+        title: "Publish files and repos from the terminal · kunai",
+        says: "Install the kunai command line, publish files, folders and whole git repositories, share them by link, and clone them with plain git.",
+    },
+    Public {
+        path: "/about",
+        title: "About kunai: questions and answers",
+        says: "What kunai is, who can read what you share, how an AI agent opens a link, how long links last, what it costs, and how to check what is served.",
+    },
+    Public {
+        path: "/plans",
+        title: "Plans and limits · kunai",
+        says: "What each plan of this kunai instance holds: the largest file, the size of a pin and of an account, and how many share links.",
+    },
+];
+
+impl Public {
+    pub fn at(path: &str) -> Option<&'static Public> {
+        PUBLIC.iter().find(|p| p.path == path)
+    }
+}
+
+/// `/sitemap.xml`. A guide that an official pin took over is behind a share link, which is not listed.
+pub async fn sitemap(State(s): State<AppState>) -> Response {
+    let own = PUBLIC.iter().filter(|p| s.official.by_slug(p.path.trim_start_matches('/')).is_none_or(|o| !o.works(&s)));
+    let all: String = own.map(|p| format!("<url><loc>{}</loc></url>\n", html! { (s.url(p.path)) }.into_string())).collect();
+    let text = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n{all}</urlset>\n");
+    assets::guide("application/xml", text)
+}
+
+/// What a page says of itself to search engines and to what draws a preview of
+/// a link. Of anything but a public page that is the same for all: a preview
+/// stands in a chat that others read, and the name of what a link opens is not
+/// for them, nor is the link (D425).
+fn found(s: &AppState, page: &str, p: Option<&Public>) -> Markup {
+    let (title, says) = match p {
+        Some(p) => (p.title, p.says),
+        None if page == "pin" => ("Shared with you on kunai", "Open the link to read it. Whoever has the link can."),
+        None => ("kunai", "Private links for people and AI agents."),
+    };
+    html! {
+        @if let Some(p) = p {
+            meta name="description" content=(says);
+            link rel="canonical" href=(s.url(p.path));
+            meta property="og:url" content=(s.url(p.path));
+        } @else {
+            meta name="robots" content="noindex";
+        }
+        meta property="og:type" content="website";
+        meta property="og:site_name" content="kunai";
+        meta property="og:title" content=(title);
+        meta property="og:description" content=(says);
+        meta property="og:image" content=(s.url(&assets::url("og.png")));
+        meta property="og:image:type" content="image/png";
+        meta property="og:image:width" content="1200";
+        meta property="og:image:height" content="630";
+        meta property="og:image:alt" content="kunai: private links for people and AI agents";
+        meta name="twitter:card" content="summary_large_image";
+    }
+}
+
 /// One page of the app: one bar and `main`. Everything is a real link or a
 /// real button; scripts add the behaviour.
 /// `data-*` on `<body>` tells the scripts what the instance says about itself.
 pub fn shell(s: &AppState, title: &str, page: &str, main: Markup) -> Markup {
+    whole(s, title, page, None, main)
+}
+
+/// The same for a page that is in [`PUBLIC`].
+fn public(s: &AppState, path: &str, page: &str, main: Markup) -> Markup {
+    let p = Public::at(path);
+    whole(s, p.map_or("kunai", |p| p.title), page, p, main)
+}
+
+fn whole(s: &AppState, title: &str, page: &str, listed: Option<&Public>, main: Markup) -> Markup {
     let (plan, limits) = s.plans.resolve(None);
     html! {
         (DOCTYPE)
@@ -58,7 +149,10 @@ pub fn shell(s: &AppState, title: &str, page: &str, main: Markup) -> Markup {
                 meta name="referrer" content="no-referrer";
                 meta name="color-scheme" content="dark light";
                 title { (title) }
-                link rel="icon" href="data:,";
+                link rel="icon" href=(assets::url("favicon.ico")) sizes="32x32";
+                link rel="icon" type="image/svg+xml" href=(assets::url("favicon.svg"));
+                link rel="apple-touch-icon" href=(assets::url("apple-touch-icon.png"));
+                (found(s, page, listed))
                 // These start as an outline of a few kilobytes: whole before the first
                 // paint, not in halves. It costs 2 ms, so not where the first paint can be read.
                 @if matches!(page, "own" | "me" | "pins") { link rel="expect" href="#end" blocking="render"; }
@@ -142,8 +236,52 @@ fn ends(id: &str) -> Markup {
     }
 }
 
+/// The answer of an address that has a page for people and a text for programs.
+fn negotiated(mut r: Response) -> Response {
+    r.headers_mut().insert(header::VARY, HeaderValue::from_static("Accept"));
+    r
+}
+
+fn markdown(text: String) -> Response {
+    let mut r = ([(header::CONTENT_TYPE, "text/markdown; charset=utf-8")], text).into_response();
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    negotiated(r)
+}
+
+/// What kunai is, under the field of the first page, for whoever has no key
+/// here yet, for search engines and for agents that read pages.
+fn what_it_is(s: &AppState) -> Markup {
+    html! {
+        section.what #what data-when="out" itemscope itemtype="https://schema.org/WebApplication" {
+            meta itemprop="name" content="kunai";
+            meta itemprop="url" content=(s.url("/"));
+            meta itemprop="applicationCategory" content="DeveloperApplication";
+            meta itemprop="operatingSystem" content="Web, Linux, macOS";
+            meta itemprop="isAccessibleForFree" content="true";
+            meta itemprop="image" content=(s.url(&assets::url("og.png")));
+            h2 { "Private links for people and AI agents" }
+            p itemprop="description" { "kunai is an open-source way to hand over text, files, folders and git repositories. Paste or drop something, press once, and send the link. Whoever has it can read what you shared and follow each new version, until you turn it off." }
+            dl {
+                div { dt { "Encrypted" } dd { "Your browser encrypts with a key only you hold. The server can read a pin only while a share link for it exists, and only when that link is used." } }
+                div { dt { "Made for agents" } dd { "An agent reads a link with one web request, waits for the next version, and can answer with a link of its own." } }
+                div { dt { "Signed" } dd { "Every version is signed and linked to the one before it, so anyone with the link can check that it is what you published." } }
+            }
+            nav.elsewhere aria-label="More about kunai" {
+                a href="/welcome" { (icon("go", 18)) "How it works" }
+                a href="/agents.txt" { (icon("code", 18)) "For agents" }
+                a href="/cli" { (icon("term", 18)) "CLI" }
+                a href="/about" { (icon("info", 18)) "Questions" }
+                a href="/plans" { (icon("grid", 18)) "Limits" }
+            }
+        }
+    }
+}
+
 /// `/`: a new pin. `/#new-version=<pin>` is the same page for a new version.
-pub async fn editor(State(s): State<AppState>) -> Response {
+pub async fn editor(State(s): State<AppState>, asked: HeaderMap) -> Response {
+    if crate::serve::wants_markdown(&asked) {
+        return markdown(assets::llms_text(&s));
+    }
     let main = html! {
         main #main tabindex="-1" {
             h1.vh #compose-title { "New pin" }
@@ -177,9 +315,10 @@ pub async fn editor(State(s): State<AppState>) -> Response {
             }
             (note_noscript("Making a pin needs JavaScript: your browser makes the key, encrypts and signs, so that kunai never holds any of it. Opening a share link works without it."))
             div.center #landed hidden {}
+            (what_it_is(&s))
         }
     };
-    page(shell(&s, "kunai", "editor", main))
+    negotiated(page(public(&s, "/", "editor", main)))
 }
 
 /// The big round icon, title and text of a notice.
@@ -338,19 +477,22 @@ pub async fn plans(State(s): State<AppState>) -> Response {
             } }
         }
     };
-    page(shell(&s, "Plans · kunai", "plans", main))
+    page(public(&s, "/plans", "plans", main))
 }
 
 /// `/welcome`, `/cli`, `/about`: the official pin of that name, or, on an
 /// instance that names none or whose link no longer works, the same text from this build, unsigned.
-pub async fn guide(State(s): State<AppState>, axum::extract::OriginalUri(uri): axum::extract::OriginalUri) -> Response {
+pub async fn guide(State(s): State<AppState>, asked: HeaderMap, axum::extract::OriginalUri(uri): axum::extract::OriginalUri) -> Response {
     let slug = uri.path().trim_matches('/');
     if let Some(p) = s.official.by_slug(slug).filter(|p| p.works(&s)) {
         let mut r = (StatusCode::FOUND, [(header::LOCATION, p.href())]).into_response();
         r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
         return r;
     }
-    let Some((name, text)) = crate::official::builtin(&s, slug) else {
+    if crate::serve::wants_markdown(&asked) {
+        return guide_of(&s, slug);
+    }
+    let Some((_, text)) = crate::official::builtin(&s, slug) else {
         return error_page(&s, StatusCode::NOT_FOUND);
     };
     let main = html! {
@@ -358,7 +500,20 @@ pub async fn guide(State(s): State<AppState>, axum::extract::OriginalUri(uri): a
             section #content data-kind="text" { (Markup::from_already_escaped(kunai_render::render(&text, "markdown"))) }
         }
     };
-    page(shell(&s, &format!("{name} · kunai"), "guide", main))
+    negotiated(page(public(&s, uri.path(), "guide", main)))
+}
+
+/// `/about.md` and so on: the text of a guide.
+pub async fn guide_text(State(s): State<AppState>, axum::extract::OriginalUri(uri): axum::extract::OriginalUri) -> Response {
+    let slug = uri.path().trim_start_matches('/').trim_end_matches(".md");
+    if let Some(p) = s.official.by_slug(slug).filter(|p| p.works(&s)) {
+        return (StatusCode::FOUND, [(header::LOCATION, format!("{}/raw", p.href())), (header::CACHE_CONTROL, "no-cache".into())]).into_response();
+    }
+    guide_of(&s, slug)
+}
+
+fn guide_of(s: &AppState, slug: &str) -> Response {
+    crate::official::builtin(s, slug).map_or_else(|| error_page(s, StatusCode::NOT_FOUND), |(_, text)| markdown(text))
 }
 
 /// The page for a pin link that shows nothing, with the status the raw
@@ -691,6 +846,17 @@ pub fn link_page(s: &AppState, c: LinkPage) -> Response {
 /// The page of every whole share link that does not work, whatever the reason.
 pub fn dead_link(s: &AppState) -> Response {
     no_link(s, "turned-off", "This link was turned off", "It has expired or its owner turned it off. Ask them to send you a new one.")
+}
+
+/// What a preview of a share link is drawn from: the same for every link,
+/// whether or not it works, and made without looking at it. So a preview does
+/// not count as a use of the link, and what it opens goes to no chat's server.
+pub fn card(s: &AppState) -> Response {
+    let words = html! { "Open the link to read it." };
+    let main = html! { main #main tabindex="-1" { div.center { (notice("link", 30, "Shared with you on kunai", words, html! {})) } } };
+    let mut r = page(shell(s, "Shared with you on kunai", "pin", main));
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
 }
 
 /// The page of an address that stops before the link does.

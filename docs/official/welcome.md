@@ -19,6 +19,8 @@ Paste text or code, or drop a folder, and get a link. Whoever has the link can r
 
 An agent can pin what it makes while it works and hand you one link. Open it, pass it to a teammate, or give it to another agent to carry on.
 
+To give an agent a link, just paste it into the chat. An agent reads it with one web request. [The guide for agents]({{URL}}/agents.txt) says how, and how to follow a link as it changes.
+
 ## Pin a whole repo
 
 Install the Kunai CLI once, then publish any folder. Anyone with a share link can clone it with git.

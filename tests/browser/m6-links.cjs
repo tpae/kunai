@@ -1,7 +1,7 @@
 // Share links in a real browser: the one that the press makes; the owner's list; a link for one folder; ends and revoking; the secret
 // warning; and proof that neither a key nor a token leaves the author's
 // browser. Usage: node m6-links.cjs <base-url>
-const { base, person, go, pin: publish, landed, newLink, newVersion, verdict, sharing, folder, cliFor, kunai, text, tokens, run, clipboard, assert, fs } = require('./lib.cjs');
+const { base, person, go, pin: publish, landed, newLink, newVersion, verdict, sharing, folder, cliFor, kunai, listOf, text, tokens, run, clipboard, assert, fs } = require('./lib.cjs');
 
 const AWS = 'AKIA' + 'Q'.repeat(16);
 
@@ -120,7 +120,8 @@ run('m6-links', async (browser, ok) => {
 
   // --- The secret warning, before anything is sent and again for another link
   const leaky = `# Deploy\n\nexport AWS_ACCESS_KEY_ID=${AWS}\n`;
-  const publishes = () => A.requests.filter((r) => r.includes('/api/v1/publish')).length;
+  const list = await listOf(page);
+  const publishes = () => A.requests.filter((r) => r.includes('/api/v1/publish') && !list(r)).length;
   await go(page, '/');
   const before = publishes();
   await page.fill('#text', leaky);
@@ -134,6 +135,7 @@ run('m6-links', async (browser, ok) => {
   assert.strictEqual(publishes(), before);
   await page.click('#anyway');
   const s = await landed(page, false);
+  assert.strictEqual(publishes(), before + 1);
   ok('a secret is named by line and kind, never repeated; nothing is sent until "Share anyway"');
   // Taken out in version 2, it is still in version 1, which a link opens.
   await newVersion(page, s.pin, '# Deploy\n\nnothing here\n');
@@ -158,6 +160,8 @@ run('m6-links', async (browser, ok) => {
   assert.strictEqual((await page.textContent('#anyway')).trim(), 'Publish anyway');
   await page.click('#anyway');
   await page.waitForURL(`${base}/p/${fine}`);
+  assert.strictEqual(publishes(), was + 1);
+  assert(A.requests.some((r) => r.includes('/api/v1/publish') && list(r)), 'the list is told apart');
   ok('a new version is scanned too');
 
   // --- A server that refuses a link

@@ -65,7 +65,10 @@ function pace(frames) {
   return { n: on.length, late: on.reduce((a, d) => a + Math.max(0, Math.round(d / (1000 / 60)) - 1), 0), steps: on, first: Math.round((frames[begin + 1]?.[0] ?? 0) - (frames[begin]?.[0] ?? 0)) };
 }
 
-/// `moves`: what must run, or the kind is not animated at all.
+/// `moves`: what must run, or the kind is not animated at all. `drawn`: the
+/// page's own thread is encrypting and signing meanwhile, and its clock says
+/// how long that took. The motion runs beside it, so what is asked is which
+/// frames the browser drew.
 const kinds = (at) => [
   { name: 'the links open', to: at.text, before: async (p) => { await sharing(p); await p.click('#make-link'); await p.waitForSelector('#made-text'); await p.keyboard.press('Escape'); }, do: (p) => p.click('#share-open'), moves: /#share/, focus: '#share' },
   { name: 'a new link takes its place', do: (p) => p.click('#make-link'), after: (p) => p.waitForSelector('#made-text'), moves: /^li.*arrive/ },
@@ -74,7 +77,7 @@ const kinds = (at) => [
   { name: 'the links shut', do: (p) => p.keyboard.press('Escape'), moves: /#share/, focus: '#share-open' },
   { name: 'a button is pressed', do: async (p) => { await p.hover('#share-open'); await p.mouse.down(); await p.waitForTimeout(60); await p.mouse.up(); await p.waitForTimeout(260); await p.click('#share-open'); }, moves: /share-open.* transform/ },
   { name: 'the theme is switched', before: (p) => p.hover('#theme'), do: (p) => p.click('#theme'), moves: /view-transition/ },
-  { name: 'a link is there and copied', to: '/', before: (p) => p.fill('#text', '# Rope\n'), do: (p) => p.click('#publish'), after: (p) => p.waitForSelector('#share-link[data-status="live"]'), moves: /arrive/ },
+  { name: 'a link is there and copied', to: '/', before: (p) => p.fill('#text', '# Rope\n'), do: (p) => p.click('#publish'), after: (p) => p.waitForSelector('#share-link[data-status="live"]'), moves: /arrive/, drawn: true },
 ];
 
 const PHONE = (at) => kinds(at).slice(0, 5).map((k) => ({ ...k, name: `on a phone ${k.name}` }));
@@ -88,6 +91,34 @@ run('s17-motion', async (browser, ok) => {
   await pin(page, 'Recipes.md', '# Recipes\n\nSoup.\n', { share: false });
   const at = { text: text.own };
   await go(page, at.text);
+  // The frames the browser drew between two marks of the page.
+  const drawing = async () => {
+    const b = await browser.newBrowserCDPSession();
+    const got = [];
+    b.on('Tracing.dataCollected', (d) => got.push(...d.value));
+    await b.send('Tracing.start', { traceConfig: { includedCategories: ['cc', 'benchmark', 'blink.user_timing'] } });
+    return async () => {
+      const done = new Promise((r) => b.once('Tracing.tracingComplete', r));
+      await b.send('Tracing.end');
+      await done;
+      await b.detach();
+      const from = got.find((e) => e.name === 'kunai-from');
+      const to = got.find((e) => e.name === 'kunai-to');
+      if (!from || !to) return { shown: 0, missed: 0 };
+      const frames = new Map();
+      for (const e of got) {
+        const r = e.name === 'PipelineReporter' && e.ph === 'b' && e.pid === from.pid && e.ts > from.ts && e.ts < to.ts && e.args.frame_reporter;
+        // Drawn if any of its reports says so: one is for the page's thread, one for the
+        // compositor's. One that had nothing new to show was not missed.
+        if (r && r.has_compositor_animation) {
+          const f = frames.get(r.frame_sequence) || { shown: false, dropped: false };
+          frames.set(r.frame_sequence, { shown: f.shown || /PRESENTED/.test(r.state), dropped: f.dropped || /DROPPED/.test(r.state) });
+        }
+      }
+      const all = [...frames.values()];
+      return { shown: all.filter((f) => f.shown).length, missed: all.filter((f) => f.dropped && !f.shown).length };
+    };
+  };
   const list = async (p, all, { reduced = false } = {}) => {
     const cdp = await me.ctx.newCDPSession(p);
     const bad = [];
@@ -98,12 +129,20 @@ run('s17-motion', async (browser, ok) => {
       await cdp.send('Emulation.setCPUThrottlingRate', { rate: SLOWER });
       await p.evaluate(() => window.motion.clear());
       const film = SHOTS && !reduced ? await filming(cdp, m.name) : null;
+      const drawn = m.drawn && !reduced && !SHOTS ? await drawing() : null;
+      if (drawn) await p.evaluate(() => performance.mark('kunai-from'));
       await m.do(p);
       if (m.after) await m.after(p);
       await p.waitForTimeout(500);
       if (film) await film();
       const { ran, frames, said } = await p.evaluate(() => window.motion.get());
-      const { n, late, steps, first } = pace(frames);
+      let { n, late, steps, first } = pace(frames);
+      if (drawn) {
+        await p.evaluate(() => performance.mark('kunai-to'));
+        const { shown, missed } = await drawn();
+        assert(shown > 10, `${m.name}: the trace has ${shown} frames`);
+        [n, late, steps] = [shown + missed, missed, 'by the browser\'s trace'];
+      }
       const wrong = [];
       for (const a of ran) {
         if (a.props.some((x) => !['opacity', 'transform'].includes(x))) wrong.push(`${a.of} animates ${a.props}`);
@@ -159,29 +198,6 @@ run('s17-motion', async (browser, ok) => {
 
   // From page to page. The new page is still being put together, so its own
   // thread is late; what is asked is which frames the browser drew.
-  const drawing = async () => {
-    const b = await browser.newBrowserCDPSession();
-    const got = [];
-    b.on('Tracing.dataCollected', (d) => got.push(...d.value));
-    await b.send('Tracing.start', { traceConfig: { includedCategories: ['cc', 'benchmark', 'blink.user_timing'] } });
-    return async () => {
-      const done = new Promise((r) => b.once('Tracing.tracingComplete', r));
-      await b.send('Tracing.end');
-      await done;
-      await b.detach();
-      const from = got.find((e) => e.name === 'kunai-from');
-      const to = got.find((e) => e.name === 'kunai-to');
-      if (!from || !to) return { shown: 0, missed: 0 };
-      const frames = new Map();
-      for (const e of got) {
-        const r = e.name === 'PipelineReporter' && e.ph === 'b' && e.pid === from.pid && e.ts > from.ts && e.ts < to.ts && e.args.frame_reporter;
-        // Drawn if any of its reports says so: one is for the page's thread, one for the compositor's.
-        if (r && r.has_compositor_animation) frames.set(r.frame_sequence, frames.get(r.frame_sequence) || /PRESENTED/.test(r.state));
-      }
-      const all = [...frames.values()];
-      return { shown: all.filter(Boolean).length, missed: all.filter((x) => !x).length };
-    };
-  };
   const across = async (p) => {
     await go(p, '/pins');
     await p.waitForTimeout(600);

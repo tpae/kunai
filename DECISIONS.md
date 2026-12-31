@@ -4228,3 +4228,8 @@ The owner asked for a light pastebin that also takes whole folders: it had grown
 
 - They are drawn by `scripts/brand-images.cjs` from the mark and the font that the app has, and committed, as the WebAssembly is: the build needs no browser. They are in the manifest that a release signs.
 - The mark is on a black square, which shows on a light and on a dark tab without a style sheet in the picture.
+
+### D430: the motion after a press is judged by what the browser drew
+
+- While a pin is encrypted and signed the page's thread is busy, for longer on a slow machine. The motion runs beside it, on `opacity` and `transform`, and no frame of it was missed at a processor slowed eight times. The page's own clock said otherwise, and gate `s17` failed on GitHub's machines. The other kinds are still judged by the page's clock.
+- A frame that had nothing new to show is not a missed one.

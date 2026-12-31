@@ -83,7 +83,7 @@ select{height:44px;border:1px solid var(--g2e);padding:0 8px;background:var(--g0
 
 /* Every page: one bar, and one column of 796 px under it */
 .top{position:sticky;top:0;z-index:10;height:48px;flex-shrink:0;padding:0 8px 0 0;border-bottom:1px solid var(--g1f);background:var(--g00);display:flex;align-items:center}
-.top .logo{height:48px;padding:0 16px;display:flex;align-items:center}
+.top .logo{height:48px;min-width:116px;padding:0 16px;display:flex;align-items:center}
 main{flex:1;min-width:0;width:100%;display:flex;flex-direction:column}
 main>:not(.center),.pinbar,#content{width:100%;max-width:860px;margin-left:auto;margin-right:auto}
 .center{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:40px 24px;text-align:center}

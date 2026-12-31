@@ -18,6 +18,8 @@ the code does), [DECISIONS.md](../DECISIONS.md) (why), [CHANGELOG.md](../CHANGEL
 | File | What it is for |
 | --- | --- |
 | [self-hosting.md](self-hosting.md) | Everything about a server: setting it up, putting it on the internet, and why each step is there |
+| [runbook-fly.md](runbook-fly.md) | The first launch of kunai.io, on Fly.io, step by step |
+| [runbook-kunai-io.md](runbook-kunai-io.md) | The same on a Linux server of your own |
 | [plans.md](plans.md) | Limits: what a pin or an account may store and upload |
 | [runbook-upgrade.md](runbook-upgrade.md) | A new version of kunai-server, and the way back |
 | [runbook-backup.md](runbook-backup.md), [runbook-restore.md](runbook-restore.md) | Every night, and the day it is needed |

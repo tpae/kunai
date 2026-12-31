@@ -1,0 +1,31 @@
+# Plans of kunai.io (docs/plans.md). The numbers are the built-in ones.
+default = "free"
+
+# An open alpha: anybody may publish, with an account or without. "listed" closes it to all
+# but the accounts that were given a plan (kunai-server plan set <account> free); a person's
+# list of pins is then refused, unless the ID of that list is given a plan too.
+accounts = "optional"
+
+[plans.free]
+file_size = "25 MiB"
+files_per_version = 10000
+bytes_per_version = "100 MiB"
+live_bytes_per_pin = "250 MiB"
+live_bytes_per_account = "1 GiB"
+upload_burst = "250 MiB"
+upload_per_hour = "100 MiB"
+grants_per_pin = 25
+names_per_pin = 1000
+versions_per_pin = 10000
+
+[plans.pro]
+file_size = "100 MiB"
+files_per_version = 50000
+bytes_per_version = "1 GiB"
+live_bytes_per_pin = "5 GiB"
+live_bytes_per_account = "50 GiB"
+upload_burst = "5 GiB"
+upload_per_hour = "2 GiB"
+grants_per_pin = 500
+names_per_pin = 5000
+versions_per_pin = 200000

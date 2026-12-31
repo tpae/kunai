@@ -40,6 +40,7 @@ first line. "Iteration 1" is all before D71. The numbers D195 to D199 were never
 - [Session 15](#session-15): D372 to D388
 - [Session 16](#session-16): D389 to D401
 - [Session 17](#session-17): D402 to D414
+- [kunai.io](#kunaiio): D422, D423, D424
 
 ## Process
 
@@ -4173,3 +4174,27 @@ The owner asked for a light pastebin that also takes whole folders: it had grown
 - "Copy the text" on a text or a code file copies the bytes that the browser verified, not what is on the page, so that line numbers and rendering are not in it. A press on line numbers selects lines, and then it copies those.
 - The button is in the server's page when it shows a text. Put in by a script, it moved the others aside on every load; `s17-smooth.cjs` found that.
 
+## kunai.io
+
+### D422: kunai.io starts on one box, with Caddy, for listed accounts
+
+- `accounts = "listed"`: nobody has run kunai in public yet, and what is missing for strangers (terms, alerts, a contact) is not code. One word in the plans file opens it.
+- Caddy, because it renews certificates by itself. It is on the host's network: through a port that Docker publishes, every IPv6 client would have the bridge's address and share one limit. The stack's network is fixed, so that its gateway can be named in `KUNAI_TRUSTED_PROXIES`.
+- Caddy's log of errors names the address of a request, and that of a share link holds its token. So those errors are left out, not only the access log.
+- The backup's timer asks a monitor's address after each success. A mail on failure says nothing when the server itself is gone.
+
+### D423: on Fly.io, kunai and Kubo are two containers of one Machine
+
+- It replaces the box and Caddy of D422 for kunai.io. The owner opened it as a small alpha on 2026-12-31, `accounts = "optional"`: anybody may publish, within the limits of the plans. Under `"listed"` a person's account pin was refused, since it is claimed for itself. Containers of one Machine share 127.0.0.1, as the Compose stack does, so Kubo's RPC stays closed.
+- The files are in a private R2 bucket, the index on the Machine's disk. The containers are in Fly's own format and not in a Compose file, from which flyctl passes no secrets on: kunai had no key for the bucket. Only kunai gets the key, not Kubo.
+- Fly's documents do not say that every container sees the disk. Both check: without it, or if kunai does not see Kubo's files there, they do not start. A server that starts on a disk that is not kept would lose every pin at the next deploy.
+- Kubo's repository is in `/data/kubo`: its image declares `/data/ipfs` a volume, which could hide the disk.
+- Kubo speaks TCP alone. UDP on Fly has to be answered from an address of its own, which Kubo cannot be told.
+- There is no timer on Fly, so the server's container makes the backup itself, and the time of the last good one is on the disk.
+
+### D424: a merge into `main` deploys kunai.io
+
+- The default branch is `main`, before `claude/kunai-v1`. The reports in `docs/history` keep the old name.
+- The deploy waits for the fast jobs, which run every test once, and not for the slow gates: those take hours, and what they find is mended by the next merge. While kunai.io is an alpha that is a fair price.
+- On `main` a newer push does not cancel a run: a deploy that is cut off can leave the instance down. Deploys wait for each other.
+- CI's token can only deploy this one app. The bucket's key stays with Fly.

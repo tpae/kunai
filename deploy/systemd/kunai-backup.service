@@ -1,0 +1,17 @@
+# The nightly backup of kunai.io. Expects the repository in /opt/kunai.
+[Unit]
+Description=Back up kunai
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/kunai
+Environment="KUNAI_COMPOSE=docker compose -f deploy/compose.yaml -f deploy/compose.https.yaml"
+# KUNAI_BACKUP_TO=s3://<bucket>/kunai and KUNAI_BACKUP_PING_URL=https://...
+EnvironmentFile=/etc/kunai/backup.env
+ExecStart=/opt/kunai/scripts/backup.sh ${KUNAI_BACKUP_TO}
+# Only after a backup that ended with 0. A monitor that expects this request every
+# day also notices a server that is gone.
+ExecStartPost=/usr/bin/curl -fsS -m 10 --retry 3 -o /dev/null ${KUNAI_BACKUP_PING_URL}

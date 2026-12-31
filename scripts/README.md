@@ -79,6 +79,7 @@ and `s2` to `s18` are what each milestone and session had to pass, and keep thos
 | --- | --- | --- | --- |
 | `local.sh [start\|status\|stop]` | The whole site with an **online** IPFS node, on http://localhost:8080 | Your own computer, with Docker | by hand |
 | `docker-build.sh` | Builds the `kunai:local` image that `deploy/compose.yaml` runs. Behind a proxy that opens TLS, set `KUNAI_BUILD_CA` to its CA bundle | Docker | `7` `s11` |
+| `deploy-fly.sh` | Puts the code that is checked out on kunai.io and waits until it works (`docs/runbook-fly.md`) | flyctl, signed in or with `FLY_API_TOKEN` | the job `deploy` in CI |
 | `build-web.sh`, with `rustc-remap.sh` | Builds the browser's WebAssembly, the same bytes on every machine | wasm-bindgen, clang | `web` |
 | `backup.sh`, `restore.sh` | `docs/runbook-backup.md`, `docs/runbook-restore.md` | The instance | `7`, `s11` |
 | `official-pins.sh` | Publishes the instance's own pages as pins of its operator | The instance and the operator's key | `s5` |

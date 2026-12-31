@@ -15,7 +15,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Never on main: a deploy that is cut off can leave the instance down.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   RUSTUP_TOOLCHAIN: "1.97.0"
@@ -70,6 +71,24 @@ jobs:
       - *rust
       - *cache
       - run: scripts/verify.sh debug
+
+  # What is merged into main goes to kunai.io (docs/runbook-fly.md). It waits for the
+  # fast jobs, which run every test once, and not for the hours of the slow ones.
+  deploy:
+    name: "deploy kunai.io"
+    needs: [lint, deps, debug]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    concurrency: { group: deploy-kunai-io, cancel-in-progress: false }
+    steps:
+      - uses: actions/checkout@v4
+      # By commit and not by tag: the next step holds the key to the instance.
+      - uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # v1
+        with: { version: 0.5.45 }
+      - run: scripts/deploy-fly.sh
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
 
   release:
     name: "slow: every test, release"

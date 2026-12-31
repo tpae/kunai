@@ -1,0 +1,59 @@
+# kunai.io on Fly.io: one Machine with kunai-server and Kubo, and one disk.
+# Steps: docs/runbook-fly.md. From the top of the repository:
+#   fly deploy . --config deploy/fly/fly.toml --ha=false
+app = "kunai-io"
+primary_region = "sjc"
+kill_signal = "SIGTERM"
+kill_timeout = "45s" # longer than KUNAI_SHUTDOWN_SECS
+# The two containers, which share 127.0.0.1. Not a Compose file: flyctl passes no secrets on
+# from one. A container gets only the secrets it names there: a new one goes in that list too.
+machine_config = "deploy/fly/containers.json" # from where fly runs
+container = "kunai" # the one that runs the image built here
+
+[build]
+  dockerfile = "../../Dockerfile" # from this file
+
+[deploy]
+  # One disk, one Machine: the old one stops before the new one starts.
+  strategy = "immediate"
+
+[[vm]]
+  size = "shared-cpu-2x"
+  memory = "2gb"
+
+[mounts]
+  source = "kunaidata"
+  destination = "/data"
+  initial_size = "20gb"
+  snapshot_retention = 14
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # It announces pins to the IPFS network, so it never sleeps.
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 400
+    hard_limit = 900
+  [http_service.http_options]
+    idle_timeout = 120 # a request may wait 50 s for a new version
+    [http_service.http_options.response.headers]
+      Strict-Transport-Security = "max-age=86400"
+  [[http_service.checks]]
+    method = "GET"
+    path = "/healthz"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "60s"
+
+# Kubo, for other IPFS nodes: plain TCP, on a dedicated IPv4 address.
+[[services]]
+  internal_port = 4001
+  protocol = "tcp"
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  [[services.ports]]
+    port = 4001

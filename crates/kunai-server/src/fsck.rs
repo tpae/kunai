@@ -1,5 +1,5 @@
 //! `kunai-server fsck`: does the index agree with the store and with itself?
-//! (D254). It reports every disagreement and, with `--repair`, sets right what
+//! It reports every disagreement and, with `--repair`, sets right what
 //! can be without guessing: counts and sums that follow from the versions,
 //! blocks that nothing names, a signed record that is not the index's.
 //! What is lost stays reported: only a backup has it.

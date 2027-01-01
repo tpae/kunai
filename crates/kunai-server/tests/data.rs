@@ -1,4 +1,4 @@
-//! Stored data (session 9, milestone D): it is brought up to date and never
+//! Stored data: it is brought up to date and never
 //! refused, a backup restores it and says what is lost, `fsck` finds damage,
 //! and a server that is stopped leaves nothing half-written.
 
@@ -128,7 +128,7 @@ fn data_from_the_start_of_this_session_is_brought_up_to_date() {
 
 /// A file that an older kunai stored, and that did not change, keeps its
 /// block in a version that this one makes, though what is new is made
-/// another way (SPEC.md, "Layout 4").
+/// another way (docs/protocol.md, "Layout 4").
 #[test]
 fn what_an_older_kunai_stored_is_used_again() {
     let mut s = Server::stopped(&[]);

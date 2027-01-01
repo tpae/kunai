@@ -76,8 +76,8 @@ pub enum Accounts {
     Listed,
 }
 
-/// Limits on pins that are linked to no account, on top of the default plan
-/// (D247). Each has a default; `"unlimited"` lifts it.
+/// Limits on pins that are linked to no account, on top of the default plan.
+/// Each has a default; `"unlimited"` lifts it.
 #[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields, default)]
 pub struct Unclaimed {

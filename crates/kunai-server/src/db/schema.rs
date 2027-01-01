@@ -9,7 +9,7 @@ use super::*;
 /// `held` has one row per block a pin keeps, with a count of what keeps it
 /// inside that pin: the versions naming it as their content or root tree,
 /// the tree blocks and chunk lists linking to it, and, for records, the
-/// version or head that is it (D78). `data` marks blocks of a version's
+/// version or head that is it. `data` marks blocks of a version's
 /// content graph, whose links are followed; records (version and head) are
 /// kept by their own rows only. `mh` is the block's multihash in hex: Kubo
 /// stores blocks by multihash, so a raw block and a dag-cbor block with the
@@ -19,13 +19,13 @@ use super::*;
 /// the current record was never put: the republisher goes stalest first.
 ///
 /// `kubo_queue` holds what Kubo has still to be told, written in the same
-/// transaction as the change it follows from (D122); see `kubo_queue` (the
+/// transaction as the change it follows from; see `kubo_queue` (the
 /// module) for the operations. `next` is when a failed one is tried again,
 /// in milliseconds.
 ///
 /// `staged_usage` is the count and size of each pin's staged blocks, kept
 /// by triggers so that no code path can forget it: adding them up anew for
-/// every staging request made a large publish quadratic (D126).
+/// every staging request made a large publish quadratic.
 ///
 /// `grants` has one row per live share link (see `grants`, the module):
 /// `record` as its owner signed it, `ends` as things stand, `last_used` to
@@ -175,7 +175,7 @@ pub(super) const OLDEST: i64 = 6;
 /// transaction with the new version number: an interrupted one never was.
 /// Never edit one that has been released; add another.
 pub(super) const MIGRATIONS: &[&str] = &[
-    // 7: purges that wait for the CDN (D230). `next` in milliseconds.
+    // 7: purges that wait for the CDN. `next` in milliseconds.
     "CREATE TABLE purge_queue (
         id       INTEGER PRIMARY KEY AUTOINCREMENT,
         target   TEXT NOT NULL,
@@ -185,10 +185,10 @@ pub(super) const MIGRATIONS: &[&str] = &[
         next     INTEGER NOT NULL DEFAULT 0,
         UNIQUE (target, url)
     );",
-    // 8: claims accepted in the last hour, by the hash of what was signed (D242).
+    // 8: claims accepted in the last hour, by the hash of what was signed.
     "CREATE TABLE claims_seen (id TEXT PRIMARY KEY, at INTEGER NOT NULL);
      CREATE INDEX claims_seen_at ON claims_seen(at);",
-    // 9: what an operator needs against abuse (D247 to D250). `removed` in
+    // 9: what an operator needs against abuse. `removed` in
     // `pins` and `versions` is 2 where the instance removed it, not its owner.
     // `opened` is the first use of any share link of the pin. `unclaimed` has
     // one row, what pins without an account store, kept by triggers.
@@ -237,9 +237,9 @@ pub(super) const MIGRATIONS: &[&str] = &[
         UPDATE unclaimed SET pins = pins + (SELECT count(*) FROM usage WHERE pin = old.pin),
             bytes = bytes + coalesce((SELECT bytes FROM usage WHERE pin = old.pin), 0);
      END;",
-    // 10: a removal looks for its own pin's releases in a long queue (D258).
+    // 10: a removal looks for its own pin's releases in a long queue.
     "CREATE INDEX gc_queue_pin ON gc_queue(pin, id);",
-    // 11: history is a graph and a pin has names (D267 to D270). `latest_n`
+    // 11: history is a graph and a pin has names. `latest_n`
     // and `version_cid` are what the pin's head names, `last_n` is the highest
     // number given. `named` is 0 while no branch is the default. `refs` has a
     // row per name, by its handle; a pin whose head is of schema 2 has one, with
@@ -260,7 +260,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
      CREATE INDEX refs_n ON refs(pin, n);
      INSERT INTO refs SELECT id, x'', latest_n FROM pins WHERE latest_n > 0;
      CREATE TABLE kept (pin TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (pin, n)) WITHOUT ROWID;",
-    // 12: which passkeys hold one account's seed (D300). Null for one that has
+    // 12: which passkeys hold one account's seed. Null for one that has
     // not been used since; `created` is then when it last changed.
     "ALTER TABLE keychains ADD COLUMN account TEXT;
      ALTER TABLE keychains ADD COLUMN created INTEGER NOT NULL DEFAULT 0;
@@ -316,7 +316,7 @@ pub fn version_of(path: &std::path::Path) -> Result<i64> {
 }
 
 /// Refuse an index this server cannot read, before touching it. Versions 1
-/// to 4 (and 0, which only the first milestones wrote) index protocol 1
+/// to 4 (and 0, which only the first builds wrote) index protocol 1
 /// pins, some of them public plaintext: they are never migrated or guessed at.
 /// Version 5 belongs to a store with blocks under `blocks/` and a Kubo that
 /// holds content (until layout 1).

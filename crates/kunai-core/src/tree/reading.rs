@@ -240,7 +240,7 @@ pub fn resolve(src: &mut Fetch, root: &Cid, key: &NodeKey, path: &str) -> Result
 }
 
 /// Find the node a route leads to, from a version's root tree and with no
-/// key but the node's own (SPEC.md, "Verifying with one path's key").
+/// key but the node's own (docs/protocol.md, "Verifying with one path's key").
 /// `name` is what the holder was told the path is called. `None` when the
 /// version has no such path, or the key no longer opens it.
 ///

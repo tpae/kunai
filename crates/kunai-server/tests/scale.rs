@@ -1,4 +1,4 @@
-//! Milestone D: a repository at scale, on a real kunai-server in-process,
+//! A repository at scale, on a real kunai-server in-process,
 //! with offline Kubo when KUNAI_TEST_KUBO is set. Ignored by default (it
 //! moves a few GiB); run with scripts/scale-test.sh, which builds in
 //! release mode and writes the measurements to target/scale-report.json.
@@ -222,7 +222,7 @@ fn change(root: &Path, v: u64, rng: &mut Rng) -> Vec<String> {
     changed
 }
 
-/// Wait until nothing is queued for Kubo (D122).
+/// Wait until nothing is queued for Kubo.
 fn kubo_done(s: &kunai_server::state::AppState) {
     let left = || s.db.conn().query_row("SELECT count(*) FROM kubo_queue", [], |r| r.get::<_, i64>(0)).unwrap();
     let t = Instant::now();

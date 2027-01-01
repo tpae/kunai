@@ -1,4 +1,4 @@
-//! The canary (D305): on a timer, this server does to itself what people do
+//! The canary: on a timer, this server does to itself what people do
 //! with it, and looks at every answer. It publishes a small pin, reads it
 //! through a share link and from the block address, re-keys it and unpins it.
 //! Each run has a new key, which is nowhere but in memory, and takes away

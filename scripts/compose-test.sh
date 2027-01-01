@@ -19,7 +19,7 @@ BIN=$PWD/target/debug
 WORK=$(mktemp -d)
 PORT=${KUNAI_COMPOSE_PORT:-18080}
 OPERATOR=127.0.0.1:$((PORT + 1))
-P=kunai-m7-test
+P=kunai-compose-test
 export KUNAI_CONFIG_DIR=$WORK/cli KUNAI_INSTANCE=http://127.0.0.1:$PORT
 unset KUNAI_SEED
 sed "s|^KUNAI_PUBLIC_URL=.*|KUNAI_PUBLIC_URL=http://127.0.0.1:$PORT|" deploy/env.example > "$WORK/.env"

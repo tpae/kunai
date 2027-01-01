@@ -30,7 +30,7 @@ pub enum Error {
 }
 
 impl Error {
-    /// The code by which an instance reports it (SPEC.md, "Errors").
+    /// The code by which an instance reports it (docs/http-api.md, "Errors").
     pub fn code(&self) -> &'static str {
         match self {
             Error::Decrypt(_) => "key",

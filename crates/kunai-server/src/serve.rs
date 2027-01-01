@@ -3,7 +3,7 @@
 //! or not such a pin exists. In its owner's browser the page opens the pin
 //! with the owner's key, on the device.
 //!
-//! One exception: what the instance removed says so (D248).
+//! One exception: what the instance removed says so.
 
 use crate::error::ApiError;
 use crate::pages;
@@ -15,7 +15,7 @@ use axum::response::{IntoResponse, Response};
 pub const PRIVATE: &str = "this pin is private. Its owner can create a share link for it.";
 
 /// A browser. The fetch tools of agents take HTML too, but name markdown, which
-/// no browser does: they get the text itself and not a page around it (D427).
+/// no browser does: they get the text itself and not a page around it.
 pub fn wants_html(h: &HeaderMap) -> bool {
     !wants_markdown(h) && h.get(header::ACCEPT).and_then(|v| v.to_str().ok()).is_some_and(|a| a.contains("text/html"))
 }

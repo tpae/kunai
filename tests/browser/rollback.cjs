@@ -1,4 +1,4 @@
-// Iteration 2, milestone 0, in a real browser:
+// Rollback detection in a real browser:
 //  1. the browser remembers the head sequence it just wrote (publish, new
 //     version), not only those it read;
 //  2. a rolled-back head is refused unless the reader confirms, and the

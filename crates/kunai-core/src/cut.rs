@@ -1,4 +1,4 @@
-//! Where a large file is cut (SPEC.md, "Pieces"): where its content says, as
+//! Where a large file is cut (docs/protocol.md, "Cutting"): where its content says, as
 //! seen through a secret of the file's own key. Bytes that did not change are
 //! then cut where they were, wherever they have moved to, and whoever knows
 //! the file but not the key cannot tell where that is.
@@ -207,7 +207,7 @@ mod tests {
         assert!(most < 10 << 20, "{most} bytes changed");
     }
 
-    /// As SPEC.md has it: one byte after the other.
+    /// As docs/protocol.md has it: one byte after the other.
     #[test]
     fn four_places_at_once_see_what_one_sees() {
         let (knife, data) = (Knife::new(&key(1)), noise(40_000, 5));

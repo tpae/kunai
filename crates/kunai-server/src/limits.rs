@@ -123,7 +123,7 @@ pub struct Limits {
     pub link_miss: Bucket,
     pub ip_bytes: Bucket,
     pub pin_bytes: Bucket,
-    /// Per client address and day, for pins linked to no account (D247);
+    /// Per client address and day, for pins linked to no account;
     /// `None` where the instance sets no limit.
     pub unclaimed_pins: Option<Bucket>,
     pub unclaimed_bytes: Option<Bucket>,
@@ -172,7 +172,7 @@ pub fn disk_used_pct(path: &str) -> Option<f64> {
 /// What is taken, of what is taken and what can still be written. Space that
 /// is neither (the reserve for root, or what a container's allowance leaves
 /// out) is no part of it: it can never be filled, so it says nothing about
-/// how close the end is (D288). `df` counts the same way.
+/// how close the end is. `df` counts the same way.
 fn used_pct(blocks: f64, free: f64, available: f64) -> Option<f64> {
     let used = blocks - free;
     (used + available > 0.0).then_some(100.0 * used / (used + available))
@@ -181,7 +181,7 @@ fn used_pct(blocks: f64, free: f64, available: f64) -> Option<f64> {
 /// Give freed blocks back to the system at once. glibc raises the size from
 /// which it does so each time a larger piece is freed, and then keeps the blocks
 /// that threads hand to each other: the server grew with the size of an upload
-/// (D339, and D287 for the CLI). The first thing a program does.
+/// (the CLI does the same). The first thing a program does.
 pub fn return_freed_blocks() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     // SAFETY: a plain call that changes a number of the allocator.
@@ -194,7 +194,7 @@ pub fn return_freed_blocks() {
 mod tests {
     use super::used_pct;
 
-    /// The container of session 10: 252 GB, of which it may use 60. It had
+    /// A container: 252 GB, of which it may use 60. It had
     /// written 35 and had 25 left, and was called 90% full.
     #[test]
     fn space_that_can_never_be_used_is_not_taken() {

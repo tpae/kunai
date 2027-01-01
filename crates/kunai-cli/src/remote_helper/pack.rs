@@ -145,7 +145,7 @@ const PART: u64 = 24 << 20;
 
 /// The files of one fetch. git reads all objects again and hashes each,
 /// on one core, so of a large fetch it gets the files in parts while the rest
-/// still comes (D332). Trees, commits and tags are one pack, the last to
+/// still comes. Trees, commits and tags are one pack, the last to
 /// go in: whoever finds one of them takes it for complete. A file that
 /// nothing names yet does no harm, whatever happens to this process.
 #[derive(Default)]

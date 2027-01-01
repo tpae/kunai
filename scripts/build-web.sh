@@ -8,7 +8,7 @@
 # Requires: rustup target wasm32-unknown-unknown, clang 18 (zstd is C),
 # wasm-bindgen-cli matching the wasm-bindgen crate version.
 #
-# The bytes are the same on every machine with the same Rust and clang (D233, D318): the paths
+# The bytes are the same on every machine with the same Rust and clang: the paths
 # that panic messages carry are written without the machine's own directories,
 # and nothing optional (wasm-opt was, once) takes part.
 set -euo pipefail

@@ -157,7 +157,7 @@ accounts_per_address_per_day = 20
   `kunai claim <link>` or the app's button keeps the pin.
 - A pin's own page is only for its owner and does not count as opening it.
 - A client links the pin that holds the list of its owner's pins to itself, so that
-  it stays (see SPEC.md, The account pin).
+  it stays (see [The account pin](protocol.md#the-account-pin)).
 
 `accounts` says who may publish at all:
 

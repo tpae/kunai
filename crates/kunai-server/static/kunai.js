@@ -29,7 +29,7 @@ export async function own(name) {
 /// The compiled module of `<name>_bg.wasm`. It is compiled while it comes in,
 /// which `fetch` does not allow with an `integrity`: that hands over nothing
 /// before it has everything. So its hash is worked out here, beside it, and a
-/// module with another one is dropped before anything of it runs (D404).
+/// module with another one is dropped before anything of it runs.
 export async function module(name) {
   const file = `${name}_bg.wasm`;
   if (!WebAssembly.compileStreaming || !globalThis.crypto?.subtle) return WebAssembly.compile(await (await own(file)).arrayBuffer());
@@ -193,7 +193,7 @@ export async function pinExists(pin) {
 
 // The seed is kept sealed under a key that the browser holds and gives to
 // nobody, this page included: it can ask for the key to be used, and that is
-// all (D296). WebCrypto is there on https and on localhost; at a plain http
+// all. WebCrypto is there on https and on localhost; at a plain http
 // address in somebody's own network the seed is kept as it is.
 
 const sealing = (iv) => ({ name: 'AES-GCM', iv, additionalData: new TextEncoder().encode('kunai seed') });

@@ -1,6 +1,6 @@
 //! Removing a pin or a version: by its owner (an unpin), by the operator, or
 //! because its time was up (`policy`). All three do the same to the store and
-//! the index, and each is one row in `removals`, which only grows (D248).
+//! the index, and each is one row in `removals`, which only grows.
 //!
 //! What the instance removed says so at its addresses: `removed` is 2 in the
 //! index, and the lookup IDs of the links that went with it are kept.

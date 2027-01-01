@@ -1,6 +1,6 @@
 //! The account pin: an ordinary folder pin that holds what belongs to a
 //! person and not to one pin: the index of their pins, favorites, saved
-//! links and the profile (SPEC.md, "The account pin").
+//! links and the profile (docs/protocol.md, "The account pin").
 //!
 //! A change is an [`Op`]. Operations say what happened, not what the files
 //! should be, so applying them again to another device's version is the

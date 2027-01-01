@@ -124,7 +124,7 @@ pub struct Ask {
 }
 
 /// `POST /api/v1/blocks`: blocks whose hashes the client knows, in one
-/// answer (SPEC "Several blocks in one request"). One that cannot be served
+/// answer (docs/http-api.md, "Several blocks in one request"). One that cannot be served
 /// is left out: asking for it alone says why.
 pub async fn blocks(State(s): State<AppState>, body: Bytes) -> ApiResult<Response> {
     let ask: Ask = serde_json::from_slice(&body).map_err(|e| ApiError::bad(format!("the blocks to send: {e}")))?;

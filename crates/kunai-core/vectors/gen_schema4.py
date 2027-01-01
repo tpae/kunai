@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Make schema4.json (SPEC.md, "Schema 4"), written from the specification and
+"""Make schema4.json (docs/protocol.md, "Schema 4, the v1 candidate"), written from the specification and
 without kunai's code: sealing that commits to its key, an agent's seed, the
 block of a proof, and one signed version, head and grant with every field that
 schema 4 added. Under "refused" are the same three with another number of

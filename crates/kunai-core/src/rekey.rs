@@ -1,5 +1,5 @@
 //! Re-keying a path, or a whole pin: from the version made here on, keys
-//! taken before open nothing (SPEC.md, "Re-keying a path").
+//! taken before open nothing (docs/protocol.md, "Re-keying a path").
 
 use crate::build::With;
 use crate::build::{OnBranch, Prepared, check_prev, enc, finish};

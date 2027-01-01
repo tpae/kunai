@@ -6,24 +6,9 @@
 // known by name. Beside it, every change of the document is watched, painted
 // or not, since a list that is built three times costs the same time either way.
 
-/// Runs in the page. `readable` is the selector of what the page is for. With
-/// `light` only the time is taken: looking at every element in each frame is
-/// itself work, which a slowed processor does slowly.
-function record({ readable, light }) {
+/// Runs in the page. `readable` is the selector of what the page is for.
+function record({ readable }) {
   if (window.top !== window || !/^https?:$/.test(location.protocol)) return;
-  if (light) {
-    let at = null;
-    const look = (t) => {
-      const e = [...document.querySelectorAll(readable)].find((x) => (x.textContent.trim() || x.localName === 'textarea') && x.checkVisibility({ visibilityProperty: true }));
-      let o = e ? 1 : 0;
-      for (let x = e; x; x = x.parentElement) o *= Number(getComputedStyle(x).opacity);
-      if (o >= 0.5) at = t; else requestAnimationFrame(look);
-    };
-    requestAnimationFrame(look);
-    const paint = () => performance.getEntriesByName('first-paint')[0]?.startTime ?? null;
-    window.readableAt = () => (at === null || paint() === null ? null : { paint: paint(), readable: Math.max(at, paint()) });
-    return;
-  }
   const samples = [];
   const changes = [];
   const shifts = [];

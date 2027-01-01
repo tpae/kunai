@@ -1,4 +1,4 @@
-//! The block address (SPEC.md, "The block store" and "The block address"):
+//! The block address (docs/architecture.md, "The block store" and "The block address"):
 //! blocks and records by hash, as IPFS's trustless gateway specification
 //! has them, from the server and, with KUNAI_TEST_S3 set, from the store's
 //! own public address with no server in the path.

@@ -11,7 +11,7 @@ $ {{INSTALL}}
 $ export KUNAI_INSTANCE={{URL}}
 ```
 
-It refuses to install where no signed release is out yet. Then build it from source, with [Rust](https://rustup.rs):
+Where there is no build for your machine, build it from source, with [Rust](https://rustup.rs):
 
 ```console
 $ cargo install --git https://github.com/tpae/kunai kunai-cli --locked

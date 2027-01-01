@@ -1023,7 +1023,7 @@ fn b64(b: &[u8]) -> String {
 
 /// Compression gives the bytes it gave when the vectors were written, here and
 /// under wasm32. If this fails after an update of zstd, unchanged files would
-/// be stored again: see SPEC.md, "Compression".
+/// be stored again: see docs/protocol.md, "Compression".
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn layout_4_blocks() {

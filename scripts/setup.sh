@@ -3,7 +3,7 @@
 # scripts/verify.sh, scripts/browser-test.sh and scripts/scale-test.sh.
 # Idempotent; safe to run again. Run as root (or with sudo available) on a
 # Debian or Ubuntu image that already has Rust (rustup), Node 20+ and Docker
-# installed; see README.md, "Sandbox notes", for what each step is for.
+# installed; see scripts/README.md for what each is for.
 #
 #   scripts/setup.sh            install
 #   eval "$(scripts/setup.sh --env)"   only print the environment to export
@@ -28,14 +28,11 @@ need cargo "install Rust with rustup"
 need rustup "install Rust with rustup"
 need node "install Node 20 or later"
 need npm "comes with Node"
-need docker "install Docker; the daemon may need starting by hand, see README.md"
+need docker "install Docker; the daemon may need starting by hand: dockerd"
 need curl "apt-get install curl"
 need python3 "apt-get install python3 python3-venv"
 if ! command -v strace >/dev/null; then # crates/kunai-server/tests/durable.rs
   echo "== strace"; apt-get update -qq && apt-get install -y -qq strace >/dev/null
-fi
-if ! command -v ssh-keygen >/dev/null; then # signatures of releases, scripts/install-test.sh
-  echo "== OpenSSH's client"; apt-get update -qq && apt-get install -y -qq openssh-client >/dev/null
 fi
 
 if ! command -v clang-18 >/dev/null; then # zstd for the browser, scripts/build-web.sh

@@ -372,17 +372,17 @@ pub enum Cmd {
         #[arg(value_name = "PIN")]
         link: String,
     },
-    /// Check that an instance serves exactly the web app of a signed release,
-    /// and say which one. The app is the code that handles your key in a
-    /// browser. Ends with 1 if anything is not as it was signed. This sees
-    /// what the instance serves to this machine now, and no more.
+    /// Check that an instance serves exactly the web app of a release on
+    /// GitHub, and say which one. The app is the code that handles your key
+    /// in a browser. Ends with 1 if anything is not as it was released. This
+    /// sees what the instance serves to this machine now, and no more.
     CheckApp {
         /// The instance's address, instead of --instance.
         address: Option<String>,
-        /// A file with another public key than the release key, for an
-        /// instance whose operator signs builds of their own.
+        /// Hold it against this file and not against a release: what
+        /// `kunai-server app-manifest` printed for a build of your own.
         #[arg(long, value_name = "FILE")]
-        key: Option<std::path::PathBuf>,
+        manifest: Option<std::path::PathBuf>,
     },
     /// Manage the key file.
     Key {

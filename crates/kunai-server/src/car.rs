@@ -1,4 +1,4 @@
-//! One version as a CAR stream (SPEC "One-stream fetch", D112, D113).
+//! One version as a CAR stream (docs/http-api.md, "One-stream fetch").
 //!
 //! The stream holds the version record, then its tree blocks and chunk
 //! lists from the root down, then its file blocks; each block once, every
@@ -8,8 +8,8 @@
 //! the work follows the difference and not the repository.
 //!
 //! `POST /api/v1/car` streams many versions of a history in one answer: every
-//! block once, and for each version what none of its given versions holds
-//! (D284). A walk through a history asks it for the records alone, or for
+//! block once, and for each version what none of its given versions holds.
+//! A walk through a history asks it for the records alone, or for
 //! each record and root.
 //!
 //! The blocks are the stored ones: ciphertext, which does not shrink, so

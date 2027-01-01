@@ -1,5 +1,5 @@
 //! A pin's names for its owner: listing them, changing the default branch,
-//! and removing the versions that no name leads to (SPEC.md, "Pruning").
+//! and removing the versions that no name leads to (docs/protocol.md, "Moving names").
 
 use crate::history::{Walk, read_all};
 use crate::remote_helper::remote::{Blocks, InstanceBlocks};

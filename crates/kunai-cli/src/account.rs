@@ -1,4 +1,4 @@
-//! The account pin as this machine keeps it (SPEC.md, "The account pin").
+//! The account pin as this machine keeps it (docs/protocol.md, "The account pin").
 //! A command changes a pin first. Then it notes here which pin that was,
 //! and brings the account pin up to date; when that fails, the note stays
 //! and the next command tries again.

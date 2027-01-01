@@ -1,4 +1,4 @@
-//! The app as the instance serves it: a manifest that a release signs, an
+//! The app as the instance serves it: a manifest that a release holds too, an
 //! integrity hash on every script, style and WebAssembly file, and the headers
 //! that tell a browser to insist on them.
 
@@ -39,7 +39,7 @@ fn value(tag: &str, attribute: &str) -> String {
 
 const PAGES: [&str; 9] = ["/", "/pins", "/me", "/signin", "/plans", "/about", "/cli", "/s/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "/report"];
 
-/// The manifest is what a release signs: every file the app is made of, with
+/// The manifest is what a release holds too: every file the app is made of, with
 /// its hash. The build ID that the app shows is the manifest's own hash.
 #[test]
 fn the_manifest_lists_every_file_the_app_serves() {
@@ -50,8 +50,8 @@ fn the_manifest_lists_every_file_the_app_serves() {
     let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("static");
     for f in std::fs::read_dir(&here).unwrap().chain(std::fs::read_dir(here.join("fonts")).unwrap()) {
         let name = f.unwrap().file_name().into_string().unwrap();
-        // The icons are in the page itself, the signature is over the rest.
-        if !["fonts", "icons.svg", "licenses.txt", "manifest.sig"].contains(&name.as_str()) {
+        // The icons are in the page itself.
+        if !["fonts", "icons.svg", "licenses.txt"].contains(&name.as_str()) {
             assert!(files.contains_key(&name), "{name} is not in the manifest");
         }
     }
@@ -60,18 +60,10 @@ fn the_manifest_lists_every_file_the_app_serves() {
         assert_eq!((r.status().as_u16(), header(&r, "cache-control").contains("immutable")), (200, true), "{name}");
         assert_eq!(&hex(&Sha256::digest(r.bytes().unwrap())), want, "{name}");
     }
-    // What the server prints for the owner to sign is what it serves.
+    // What the server prints for a release is what it serves.
     assert_eq!(s.cli(&["app-manifest"]), text);
     let about = get(&s.url("/about")).text().unwrap();
     assert!(about.contains(&build) && about.contains("kunai check-app"), "the About page does not show the build");
-    // No signature in the source yet: nothing pretends that there is.
-    let sig = get(&s.url("/static/manifest.txt.sig"));
-    let ours = std::fs::read(here.join("manifest.sig")).unwrap();
-    if ours.is_empty() {
-        assert_eq!(sig.status(), 404);
-    } else {
-        assert_eq!(sig.bytes().unwrap(), ours);
-    }
 }
 
 /// On every page each script and style has its hash, also those that scripts

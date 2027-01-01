@@ -1,5 +1,5 @@
-//! Timestamps of versions: OpenTimestamps proofs, by the version's CID (D364
-//! to D370; the format is `kunai_core::ots`).
+//! Timestamps of versions: OpenTimestamps proofs, by the version's CID
+//! (the format is `kunai_core::ots`).
 //!
 //! An owner uploads a proof, or asks the instance to have a version stamped.
 //! Then the instance sends a value that hides the version (`ots::Asked`) to the
@@ -10,7 +10,7 @@
 //!
 //! Whether a version has a proof tells that it was shared, and when. So the
 //! instance says it to those who have a link that shows the version, and to
-//! the pin's key, and to nobody else (D373).
+//! the pin's key, and to nobody else.
 //!
 //! None of that is what a reader relies on: `kunai proof` checks the proof
 //! from the version's CID to the block header, and does not ask here for one.

@@ -77,7 +77,7 @@ pub(super) const READ_ONLY: &str = "The pin is read-only for new versions until 
 
 /// Refuse a publish that would take the pin over a limit of its plan. A
 /// pin already over a limit (after a downgrade, say) is read-only: every
-/// publish is refused until unpins bring it under (D84).
+/// publish is refused until unpins bring it under.
 pub fn enforce(s: &AppState, pin: &str, a: &Adds) -> ApiResult<()> {
     let p = plan_of(s, pin)?;
     let (n, l) = (&p.name, &p.plan);

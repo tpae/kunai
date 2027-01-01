@@ -1,5 +1,5 @@
 //! The config directory holds a key, and names what it opens: it and every
-//! file in it are for their owner alone (D297).
+//! file in it are for their owner alone.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Result, Write};

@@ -67,7 +67,7 @@ fn operator(cfg: &Config) -> String {
     format!("http://{}/healthz", cfg.operator_bind.as_ref().unwrap())
 }
 
-/// Wait until nothing is queued for Kubo (D122).
+/// Wait until nothing is queued for Kubo.
 fn kubo_done(cfg: &Config) {
     let c = reqwest::blocking::Client::new();
     for _ in 0..1200 {
@@ -957,7 +957,7 @@ fn versions_are_published_as_a_batch() {
             .unwrap();
     assert_eq!(post_batch(&srv, &old.body).0, 409);
 
-    // The cap. A batch may start a pin: an import does (session 10).
+    // The cap. A batch may start a pin: an import does.
     let st = state(&inst, &pin);
     let six: Vec<TreeDraft> = (0..6).map(|i| draft(&sample(1, 1, &format!("six {i}")), &k)).collect();
     let b = batch(&inst, &seed, index, &st, &six);

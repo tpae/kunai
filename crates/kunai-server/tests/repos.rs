@@ -226,7 +226,7 @@ fn versions_cost_what_changed() {
     let p2 = update(&inst, &seed, &pin, &files).unwrap();
     let (r1, w1, _) = counters(&srv);
     // The head record it replaced is refused at once; the background loop
-    // deletes the bytes (D119).
+    // deletes the bytes.
     assert!(inst.block(&kunai_core::cids::parse(&head1).unwrap()).is_err(), "the old head is still served");
     assert!(stored(&srv, &head1));
     assert_eq!(p2.sent.blocks, 4, "only the changed file and the trees above it are uploaded");
@@ -368,7 +368,7 @@ fn the_same_files_in_two_pins() {
 }
 
 /// Once the unpin of a large pin has answered, the store holds none of its
-/// blocks: what a public address of the store serves has stopped (D225).
+/// blocks: what a public address of the store serves has stopped.
 #[test]
 fn a_large_pin_is_gone_when_its_unpin_answers() {
     let srv = start(|_| {});
@@ -385,7 +385,7 @@ fn a_large_pin_is_gone_when_its_unpin_answers() {
 }
 
 /// An unpin does not answer for what others removed: it waited for every
-/// release in the queue, up to 20 seconds (D258).
+/// release in the queue, up to 20 seconds.
 #[test]
 fn an_unpin_waits_for_its_own_blocks_alone() {
     let srv = start(|_| {});
@@ -539,7 +539,7 @@ fn plans_limits_and_downgrade() {
     rt().block_on(kunai_server::admin::plan_set(srv.cfg.clone(), &account, "big")).unwrap();
     update(&inst, &seed, &pin, &f2).unwrap();
     // Unlinking would put the pin back on the default plan, where it is
-    // over the per-pin limit: refused (session 2, milestone 0), and the
+    // over the per-pin limit: refused, and the
     // pin stays on the account's plan.
     let e = repo::claim(&inst, &seed, &pin, "unclaim").unwrap_err().to_string();
     assert!(e.contains("small plan") && e.contains("keep it linked"), "{e}");
@@ -1095,7 +1095,7 @@ fn cli_publishes_directories() {
     assert_eq!((u["sent"]["blocks"].as_u64(), u["sent"]["skipped"].as_u64().unwrap() >= 2), (Some(2), true), "{u}");
 }
 
-// ------------------------------------------------------------ milestone 0 (session 2): the plan bypass
+// ------------------------------------------------------------ the plan bypass
 
 /// Plans for the bypass tests: a default plan of 4 MiB per pin and a paid
 /// plan capped at 8 MiB per account (the review's reproduction).

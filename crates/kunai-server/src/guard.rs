@@ -1,7 +1,7 @@
 //! What stands between a stranger and the handlers: whose address a request
 //! counts against, how many connections one address may hold, how long a
 //! reader may stand still, how much memory unread bodies may take, and what
-//! becomes of a panic (D238 to D241).
+//! becomes of a panic.
 
 use crate::api::bucket_key;
 use crate::config::Config;

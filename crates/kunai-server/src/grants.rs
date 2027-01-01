@@ -93,7 +93,7 @@ static LEFT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 /// again.
 ///
 /// Whoever calls it has let go of the connection; many who come at once
-/// share one (D321).
+/// share one.
 pub fn erase(db: &crate::db::Db) {
     db.emptied(erase_now);
 }

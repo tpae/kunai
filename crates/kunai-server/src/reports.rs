@@ -1,4 +1,4 @@
-//! Reports of share links (D249): a form at `/report` and `POST
+//! Reports of share links: a form at `/report` and `POST
 //! /api/v1/reports`. Whoever reports a link hands it over, token and all, so
 //! that the operator can open what it shows. The queue is therefore the one
 //! place where the server keeps a token, and only until the report is closed:

@@ -1,3 +1,0 @@
-# The release key goes here, one line as ssh-keygen writes it:
-#   scripts/release-sign.sh key <file>.pub
-# Until then `kunai check-app` needs --key, and scripts/install.sh installs nothing.

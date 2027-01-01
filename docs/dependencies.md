@@ -67,4 +67,4 @@ change keeps its blocks only while the same text gives the same bytes. `zstd-saf
 and `zstd-sys` are pinned to one version in `Cargo.toml`, and a test compares what
 they write with stored vectors. An upgrade that fails that test loses nothing that is
 stored, and makes each pin's next version upload its files again: do it only for a
-reason that is worth this, as a layout of its own (SPEC.md, "Compression").
+reason that is worth this, as a layout of its own ([protocol.md](protocol.md#compression)).

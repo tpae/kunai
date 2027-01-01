@@ -177,7 +177,7 @@ fn a_large_file_is_never_held_whole() {
 
 /// Re-keying holds a window of blocks and a few that are being sealed, however
 /// large the file is: one three times as large takes no more. Measured on two
-/// cores, where it used to take the most (D287): there, freed blocks stayed
+/// cores, where it used to take the most: there, freed blocks stayed
 /// with the allocator of each thread, and the peak grew with the file.
 #[test]
 fn rekeying_a_larger_file_takes_no_more_memory() {

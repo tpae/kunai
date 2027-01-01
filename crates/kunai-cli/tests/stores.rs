@@ -133,7 +133,7 @@ fn all_there(srv: &Srv, name: &str, m: &Value) {
 }
 
 #[test]
-fn a_store_of_session_14_goes_on() {
+fn a_store_of_schema_3_goes_on() {
     let m = manifest("schema-3");
     let mut cfg = None;
     let srv = start_with(|c| {
@@ -267,10 +267,10 @@ fn a_fixture_is_left_as_it_was_by_a_look() {
     assert!(was.iter().all(|b| is.contains(b)), "a record that was signed is as it was signed");
 }
 
-/// The canary writes schema 4 into a store of session 14, and takes away the
-/// pin of schema 3 that session 14's canary left when it was cut off.
+/// The canary writes schema 4 into a store from before it, and takes away the
+/// pin of schema 3 that an older kunai's canary left when it was cut off.
 #[test]
-fn the_canary_runs_on_a_store_of_session_14() {
+fn the_canary_runs_on_a_store_of_schema_3() {
     let m = manifest("schema-3");
     let dir = tempfile::tempdir().unwrap();
     copy(&fixture("schema-3").join("data"), dir.path());
@@ -292,10 +292,10 @@ fn the_canary_runs_on_a_store_of_session_14() {
     sound(&c);
 }
 
-/// Every signed record of schema 4 that session 15's kunai stored, and of the
+/// Every signed record of schema 4 that the first kunai with schema 4 stored, and of the
 /// vectors, has one signature: refusing a second one refuses nothing that is there.
 #[test]
-fn what_session_15_wrote_has_one_signature_each() {
+fn what_the_first_schema_4_wrote_has_one_signature_each() {
     use kunai_core::grant::Grant;
     use kunai_core::records::from_cbor_strict;
     let n = std::cell::RefCell::new([0; 3]);
@@ -338,9 +338,9 @@ fn what_session_15_wrote_has_one_signature_each() {
     assert!(n[0] > 10 && n[1] > 5 && n[2] >= 6, "{n:?}");
 }
 
-/// The records that this kunai writes too, by the binaries of session 15.
+/// The records that this kunai writes too, by the first binaries with schema 4.
 #[test]
-fn a_store_of_session_15_goes_on() {
+fn a_store_of_the_first_schema_4_goes_on() {
     let m = manifest("schema-4");
     let mut cfg = None;
     let srv = start_with(|c| {

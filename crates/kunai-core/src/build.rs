@@ -590,7 +590,7 @@ pub fn prepare_have(seed: &Seed, index: u64, instance: &str, cids: &[Cid], now: 
 /// Link pin `index` to the seed's account (`claim`) or unlink it (`unclaim`).
 ///
 /// The account pin is linked to itself: that keeps it on an instance that
-/// removes pins without an account, and names no other key (D247).
+/// removes pins without an account, and names no other key.
 pub fn prepare_claim(seed: &Seed, index: u64, instance: &str, op: &str, now: u64) -> Result<crate::wire::ClaimBody> {
     let pk = seed.pin_key(index);
     let ak = if crate::account::is_account(index) { seed.pin_key(index) } else { seed.profile_key() };

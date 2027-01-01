@@ -24,7 +24,7 @@ pub fn seconds(var: &str, default: u64) -> Duration {
     Duration::from_secs(std::env::var(var).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(default))
 }
 
-/// The last answer to an instance that asks for proof of work (D307). It goes
+/// The last answer to an instance that asks for proof of work. It goes
 /// with every write, and does until the instance asks anew.
 static WORK: Mutex<Option<String>> = Mutex::new(None);
 

@@ -1,4 +1,4 @@
-//! Requests that are held until something changes (D354 to D358).
+//! Requests that are held until something changes.
 //!
 //! A hold knows a pin, a lookup ID and what it has seen: public numbers and
 //! handles. It has no key, and it reads the index only when somebody wrote to

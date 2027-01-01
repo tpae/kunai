@@ -1,5 +1,5 @@
 //! One file of a folder pin with a new text, or taken out, as one commit on
-//! a branch (SPEC.md, "Editing a file in the browser"). What does the fetching is the
+//! a branch. What does the fetching is the
 //! caller's; nothing beside the folders on the way to the file is read.
 
 use crate::git::{self, Fields};
@@ -59,7 +59,7 @@ impl Edit {
 
     /// The commit's fields. `author` is what people see; `message` is empty
     /// for `Update <path>` or `Delete <path>`. In a history that did not come from git kunai
-    /// stays the committer, by which it is known not to have (D342).
+    /// stays the committer, by which it is known not to have.
     pub fn fields(&self, pin_id: &str, author: &str, message: &str, from_git: bool, now: u64) -> Fields {
         // As git cleans an ident: no brackets and no lines in it.
         let name: String = author.chars().filter(|c| !c.is_control() && !"<>".contains(*c)).collect();

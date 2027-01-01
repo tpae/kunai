@@ -4,10 +4,10 @@ One box runs `kunai-server` next to Kubo, with Docker Compose. Tested
 offline only: the stack has not been run against the public
 IPFS network.
 
-Step by step: [put it on the internet](#put-it-on-the-internet-step-by-step), [upgrade](runbook-upgrade.md),
-[back up](runbook-backup.md), [restore](runbook-restore.md),
-[handle a report](runbook-report.md), [remove content](runbook-removal.md),
-[a leaked operator key](runbook-operator-key.md), [a server compromise](runbook-compromise.md).
+Step by step: [put it on the internet](#put-it-on-the-internet-step-by-step), [upgrade](operations/upgrade.md),
+[back up](operations/backup.md), [restore](operations/restore.md),
+[handle a report](operations/report.md), [remove content](operations/removal.md),
+[a leaked operator key](operations/operator-key.md), [a server compromise](operations/compromise.md).
 This page has the reasons.
 
 ## What you need
@@ -113,11 +113,11 @@ accept writes: the block store does not answer, or the index takes no writes.
    exist from the first one until it gets 429. The second must still get 404. If it gets
    429 too, `KUNAI_TRUSTED_PROXIES` is wrong.
 7. **Backups** before the first stranger: a nightly `scripts/backup.sh`, off the box, and
-   one [restore](runbook-restore.md) on another machine.
+   one [restore](operations/restore.md) on another machine.
 8. **Watch it.** Point Prometheus at `127.0.0.1:8090/metrics`, and load `deploy/alerts.yml`, see
    [Metrics](#metrics). Read `kunai-server report list` daily.
 9. **Write down, away from the box:** where the backups are and their key, who can reach
-   the box, the CDN, the bucket, the DNS and the repository ([the list](runbook-operator-key.md)).
+   the box, the CDN, the bucket, the DNS and the repository ([the list](operations/operator-key.md)).
 
 ## What is exposed
 
@@ -355,7 +355,7 @@ What kunai sends:
   but for `?format=raw` under `/ipfs/` and `?format=ipns-record` under `/ipns/`,
   which are purged too. Pin IDs are lower-case base36 (`k51…`), CIDs lower-case
   base32 (`bafy…`, `bafk…`). Other spellings of an ID are refused with 400; any
-  other query string or a percent-encoded path gets `no-store` (DECISIONS D62).
+  other query string or a percent-encoded path gets `no-store`.
 - Purges name those URLs, so a purge reaches every cached copy only if the
   cache key is the URL as it is.
 
@@ -403,7 +403,7 @@ Run these with `docker compose -f deploy/compose.yaml exec kunai kunai-server <c
 | `deny <pin or CID> --reason "..."` | Stops serving it, refuses re-publishing, queues its removal from Kubo, and purges the CDN. Denying a pin deletes its share links, denying a version deletes the links to that version. You can only judge what someone shows you through a link: `/s/<token>` answers with the pin and version in the `kunai-pin` and `kunai-version` headers. Its blocks are deleted from the block store before the command ends, but for those another pin still uses |
 | `allow <pin or CID>` | Takes a pin or CID off the denylist. The deny deleted the blocks, so restore them from a backup and run `resync-kubo` afterwards |
 | `check` | Looks at the whole configuration, the data, the block store and Kubo, and names what is wrong. Ends with 1 if anything is |
-| `app-manifest` | Prints the version and the SHA-256 of every file the web app is made of, as `/static/manifest.txt` serves it. `kunai check-app <your address>` compares what is served with a signed release ([releases.md](releases.md)) |
+| `app-manifest` | Prints the version and the SHA-256 of every file the web app is made of, as `/static/manifest.txt` serves it. `kunai check-app <your address>` compares what is served with the release ([releases.md](releases.md)) |
 | `check-block-url [<url>]` | Tests the public block address from outside (see [The CDN rule](#the-cdn-rule)) |
 | `denylist` | Lists denied targets and reasons |
 | `remove <pin or version CID> --reason "..."` | Removes it for good, as its owner could. Whoever opens its address or a link to it reads that the instance removed it; so does its owner |
@@ -433,7 +433,7 @@ protect the server:
 | `KUNAI_RATE_LINK_BURST` / `_PER_MIN` | 300 / 300 | Requests that use a share link, per client address |
 | `KUNAI_WAIT_MAX` | 50 | The longest that a request may wait for a new version, in seconds. A proxy in front has to allow a little more. 0: nothing waits |
 | `KUNAI_WAITS_PER_LINK` / `KUNAI_WAITS_PER_IP` | 64 / 64 | Requests that wait at one time, for one link and from one client address. More get 429 |
-| `KUNAI_CALENDARS` | the four public ones | [Timestamps](../SPEC.md#timestamps): the OpenTimestamps calendars that this instance sends hashes to and takes proofs of, separated by commas; two at least. `off`: it sends nothing, and still takes proofs of the public ones |
+| `KUNAI_CALENDARS` | the four public ones | [Timestamps](protocol.md#timestamps): the OpenTimestamps calendars that this instance sends hashes to and takes proofs of, separated by commas; two at least. `off`: it sends nothing, and still takes proofs of the public ones |
 | `KUNAI_BITCOIN_SOURCES` | `https://blockstream.info/api,https://mempool.space/api` | Block explorers with that interface, for block headers. Two at least, or one beside a node |
 | `KUNAI_BITCOIN_NODE` | none | Your own node, as `http://user:password@host:8332`. It counts as a source |
 | `KUNAI_STAMP_PAUSE_SECS` | 1800 | The first pause before a calendar is asked again about a pending proof. Each is twice as long, up to a day |
@@ -851,7 +851,7 @@ scripts/docker-build.sh
 docker compose -f deploy/compose.yaml up -d
 ```
 
-Back up first; [the runbook](runbook-upgrade.md) has every step and the way back. The index and the block store carry a version each
+Back up first; [the runbook](operations/upgrade.md) has every step and the way back. The index and the block store carry a version each
 (`PRAGMA user_version`, `meta/layout`). A newer kunai-server brings both up to date
 when it starts, one step at a time, and can be stopped or killed while it does: the
 next start goes on. An older kunai-server refuses data from a newer one, so going back

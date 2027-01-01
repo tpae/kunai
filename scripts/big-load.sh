@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Upload, resume, download and seek in one large file of random bytes, with the
-# real binaries, and check the targets of docs/performance.md ("Big files").
+# real binaries, and check the targets of docs/performance.md.
 #
 #   scripts/big-load.sh [GiB] [s3|local]     default: 5 s3
 #

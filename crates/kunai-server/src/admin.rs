@@ -36,7 +36,7 @@ pub fn normalize(target: &str) -> Result<String> {
 /// served for that pin.
 /// Denying a version denies its record. A single file's content block is
 /// not denied by CID with it, because anyone can publish a copy of someone
-/// else's ciphertext under their own key (DECISIONS D59).
+/// else's ciphertext under their own key.
 pub async fn deny(cfg: Config, target: &str, reason: &str) -> Result<()> {
     let s = AppState::open(cfg).await?;
     let t = normalize(target)?;
@@ -56,7 +56,7 @@ pub async fn deny(cfg: Config, target: &str, reason: &str) -> Result<()> {
         candidates.extend([v.cid.clone(), v.content_cid.clone()]);
         if v.tree {
             // A repository version: the blocks of its tree that no other
-            // live version of any pin uses are denied with it (D86).
+            // live version of any pin uses are denied with it.
             own = only_in_version(&s, v).await?;
             candidates.extend(own.iter().cloned());
         }
@@ -339,7 +339,7 @@ pub async fn index_pin(s: &AppState, pin: &PinId, rec: &[u8], tombstones: &std::
     crate::db::hold(&tx, &ps, &hs, Some(hbytes.len() as u64), false, 1)?;
     for (vc, v, mark, vsize) in rows {
         // Files and bytes of a repository version stay as they were counted
-        // when it was published; an index that lost them has none (D87).
+        // when it was published; an index that lost them has none.
         let (files, bytes) = if v.is_tree() {
             (None, None)
         } else {
@@ -458,7 +458,7 @@ pub async fn restore(cfg: Config, dir: &str, force: bool, keep_grants: bool) -> 
 
 /// `plan set <account> <plan>`: assign a plan to an account. Its linked
 /// pins follow at once; a pin over a limit of its new plan becomes
-/// read-only for new versions, and nothing is deleted (D84).
+/// read-only for new versions, and nothing is deleted.
 pub async fn plan_set(cfg: Config, account: &str, plan: &str) -> Result<()> {
     let s = AppState::open(cfg).await?;
     let a = PinId::parse(account).context("an account is written like a pin ID (k51…)")?.to_string();

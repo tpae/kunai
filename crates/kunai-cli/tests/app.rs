@@ -1,66 +1,12 @@
-//! `kunai check-app`: an instance that serves the app as it was signed
+//! `kunai check-app`: an instance that serves the app as it was released
 //! passes, and one that changes anything a browser would run does not. And
 //! what the CLI keeps on a machine is for its owner alone.
 
 mod common;
-use base64::Engine;
 use common::{Machine, Out, Srv, start};
-use kunai_cli::release;
-use kunai_core::keys::PinKey;
-use sha2::{Digest, Sha256, Sha512};
+use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
-
-const KEY: &str = include_str!("fixtures/release/key.pub");
-const SAID: &[u8] = include_bytes!("fixtures/release/said");
-
-/// Signatures made by ssh-keygen itself (OpenSSH 9.6).
-#[test]
-fn signatures_by_ssh_keygen_are_read() {
-    let key = release::public_key(KEY).unwrap();
-    let good = include_str!("fixtures/release/said.sig");
-    release::verify(&key, SAID, good).unwrap();
-    release::verify(&key, SAID, include_str!("fixtures/release/said.sha256.sig")).unwrap();
-    let e = |key: &[u8; 32], said: &[u8], sig: &str| release::verify(key, said, sig).unwrap_err().to_string();
-    assert!(e(&key, SAID, include_str!("fixtures/release/said.other-use.sig")).contains("not for a release"));
-    assert!(e(&key, b"version 2\n", good).contains("changed after it was signed"));
-    assert!(e(&[7; 32], SAID, good).contains("another key"));
-    assert!(e(&key, SAID, "").contains("not a signature"));
-    // Any byte of it changed, or its end cut off: an error and never a panic.
-    let armour = |b: &[u8]| format!("-----BEGIN SSH SIGNATURE-----\n{}\n-----END SSH SIGNATURE-----\n", B64.encode(b));
-    let raw = B64.decode(good.lines().filter(|l| !l.starts_with('-')).collect::<String>()).unwrap();
-    for i in 0..raw.len() {
-        let mut bad = raw.clone();
-        bad[i] ^= 1;
-        e(&key, SAID, &armour(&bad));
-        e(&key, SAID, &armour(&raw[..i]));
-    }
-    assert!(release::public_key("ssh-rsa AAAA").is_err() && release::public_key("# a comment\n").is_err());
-}
-
-const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
-
-/// What the owner of the release key would do.
-struct Signer(PinKey);
-
-impl Signer {
-    fn field(b: &[u8]) -> Vec<u8> {
-        [&(b.len() as u32).to_be_bytes()[..], b].concat()
-    }
-    fn public(&self) -> Vec<u8> {
-        [Self::field(b"ssh-ed25519"), Self::field(&self.0.public())].concat()
-    }
-    fn line(&self) -> String {
-        format!("ssh-ed25519 {} test\n", B64.encode(self.public()))
-    }
-    fn sign(&self, said: &[u8]) -> String {
-        let f = Self::field;
-        let signed = [b"SSHSIG".to_vec(), f(b"kunai-release"), f(b""), f(b"sha512"), f(&Sha512::digest(said))].concat();
-        let sig = [f(b"ssh-ed25519"), f(&self.0.sign(&signed))].concat();
-        let all = [b"SSHSIG".to_vec(), 1u32.to_be_bytes().to_vec(), f(&self.public()), f(b"kunai-release"), f(b""), f(b"sha512"), f(&sig)].concat();
-        format!("-----BEGIN SSH SIGNATURE-----\n{}\n-----END SSH SIGNATURE-----\n", B64.encode(all))
-    }
-}
 
 struct Page {
     path: String,
@@ -118,36 +64,46 @@ fn relay(s: &Srv) -> (String, Tamper) {
     (at, tamper)
 }
 
+/// Where the releases of a test are: the relay answers there itself.
+const RELEASES: &str = "/releases/download/";
+
 #[test]
-fn check_app_passes_what_was_signed_and_nothing_else() {
+fn check_app_passes_what_was_released_and_nothing_else() {
     let s = start();
     let m = Machine::new(&s);
-    let owner = Arc::new(Signer(PinKey::from_secret([9; 32])));
-    let key = m.file("release.pub", &owner.line());
     let (at, tamper) = relay(&s);
-    let check = |f: Box<dyn Fn(&mut Page) + Send>| -> Out {
-        let owner = owner.clone();
-        *tamper.lock().unwrap() = Box::new(move |p| {
-            f(p);
-            if p.path == "/static/manifest.txt.sig" && p.status == 404 {
-                let said = kunai_server::assets::manifest();
-                (p.status, p.body) = (200, owner.sign(said.as_bytes()).into_bytes());
-            }
-        });
-        m.run(&["check-app", &at, "--key", &key])
-    };
     let version = env!("CARGO_PKG_VERSION");
+    let released = format!("{RELEASES}v{version}/app-manifest.txt");
+    let ask = |args: &[&str]| -> Out {
+        let o = m.command(args).env("KUNAI_RELEASES", format!("{at}/releases")).output().unwrap();
+        Out { ok: o.status.success(), out: String::from_utf8_lossy(&o.stdout).into(), err: String::from_utf8_lossy(&o.stderr).into() }
+    };
+    let check = |f: Box<dyn Fn(&mut Page) + Send>| -> Out {
+        let released = released.clone();
+        *tamper.lock().unwrap() = Box::new(move |p| {
+            if p.path == released {
+                (p.status, p.body) = (200, kunai_server::assets::manifest().as_bytes().to_vec());
+            }
+            f(p);
+        });
+        ask(&["check-app", &at])
+    };
     let o = check(Box::new(|_| {}));
     assert!(o.ok, "{}{}", o.out, o.err);
     assert!(o.out.contains(&format!("serves kunai {version}, build {}", kunai_server::assets::build_id())), "{}", o.out);
-    assert!(o.out.contains("signed this build") && o.out.contains("somebody else something else"), "{}", o.out);
+    assert!(o.out.contains(&format!("release v{version} has this build")) && o.out.contains("somebody else something else"), "{}", o.out);
 
-    // Not signed at all, which is what this source serves by itself.
-    let o = m.run(&["check-app", &s.base, "--key", &key]);
-    assert!(!o.ok && o.err.contains("never released"), "{}{}", o.out, o.err);
-    // Signed by somebody else.
-    let other = m.file("other.pub", &Signer(PinKey::from_secret([8; 32])).line());
-    assert!(m.err(&["check-app", &at, "--key", &other]).contains("another key"));
+    // A version that was never released: GitHub has no such file.
+    *tamper.lock().unwrap() = Box::new(|_| {});
+    let o = ask(&["check-app", &at]);
+    assert!(!o.ok && o.err.contains(&format!("there is no release v{version}")), "{}{}", o.out, o.err);
+    // Held against a file, such as one that an operator built, nobody is asked.
+    let ours = m.file("manifest.txt", kunai_server::assets::manifest());
+    let o = ask(&["check-app", &at, "--manifest", &ours]);
+    assert!(o.ok && o.out.contains("manifest.txt has this build"), "{}{}", o.out, o.err);
+    let other = m.file("other.txt", &kunai_server::assets::manifest().replacen("  app.js", "  old.js", 1));
+    let o = ask(&["check-app", &at, "--manifest", &other]);
+    assert!(!o.ok && o.err.contains("app.js") && o.err.contains("old.js"), "{}{}", o.out, o.err);
 
     let bad = |what: &str, says: &str, f: Box<dyn Fn(&mut Page) + Send>| {
         let o = check(f);
@@ -189,18 +145,33 @@ fn check_app_passes_what_was_signed_and_nothing_else() {
             }
         }),
     );
-    // The manifest made to fit a changed script: no longer what was signed.
+    // The manifest made to fit a changed script: no longer what was released.
     let real = kunai_server::assets::manifest();
     let forged = real.replacen(real.lines().last().unwrap().split(' ').next().unwrap(), &"0".repeat(64), 1);
     bad(
         "the manifest",
-        "changed after it was signed",
+        "is not the one of release",
         Box::new(move |p| {
             if p.path == "/static/manifest.txt" {
                 p.body = forged.clone().into_bytes()
             }
         }),
     );
+
+    // A version is part of an address: one that leads somewhere else is not asked for.
+    for v in ["../../../evil/releases/download/v1", "1/x", "", "1 2", &"1".repeat(65)] {
+        let text = kunai_server::assets::manifest().replacen(&format!("version {version}\n"), &format!("version {v}\n"), 1);
+        bad(
+            "a version",
+            "it names no version",
+            Box::new(move |p| {
+                if p.path == "/static/manifest.txt" {
+                    p.body = text.clone().into_bytes()
+                }
+                assert!(!p.path.contains("evil"), "{}", p.path);
+            }),
+        );
+    }
 
     let page = |f: fn(&mut Page)| -> Box<dyn Fn(&mut Page) + Send> {
         Box::new(move |p| {
@@ -239,15 +210,9 @@ fn check_app_passes_what_was_signed_and_nothing_else() {
         }),
     );
 
-    // The source has no release key yet, and says so rather than pass.
-    if release::public_key(release::RELEASE_KEY).is_err() {
-        assert!(m.err(&["check-app", &at]).contains("before there was a release key"));
-    }
-    let v = {
-        check(Box::new(|_| {}));
-        m.json(&["check-app", &at, "--key", &key])
-    };
-    assert_eq!((v["signed"].as_bool(), v["wrong"].as_array().map(Vec::len)), (Some(true), Some(0)), "{v}");
+    check(Box::new(|_| {}));
+    let v: serde_json::Value = serde_json::from_str(&ask(&["--json", "check-app", &at]).out).unwrap();
+    assert_eq!((v["released"].as_bool(), v["wrong"].as_array().map(Vec::len)), (Some(true), Some(0)), "{v}");
     let build: String = Sha256::digest(real).iter().take(8).map(|b| format!("{b:02x}")).collect();
     assert_eq!(v["build"], build);
 }

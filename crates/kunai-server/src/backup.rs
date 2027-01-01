@@ -1,5 +1,5 @@
-//! Backups of the index and the block store together, and restoring them
-//! (D253). A backup is a directory, or a prefix in an S3-compatible bucket:
+//! Backups of the index and the block store together, and restoring them.
+//! A backup is a directory, or a prefix in an S3-compatible bucket:
 //!
 //! ```text
 //! kunai.db              the newest snapshot of the index, written last
@@ -169,7 +169,7 @@ pub async fn backup(cfg: Config, target: &str, keep: usize) -> Result<()> {
     let s = AppState::open(cfg.clone()).await?;
     let to = &Place::open(&cfg, target, true)?;
     // 1. The index, at one moment. Reports are left out, since they hold
-    //    tokens (D249), and what waits for a publish, whose blocks are not here.
+    //    tokens, and what waits for a publish, whose blocks are not here.
     let snap = Scratch::new(&cfg, "backup");
     s.db.conn().execute("VACUUM INTO ?1", [snap.0.to_str().context("KUNAI_DATA is not UTF-8")?])?;
     let c = Connection::open(&snap.0)?;
@@ -318,7 +318,7 @@ pub enum Source<'a> {
     /// What `backup` made: a directory or a prefix of a bucket.
     Backup(&'a str),
     /// A file with the index as it was moments before it was lost. The blocks
-    /// are not in it: they are in the store, which survived (D303).
+    /// are not in it: they are in the store, which survived.
     Replica(&'a str),
 }
 

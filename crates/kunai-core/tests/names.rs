@@ -1,4 +1,4 @@
-//! Names, graphs and re-keying over several branches (SPEC.md, "History as a
+//! Names, graphs and re-keying over several branches (docs/protocol.md, "History as a
 //! graph").
 
 use kunai_core::build::{self, Commit, Draft, Made, Parent};

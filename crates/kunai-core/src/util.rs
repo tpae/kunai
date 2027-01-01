@@ -165,7 +165,7 @@ pub fn parse_rfc3339(s: &str) -> Result<u64> {
 
 /// The origin of an http(s) URL in canonical form: lower-case scheme and
 /// host, no default port, no path: `https://pin.example` or
-/// `http://127.0.0.1:8080`. Signed unpin commands carry it (D70).
+/// `http://127.0.0.1:8080`. Signed unpin commands carry it.
 pub fn origin(url: &str) -> Result<String> {
     let bad = || Error::Invalid(format!("not an http(s) URL: {url:?}"));
     let (scheme, rest) = url.split_once("://").ok_or_else(bad)?;

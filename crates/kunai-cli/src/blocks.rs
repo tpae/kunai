@@ -1,4 +1,4 @@
-//! Reading blocks from the block address (SPEC "Direct reads"): the server
+//! Reading blocks from the block address (docs/architecture.md, "Direct reads"): the server
 //! itself, or wherever its store is public. The address needs no trust:
 //! whatever it answers is checked against the hash that was asked for.
 //!

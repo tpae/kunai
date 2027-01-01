@@ -320,7 +320,7 @@ impl Upload {
 pub(super) async fn receive_car(s: &AppState, headers: &HeaderMap, addr: Option<Extension<ConnectInfo<SocketAddr>>>, body: &mut Upload) -> ApiResult<Response> {
     let ip = ip_of(s, headers, addr);
     limit_ip(s, &ip)?;
-    // Every block is ciphertext, which does not shrink (D112).
+    // Every block is ciphertext, which does not shrink.
     if let Some(e) = headers.get("content-encoding").filter(|v| *v != "identity") {
         let e = e.to_str().unwrap_or("?");
         return Err(ApiError::new(

@@ -34,7 +34,7 @@ backups() {
   done
 }
 if [ "$1" = serve ]; then
-  # To restore a backup, nothing else may have the index open (docs/runbook-fly.md).
+  # To restore a backup, nothing else may have the index open (docs/operations/fly.md).
   if [ -n "${KUNAI_PAUSE:-}" ]; then
     echo "kunai: KUNAI_PAUSE is set: not serving"
     exec sleep infinity

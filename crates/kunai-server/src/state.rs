@@ -56,7 +56,7 @@ pub struct Inner {
     pub purge_wake: tokio::sync::Notify,
     /// The last public `/healthz`: when, up, accepting pins.
     pub health: tokio::sync::Mutex<Option<(std::time::Instant, bool, bool)>>,
-    /// Write locks per pin and per block (D65).
+    /// Write locks per pin and per block.
     pub locks: crate::locks::KeyedLocks,
     pub http: reqwest::Client,
     /// Requests by route, for `stats`.
@@ -103,7 +103,7 @@ impl AppState {
 
     /// `alone`: the caller holds the lock of `serving`.
     pub async fn open_as(cfg: Config, alone: bool) -> anyhow::Result<Self> {
-        // Unpin commands are signed for this origin (D70).
+        // Unpin commands are signed for this origin.
         kunai_core::util::origin(&cfg.public_url).map_err(|e| anyhow::anyhow!("KUNAI_PUBLIC_URL: {e}"))?;
         if let Some(u) = &cfg.block_url {
             check_block_url(u)?;
@@ -402,7 +402,7 @@ pub fn router(state: AppState) -> Router {
         .route("/healthz", get(crate::operator::public_healthz))
         .route("/api/v1/stats", get(crate::stats::get))
         .layer(DefaultBodyLimit::max(kunai_core::wire::MAX_BODY))
-        // Staging batches are larger than any other request (D79).
+        // Staging batches are larger than any other request.
         .route("/api/v1/stage", post(crate::repo::stage).layer(DefaultBodyLimit::max(kunai_core::wire::MAX_STAGE_BODY)))
         .route("/api/v1/publish/batch", post(api::publish_batch).layer(DefaultBodyLimit::max(kunai_core::wire::MAX_BATCH_BODY)))
         // Reads its body itself, with its own limits.

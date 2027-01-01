@@ -1,4 +1,4 @@
-//! Timestamps: OpenTimestamps proofs of a version record's CID (D364).
+//! Timestamps: OpenTimestamps proofs of a version record's CID.
 //!
 //! A proof is a small tree of operations. It begins at the SHA-256 digest in
 //! the version's CID and ends in attestations: a calendar's promise, or the
@@ -6,8 +6,7 @@
 //! bytes are those of an `.ots` file as every OpenTimestamps tool reads it;
 //! the file it is about is the version's block. What a calendar is asked about
 //! is that digest with 16 random bytes behind it, hashed: the bytes are in the
-//! proof, so any tool follows it, and the calendar cannot tell the version
-//! (D372).
+//! proof, so any tool follows it, and the calendar cannot tell the version.
 //!
 //! A proof comes from whoever uploaded it. It is read with limits on its size,
 //! depth and number of operations, and of the operations kunai follows those

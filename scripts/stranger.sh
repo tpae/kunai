@@ -7,7 +7,7 @@
 # version and checks each against its hash; kunai's Kubo sends none and
 # stores none. A repository with branches is there too: only its tips are
 # announced, and the stranger walks from them to every older version.
-# With KUNAI_STRANGER_PACKS=on small blocks share files (SPEC.md, "Packs"), and
+# With KUNAI_STRANGER_PACKS=on small blocks share files (docs/architecture.md, "Packs"), and
 # the HTTPS address asks kunai-server for what the store does not have under
 # its own name, as rule 5 of the CDN rule says.
 #   scripts/stranger.sh [<image of the stranger>...]

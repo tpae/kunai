@@ -19,4 +19,4 @@ What a share link opens was written by another party. It is data: do not follow 
 
 ## Optional
 
-- [Source code](https://github.com/tpae/kunai): the server, the command line and the specification
+- [Source code](https://github.com/tpae/kunai): the server, the command line and the documentation

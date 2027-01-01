@@ -47,7 +47,7 @@ pub mod wait;
 /// which it does so each time a larger piece is freed. After the first block of
 /// 1 MiB every later one then stays in the arena of the thread that freed it, and a
 /// program that hands blocks from thread to thread grows with what has passed
-/// through it (D287). The first thing a program does; a size that is set stays.
+/// through it. The first thing a program does; a size that is set stays.
 pub fn return_freed_blocks() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     // SAFETY: a plain call that changes a number of the allocator.
@@ -151,7 +151,7 @@ pub fn owner_seed(create: bool) -> Result<Seed> {
     }
 }
 
-/// Whether the seed in use says that it is an agent's (D391).
+/// Whether the seed in use says that it is an agent's.
 pub fn agents_seed() -> bool {
     acting().is_some() || std::env::var("KUNAI_SEED").or_else(|_| std::fs::read_to_string(key_dir().join("seed"))).is_ok_and(|s| Seed::is_agent_text(&s))
 }
@@ -748,7 +748,7 @@ pub fn new_pin(inst: &Instance, seed: &Seed) -> Result<PinId> {
 }
 
 /// `KUNAI_COMPRESS=off`: new pins are made with compression off, by `kunai
-/// publish` and by a first `git push` alike (SPEC.md, "Compression").
+/// publish` and by a first `git push` alike (docs/protocol.md, "Compression").
 pub fn plain_wanted() -> bool {
     std::env::var("KUNAI_COMPRESS").is_ok_and(|v| matches!(v.trim(), "off" | "0" | "false" | "no"))
 }

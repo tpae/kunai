@@ -1,4 +1,4 @@
-"""The table of docs/bench/session-12: one row for each measurement in each
+"""The table of target/bench/net: one row for each measurement in each
 profile, one column for each label.
    python3 scripts/bench/net-table.py base final [--part go]
    python3 scripts/bench/net-table.py base final --wide   one row for all profiles of a store
@@ -12,7 +12,7 @@ ap.add_argument("labels", nargs="+")
 ap.add_argument("--part")
 ap.add_argument("--wide", action="store_true")
 A = ap.parse_args()
-runs = [json.load(open(os.path.join(ROOT, "docs/bench/session-12", l + ".json")))["cells"] for l in A.labels]
+runs = [json.load(open(os.path.join(ROOT, "target/bench/net", l + ".json")))["cells"] for l in A.labels]
 UNITS = {"stored": ("bytes", "MB"), "load": ("per_sec", "/s"), "panel": ("ms", "ms")}
 ORDER = ["pins", "go", "flask", "big", "load", "panel"]
 

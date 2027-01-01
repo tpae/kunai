@@ -13,7 +13,7 @@ ipfs config Provide.Strategy pinned
 ipfs config --json Gateway.NoFetch true
 # This node holds no content. It says so by not speaking Bitswap at all: a
 # node that asked it for a content block would wait for an answer that never
-# comes, and Kubo 0.43 then does not try the HTTPS address (SPEC.md, "Finding a
+# comes, and Kubo 0.43 then does not try the HTTPS address (docs/architecture.md, "Finding a
 # pin on the IPFS network").
 ipfs config --json Bitswap.ServerEnabled false
 ipfs config --json Bitswap.Libp2pEnabled false

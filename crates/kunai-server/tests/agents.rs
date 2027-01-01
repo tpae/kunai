@@ -237,10 +237,10 @@ fn links_that_do_not_work_cannot_be_told_apart() {
     assert_eq!(get(&never).text().unwrap(), DEAD);
 }
 
-/// SPEC.md has every code, and no other.
+/// docs/http-api.md has every code, and no other.
 #[test]
 fn the_specification_lists_every_code() {
-    let spec = include_str!("../../../SPEC.md");
+    let spec = include_str!("../../../docs/http-api.md");
     let table = spec.split("**Errors**").nth(1).unwrap().split("**Rate limits**").next().unwrap();
     let listed: BTreeSet<&str> = table.lines().filter_map(|l| l.strip_prefix("| `")?.split('`').next()).collect();
     assert_eq!(listed, kunai_server::error::CODES.iter().copied().collect());

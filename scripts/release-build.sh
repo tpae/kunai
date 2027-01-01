@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build `kunai` and `git-remote-kunai` for the targets given, as the archives
-# of a release, with their checksums (.github/workflows/release.yml).
+# of a release (.github/workflows/release.yml).
 #   scripts/release-build.sh <directory> <target>...
 # Linux targets are static (musl) and cross-compile from any Linux with zig;
 # macOS targets need a Mac.
@@ -9,7 +9,6 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 [ $# -ge 2 ] || { echo "usage: $0 <directory> <target>..." >&2; exit 2; }
 mkdir -p "$1"; OUT=$(cd "$1" && pwd); shift
-sum() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
 TARGET_DIR=${CARGO_TARGET_DIR:-$PWD/target}
 # The same source gives the same bytes wherever it is checked out.
 export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$PWD=. --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
@@ -31,6 +30,5 @@ for T in "$@"; do
   esac
   (cd "$D" && "${TAR[@]}" -cf - CHANGELOG.md LICENSE README.md git-remote-kunai kunai) | gzip -n > "$OUT/kunai-$T.tar.gz"
   rm -rf "$D"
-  (cd "$OUT" && sum "kunai-$T.tar.gz" > "kunai-$T.tar.gz.sha256")
   echo "ok   kunai-$T.tar.gz ($(wc -c < "$OUT/kunai-$T.tar.gz") bytes)"
 done

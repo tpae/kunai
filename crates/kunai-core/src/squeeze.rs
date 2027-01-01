@@ -1,4 +1,4 @@
-//! Compression inside the seal (SPEC.md, "Compression"). One block's text in,
+//! Compression inside the seal (docs/protocol.md, "Compression"). One block's text in,
 //! one zstd frame out, and always the same one: an unchanged file keeps its
 //! block only if whoever builds it again, on any machine, gets the same bytes.
 //!
@@ -15,11 +15,12 @@ use std::cell::RefCell;
 use std::sync::{Mutex, OnceLock};
 use zstd_safe::{CCtx, CDict, CParameter, DCtx, DDict};
 
-/// Speed against size (D310).
+/// Speed against size: on a history of source code level 15 saves 2% more, and
+/// level 3 costs 5%. The bytes are part of the format, so this does not change.
 const LEVEL: i32 = 9;
 /// A block from this size on is tried at the fastest level first, and stays as
 /// it is if that finds nothing: large files are mostly pictures, video and
-/// archives (D335).
+/// archives.
 const TRIED: usize = 256 << 10;
 const FAST: i32 = 1;
 /// What small files and folders have in common, so that the first line of each
@@ -46,7 +47,7 @@ fn words() -> &'static CDict<'static> {
 
 /// Room for a context's tables and for what comes out. The tables take
 /// megabytes, and to get them from the system for each block costs more than to
-/// use them (D335).
+/// use them.
 struct Bench {
     tables: Vec<u64>,
     out: Vec<u8>,

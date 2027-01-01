@@ -1,5 +1,5 @@
 //! Who may publish, and what the instance allows pins that are linked to no
-//! account (D247). The numbers are in the plans file. The counts per address
+//! account. The numbers are in the plans file. The counts per address
 //! are in memory: an address is never written down, and a restart forgets
 //! them.
 

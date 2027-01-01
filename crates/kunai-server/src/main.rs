@@ -117,7 +117,7 @@ enum Cmd {
     /// into a directory (scripts/official-pins.sh publishes them).
     Guides { dir: String },
     /// Print the manifest of the web app: the version, and the SHA-256 of every
-    /// file it is made of. The owner of the release key signs it (docs/releases.md).
+    /// file it is made of. Each release holds it (docs/releases.md).
     AppManifest,
     /// Test a public block address (KUNAI_BLOCK_URL, or the one given) from
     /// outside: what IPFS nodes and kunai's clients need from it, and that

@@ -1,90 +1,19 @@
-//! Whether the app an instance serves is one that was released: the release
-//! key, its signatures, and `kunai check-app` (docs/releases.md).
+//! Whether the app an instance serves is one that was released: `kunai
+//! check-app` holds it against the manifest in that version's release
+//! (docs/releases.md).
 
 use anyhow::{Context, Result, bail};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use sha2::{Digest, Sha256, Sha512};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
-/// The release key, as `ssh-keygen` writes a public key. The owner of the
-/// project puts it here with scripts/release-sign.sh; scripts/install.sh has
-/// the same line, which scripts/install-test.sh checks.
-pub const RELEASE_KEY: &str = include_str!("release.pub");
-/// What `ssh-keygen -Y sign -n` is given, so that a signature made with the
-/// same key for something else is none for a release.
-pub const NAMESPACE: &str = "kunai-release";
-
-/// The Ed25519 key in a line such as `ssh-ed25519 AAAA… comment`.
-pub fn public_key(line: &str) -> Result<[u8; 32]> {
-    let line = line.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#')).unwrap_or_default();
-    let mut words = line.split_whitespace();
-    let (Some("ssh-ed25519"), Some(k)) = (words.next(), words.next()) else { bail!("not an Ed25519 public key as ssh-keygen writes it (ssh-ed25519 AAAA...)") };
-    let raw = BASE64.decode(k).context("the public key is not base64")?;
-    let mut r = Fields(&raw);
-    if r.next()? != b"ssh-ed25519" {
-        bail!("not an Ed25519 public key");
-    }
-    Ok(r.next()?.try_into()?)
-}
-
-/// The length-prefixed fields that SSH writes everything in.
-struct Fields<'a>(&'a [u8]);
-
-impl<'a> Fields<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
-        let (a, b) = self.0.split_at_checked(n).context("the signature is cut short")?;
-        self.0 = b;
-        Ok(a)
-    }
-    fn next(&mut self) -> Result<&'a [u8]> {
-        let n = u32::from_be_bytes(self.take(4)?.try_into()?);
-        self.take(n as usize)
-    }
-}
-
-/// Check a signature that `ssh-keygen -Y sign -n kunai-release` made of
-/// `said` (the format is PROTOCOL.sshsig of OpenSSH).
-pub fn verify(key: &[u8; 32], said: &[u8], signature: &str) -> Result<()> {
-    let body = signature
-        .trim()
-        .strip_prefix("-----BEGIN SSH SIGNATURE-----")
-        .and_then(|s| s.strip_suffix("-----END SSH SIGNATURE-----"))
-        .context("this is not a signature by ssh-keygen")?;
-    let raw = BASE64.decode(body.split_whitespace().collect::<String>()).context("the signature is not base64")?;
-    let mut r = Fields(&raw);
-    if r.take(6)? != b"SSHSIG" || r.take(4)? != 1u32.to_be_bytes() {
-        bail!("a signature of another kind");
-    }
-    let (public, namespace, reserved, hash, sig) = (r.next()?, r.next()?, r.next()?, r.next()?, r.next()?);
-    if !r.0.is_empty() {
-        bail!("there is more after the signature");
-    }
-    let mut p = Fields(public);
-    if p.next()? != b"ssh-ed25519" || p.next()? != key {
-        bail!("it was made with another key");
-    }
-    if namespace != NAMESPACE.as_bytes() {
-        bail!("it was made for {:?} and not for a release", String::from_utf8_lossy(namespace));
-    }
-    let digest = match hash {
-        b"sha512" => Sha512::digest(said).to_vec(),
-        b"sha256" => Sha256::digest(said).to_vec(),
-        _ => bail!("it uses a hash that is not known here"),
-    };
-    let mut s = Fields(sig);
-    if s.next()? != b"ssh-ed25519" {
-        bail!("a signature of another kind");
-    }
-    let mut signed = b"SSHSIG".to_vec();
-    for f in [namespace, reserved, hash, &digest] {
-        signed.extend(u32::try_from(f.len())?.to_be_bytes());
-        signed.extend(f);
-    }
-    kunai_core::keys::verify_sig(key, &signed, s.next()?, "release").map_err(|_| anyhow::anyhow!("the text was changed after it was signed"))
-}
-
-// ---------------------------------------------------------------------------
+/// Where releases are, unless `KUNAI_RELEASES` names a copy of them
+/// (scripts/install.sh reads the same).
+const RELEASES: &str = "https://github.com/tpae/kunai/releases";
+/// The manifest of the app in a release (.github/workflows/release.yml).
+const IN_RELEASE: &str = "app-manifest.txt";
 
 /// What `/static/manifest.txt` says.
 pub struct Manifest {
@@ -100,7 +29,7 @@ impl Manifest {
         if lines.next() != Some("kunai app manifest 1") {
             bail!("it is not a manifest that this kunai can read");
         }
-        let version = lines.next().and_then(|l| l.strip_prefix("version ")).context("it names no version")?.to_string();
+        let version = lines.next().and_then(|l| l.strip_prefix("version ")).filter(|v| is_version(v)).context("it names no version")?.to_string();
         let mut files = BTreeMap::new();
         for l in lines {
             let (h, name) = l.split_once("  ").context("a line is not a hash and a name")?;
@@ -117,6 +46,33 @@ impl Manifest {
         build.truncate(16);
         Ok(Manifest { version, files, build })
     }
+}
+
+/// A version is the instance's word and becomes part of an address, so it is
+/// nothing that could lead to another one.
+fn is_version(v: &str) -> bool {
+    v.len() <= 64 && v.starts_with(|c: char| c.is_ascii_digit()) && !v.contains("..") && v.bytes().all(|b| b.is_ascii_alphanumeric() || b"+.-".contains(&b))
+}
+
+/// The manifest to hold an instance against, and what to call it.
+fn released(version: &str, file: Option<&Path>) -> Result<(String, String)> {
+    use std::io::Read;
+    if let Some(p) = file {
+        let name = p.display().to_string();
+        return Ok((std::fs::read_to_string(p).with_context(|| format!("reading {name}"))?, name));
+    }
+    let from = std::env::var("KUNAI_RELEASES").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| RELEASES.into());
+    let url = format!("{}/download/v{version}/{IN_RELEASE}", from.trim_end_matches('/'));
+    let http = reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(60)).user_agent("kunai-cli").build()?;
+    let r = http.get(&url).send().with_context(|| format!("asking for {url}"))?;
+    match r.status().as_u16() {
+        200 => {}
+        404 => bail!("there is no release v{version}, or it has no {IN_RELEASE}: this instance serves a build that was not released"),
+        s => bail!("{url}: status {s}"),
+    }
+    let mut text = String::new();
+    r.take(MOST).read_to_string(&mut text).with_context(|| format!("reading {url}"))?;
+    Ok((text, format!("release v{version}")))
 }
 
 fn hex(b: &[u8]) -> String {
@@ -138,8 +94,10 @@ pub struct Report {
     pub instance: String,
     pub version: String,
     pub build: String,
-    /// The manifest carries a good signature of the release key.
-    pub signed: bool,
+    /// What it was held against: a release, or a file.
+    pub against: String,
+    /// The manifest is the one there.
+    pub released: bool,
     pub files: usize,
     pub pages: usize,
     /// Everything that is not as it should be.
@@ -210,9 +168,9 @@ impl Site {
     }
 }
 
-/// Everything `instance` serves as the app, held against the manifest, and
-/// the manifest against the release key.
-pub fn check_app(instance: &str, key: &[u8; 32]) -> Result<Report> {
+/// Everything `instance` serves as the app, held against its manifest, and
+/// the manifest against the one of that version's release, or of `file`.
+pub fn check_app(instance: &str, file: Option<&Path>) -> Result<Report> {
     let base = instance.trim_end_matches('/').to_string();
     let http = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(60))
@@ -228,14 +186,13 @@ pub fn check_app(instance: &str, key: &[u8; 32]) -> Result<Report> {
     }
     let text = String::from_utf8(r.body).context("the manifest is not text")?;
     let m = Manifest::parse(&text).context("the manifest cannot be used")?;
-    let sig = site.get("/static/manifest.txt.sig")?;
-    let checked = match sig.status {
-        200 => String::from_utf8(sig.body).context("the signature is not text").and_then(|s| verify(key, text.as_bytes(), &s)),
-        _ => Err(anyhow::anyhow!("there is none: this build was never released, or the instance does not serve its signature")),
-    };
-    let signed = checked.is_ok();
-    if let Err(e) = checked {
-        wrong.push(format!("the manifest has no good signature of the release key: {e:#}"));
+    let (theirs, against) = released(&m.version, file)?;
+    let released = theirs == text;
+    if !released {
+        let r = Manifest::parse(&theirs).with_context(|| format!("the manifest of {against} cannot be used"))?;
+        let names: BTreeSet<_> = m.files.keys().chain(r.files.keys()).filter(|n| m.files.get(*n) != r.files.get(*n)).map(String::as_str).collect();
+        let differ = if names.is_empty() { "the version".to_string() } else { names.into_iter().collect::<Vec<_>>().join(", ") };
+        wrong.push(format!("the manifest is not the one of {against}: a build from between two releases, or a changed one. It differs in {differ}"));
     }
 
     for (name, want) in &m.files {
@@ -254,7 +211,7 @@ pub fn check_app(instance: &str, key: &[u8; 32]) -> Result<Report> {
         }
     }
     wrong.extend(said);
-    Ok(Report { instance: base, version: m.version, build: m.build, signed, files: m.files.len(), pages: PAGES.len(), wrong })
+    Ok(Report { instance: base, version: m.version, build: m.build, against, released, files: m.files.len(), pages: PAGES.len(), wrong })
 }
 
 /// A page may run the files of the manifest and nothing else: its script and

@@ -2,21 +2,13 @@
 
 use super::*;
 
-pub fn check_app_cmd(json: bool, instance: &str, key: Option<&std::path::Path>) -> Result<()> {
-    let line = match key {
-        Some(p) => std::fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))?,
-        None => release::RELEASE_KEY.to_string(),
-    };
-    let key = release::public_key(&line).with_context(|| match key {
-        Some(p) => p.display().to_string(),
-        None => "this kunai was built before there was a release key; name one with --key".into(),
-    })?;
-    let r = release::check_app(instance, &key)?;
+pub fn check_app_cmd(json: bool, instance: &str, manifest: Option<&std::path::Path>) -> Result<()> {
+    let r = release::check_app(instance, manifest)?;
     print(json, &r, |r| {
         println!("{} serves kunai {}, build {}", r.instance, shown(&r.version), r.build);
         if r.wrong.is_empty() {
-            println!("  signed   the release key signed this build");
-            println!("  files    all {} are the ones that were signed", r.files);
+            println!("  release  {} has this build", r.against);
+            println!("  files    all {} are the ones it lists", r.files);
             println!("  pages    {} load those files, each by its hash, and nothing else", r.pages);
             println!("This is what it serves to this machine, now. It could serve somebody else something else.");
         }
@@ -29,7 +21,7 @@ pub fn check_app_cmd(json: bool, instance: &str, key: Option<&std::path::Path>) 
         for w in &r.wrong {
             eprintln!("WRONG  {}", shown(w));
         }
-        bail!("{} does not serve a signed release: {} wrong", r.instance, plural(r.wrong.len() as u64, "thing"));
+        bail!("{} does not serve a released build: {} wrong", r.instance, plural(r.wrong.len() as u64, "thing"));
     }
     Ok(())
 }

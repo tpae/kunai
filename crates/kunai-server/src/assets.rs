@@ -1,7 +1,7 @@
 //! The files the app is made of, and what lets others hold the server to
-//! them: a manifest with the hash of each, which the owner of the release key
-//! signs (docs/releases.md), and the integrity hashes that every page gives
-//! the browser.
+//! them: a manifest with the hash of each, which every release on GitHub holds
+//! too (docs/releases.md), and the integrity hashes that every page gives the
+//! browser.
 
 use axum::extract::Path;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -53,10 +53,6 @@ static FILES: &[(&str, &[u8], &str)] = &files![
     "og.png", "og.png", PNG;
     "fonts.licenses.txt", "fonts/licenses.txt", "text/plain; charset=utf-8";
 ];
-
-/// The owner's signature of [`manifest`], made by scripts/release-sign.sh.
-/// Empty until a release is signed.
-static SIGNATURE: &[u8] = include_bytes!("../static/manifest.sig");
 
 struct Asset {
     bytes: &'static [u8],
@@ -197,7 +193,6 @@ fn serve(name: &str, immutable: bool, asked: &HeaderMap) -> Response {
     let (bytes, ctype) = match (name, APP.files.get(name)) {
         (_, Some(a)) => (a.bytes, a.ctype),
         ("manifest.txt", _) => (APP.manifest.as_bytes(), text),
-        ("manifest.txt.sig", _) if !SIGNATURE.is_empty() => (SIGNATURE, text),
         _ => return (StatusCode::NOT_FOUND, "not found\n").into_response(),
     };
     let small = APP.files.get(name).filter(|_| reads_gzip(asked)).and_then(Asset::small);

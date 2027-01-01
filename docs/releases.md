@@ -1,55 +1,37 @@
-# Releases, and who signs them
+# Releases
 
-Two things are signed with one key, the release key: the archives that `scripts/install.sh` fetches, and the manifest of the
-web app that `kunai check-app` holds an instance to. The key belongs to the owner of the project. No session, no CI job and no server
-has it, and none needs it.
+A release is made by GitHub Actions from a tag, and nowhere else
+([release.yml](../.github/workflows/release.yml)). It holds:
 
-**The release key today:** none. The source has a placeholder, `scripts/install.sh` refuses to install, and `kunai check-app` needs `--key`.
+| File | What it is |
+| --- | --- |
+| `kunai-<machine>.tar.gz`, four of them | `kunai` and `git-remote-kunai`, for Linux (static) and macOS, x86-64 and arm64 |
+| `app-manifest.txt` | The SHA-256 of every file of the web app in this version. `kunai check-app` reads it |
+| `SHA256SUMS` | The version, and the SHA-256 of the files above |
 
-## Make the key, once
+Each file has an [attestation](https://docs.github.com/en/actions/security-for-github-actions/using-artifact-attestations):
+a signed statement, in a public log, that this repository's workflow built it, from which commit.
 
-On a machine you trust, not in CI and not in a cloud session:
+## Check a release
 
-```bash
-ssh-keygen -t ed25519 -C kunai-release -f ~/.ssh/kunai-release
-```
-
-- Give it a passphrase. The private key is the file without `.pub`.
-- Keep a copy of the private key offline: on paper or on a disk in a drawer. Whoever has it and its passphrase can release as you.
-- Use it for nothing else. The signatures carry the purpose `kunai-release`, so one made for a commit or a login is none for a release.
-
-Put the public key into the source, write it into this file, where the placeholder is named, and commit:
+`scripts/install.sh` checks the version and the SHA-256. To check who built an archive, download it from the
+[releases](https://github.com/tpae/kunai/releases) and ask [`gh`](https://cli.github.com):
 
 ```bash
-scripts/release-sign.sh key ~/.ssh/kunai-release.pub
+gh attestation verify kunai-x86_64-unknown-linux-musl.tar.gz --repo tpae/kunai \
+  --signer-workflow tpae/kunai/.github/workflows/release.yml
 ```
 
-Announce the key somewhere that is not GitHub too: a site of your own, a profile. Those who install can compare.
+The Linux archives are meant to be reproducible: `scripts/release-build.sh` on the same commit, with the compiler
+and the zig that the workflow names, should give the same bytes.
 
-## Release a version
+What these checks are worth:
 
-1. Set the version in `Cargo.toml`, write its section in `CHANGELOG.md`, run `scripts/build-web.sh` and `scripts/verify.sh all` (or `gh workflow run CI`, for about 500 paid minutes).
-2. Sign the app's manifest and commit the signature. Any later change to a script, a style, a font, the WebAssembly or the version makes it wrong, and
-   `kunai check-app` says so.
-
-   ```bash
-   scripts/release-sign.sh app ~/.ssh/kunai-release
-   ```
-
-3. Tag that commit and push the tag. CI builds the archives and leaves a **draft** release.
-4. Build the Linux archives yourself and compare their SHA-256 with the ones CI made. The builds are reproducible, so they are equal,
-   and if they are not, do not sign. Then sign and publish:
-
-   ```bash
-   scripts/release-sign.sh release ~/.ssh/kunai-release v0.2.0
-   ```
-
-## Verify by hand
-
-```bash
-echo "kunai $(grep ^ssh-ed25519 crates/kunai-cli/src/release.pub)" > signers
-ssh-keygen -Y verify -f signers -I kunai -n kunai-release -s SHA256SUMS.sig < SHA256SUMS
-```
+- **The checksum** finds a damaged download or one of another version. It comes from the same release, so it
+  finds nothing if somebody replaced both.
+- **The attestation** also finds files that were put into a release by hand.
+- **Neither** helps against whoever can push to this repository or has its owner's GitHub account: they can change the source, tag it and have
+  the workflow build it. There is no key outside GitHub. Whoever needs more builds from source that they read.
 
 ## Is this instance serving a release?
 
@@ -57,16 +39,47 @@ ssh-keygen -Y verify -f signers -I kunai -n kunai-release -s SHA256SUMS.sig < SH
 kunai check-app https://kunai.io
 ```
 
-It fetches the manifest and its signature, every file the manifest names, and every page. It checks that the files are the ones that were signed, that each page loads those files
-with their hashes and nothing else, and that the page's policy keeps the browser from running anything else. It prints the version and the build, which the app shows under "More",
-and ends with 1 if anything is wrong.
+It fetches the instance's manifest, every file the manifest names, and every page. It checks that the manifest is the one in the release of that version on GitHub, that the files
+are the ones it lists, that each page loads those files with their hashes and nothing else, and that the page's policy keeps the browser from running anything else. It prints the
+version and the build, which the app shows under "More", and ends with 1 if anything is wrong.
 
-What it shows is what the server gave **this machine, now**. A server that wants to attack one person can give that person's browser other pages and
-everybody else the right ones. `check-app` asks with a browser's headers, so telling them apart takes effort, but it is not proof. Run it from more than one place, and on a timer.
-A signature also does not say that a release is the newest: `check-app` prints which one it is.
+- kunai.io deploys every change that is merged. Between two releases it may serve a newer app than the release, and `check-app` says so.
+- For a build of your own, hold the instance against what that build prints:
 
-## If the key is lost or stolen
+  ```bash
+  kunai-server app-manifest > manifest.txt
+  kunai check-app https://kunai.example --manifest manifest.txt
+  ```
 
-- **Lost:** make a new one, put it into the source with `release-sign.sh key`, release. Old installers refuse new releases, and old CLIs say that the app
-  is not signed by the key they know. People have to fetch the new installer. Say why, in the places where you announced the old key.
-- **Stolen:** the same, at once, and take down releases that you did not make. There is no revocation list: whoever still has the old installer trusts the old key.
+- What it shows is what the server gave **this machine, now**. A server that wants to attack one person can give that person's browser other pages and
+  everybody else the right ones. `check-app` asks with a browser's headers, so telling them apart takes effort, but it is not proof. Run it from more
+  than one place, and on a timer.
+- It does not say that a release is the newest: it prints which one it is.
+- `KUNAI_RELEASES` names another address to ask for releases, as in `scripts/install.sh`.
+
+## Make a release
+
+For those who maintain kunai. Once, in the repository's settings:
+
+- **Environments → `release`:** add yourself as a required reviewer, and allow only tags `v*`. Nothing is then published before you approve it.
+- **Rules → tags `v*`:** let only maintainers create them, and nobody move or delete them.
+- The repository has to be public. The installer could not fetch the files otherwise, and GitHub keeps attestations of private repositories for paying organizations.
+
+For each release:
+
+1. Set the version in `Cargo.toml`, run `scripts/build-web.sh`, and write the section `## <version>` in `CHANGELOG.md`.
+2. Merge that, and run the slow checks: `gh workflow run CI`.
+3. Run the **Release** workflow by hand on `main`. It builds and checks everything and publishes nothing.
+4. Tag the commit and push the tag:
+
+   ```bash
+   git tag v0.2.0 && git push origin v0.2.0
+   ```
+
+5. Approve the `publish` job. It attests the files, uploads them to a draft and publishes it. A version with a hyphen, such as `v0.2.0-rc.1`, becomes
+   a prerelease, which the installer does not take unless `KUNAI_VERSION` names it.
+
+If `publish` fails half way, delete the draft and run the job again.
+
+**A bad release:** delete it or mark it as a prerelease, so that the installer goes back to the one before, and release a fixed version. Do not use a version number
+twice. If the account or the repository was broken into, say so in a [security advisory](https://github.com/tpae/kunai/security/advisories), with the SHA-256 of the bad files.

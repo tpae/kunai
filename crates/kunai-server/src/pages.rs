@@ -201,7 +201,7 @@ fn elsewhere() -> Markup {
             a href="/cli" { (icon("term", 18)) "CLI" }
             a href="/about" { (icon("info", 18)) "About" }
             a href=(SOURCE_URL) { (icon("branch", 18)) "Source" }
-            a.mono #build href="/static/manifest.txt" title="What this instance serves you. `kunai check-app` compares it with the signed release." { (icon("shield", 18)) (assets::build_id()) }
+            a.mono #build href="/static/manifest.txt" title="What this instance serves you. `kunai check-app` compares it with the release." { (icon("shield", 18)) (assets::build_id()) }
         }
     }
 }

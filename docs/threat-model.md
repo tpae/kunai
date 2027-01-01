@@ -51,9 +51,9 @@ What limits this today:
 - The WebAssembly in the repository is byte-reproducible (`scripts/build-web.sh`), so
   anyone can check that it is what the source says.
 - A release lists the SHA-256 of every file the app serves in a manifest, and the
-  owner signs the manifest ([releases.md](releases.md)). `kunai check-app <instance>` fetches
-  the manifest, every file and the pages, and says whether they are exactly a signed
-  release, and which. The app shows its build at the foot of the account page. **It shows what the server gave the
+  release's attestation covers it ([releases.md](releases.md)). `kunai check-app <instance>`
+  fetches the instance's manifest, every file and the pages, holds them against the release
+  of that version on GitHub, and says whether they are exactly that. The app shows its build at the foot of the account page. **It shows what the server gave the
   machine that asked, when it asked.** A server that sends one person other code, or
   other code for an hour, is seen only by whoever asks from there and then. The build
   that the app shows is said by the app: other code can show any build it likes.

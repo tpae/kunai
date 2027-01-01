@@ -53,7 +53,7 @@ The command line and tools
 Plain HTTP shows this server the link, and it decrypts for you. The kunai command
 keeps the link on your machine, checks every signature there, and publishes.
   {{INSTALL}}
-or, where no release is signed yet, with Rust:
+or, where there is no build for the machine, with Rust:
   cargo install --git https://github.com/tpae/kunai kunai-cli --locked
   export KUNAI_INSTANCE={{URL}}
   kunai get - < link.txt                 read, checked, with LINK in that file or

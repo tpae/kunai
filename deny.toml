@@ -1,4 +1,4 @@
-# cargo deny: what may be in the dependency tree. Run by scripts/verify.sh a
+# cargo deny: what may be in the dependency tree. Run by scripts/verify.sh deps
 # and by CI. The policy for exceptions is in docs/dependencies.md.
 [graph]
 all-features = true

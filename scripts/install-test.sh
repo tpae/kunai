@@ -48,28 +48,11 @@ RUN=${CMD/https:\/\/raw.githubusercontent.com\/tpae\/kunai\/HEAD/file://$T}
 [ "$RUN" != "$CMD" ] || fail "the command names another address"
 run() { HOME=$T/$1 sh -c "$RUN" 2>&1; }
 
-# The key in the installer is the one that the CLI and docs/releases.md know.
-KEY=$(sed -n "s/^RELEASE_KEY='\(.*\)'\$/\1/p" scripts/install.sh)
-IN_CLI=$(grep -v '^#' crates/kunai-cli/src/release.pub || true)
 mkdir -p "$T/scripts"; cp scripts/install.sh "$T/scripts/"
-case "$KEY" in
-  THE-RELEASE-KEY-GOES-HERE)
-    [ -z "$IN_CLI" ] || fail "the CLI has a release key and the installer has none"
-    if SAID=$(run placeholder); then fail "it installs with no key to check by"; fi
-    grep -q 'no signed release yet' <<<"$SAID" || fail "$SAID" ;;
-  *)
-    [ "$KEY" = "$IN_CLI" ] || fail "the installer and the CLI have different release keys"
-    grep -qF "$KEY" docs/releases.md || fail "docs/releases.md does not name the release key" ;;
-esac
-echo "ok   the installer and the CLI have the same release key, or none and install nothing"
-# From here on a key made for this test, in a copy: no setting changes the key.
-ssh-keygen -q -t ed25519 -N '' -C test -f "$T/key"; ssh-keygen -q -t ed25519 -N '' -C other -f "$T/other"
-TESTKEY=$(cut -d' ' -f1,2 "$T/key.pub")
-sed "s|^RELEASE_KEY=.*|RELEASE_KEY='$TESTKEY'|" scripts/install.sh > "$T/scripts/install.sh"
-export KUNAI_RELEASE_PUB=$T/key.pub
-if (export KUNAI_RELEASE_PUB=$T/other.pub; scripts/release-sign.sh archives "$T/key" "$REL") >/dev/null 2>&1 || [ -e "$REL/SHA256SUMS.sig" ]; then fail "it signed with a key that is not in the source"; fi
-scripts/release-sign.sh archives "$T/key" "$REL"
-scripts/release-sign.sh verify "$REL" >/dev/null || fail "what release-sign.sh signs it does not verify"
+if SAID=$(run nosums); then fail "it installs without checksums"; fi
+grep -q 'has no checksums' <<<"$SAID" || fail "$SAID"
+scripts/release-sums.sh "$REL"
+V=$(sed -n '1s/^version //p' "$REL/SHA256SUMS")
 echo "$CMD"
 SAID=$(run home) || fail "$SAID"
 grep -q "installed kunai .* in $T/home/.local/bin" <<<"$SAID" && grep -q 'is not on your PATH' <<<"$SAID" || fail "$SAID"
@@ -84,17 +67,14 @@ nothing() { # nothing <home> <what it must say>
   [ ! -e "$T/$1/.local/bin/kunai" ] || fail "it installed something: $SAID"
 }
 cp -r "$REL" "$T/good"; again() { cp "$T/good/"* "$REL/"; }
-echo x >> "$REL/$F"; nothing changed "does not match its signed checksum"
-# Whoever can write to the releases changes the sums as well, or signs them with a key of their own.
-(cd "$REL" && { echo "version 9"; sha256sum "$F" 2>/dev/null || shasum -a 256 "$F"; } > SHA256SUMS); nothing sums "not by the release key"
-again; ssh-keygen -q -Y sign -f "$T/other" -n kunai-release - < "$REL/SHA256SUMS" > "$REL/SHA256SUMS.sig" 2>/dev/null; nothing otherkey "not by the release key"
-again; ssh-keygen -q -Y sign -f "$T/key" -n file - < "$REL/SHA256SUMS" > "$REL/SHA256SUMS.sig" 2>/dev/null; nothing otheruse "not by the release key"
-again; : > "$REL/SHA256SUMS.sig"; nothing emptysig "not by the release key"
-again; mv "$REL/SHA256SUMS.sig" "$T/aside"; nothing nosig "is not signed"
-again; mv "$REL/SHA256SUMS" "$T/aside"; nothing nosums "is not signed"
-# An older release, signed as it was, in the place of the one asked for.
-again; mkdir -p "$T/releases/download"; cp -r "$T/good" "$T/releases/download/v9.9.9"
+echo x >> "$REL/$F"; nothing changed "does not match its checksum"
+again; sed -i.old "s/  $F\$/  other.tar.gz/" "$REL/SHA256SUMS"; nothing unnamed "does not match its checksum"
+again; : > "$REL/SHA256SUMS"; nothing empty "does not match its checksum"
+again; mv "$REL/SHA256SUMS" "$T/aside"; nothing nosums "has no checksums"
+# A release by its tag, and an older one in the place of the one asked for.
+again; mkdir -p "$T/releases/download"; cp -r "$T/good" "$T/releases/download/v9.9.9"; cp -r "$T/good" "$T/releases/download/v$V"
 KUNAI_VERSION=v9.9.9 nothing old "asked for v9.9.9 and got v"
+SAID=$(KUNAI_VERSION=v$V run tagged) || fail "by its tag: $SAID"
 again; mv "$REL/$F" "$T/aside"; nothing none "cargo install --git"
 mkdir "$T/fake"; printf '#!/bin/sh\n[ "$1" = -s ] && echo Linux || echo riscv64\n' > "$T/fake/uname"; chmod +x "$T/fake/uname"
 PATH=$T/fake:$PATH nothing riscv "no build for riscv64"
@@ -104,4 +84,4 @@ for n in $(seq 200 150 $((SIZE - 6))) $((SIZE - 6)); do
   head -c "$n" "$T/scripts/install.sh" | HOME=$T/cut PATH=$T/fake:$PATH sh > "$T/said" 2>&1 || true
   if grep -q '^kunai:' "$T/said" || [ -e "$T/cut" ]; then fail "$n bytes of the installer do something: $(cat "$T/said")"; fi
 done
-echo "ok   a changed, unsigned, missing or cut-short download installs nothing"
+echo "ok   a changed, missing or cut-short download installs nothing"

@@ -1,8 +1,7 @@
-# A tag like v0.2.0 makes a release: static binaries of kunai and
-# git-remote-kunai for Linux and binaries for macOS, each with its SHA-256.
-# The release stays a draft: its owner signs it with a key that is not here
-# and publishes it (scripts/release-sign.sh release, docs/releases.md). Run by
-# hand it builds the same and publishes nothing.
+# A tag such as v0.2.0 publishes the CLI: kunai and git-remote-kunai for Linux
+# (static) and macOS, with SHA256SUMS, the manifest of the web app, and an
+# attestation that this workflow built them (docs/releases.md).
+# Run by hand it builds and checks the same, and publishes nothing.
 name: Release
 on:
   push:
@@ -23,7 +22,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: The tag, Cargo.toml and CHANGELOG.md name the same version
         if: github.ref_type == 'tag'
         run: scripts/release-notes.sh "$GITHUB_REF_NAME" > /dev/null
@@ -34,13 +33,17 @@ jobs:
       - name: strace may attach
         run: sudo sysctl -w kernel.yama.ptrace_scope=0
       - run: scripts/verify.sh debug
+      # What `kunai check-app` holds an instance against.
+      - run: mkdir dist && cargo run --quiet --locked -p kunai-server -- app-manifest > dist/app-manifest.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with: { name: app, path: dist/*, if-no-files-found: error }
 
   linux:
     needs: checks
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - run: |
           python3 -m venv "$RUNNER_TEMP/zig"
@@ -56,7 +59,7 @@ jobs:
           done
           x86_64/kunai --version
           qemu-aarch64 aarch64/kunai --version
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with: { name: linux, path: dist/*, if-no-files-found: error }
 
   macos:
@@ -64,28 +67,59 @@ jobs:
     runs-on: macos-14
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - run: scripts/release-build.sh dist aarch64-apple-darwin x86_64-apple-darwin
       - name: The one for this machine starts
         run: mkdir a && tar -xzf dist/kunai-aarch64-apple-darwin.tar.gz -C a && a/kunai --version
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with: { name: macos, path: dist/*, if-no-files-found: error }
 
-  publish:
-    needs: [linux, macos]
-    if: github.ref_type == 'tag'
+  # All that is published, as it will be. A run by hand ends here.
+  together:
+    needs: [checks, linux, macos]
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: { path: dist, merge-multiple: true }
+      - run: scripts/release-sums.sh dist && cat dist/SHA256SUMS
+      - name: Four archives, the manifest and the checksums
+        run: '[ "$(ls dist/kunai-*.tar.gz | wc -l)" = 4 ] && [ -s dist/app-manifest.txt ] && [ "$(ls dist | wc -l)" = 6 ]'
+      - name: The installer installs them
+        run: |
+          mkdir -p site/latest && ln -s "$PWD/dist" site/latest/download
+          python3 -m http.server -d site --bind 127.0.0.1 8999 &
+          sleep 2
+          KUNAI_RELEASES=http://127.0.0.1:8999 KUNAI_INSTALL_DIR="$PWD/bin" sh scripts/install.sh
+          kill %1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with: { name: release, path: dist/*, if-no-files-found: error }
+
+  # The only job that can write. It builds nothing and runs no dependency. The
+  # environment is where the owner can ask for their own approval.
+  publish:
+    needs: together
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { path: dist, merge-multiple: true }
-      - name: Four archives, each with a checksum that fits
-        run: cd dist && [ "$(ls *.tar.gz | wc -l)" = 4 ] && cat *.sha256 | sha256sum -c -
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: { name: release, path: dist }
+      - uses: actions/attest-build-provenance@96278af6caaf10aea03fd8d33a09a777ca52d62f # v3.2.0
+        with: { subject-path: dist/* }
+      # A draft until every file is there, so that nobody gets half a release.
       - run: |
           scripts/release-notes.sh "$GITHUB_REF_NAME" > notes.md
-          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "kunai $GITHUB_REF_NAME" --notes-file notes.md dist/*
+          case "$GITHUB_REF_NAME" in *-*) PRE=--prerelease ;; *) PRE= ;; esac
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag $PRE --title "kunai $GITHUB_REF_NAME" --notes-file notes.md dist/*
+          gh release edit "$GITHUB_REF_NAME" --draft=false
         env:
           GH_TOKEN: ${{ github.token }}

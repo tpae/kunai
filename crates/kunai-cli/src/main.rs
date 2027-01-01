@@ -415,7 +415,7 @@ fn run() -> Result<()> {
             Ok(())
         }
         Cmd::Compare { a, b } => compare_cmd(json, &cli.instance, a.as_deref(), b.as_deref()),
-        Cmd::CheckApp { address, key } => check_app_cmd(json, address.as_deref().unwrap_or(&cli.instance), key.as_deref()),
+        Cmd::CheckApp { address, manifest } => check_app_cmd(json, address.as_deref().unwrap_or(&cli.instance), manifest.as_deref()),
         Cmd::Key { cmd } => match cmd {
             KeyCmd::New { phrase } => kunai_cli::phrase::new(phrase),
             KeyCmd::Phrase => kunai_cli::phrase::write_down(&load_seed(false)?),

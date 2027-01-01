@@ -1,4 +1,4 @@
-//! Milestone D: a repository at scale, on a real kunai-server in-process,
+//! A repository at scale, on a real kunai-server in-process,
 //! with offline Kubo when KUNAI_TEST_KUBO is set. Ignored by default (it
 //! moves a few GiB); run with scripts/scale-test.sh, which builds in
 //! release mode and writes the measurements to target/scale-report.json.

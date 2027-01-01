@@ -47,7 +47,7 @@ Every script in this directory. **Needs** is what a machine must have beside Rus
 | `compose-test.sh` | The Compose stack, Kubo offline: exposure, the user that is not root, restart, backup and restore after losing the data volume, no token in the logs | Docker, the image | `deploy` |
 | `compose-replica-test.sh` | The Compose stack with the replica: the data volume is destroyed under it, restored from the bucket, and goes on | Docker, the image | `deploy` |
 | `alerts-test.sh` | Tests `deploy/alerts.yml` with promtool, loads it into a real Prometheus with a server and Litestream behind it, and makes three alerts fire | Docker | `deploy` |
-| `install-test.sh` | `install.sh` and the way from source, with a release key of its own | - | `install` |
+| `install-test.sh` | `install.sh`, with releases that are whole, changed, old and cut short, and the way from source | - | `install` |
 | `ipns-measure-test.sh` | Checks the tool of `ipns-measure.sh` against a fake gateway with known faults, and runs that script end to end | Docker | `kubo` |
 | `scan-corpus.sh [max%]` | False positives of the secret scanner: every source in the cargo registry; fails if more than 0.5% of files are flagged | A cargo registry that a build has filled | `vectors` |
 | `fuzz.sh [seconds] [target...]` | Fuzzes every parser; `--minimize` makes the corpus small (`docs/fuzzing.md`) | Nightly Rust, cargo-fuzz | `fuzz` |
@@ -97,9 +97,9 @@ Every script in this directory. **Needs** is what a machine must have beside Rus
 | `brand-images.cjs` | Draws the icons and the card for previews of links from the app's mark and font, into `crates/kunai-server/static` | Node, Playwright | by hand, when the mark changes |
 | `backup.sh`, `restore.sh` | `docs/operations/backup.md`, `docs/operations/restore.md` | The instance | `deploy` |
 | `official-pins.sh` | Publishes the instance's own pages as pins of its operator | The instance and the operator's key | `browser` |
-| `release-sign.sh key\|app\|archives\|release\|verify` | `docs/releases.md` | **The owner's own machine**, with the release key | by hand; `install-test.sh` uses it |
+| `release-sums.sh <dir>` | `SHA256SUMS` of a release, with the version in its first line | - | `release.yml`, `install-test.sh` |
 | `release-build.sh <directory> <target>...`, `release-notes.sh <tag>` | What `.github/workflows/release.yml` runs for a tag | Linux with zig, or a Mac | the workflow; `install-test.sh` |
-| `install.sh` | Installs the newest release of the CLI and the git helper, if the release key signed it | `ssh-keygen` | `s5`, by `install-test.sh` |
+| `install.sh` | Installs the newest release of the CLI and the git helper, if the SHA-256 fits | `curl` | `install`, by `install-test.sh` |
 
 ## The test against public gateways
 

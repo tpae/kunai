@@ -316,7 +316,7 @@ pub fn version_of(path: &std::path::Path) -> Result<i64> {
 }
 
 /// Refuse an index this server cannot read, before touching it. Versions 1
-/// to 4 (and 0, which only the first milestones wrote) index protocol 1
+/// to 4 (and 0, which only the first builds wrote) index protocol 1
 /// pins, some of them public plaintext: they are never migrated or guessed at.
 /// Version 5 belongs to a store with blocks under `blocks/` and a Kubo that
 /// holds content (until layout 1).

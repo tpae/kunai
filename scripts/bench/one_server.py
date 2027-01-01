@@ -1,9 +1,9 @@
-"""Tables of docs/performance.md from the samples in docs/bench/one-server."""
+"""Tables of docs/performance.md from the samples in target/bench/one-server."""
 import json, os, sys
 
 def load(name):
     out = {}
-    for l in open(os.path.join("docs/bench/one-server", name)):
+    for l in open(os.path.join("target/bench/one-server", name)):
         d = json.loads(l)
         out[("mix" if "," in d["mix"] else "one", d["what"], d["clients"])] = d
     return out

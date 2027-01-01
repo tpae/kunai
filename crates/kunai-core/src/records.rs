@@ -35,16 +35,16 @@ pub fn wrong_schema(schema: u64) -> Error {
 }
 
 /// The schema of records that belong to a history with branches
-/// (SPEC.md, "Schema 3"): versions, heads and grants.
+/// (docs/protocol.md, "Schema 3"): versions, heads and grants.
 pub const GRAPH: u64 = 3;
 
 /// The schema of records that may be added to, hold a list of signatures, and
-/// seal so that a value commits to its key (SPEC.md, "Schema 4"). What is
+/// seal so that a value commits to its key (docs/protocol.md, "Schema 4, the v1 candidate"). What is
 /// written now.
 pub const V4: u64 = 4;
 
 /// The names of additions that are designed and not built
-/// (docs/design-rotation.md). A record that uses one lists it in `crit`.
+/// (docs/protocol.md, "What v1 names"). A record that uses one lists it in `crit`.
 pub const RESERVED: &[&str] = &["writers", "moves", "rc"];
 
 /// Everything a `crit` may name that this kunai understands.
@@ -293,7 +293,7 @@ pub struct Enc {
 pub struct Note {
     pub findings: Vec<Finding>,
     /// Paths that were re-keyed, and the epoch each starts at when it does
-    /// not exist (SPEC.md, "Re-keying a path").
+    /// not exist (docs/protocol.md, "Re-keying a path").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rekeyed: Vec<Rekeyed>,
 }
@@ -526,7 +526,7 @@ pub trait Signed: Serialize + DeserializeOwned + Clone {
 
     /// The Ed25519 signature, where records of this schema have it. From
     /// schema 4 on it is the one entry of `sigs`: what else is there nobody
-    /// signed, so it is refused and not skipped (D389).
+    /// signed, so it is refused and not skipped.
     fn the_sig(&self) -> Result<&[u8]> {
         if self.schema() < V4 {
             return if self.sigs().is_empty() { Ok(self.sig()) } else { Err(Error::Record("sigs is of schema 4".into())) };

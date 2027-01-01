@@ -1,4 +1,4 @@
-//! What the CDN still has to be told (D230). A change that makes a cached
+//! What the CDN still has to be told. A change that makes a cached
 //! copy wrong puts one row per URL and per receiver (Cloudflare's zone, the
 //! operator's hook) in `purge_queue`, in the transaction that makes the
 //! change. A row goes once its receiver has said yes, so a receiver that is

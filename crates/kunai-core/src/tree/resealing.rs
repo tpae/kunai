@@ -48,7 +48,7 @@ pub fn reseal_leaf(kind: Kind, old: &NodeKey, new: &NodeKey, cid: &Cid, bytes: &
 /// Everything that `old` holds, sealed again under `key`: one chunk is in
 /// memory at a time. Entries below keep their names and git IDs. Their keys
 /// change with the key above, so their epochs start again from 0: then a
-/// path has one key on every branch (SPEC.md, "Re-keying with several
+/// path has one key on every branch (docs/protocol.md, "Re-keying with several
 /// branches").
 pub fn reseal(io: &mut dyn Resealing, old: &Child, key: &NodeKey) -> Result<Child> {
     let e = &old.entry;

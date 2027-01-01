@@ -5,7 +5,7 @@
 #   scripts/make-layout-fixture.sh <git revision> <output dir>
 #
 #   scripts/make-layout-fixture.sh 6dd90df crates/kunai-server/tests/fixtures/layout-1
-#     index schema 6, store layout 1: the start of session 9
+#     index schema 6, store layout 1
 #
 # KUNAI_FIXTURE_BIN names a directory with that revision's binaries, if they
 # are built already. The seed is a throwaway test key.

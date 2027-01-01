@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # What kunai takes when the server is far from the client and the object store
-# is far from the server: every measurement of docs/bench/session-12.
+# is far from the server: every measurement of target/bench/net.
 #
 #   scripts/net-bench.sh <label> [arguments of scripts/bench/net.py...]
 #   scripts/net-bench.sh base --bin /root/bench-bin/base --parts pins,go --profiles 0,20 --stores local
@@ -8,7 +8,7 @@
 # Three profiles: no delay (loopback), and a round trip of 20 ms and of 80 ms
 # between client and server and between server and store (kunai-far). Two
 # stores: the local disk and MinIO (scripts/minio.sh; KUNAI_MINIO_BIN).
-# Adds to docs/bench/session-12/<label>.json; scripts/bench/net-table.py makes
+# Adds to target/bench/net/<label>.json; scripts/bench/net-table.py makes
 # the table. KUNAI_BENCH_DIR (~/kunai-bench) keeps the repositories.
 set -euo pipefail
 cd "$(dirname "$0")/.."

@@ -1,10 +1,10 @@
 // Folder pins in a real browser: the file list one directory at a time,
 // code, pictures and files with no preview, the check of the path from the
 // signed root, a server that lies about a listing, and an own folder opened
-// only in the browser. Usage: node m7-repo.cjs <base-url>
+// only in the browser. Usage: node repo.cjs <base-url>
 const { base, person, go, ready, verdict, publish, landed, folder, run, assert, fs, path } = require('./lib.cjs');
 
-run('m7-repo', async (browser, ok) => {
+run('repo', async (browser, ok) => {
   const big = Buffer.alloc(2 * 1024 * 1024 + 99);
   for (let i = 0; i < big.length; i++) big[i] = (i * 2654435761) >>> 24;
   const SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><script>top.ran = 1</script><rect width="40" height="40"/></svg>\n';

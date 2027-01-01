@@ -1,4 +1,4 @@
-//! Small blocks in packs (SPEC.md, "Packs"): nobody outside can tell, what is
+//! Small blocks in packs (docs/architecture.md, "Packs"): nobody outside can tell, what is
 //! removed is gone, and a kill at any step loses nothing a client was told.
 
 mod common;

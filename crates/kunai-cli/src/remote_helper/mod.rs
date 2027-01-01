@@ -2,7 +2,10 @@
 //!
 //! Capabilities: `fetch` (objects are made here from verified blocks and
 //! written into the repository), `push` (each pushed commit becomes one
-//! version) and `option`. See DECISIONS.md, D99 and D274.
+//! version) and `option`. Not `import` and `export`: fast-import and fast-export
+//! lose raw bytes of commits, such as signatures, and with them the IDs. A
+//! share link offers the one name it follows, so that an owner who shares a
+//! pin does not share other branches by accident.
 
 pub mod fetch;
 pub mod gitdb;

@@ -1,4 +1,4 @@
-//! Releasing blocks (D80). An unpin only queues work: `dec` takes one
+//! Releasing blocks. An unpin only queues work: `dec` takes one
 //! count off a pin's row for a block, `drop` removes all of a pin's rows.
 //! When a data block's count reaches zero its links are released in turn,
 //! so a version's blocks go one changed path at a time and nothing walks a
@@ -17,7 +17,7 @@ use rusqlite::{OptionalExtension, params};
 
 /// How long an unpin works on the queue before it answers and leaves the rest
 /// to the background loop. The store's public address serves a block until
-/// it is deleted, so an answer that comes first would promise too much (D225).
+/// it is deleted, so an answer that comes first would promise too much.
 pub const INLINE: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Work on what the queue holds for one pin (for all: `None`) until that is
@@ -204,7 +204,7 @@ pub async fn delete_freed(s: &AppState, budget: usize) -> Result<bool> {
     let mut failures = 0;
     for part in batch.chunks(DELETES) {
         // Under the blocks' locks: a stage or publish adding one back takes
-        // the same lock (D65).
+        // the same lock.
         let _g = s.locks.lock_all(part.iter().map(|c| format!("cid:{c}"))).await;
         let mut unused = vec![];
         for cid in part {

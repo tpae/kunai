@@ -346,7 +346,7 @@ fn no_argument_of_a_running_kunai_holds_a_token() {
 }
 
 /// A call whose client goes before the answer is dropped: its program is
-/// stopped and nothing is said. What it had already done stays done (D363).
+/// stopped and nothing is said. What it had already done stays done.
 #[test]
 #[cfg(target_os = "linux")]
 fn a_call_is_dropped_with_its_client() {
@@ -363,7 +363,7 @@ fn a_call_is_dropped_with_its_client() {
     c.input = None;
     assert!(c.child.wait().unwrap().success());
     assert!(c.lines.recv_timeout(Duration::from_secs(2)).is_err(), "no answer, as nobody reads it");
-    // Now, not soon: it ends after what it started (D390).
+    // Now, not soon: it ends after what it started.
     assert!(!running(child), "the program ended");
     assert!(Client::new(&m).ok("get", json!({ "link": link })).contains("one"), "the next client is served");
 }

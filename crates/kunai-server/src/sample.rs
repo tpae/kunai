@@ -1,4 +1,4 @@
-//! Each hour, a piece of the index against the store (D306): are the blocks
+//! Each hour, a piece of the index against the store: are the blocks
 //! there, of the size the index says, and some of them whole; is each pin's
 //! signed record the one the index has. The next hour takes the next piece,
 //! so in time it has seen all. `fsck` is the full check, and the one that repairs.

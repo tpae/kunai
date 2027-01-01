@@ -11,7 +11,7 @@ name = "kunai"
 path = "src/main.rs"
 
 # git runs this for kunai:// URLs. It is here, not in a package of its own,
-# so that one `cargo install` gives both (D128).
+# so that one `cargo install` gives both.
 [[bin]]
 name = "git-remote-kunai"
 path = "src/bin/git-remote-kunai.rs"

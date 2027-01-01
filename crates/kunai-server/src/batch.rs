@@ -1,4 +1,4 @@
-//! Writes to the index that come together go in one transaction (D329).
+//! Writes to the index that come together go in one transaction.
 //!
 //! A publish on its own writes the same few pages of the index as every other
 //! publish: the ends of its tables, the roots of its trees. In a transaction

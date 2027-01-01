@@ -11,7 +11,7 @@ use std::time::Instant;
 
 /// `{MAP}` is the hash of the one inline block of a page, the import map.
 /// Workers come from `blob:` alone: folder.js makes them of files whose hashes
-/// it checked, which no browser does for a worker's address (D293).
+/// it checked, which no browser does for a worker's address.
 const CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval' '{MAP}'; style-src 'self'; \
 img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; worker-src blob:; base-uri 'none'; form-action 'self'; \
 frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types kunai";
@@ -70,7 +70,7 @@ pub async fn security(State(at): State<Arc<Addresses>>, req: Request, next: Next
     let had_query = req.uri().query().is_some();
     let name = log_name(req.extensions().get::<MatchedPath>().map(|m| m.as_str())).to_string();
     // Only the canonical spelling of a URL may be cached publicly: purges
-    // name that spelling only (DECISIONS D62). Handlers reject non-canonical
+    // name that spelling only. Handlers reject non-canonical
     // IDs; this covers the rest: any query string but the one IPFS clients
     // send, and percent-encoded paths (decoded before routing).
     let path = req.uri().path();

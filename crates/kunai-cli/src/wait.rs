@@ -1,7 +1,7 @@
 //! `kunai wait`: hold until what a share link follows has a newer version.
 //! The instance is asked by the link's lookup ID whether the pin's record has
 //! changed, and nothing it says is believed: the record, the version and the
-//! content are read and checked here, as `kunai get` does (D359).
+//! content are read and checked here, as `kunai get` does.
 
 use crate::dir::{self, At};
 use crate::open::Reader;

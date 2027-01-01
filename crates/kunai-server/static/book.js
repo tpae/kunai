@@ -1,7 +1,7 @@
 // The account pin in the browser: your list of pins, favorites, saved links
 // and profile. A change is written to this device first, shows at once, and
 // goes up after it; two devices that write at once are merged by applying
-// the changes again (SPEC.md, "The account pin"). What is in the pin and how
+// the changes again (docs/protocol.md, "The account pin"). What is in the pin and how
 // a change is applied is kunai-core's; this fetches, keeps and sends.
 import * as kunai from './kunai.js';
 import { kvGet, kvSet, kvUpdate, now } from './kunai.js';

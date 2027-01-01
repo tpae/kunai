@@ -65,7 +65,7 @@ pub fn ad_names_own(pin: &[u8; 32]) -> Vec<u8> {
 pub fn ad_tree(pin: &[u8; 32]) -> Vec<u8> {
     ad(AD_TREE, pin, &[])
 }
-/// The same three with what is sealed in another form (SPEC.md, layout 4):
+/// The same three with what is sealed in another form (docs/protocol.md, "Layout 4"):
 /// a file block or a tree block's entries compressed, and the list of a large
 /// file's pieces. The label says which form it is, to whoever can open it.
 pub fn ad_file_squeezed(pin: &[u8; 32]) -> Vec<u8> {

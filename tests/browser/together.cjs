@@ -1,13 +1,13 @@
 // Many blocks in one request: how the app reads the list of pins, what it
 // keeps of the answers, and that it checks each block of them.
-// Usage: node s12-together.cjs <base-url>
+// Usage: node together.cjs <base-url>
 const { base, person, go, pin, run, assert } = require('./lib.cjs');
 
 const part = (page, name) => page.evaluateHandle((n) => import(document.querySelector('script[type=module]').src.replace(/app\.js$/, n)), name);
 const all = async (page) => (await part(page, 'book.js')).evaluate((b) => b.all().then((l) => l.rows.length));
 const kept = (page) => page.evaluate(async () => (await caches.has('kunai-blocks') ? (await (await caches.open('kunai-blocks')).keys()).length : -1));
 
-run('s12-together', async (browser, ok) => {
+run('together', async (browser, ok) => {
   const a = await person(browser, { signedIn: true });
   await pin(a.page, 'first.md', '# first\n');
   await (await part(a.page, 'book.js')).evaluate(async (b) => {

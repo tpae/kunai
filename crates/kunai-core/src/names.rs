@@ -1,5 +1,5 @@
 //! The names of a pin: branches, tags and every other ref, as the head
-//! record carries them (SPEC.md, "History as a graph").
+//! record carries them (docs/protocol.md, "History as a graph").
 //!
 //! In the clear the record has a keyed handle and a version for each name.
 //! The names themselves are sealed under a key that the pin's root key gives.

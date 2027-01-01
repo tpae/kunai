@@ -1,10 +1,10 @@
 // A key and its passkey, in a real browser with a virtual authenticator
 // that supports PRF: publish without signing in, keep the pin with a
 // passkey, lose the device's storage, sign in again, carry on; the key
-// file; signing out. Usage: node m4-passkey.cjs <base-url>
+// file; signing out. Usage: node passkey.cjs <base-url>
 const { base, person, passkeys, go, ready, pin: publish, sharing, verdict, cliFor, kunai, text, run, assert, fs } = require('./lib.cjs');
 
-run('m4-passkey', async (browser, ok) => {
+run('passkey', async (browser, ok) => {
   const u = await person(browser, { expected: /NotAllowedError/ });
   const { page, auth } = u;
   const seed = async () => (await kunai(page)).evaluate((k) => k.exportSeed());

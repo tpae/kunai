@@ -207,7 +207,7 @@ fn main() {
         put("http", [vec![22 + [0u8, 2, 7, 5, 8][i]], b].concat());
     }
 
-    // Session 10: names, merges, submodules, links that follow, many versions.
+    // Names, merges, submodules, links that follow, many versions.
     let sr = |name: &str, id: Vec<u8>, tags: Vec<Vec<u8>>, what: Option<&str>| kunai_fuzz::SealedRef {
         name: name.into(),
         id,

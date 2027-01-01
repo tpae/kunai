@@ -52,7 +52,7 @@ tempfile = "3"
 lto = "thin"
 
 # Backtraces have file and line, and a build of every test takes a third of the
-# disk (D291).
+# disk.
 [profile.dev]
 debug = "line-tables-only"
 

@@ -1,7 +1,7 @@
 //! How a link reaches a command. What is on a command line can be read by
 //! every user of the machine while the command runs, and a share link opens
 //! what it covers. So a link can also come on standard input, for `-`, or in
-//! `KUNAI_LINK`, which only the same user can see (D362).
+//! `KUNAI_LINK`, which only the same user can see.
 
 use anyhow::{Context, Result, bail};
 use kunai_core::links::{self, Target};
@@ -27,7 +27,7 @@ pub fn all<const N: usize>(args: [Option<&str>; N]) -> Result<[String; N]> {
 }
 
 /// A link, or a pin, that was an argument. A link is taken all the same, and
-/// the first one of a run brings a word about the ways without (D393).
+/// the first one of a run brings a word about the ways without.
 pub fn argument(l: &str) -> String {
     static SAID: std::sync::Once = std::sync::Once::new();
     if is_share_link(l) {

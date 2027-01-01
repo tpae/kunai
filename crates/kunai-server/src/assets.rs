@@ -1,7 +1,7 @@
 //! The files the app is made of, and what lets others hold the server to
 //! them: a manifest with the hash of each, which the owner of the release key
 //! signs (docs/releases.md), and the integrity hashes that every page gives
-//! the browser (D292).
+//! the browser.
 
 use axum::extract::Path;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -234,11 +234,11 @@ pub async fn favicon(asked: HeaderMap) -> Response {
 
 /// Fetchers that open one address because a person gave it to their assistant.
 /// They obey robots.txt, and what a share link is for is to be given to them.
-/// What crawls by itself is not among them (D426).
+/// What crawls by itself is not among them.
 const ASSISTANTS: [&str; 4] = ["ChatGPT-User", "Claude-User", "Perplexity-User", "MistralAI-User"];
 
 /// What draws the preview of a link that somebody put into a chat or a post.
-/// It gets the card and never what the link opens (D425).
+/// It gets the card and never what the link opens.
 const PREVIEWERS: [&str; 9] =
     ["Twitterbot", "facebookexternalhit", "Slackbot-LinkExpanding", "Slackbot", "Discordbot", "LinkedInBot", "TelegramBot", "WhatsApp", "SkypeUriPreview"];
 

@@ -2,7 +2,7 @@
 // finds their way in it. Everything else in the page has to earn its place.
 const { person, go, ready, pin, landed, listOf, newVersion, verdict, sharing, sure, unpin, clipboard, folder, accessible, gone, learn, base, run, assert } = require('./lib.cjs');
 
-run('s18-simple', async (browser, ok) => {
+run('simple', async (browser, ok) => {
   const A = await person(browser);
   const B = await person(browser);
   const p = A.page;

@@ -1,9 +1,9 @@
 // Files and folders dropped on the page from outside the browser: real drag
 // events, sent as the system sends them, not a file input filled in.
-// Usage: node s5-drop.cjs <base-url>
+// Usage: node drop.cjs <base-url>
 const { base, person, go, landed, cli, folder, accessible, run, assert, fs, path } = require('./lib.cjs');
 
-run('s5-drop', async (browser, ok) => {
+run('drop', async (browser, ok) => {
   const { page, ctx } = await person(browser);
   const cdp = await ctx.newCDPSession(page);
   const drag = async (type, files, [x, y]) => cdp.send('Input.dispatchDragEvent', { type, x, y, data: { items: [], files, dragOperationsMask: 1 } });

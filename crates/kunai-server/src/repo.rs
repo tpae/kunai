@@ -1,5 +1,5 @@
 //! Repositories on the server: staged uploads, the `have` question, the
-//! check of a tree version at publish, plans and accounts (D78 to D86).
+//! check of a tree version at publish, plans and accounts.
 //!
 //! A repository version is uploaded in two steps. Its blocks are staged
 //! in batches (`POST /api/v1/stage`), each batch signed by the pin key,
@@ -94,7 +94,7 @@ fn check_writable(s: &AppState, pin: &str) -> ApiResult<()> {
 
 /// `POST /api/v1/claim`: link a pin to an account, or unlink it. Signed by
 /// both keys for this instance. Linking is opt-in: no pin is linked
-/// unless its author sends a claim (D85).
+/// unless its author sends a claim.
 pub async fn claim(State(s): State<AppState>, headers: HeaderMap, addr: Option<Extension<ConnectInfo<SocketAddr>>>, body: Bytes) -> ApiResult<Response> {
     let ip = ip_of(&s, &headers, addr);
     limit_ip(&s, &ip)?;
@@ -108,13 +108,13 @@ pub async fn claim(State(s): State<AppState>, headers: HeaderMap, addr: Option<E
     limit_pin(&s, &pin)?;
     let (pin_s, acct) = (pin.to_string(), account.to_string());
     // A pin may be its own account: that is how clients keep the account pin
-    // without telling anyone whose it is (D247).
+    // without telling anyone whose it is.
     // The pin's lock keeps its usage still; the account's keeps two claims
     // into one account from both fitting against the same total.
     let _g = s.locks.lock_all([format!("pin:{pin_s}"), format!("account:{acct}")]).await;
     let current = s.db.claim_of(&pin_s)?;
     // One that was accepted before is only answered again as long as nothing
-    // came after it: sent again later, it would undo that (D242).
+    // came after it: sent again later, it would undo that.
     let changes = (c.op == "claim") != (current.as_deref() == Some(acct.as_str()));
     let id = cids::cbor_cid(&b.claim).to_string();
     if changes && s.db.read().prepare_cached("SELECT 1 FROM claims_seen WHERE id = ?1")?.exists([&id])? {

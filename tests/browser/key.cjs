@@ -3,7 +3,7 @@
 // is made or restored and taken away with it, and whoever comes to the device
 // after that sees the page of a stranger at once.
 //
-// Usage: node s17-key.cjs <base-url>
+// Usage: node key.cjs <base-url>
 const { base, person, go, ready, pin, cliFor, verdict, run, assert } = require('./lib.cjs');
 
 /// Runs in the page: what each frame shows, from the first one on.
@@ -21,7 +21,7 @@ function watch() {
   requestAnimationFrame(look);
 }
 
-run('s17-key', async (browser, ok) => {
+run('key', async (browser, ok) => {
   const flag = (p) => p.evaluate(() => [localStorage.getItem('kunai-key'), localStorage.getItem('kunai-rows')]);
   const all = (p) => p.evaluate(() => Object.fromEntries(Object.entries(localStorage)));
   const seen = async (p, to) => { await go(p, to); await p.waitForTimeout(400); return p.evaluate(() => window.looks); };

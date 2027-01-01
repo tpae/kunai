@@ -229,7 +229,7 @@ pub const FANOUT: usize = 16384;
 pub const MAX_NAME: usize = 255;
 /// Most directories inside each other, counted from the pin's root or from
 /// what a link covers. Every reader walks them by recursion, on a stack that
-/// a stranger's tree must not use up (D237).
+/// a stranger's tree must not use up.
 pub const MAX_DEPTH: usize = 512;
 /// Most indexes of parts inside each other. Every level a builder adds has at
 /// most half the entries of the one below, so this is never reached.
@@ -287,7 +287,7 @@ pub fn path_key(root: &NodeKey, path: &str) -> Result<NodeKey> {
 }
 
 /// The epochs that paths which do not exist start at, where that is not 0:
-/// paths that were re-keyed and may be deleted and made again (SPEC.md,
+/// paths that were re-keyed and may be deleted and made again (docs/protocol.md,
 /// "Re-keying a path").
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Floors(pub std::collections::BTreeMap<String, u64>);

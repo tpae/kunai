@@ -6,7 +6,7 @@
 # Fetches each repository as a snapshot at one pinned commit (shallow, so no
 # history), starts a fresh kunai-server with a fresh offline Kubo in Docker and
 # a local git server over HTTP, runs every operation several times through the
-# real binaries, and writes every sample to docs/bench/<label>/<name>.json.
+# real binaries, and writes every sample to target/bench/<label>/<name>.json.
 # scripts/bench/tables.py turns those into the tables of docs/performance.md.
 #
 # KUNAI_BENCH_DIR     where snapshots and working files live (default ~/kunai-bench)
@@ -58,5 +58,5 @@ for name in "$@"; do
   # shellcheck disable=SC2086
   python3 -I scripts/bench/bench.py --snapshot "$DIR/snap/$name/files" --name "$name" --source "$url@$commit" \
     --label "$LABEL" --runs "${KUNAI_BENCH_RUNS:-$runs}" --work "$DIR/work" \
-    --out "$ROOT/docs/bench/$LABEL/$name.json" ${KUNAI_BENCH_ARGS:-}
+    --out "$ROOT/target/bench/$LABEL/$name.json" ${KUNAI_BENCH_ARGS:-}
 done

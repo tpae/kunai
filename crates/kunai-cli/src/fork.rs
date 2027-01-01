@@ -1,5 +1,5 @@
 //! `kunai fork`: a pin of one's own with what a share link shows, which says in
-//! sealed data where it is from (SPEC.md, "Forks").
+//! sealed data where it is from (docs/protocol.md, "Forks").
 //!
 //! The link has to allow it. That is permission and a record of it, and no
 //! barrier: whoever can read can copy. The instance sees a link that is read
@@ -63,7 +63,7 @@ pub const NOT_ALLOWED: &str = "this link does not allow a fork. Ask who gave you
 /// Run this program again without what git was told of another repository, and
 /// with a place for its files that does not depend on where it runs. `None`:
 /// there is no need to. On Unix it takes this program's place, so that whoever
-/// stops this one stops it (D390).
+/// stops this one stops it.
 pub fn run_clean() -> Result<Option<std::process::ExitStatus>> {
     let config = std::env::var_os("KUNAI_CONFIG_DIR").map(PathBuf::from).filter(|d| d.is_relative());
     if config.is_none() && GITS.iter().all(|g| std::env::var_os(g).is_none()) {

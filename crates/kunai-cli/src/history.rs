@@ -1,5 +1,5 @@
 //! Walking a pin's history back from any number of versions, over all their
-//! parents (SPEC.md, "History as a graph"). Every record is checked against
+//! parents (docs/protocol.md, "History as a graph"). Every record is checked against
 //! its CID and the pin's key, and every step against the record that names
 //! it. The instance's own list of versions says only what to read ahead.
 
@@ -176,7 +176,7 @@ impl<'a> Walk<'a> {
     }
 
     /// Read the next versions side by side: each names the ones before it,
-    /// so alone a walk waits a round trip for every version (D259). What
+    /// so alone a walk waits a round trip for every version. What
     /// fails here is asked for again, and then says why.
     fn read_ahead(&mut self, n: u64) {
         // No version left has a number above the one the walk is at.

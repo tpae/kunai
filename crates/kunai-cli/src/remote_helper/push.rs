@@ -1,5 +1,5 @@
 //! Push: every commit the pin does not have becomes a version, parents
-//! first, and the names move with the last of them (SPEC.md, "Pushing").
+//! first, and the names move with the last of them (docs/cli.md, "How it works").
 //!
 //! The commits go in pieces: some are checked, built, uploaded and
 //! published, then the next. Until the last piece no name moves; what is

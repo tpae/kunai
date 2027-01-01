@@ -1,13 +1,12 @@
-# A pull request runs `lint`, `deps` and `debug`, and what is merged into main runs
-# them once more and is deployed. Minutes of a private repository cost money, and
-# the slow jobs take 500 of them: they run once a month and by hand, before a
-# release or after a change to what they test (DECISIONS.md, D431):
+# A pull request runs the fast gates, and what is merged into main runs them once
+# more. The slow ones run once a month and by hand, before a release or after a
+# change to what they test:
 #
-#   gh workflow run CI --ref <branch>              every slow job
-#   gh workflow run CI --ref <branch> -f gate=s8   one gate
+#   gh workflow run CI --ref <branch>                every slow gate
+#   gh workflow run CI --ref <branch> -f gate=kubo   one gate
 #
-# Each job is one gate of scripts/verify.sh, so whatever fails here can be run the
-# same way by hand, which costs nothing.
+# Each job is a gate of scripts/verify.sh, so whatever fails here can be run the
+# same way by hand.
 name: CI
 on:
   push:
@@ -34,7 +33,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
-  # The one that built the committed WebAssembly: another gives other bytes (D233).
+  # The one that built the committed WebAssembly: another gives other bytes.
   RUSTUP_TOOLCHAIN: "1.100.1"
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
@@ -94,6 +93,7 @@ jobs:
         name: strace may attach
         run: sudo sysctl -w kernel.yama.ptrace_scope=0
       - run: scripts/verify.sh debug
+      - run: scripts/verify.sh docs
       # Here and not in a job of their own: the programs are built already. What is
       # merged was tested in its pull request, and a deploy does not wait for this.
       - name: Every browser test, and the pages' smoothness
@@ -102,14 +102,15 @@ jobs:
           npm install -g playwright
           npx playwright install --with-deps chromium
           scripts/browser-test.sh
-          scripts/smooth.sh looks motion
+          scripts/smooth.sh
 
-  # What is merged into main goes to kunai.io (docs/runbook-fly.md). It waits for the
+  # What is merged into main goes to kunai.io (docs/operations/fly.md). It waits for the
   # fast jobs, which run every test once.
   deploy:
     name: "deploy kunai.io"
     needs: [lint, deps, debug]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Not in a fork, which has no instance to deploy to.
+    if: github.repository == 'tpae/kunai' && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     concurrency: { group: deploy-kunai-io, cancel-in-progress: false }
@@ -130,7 +131,7 @@ jobs:
     timeout-minutes: 180 # with nothing in the cache it was still compiling after 60
     steps:
       # What the runner has for Android, .NET and Haskell is most of a small disk. Without
-      # this the large files of gate s8 filled it, and kunai refused new pins.
+      # this the large files of gate load filled it, and kunai refused new pins.
       - &room
         name: Room on the disk
         run: |
@@ -178,12 +179,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        gate: ${{ fromJSON(inputs.gate && inputs.gate != 'all' && format('["{0}"]', inputs.gate) || '["web", "1", "2", "3", "4", "5", "6", "7", "fixes", "i2m0", "i2b", "i2c", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "s12", "s17", "s18"]') }}
+        gate: ${{ fromJSON(inputs.gate && inputs.gate != 'all' && format('["{0}"]', inputs.gate) || '["web", "vectors", "kubo", "s3", "browser", "deploy", "install", "agents", "load"]') }}
     steps:
       - *room
       - uses: actions/checkout@v4
-        # Gate s5 clones the repository, which a shallow checkout refuses, and
-        # gate s17 builds the code of before it.
+        # Gate install clones the repository, which a shallow checkout refuses.
         with: { fetch-depth: 0 }
       - *rust
       - *cache

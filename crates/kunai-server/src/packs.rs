@@ -1,4 +1,4 @@
-//! Small blocks, many to an object (SPEC.md, "Packs"). In a bucket every
+//! Small blocks, many to an object (docs/architecture.md, "Packs"). In a bucket every
 //! request costs a round trip, and a repository has thousands of blocks of a
 //! few hundred bytes. Those that arrive together are written as one object
 //! under `packs/`: a CARv1 stream, so that a pack says by itself what is in

@@ -222,7 +222,7 @@ fn change(root: &Path, v: u64, rng: &mut Rng) -> Vec<String> {
     changed
 }
 
-/// Wait until nothing is queued for Kubo (D122).
+/// Wait until nothing is queued for Kubo.
 fn kubo_done(s: &kunai_server::state::AppState) {
     let left = || s.db.conn().query_row("SELECT count(*) FROM kubo_queue", [], |r| r.get::<_, i64>(0)).unwrap();
     let t = Instant::now();

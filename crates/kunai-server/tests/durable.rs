@@ -170,7 +170,7 @@ fn what_a_client_is_told_is_on_the_disk() {
 }
 
 /// The record that leads to a publish's blocks gets its name when theirs are
-/// on the disk, though all go to the store as one job (D328).
+/// on the disk, though all go to the store as one job.
 #[test]
 fn a_record_is_named_after_its_blocks_are_there_to_stay() {
     let s = Server::start(&[]);

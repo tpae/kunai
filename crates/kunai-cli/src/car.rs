@@ -1,4 +1,4 @@
-//! Fetching a version as one CAR stream (SPEC "One-stream fetch").
+//! Fetching a version as one CAR stream (docs/http-api.md, "One-stream fetch").
 //!
 //! A [`Spool`] receives streams in the background, checks every block
 //! against its CID as it arrives, and keeps the blocks in an unnamed

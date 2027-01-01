@@ -1,9 +1,9 @@
 // The frame around every page: the bar, the shortcut, the theme,
 // what works with scripts off, and the whole app from the keyboard alone.
-// Usage: node s5-shell.cjs <base-url>
+// Usage: node shell.cjs <base-url>
 const { base, person, go, ready, pin, verdict, publish, folder, text, run, assert, fs } = require('./lib.cjs');
 
-run('s5-shell', async (browser, ok) => {
+run('shell', async (browser, ok) => {
   const dir = folder('demo', { 'README.md': '# Demo\n', 'src/main.rs': 'fn main() {}\n' });
   const pub = publish(dir, undefined, '--title', 'demo').link;
   const u = await person(browser, { signedIn: true });

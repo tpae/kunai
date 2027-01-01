@@ -1,11 +1,11 @@
 // An instance that asks for proof of work: the app does it, says so while it
 // lasts, and goes on answering; and what it costs on a slower processor.
-// Usage: node s11-work.cjs <base-url> [dark|light]
+// Usage: node work.cjs <base-url> [dark|light]
 const { person, go, landed, kunai, folder, accessible, run, assert, path } = require('./lib.cjs');
 
 const theme = process.argv[3] || 'dark';
 
-run(`s11-work ${theme}`, async (browser, ok) => {
+run(`work ${theme}`, async (browser, ok) => {
   const u = await person(browser, { theme, expected: /status of 428/ });
   const { page } = u;
   // Hold the work after its first piece until the page is looked at.

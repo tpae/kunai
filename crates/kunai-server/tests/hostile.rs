@@ -407,7 +407,7 @@ fn a_record_with_a_second_signature_is_refused_by_name() {
 #[test]
 fn a_name_that_is_far_too_long_costs_nothing() {
     let s = Server::start(&[]);
-    // One that is longer still is refused by its length (D298).
+    // One that is longer still is refused by its length.
     assert_eq!(get(&s.url(&format!("/ipfs/z{}", "z".repeat(60_000)))).status(), 431);
     let long = "z".repeat(15_000);
     let t = Instant::now();

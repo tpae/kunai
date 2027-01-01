@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check v4.json (SPEC.md, layout 4) without kunai's code.
+"""Check v4.json (docs/protocol.md, "Layout 4") without kunai's code.
 
 The compressed bytes are kunai's own: only one version of zstd writes them.
 What this shows is that each block opens under the key and label the
@@ -165,4 +165,4 @@ for f in v["large"]:
     lst = {"pieces": [cbor2.CBORTag(42, b"\0" + c) for c in pieces], "sealed": seal(sealing(key), b"kunai/v4/pieces" + pub, inner)}
     assert cid_str(cid(0x71, cbor2.dumps(lst, canonical=True))) == f["cid"], f["name"]
 
-print(f"v4.json: {small} compressed files, {len(v['files']) - small} not, 2 folders and {len(v['large'])} cut files are as SPEC.md says")
+print(f"v4.json: {small} compressed files, {len(v['files']) - small} not, 2 folders and {len(v['large'])} cut files are as docs/protocol.md says")

@@ -1,5 +1,5 @@
 //! What an instance allows strangers, and what its operator can do about
-//! them (session 9, milestone C): limits for pins without an account, the
+//! them: limits for pins without an account, the
 //! report queue, removal and blocking. A real server process, the CLI, and the
 //! operator's commands run beside it.
 

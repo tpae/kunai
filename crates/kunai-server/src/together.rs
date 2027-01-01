@@ -1,4 +1,4 @@
-//! Small files of a store on local disk, written many at a time (D320).
+//! Small files of a store on local disk, written many at a time.
 //!
 //! A file is flushed before it gets its name, and its folder after, as
 //! `object_store` does it. One at a time, each of these flushes is a commit
@@ -154,7 +154,7 @@ fn first_alone(files: Vec<Result<File>>) -> Vec<Result<Unflushed>> {
 /// Threads that do one step for the files of a group at once.
 struct Helpers(Vec<Sender<Box<dyn FnOnce() + Send>>>);
 
-/// More made no difference on the disk this was measured on (D328).
+/// More made no difference on the disk this was measured on.
 const HELPERS: usize = 7;
 
 impl Helpers {

@@ -2,10 +2,10 @@
 // next page writes the list too: the server refuses the later one, the app
 // merges, and no pin is missing. Also that `clean` in lib.cjs lets only such
 // a refusal pass.
-// Usage: node s9-left-page.cjs <base-url>
+// Usage: node left-page.cjs <base-url>
 const { person, go, pin: publish, run, base, assert } = require('./lib.cjs');
 
-run('s9-left-page', async (browser, ok) => {
+run('left-page', async (browser, ok) => {
   const A = await person(browser, { signedIn: true });
   const answers = [];
   A.page.on('response', (r) => { if (r.url() === `${base}/api/v1/publish`) answers.push(r.status()); });

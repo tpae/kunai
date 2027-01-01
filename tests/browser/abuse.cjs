@@ -1,12 +1,12 @@
 // What the app says and offers about pins without an account, reports, and
 // removal by the instance.
-// Usage: node s9-abuse.cjs <base-url>
+// Usage: node abuse.cjs <base-url>
 const { execFileSync } = require('child_process');
 const { base, person, go, pin: publish, text, accessible, run, assert } = require('./lib.cjs');
 
 const op = (...args) => execFileSync('target/debug/kunai-server', args, { encoding: 'utf8', env: { ...process.env, KUNAI_DATA: process.env.KUNAI_TEST_DATA, KUNAI_PUBLIC_URL: base, RUST_LOG: 'warn' } });
 
-run('s9-abuse', async (browser, ok) => {
+run('abuse', async (browser, ok) => {
   const A = await person(browser);
   const B = await person(browser);
   const { page } = A;

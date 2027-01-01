@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """How the cost of an unpin grows with what the node already pins.
 
-  python3 -I scripts/bench/unpin_cost.py --bin target/release --out docs/bench/unpin/after.json
+  python3 -I scripts/bench/unpin_cost.py --bin target/release --out target/bench/unpin/after.json
 
 Starts a fresh kunai-server and a fresh offline Kubo, fills the node with
 pins of small distinct repositories, and at each size in --sizes publishes,
@@ -11,7 +11,7 @@ timeout, for 1, 10 and 100 blocks nothing pins, and Kubo's repo/gc on the same
 node with as many garbage blocks, together with how long other Kubo calls
 take when they are made just after a collection starts.
 
-The runs in docs/bench/unpin and unpin-queue are of protocol 1's public pins;
+The runs in target/bench/unpin and unpin-queue are of protocol 1's public pins;
 now every pin is encrypted. KUNAI_KUBO_CONTAINER, KUNAI_KUBO_RPC_PORT and
 KUNAI_KUBO_GW_PORT move Kubo, as in scripts/kubo-offline.sh.
 """

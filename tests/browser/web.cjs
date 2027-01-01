@@ -1,13 +1,13 @@
 // The editor and the pin page in a real browser: publishing with failures
 // and retries, verification that catches a lying server, new versions with
 // a reader with a link and one without, your pins, deleting one.
-// Usage: node m5-web.cjs <base-url>
+// Usage: node web.cjs <base-url>
 const { base, person, go, ready, pin: publish, landed, newLink, unpin, verdict, kunai, text, run, clipboard, assert } = require('./lib.cjs');
 
 const busy = (r) => r.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"busy","message":"server busy"}' });
 const kind = (page) => page.getAttribute('#name-icon use', 'href');
 
-run('m5-web', async (browser, ok) => {
+run('web', async (browser, ok) => {
   const A = await person(browser);
   const { page } = A;
 

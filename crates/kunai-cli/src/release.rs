@@ -1,5 +1,5 @@
 //! Whether the app an instance serves is one that was released: the release
-//! key, its signatures, and `kunai check-app` (D292, docs/releases.md).
+//! key, its signatures, and `kunai check-app` (docs/releases.md).
 
 use anyhow::{Context, Result, bail};
 use base64::Engine;

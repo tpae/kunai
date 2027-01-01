@@ -1,11 +1,11 @@
 // How every page loads, as a person sees it: what is shown and taken away
 // again, what moves, and what is built twice. The processor is slowed four
-// times. What each word below means is in docs/smoothness.md, and whether the
-// content can be read as early as before is s17-times.cjs.
+// times. A look is a frame that differs from the one before it; a change is
+// an element that came or went after the first paint; a flip is something
+// that was shown, went, and came back.
 //
-// Usage: node s17-smooth.cjs <base-url> [measure|worker|screens <dir>]
+// Usage: node smooth.cjs <base-url> [measure|screens <dir>]
 //   measure                 only take the numbers, fail on none of them
-//   worker                  take the times that s17-times.cjs asks for
 //   screens <dir>           pictures of each page, and of the outlines that stand in for it
 //   KUNAI_SMOOTH_OUT=<file> write them there, as JSON
 //   KUNAI_SMOOTH_RUNS=<n>   look at each load n times (1)
@@ -25,8 +25,7 @@ const TEXT = '# Field notes\n\nThe river was high this morning, and the ferry di
 const FILES = { 'README.md': '# Tools\n\nSmall scripts for the boat.\n', 'plan.md': '# Plan\n\nGo.\n', 'src/main.rs': 'fn main() {\n    println!("hi");\n}\n', 'src/lib.rs': 'pub fn a() {}\n', 'data/log.csv': 'day,cm\n1,40\n2,43\n', 'notes.txt': 'rope\n' };
 
 /// Everything the pages of the table show: `{name: {to, readable, who}}`. All
-/// of it by the CLI with this browser's key, so that the same is made for the
-/// app of before, whose buttons were others.
+/// of it by the CLI with this browser's key.
 async function fixtures(me) {
   const { page } = me;
   const k = await cliFor(page);
@@ -69,7 +68,7 @@ async function fixtures(me) {
 }
 
 /// Refresh a page that was open, and say what was seen.
-async function load(who, at, { window, theme, cold, light }) {
+async function load(who, at, { window, theme, cold }) {
   const p = await who.ctx.newPage();
   const cdp = await who.ctx.newCDPSession(p);
   await p.setViewportSize(WINDOWS[window]);
@@ -77,13 +76,12 @@ async function load(who, at, { window, theme, cold, light }) {
   await go(p, at.to);
   await p.waitForTimeout(150);
   if (cold) await cdp.send('Network.clearBrowserCache');
-  await p.addInitScript(record, { readable: at.readable, light: !!light });
+  await p.addInitScript(record, { readable: at.readable });
   await cdp.send('Emulation.setCPUThrottlingRate', { rate: SLOWER });
   await p.reload();
   await ready(p);
-  if (light) await p.waitForFunction(() => window.readableAt(), null, { timeout: 5000 }).catch(() => {});
-  else await p.waitForFunction(() => performance.now() > 2000);
-  const seen = await p.evaluate((l) => (l ? window.readableAt() : window.seenSoFar()), !!light);
+  await p.waitForFunction(() => performance.now() > 2000);
+  const seen = await p.evaluate(() => window.seenSoFar());
   await p.close();
   return seen;
 }
@@ -108,21 +106,10 @@ function faults(at, s) {
   return bad;
 }
 
-run('s17-smooth', async (browser, ok) => {
+run('smooth', async (browser, ok) => {
   const me = await person(browser, { signedIn: true, bodies: false });
   const pages = await fixtures(me);
   const stranger = await person(browser, { bodies: false });
-  if (process.argv[3] === 'worker') {
-    // One JSON line in, one out: a load, and when it could be read.
-    console.log(JSON.stringify({ pages: Object.keys(pages) }));
-    for await (const line of require('node:readline').createInterface({ input: process.stdin })) {
-      const o = JSON.parse(line);
-      console.log(JSON.stringify(await load(pages[o.page].stranger ? stranger : me, pages[o.page], { ...o, light: true })));
-    }
-    await me.clean();
-    await stranger.clean();
-    return;
-  }
   if (process.argv[3] === 'screens') {
     const dir = process.argv[4];
     fs.mkdirSync(dir, { recursive: true });

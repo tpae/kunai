@@ -5,10 +5,9 @@
   scripts/bench/tables.py server     server CPU, memory, requests and Kubo time
   scripts/bench/tables.py disk       disk use beside git's
 
-Labels are the directories of docs/bench, in the order given with
+Labels are the directories of target/bench, in the order given with
 --labels (default: baseline first, then by time measured).
 
-Runs before session 6 have the cells `public` and `private` (protocol 1).
 Later ones have `owner` and `share`: the pin's owner, and somebody with a
 share link. Protocol 1's private pins were sealed and read with a key as every
 pin is now, so `owner` and `share` stand in one table with `private`.
@@ -18,7 +17,7 @@ import json
 import os
 import statistics
 
-DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../docs/bench")
+DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../target/bench")
 OPS = [("publish", "First publish"), ("update10", "`kunai update`, 10 files changed"), ("push10", "`git push`, 10 files changed"),
        ("pushmany", "`git push`, 10 commits"),
        ("clone", "`git clone`"), ("fetch10", "`git fetch`, 10 files changed"), ("get", "`kunai get`")]

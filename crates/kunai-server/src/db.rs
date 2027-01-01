@@ -304,8 +304,8 @@ impl Db {
         drop(self.conn());
     }
 
-    /// Run `f` in a transaction, with whatever else is to be written now
-    /// (D329). What it wrote is on the disk when this returns `Ok`, and an
+    /// Run `f` in a transaction, with whatever else is to be written now.
+    /// What it wrote is on the disk when this returns `Ok`, and an
     /// error takes it back. For what many clients do at once; `conn` is there
     /// for the rest.
     pub async fn write<T, E>(&self, f: impl FnOnce(&rusqlite::Transaction) -> std::result::Result<T, E> + Send + 'static) -> std::result::Result<T, E>
@@ -727,7 +727,7 @@ impl Db {
     /// The largest file, most files and most bytes of any live version of
     /// a pin, as they were counted when each version was published. A
     /// repository version whose counts were not kept (rebuilt by
-    /// `reindex`, D87) adds nothing here.
+    /// `reindex`) adds nothing here.
     pub fn version_maxima(&self, pin: &str) -> Result<(u64, u64, u64)> {
         Ok(self
             .read()
@@ -753,7 +753,7 @@ impl Db {
 
     /// Whether kunai wants `cid` in Kubo: the head record of a live pin, or
     /// the record or root tree of a version one of its names points at, and
-    /// still served. Older versions are found from there (D275). Content never is.
+    /// still served. Older versions are found from there. Content never is.
     pub fn wanted_in_kubo(&self, cid: &str) -> Result<bool> {
         let named = {
             let c = self.read();

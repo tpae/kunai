@@ -2,7 +2,7 @@
 //! ends within a time limit, its retries included. After a few that failed
 //! in a row, the store is taken to be away: operations fail at once instead
 //! of waiting for it one after another, while one request a second looks
-//! whether it is back (D302).
+//! whether it is back.
 //!
 //! Reading and writing are judged apart, so that a store that is full still
 //! serves readers.

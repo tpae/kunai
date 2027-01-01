@@ -1,5 +1,5 @@
-//! Kubo off the request path (D122), holding signed records and tree roots
-//! and no content (D207): the real server binary behind a proxy that can
+//! Kubo off the request path, holding signed records and tree roots
+//! and no content: the real server binary behind a proxy that can
 //! refuse, hold or delay Kubo's calls, or kill the server at any one of
 //! them. Needs KUNAI_TEST_KUBO.
 

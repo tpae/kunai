@@ -199,7 +199,7 @@ fn answer(r: Response) -> (u16, Vec<(String, String)>, Vec<u8>) {
     (r.status().as_u16(), hs, r.bytes().unwrap().to_vec())
 }
 
-/// The link says that the instance took away what it showed (session 9).
+/// The link says that the instance took away what it showed.
 fn assert_removed(s: &Server, link: &str) {
     let r = get(link);
     assert_eq!(r.status(), 410);

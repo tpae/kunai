@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# What held requests cost one server (SPEC.md, "Following a link"): memory for
+# What held requests cost one server (docs/protocol.md, "Following a link"): memory for
 # each, and the time from a publish to the last waiter's first byte. Release
 # build, client and server on this machine, the caps raised to the number asked.
 #   scripts/waits-load.sh [holds]     default 10000

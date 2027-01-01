@@ -1,7 +1,7 @@
 //! `kunai mcp`: kunai's commands as tools for an agent, by the Model Context
 //! Protocol over standard input and output. A tool runs this same program
 //! with the command of its name and `--json`, so that it does what the command
-//! does, with the same checks, and nothing else (D360). Nothing is listened
+//! does, with the same checks, and nothing else. Nothing is listened
 //! on, and the key stays where the command finds it.
 
 use anyhow::{Result, bail};
@@ -402,7 +402,7 @@ impl Running {
     }
     /// Wait until the program that was stopped is gone. A killed program goes on
     /// for as long as the system takes to clear it away, which is some
-    /// hundredths of a second on a busy machine (D390).
+    /// hundredths of a second on a busy machine.
     fn gone(&self) {
         if let Some(c) = lock(&self.child).as_mut() {
             let _ = c.wait();

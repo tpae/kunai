@@ -8,7 +8,7 @@
 //! for that request, and is never logged or stored.
 
 // A stranger's request must never end in a panic: what could is an error
-// here, and each exception says why it cannot happen (D243).
+// here, and each exception says why it cannot happen.
 #![cfg_attr(
     not(test),
     deny(
@@ -152,7 +152,7 @@ impl Drop for Open {
 /// connections), a total request timeout (slow bodies), an end to answers that
 /// nobody reads, and a cap on open connections, in all and per address. It
 /// speaks HTTP/1.1 alone: proxies speak it to what is behind them, and one
-/// connection is then one request at a time (D240).
+/// connection is then one request at a time.
 ///
 /// Once `told` is true it takes no more connections or requests, gives those
 /// under way `shutdown_secs`, waits for writes that have begun, and returns.

@@ -1,5 +1,5 @@
 //! Asking for proof of work before a pin without an account is taken
-//! (`KUNAI_WORK_BITS`, D307). The challenge names the pin and an hour, and
+//! (`KUNAI_WORK_BITS`). The challenge names the pin and an hour, and
 //! has this process's mark on it, so nothing is kept for it: one answer does
 //! for that pin until then, and for no other.
 

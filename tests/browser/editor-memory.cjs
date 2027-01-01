@@ -1,6 +1,6 @@
 // What the editor costs in memory before there is any pin; and that a page which only informs does
 // not load the module that seals and opens pins.
-// Usage: node s9-memory.cjs <base-url>
+// Usage: node editor-memory.cjs <base-url>
 const { base, person, go, run, assert } = require('./lib.cjs');
 const fs = require('fs');
 
@@ -21,7 +21,7 @@ async function cost(browser, url) {
   return all;
 }
 
-run('s9-memory', async (browser, ok) => {
+run('editor-memory', async (browser, ok) => {
   const { page, clean } = await person(browser);
   const asked = [];
   page.on('request', (r) => asked.push(new URL(r.url()).pathname));

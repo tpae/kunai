@@ -195,7 +195,7 @@ pub fn file(name: &str, content: Content, size: u64, exec: bool, key: &NodeKey, 
             Ok(())
         })
     } else {
-        // Reading, the git ID, cutting and sealing side by side (D336). The
+        // Reading, the git ID, cutting and sealing side by side. The
         // queues hold a few MiB each, whatever the file has.
         let (to_hash, hashed) = sync_channel::<Chunk>(WAITING);
         let (to_cut, uncut) = sync_channel::<Chunk>(WAITING);

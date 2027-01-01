@@ -1,7 +1,7 @@
 // A folder from the browser: the same root tree as the CLI, private
 // folders that open with the CLI and git, what is left out, limits before
 // the upload, cancel, and a folder near the free plan's limit.
-// Usage: node s5-folder.cjs <base-url>
+// Usage: node folder.cjs <base-url>
 const { base, person, go, landed, verdict, cli, folder, run, assert, fs, os, path, execFileSync } = require('./lib.cjs');
 const crypto = require('crypto');
 
@@ -22,7 +22,7 @@ async function pinIt(page) {
   return landed(page, true, 60000);
 }
 
-run('s5-folder', async (browser, ok) => {
+run('folder', async (browser, ok) => {
   const u = await person(browser);
   const { page } = u;
   const dir = folder('demo', { ...FILES, ...LEFT });

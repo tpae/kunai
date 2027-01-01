@@ -157,7 +157,7 @@ fn schema_3_takes_none_of_it() {
 }
 
 /// Entries of `sigs` are not under the signature. A reader that skipped one it
-/// does not know would take the same signed record under a second address (D389).
+/// does not know would take the same signed record under a second address.
 #[test]
 fn a_record_has_exactly_one_signature() {
     let p = pin();

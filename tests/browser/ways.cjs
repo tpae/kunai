@@ -1,7 +1,7 @@
 // The ways back into an account: signing in with a recovery phrase that
 // somebody has on paper, a second passkey, the list of them, and taking one
 // away. In a theme, at desktop and at phone width.
-// Usage: node s11-ways.cjs <base-url> [dark|light]
+// Usage: node ways.cjs <base-url> [dark|light]
 const { base, person, go, pin: publish, sure, kunai, cliFor, accessible, run, assert } = require('./lib.cjs');
 
 const theme = process.argv[3] || 'dark';
@@ -11,7 +11,7 @@ const KEY = `kunai-seed-v1:${'A'.repeat(43)}`;
 const seed = async (page) => (await kunai(page)).evaluate(async (k) => [...await k.getSeed()].join());
 const says = (page, sel, re) => page.waitForFunction(([s, r]) => new RegExp(r).test(document.querySelector(s)?.textContent), [sel, re.source]);
 
-run(`s11-ways ${theme}`, async (browser, ok) => {
+run(`ways ${theme}`, async (browser, ok) => {
   const look = async (page, name) => {
     for (const w of [1280, 390]) {
       await page.setViewportSize({ width: w, height: 860 });

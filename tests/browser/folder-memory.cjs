@@ -1,6 +1,6 @@
 // What uploading a folder costs in memory: the same for one of 24 MiB as for
 // one of 96 MiB, near the free plan's limit, or the page is holding the
-// folder. Usage: node s5-memory.cjs <base-url>
+// folder. Usage: node folder-memory.cjs <base-url>
 const { base, go, folder, run, assert, fs, os, path } = require('./lib.cjs');
 const { chromium } = require('playwright');
 const { spawn, execFileSync } = require('child_process');
@@ -59,7 +59,7 @@ async function memory(dir) {
 
 const SECONDS = 25; // long enough for the larger one on this machine; checked at the end
 
-run('s5-memory', async (_, ok) => {
+run('folder-memory', async (_, ok) => {
   const files = (n) => Object.fromEntries([...Array(n).keys()].map((i) => [`large/${i}.bin`, crypto.randomBytes(12 * 1024 * 1024 - 70_000)]));
   const [two, eight] = [folder('two', files(2)), folder('eight', files(8))];
   const [small, large] = await Promise.all([memory(two), memory(eight)]);

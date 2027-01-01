@@ -1,4 +1,4 @@
-//! Layout 4 (SPEC.md, "Layout 4"): blocks compressed before they are sealed,
+//! Layout 4 (docs/protocol.md, "Layout 4"): blocks compressed before they are sealed,
 //! and large files as pieces under a sealed list. What was stored before
 //! stays readable and keeps its blocks.
 

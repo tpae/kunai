@@ -1,5 +1,5 @@
 //! `kunai rekey`: lock out whoever kept a key of a pin, or of one path in
-//! it (SPEC.md, "Re-keying a path").
+//! it (docs/protocol.md, "Re-keying a path").
 
 use crate::blocks::{self, Ahead, Get};
 use crate::pieces::{Piece, Pieces};

@@ -1174,7 +1174,7 @@ fn a_secret_that_was_pushed_stops_kunai_share() {
     assert_eq!(links(), 2);
 }
 
-/// Session 3, milestone 0: the author removes the latest version, then
+/// The author removes the latest version, then
 /// pushes: from the clone that made it, and from a clone made afterwards,
 /// which has never seen its commit.
 #[test]
@@ -1274,7 +1274,7 @@ fn push_after_the_latest_version_of_a_single_file_was_removed() {
     assert_eq!(head_seq(&inst, &pin), 2);
 }
 
-/// Session 3, milestone 0: a 429 says when to come back, and the CLI and
+/// A 429 says when to come back, and the CLI and
 /// the git helper wait that long and no less.
 #[test]
 fn clients_honour_retry_after() {
@@ -1351,7 +1351,7 @@ fn requests(srv: &Srv, what: &str) -> usize {
     sent(srv).iter().filter(|l| l.contains(what)).count()
 }
 
-/// Clones and fetches use one stream, however many versions there are (D284),
+/// Clones and fetches use one stream, however many versions there are,
 /// bring the objects that single block requests bring, and leave out what git
 /// has already.
 #[test]
@@ -1403,7 +1403,7 @@ fn clone_and_fetch_by_stream() {
 
 /// The walk back through a long history reads versions ahead, side by side,
 /// and finds what it finds one by one: the same commits, the same end at a
-/// removed version, and no block asked for twice on the way (D259).
+/// removed version, and no block asked for twice on the way.
 #[test]
 fn a_long_history_is_read_ahead() {
     let srv = start(true, |_| {});
@@ -1511,7 +1511,7 @@ fn no_block_is_fetched_twice() {
 
 // ------------------------------------------------------------------ scale
 
-/// The generator of session 1's scale test (kunai-server/tests/scale.rs),
+/// The generator of the server's scale test (kunai-server/tests/scale.rs),
 /// unchanged: xorshift64*.
 struct Rng(u64);
 impl Rng {
@@ -1541,7 +1541,7 @@ fn small_path(i: usize) -> String {
     format!("pkg{:02}/mod{}/sub{}/file{i:05}.txt", i / 1000, i / 100 % 10, i / 10 % 10)
 }
 
-/// Session 1's synthetic repository: 9,994 generated files (40 of them
+/// A synthetic repository: 9,994 generated files (40 of them
 /// over one chunk), a README, a 50 MiB binary and 4 symlinks: 10,000
 /// entries, about 200 MiB.
 fn generate(root: &Path) {
@@ -1566,7 +1566,7 @@ fn generate(root: &Path) {
     }
 }
 
-/// Session 1's synthetic repository through git: clone, a push of ten
+/// The same synthetic repository through git: clone, a push of ten
 /// changed files, a fetch of that version, and a push of ten commits.
 /// Prints the times: the baseline for later performance work.
 #[test]

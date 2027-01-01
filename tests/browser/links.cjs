@@ -1,11 +1,11 @@
 // Share links in a real browser: the one that the press makes; the owner's list; a link for one folder; ends and revoking; the secret
 // warning; and proof that neither a key nor a token leaves the author's
-// browser. Usage: node m6-links.cjs <base-url>
+// browser. Usage: node links.cjs <base-url>
 const { base, person, go, pin: publish, landed, newLink, newVersion, verdict, sharing, folder, cliFor, kunai, listOf, text, tokens, run, clipboard, assert, fs } = require('./lib.cjs');
 
 const AWS = 'AKIA' + 'Q'.repeat(16);
 
-run('m6-links', async (browser, ok) => {
+run('links', async (browser, ok) => {
   const A = await person(browser); // the author
   const B = await person(browser); // a reader with links only
   const { page } = A;

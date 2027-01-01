@@ -1,6 +1,6 @@
 // The account pin in the browser: the list of pins on two devices, what the
 // CLI put in it and the app does not show, a list that is behind, missing or broken, and what the server
-// gets to see of any of it. Usage: node s7-account.cjs <base-url>
+// gets to see of any of it. Usage: node account.cjs <base-url>
 const { base, person, go, pin: publish, unpin, cliFor, run, assert } = require('./lib.cjs');
 
 const NAME = 'Zanzibar Quill';
@@ -18,7 +18,7 @@ async function twin(browser, u, opts) {
   return t;
 }
 
-run('s7-account', async (browser, ok) => {
+run('account', async (browser, ok) => {
   // Two devices that write at once get a 409, and merge.
   const expected = /status of 409/;
   const u = await person(browser, { signedIn: true, expected });

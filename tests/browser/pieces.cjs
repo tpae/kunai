@@ -45,7 +45,7 @@ function watch() {
   requestAnimationFrame(look);
 }
 
-run('s17-pieces', async (browser, ok) => {
+run('pieces', async (browser, ok) => {
   const text = publish('-', '# A letter\n\nThe harbour is quiet in winter, and the boats are up on the slip.\n').link;
   const dir = publish(folder('boat', { 'README.md': '# Tools\n\nSmall scripts.\n', 'src/main.rs': 'fn main() {}\n', 'plan.md': '# Plan\n' })).link;
   for (const [name, to, looks] of [

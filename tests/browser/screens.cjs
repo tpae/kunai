@@ -1,7 +1,7 @@
 // Every screen of the app in both themes, on a desktop and on a phone: each is
 // reached the way a person reaches it, held against the checks in lib.cjs and,
 // with KUNAI_SCREENS=<dir>, saved as `<screen>-<size>-<theme>.png`.
-// Usage: node s5-screens.cjs <base-url> [dark|light]
+// Usage: node screens.cjs <base-url> [dark|light]
 const { person, go, pin, landed, newLink, newVersion, verdict, cliFor, folder, accessible, sharing, sure, unpin, run, assert, fs, path, base } = require('./lib.cjs');
 const zlib = require('zlib');
 
@@ -70,7 +70,7 @@ const REPO = {
   'tests/vectors.json': '{ "version": 1 }\n',
 };
 
-run('s5-screens', async (browser, ok) => {
+run('screens', async (browser, ok) => {
   // The owner of the pins that readers see.
   const owner = await person(browser, { signedIn: true });
   const p = owner.page;

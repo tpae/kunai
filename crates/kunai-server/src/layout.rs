@@ -1,4 +1,4 @@
-//! Bringing stored data up to date when this kunai starts (D251). The index
+//! Bringing stored data up to date when this kunai starts. The index
 //! has `db::MIGRATIONS`; this is the block store's part. A step can be cut
 //! short at any point and run again: it writes nothing that a second run would
 //! not write the same, and the store's version number changes last.

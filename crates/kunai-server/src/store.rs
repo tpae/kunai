@@ -2,7 +2,7 @@
 //! store) or local disk, through `object_store`. An object's name is the path
 //! an IPFS client asks a gateway for, `ipfs/<cid>` or `ipns/<pin id>`, and it
 //! carries the headers of the answer, so that a CDN or the store's own public
-//! address can serve it with no kunai server in the path (D200). Tombstones
+//! address can serve it with no kunai server in the path. Tombstones
 //! under `removed/` are for `reindex` and are not public.
 
 use crate::config::Config;
@@ -81,7 +81,7 @@ pub struct Store {
 
 /// The block store as a whole does not answer, or is not the one it was: its
 /// directory was moved, its disk is not mounted, its bucket is gone. Readers
-/// get a 503 for this and never the 404 of a block that does not exist (D289).
+/// get a 503 for this and never the 404 of a block that does not exist.
 #[derive(Debug, thiserror::Error)]
 #[error("the block store is not available: {0}")]
 pub struct Unavailable(pub String);
@@ -140,7 +140,7 @@ impl Store {
                 let dir = std::path::Path::new(&cfg.data).join("store");
                 std::fs::create_dir_all(&dir)?;
                 // The index is written through to the disk; a block it names
-                // must not be behind it when the power goes (D252).
+                // must not be behind it when the power goes.
                 Arc::new(object_store::local::LocalFileSystem::new_with_prefix(dir)?.with_fsync(cfg.store_fsync))
             }
             "s3" => {

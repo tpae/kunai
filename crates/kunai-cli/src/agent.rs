@@ -1,5 +1,5 @@
 //! `kunai key agent` and `--agent`: a seed for each agent, derived from the
-//! owner's by the agent's name (SPEC.md, "Agent seeds").
+//! owner's by the agent's name (docs/protocol.md, "Agent seeds").
 
 use crate::account;
 use crate::{Fresh, Instance, SeenSeqs, owner_seed, write_secret};

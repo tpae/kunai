@@ -243,7 +243,7 @@ pub fn synthesize(pin_id: &str, created: u64, title: Option<&str>) -> Fields {
 pub const AUTOMATIC: &[u8] = b"kunai (automatic) <";
 
 /// The commit fields of a version that kunai makes of its own accord after a
-/// re-key: git's log must not show it as somebody's work (D290). `why` ends
+/// re-key: git's log must not show it as somebody's work. `why` ends
 /// the sentence "The pin was re-keyed, and ...".
 pub fn by_kunai(pin_id: &str, created: u64, why: &str) -> Fields {
     let ident = format!("kunai (automatic) <{pin_id}@kunai> {created} +0000").into_bytes();

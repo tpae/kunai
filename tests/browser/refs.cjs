@@ -2,7 +2,7 @@
 // address that names one still opens, on the owner's devices only; links that
 // follow a branch or a tag, made by the CLI, open for a stranger; and no name
 // of any of them is in a request.
-// Usage: node s10-refs.cjs <base-url>
+// Usage: node refs.cjs <base-url>
 const { base, sealed, person, go, pin: pinText, ready, verdict, newLink, learn, cliFor, text, folder, run, assert, path, execFileSync } = require('./lib.cjs');
 
 const DEV = 'zebra/dev-line';
@@ -10,7 +10,7 @@ const ODD = 'tags/okapi';
 const TAG = 'vole-1.0';
 const PLAIN = 'numbat';
 
-run('s10-refs', async (browser, ok) => {
+run('refs', async (browser, ok) => {
   sealed(DEV, 'zebra', TAG, PLAIN, 'okapi');
   const u = await person(browser);
   const { page } = u;

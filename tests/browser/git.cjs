@@ -1,9 +1,9 @@
-// Session 2, in a real browser and real git: a pin made in the browser is
+// In a real browser and real git: a pin made in the browser is
 // cloned, pushed to with the browser's key, and pulled from.
-// Usage: node s2-git.cjs <base-url>   (GIT_REMOTE_KUNAI_DIR holds git-remote-kunai)
+// Usage: node git.cjs <base-url>   (GIT_REMOTE_KUNAI_DIR holds git-remote-kunai)
 const { base, person, go, pin: publish, newVersion, verdict, kunai, run, assert, fs, os, path, execFileSync } = require('./lib.cjs');
 
-run('s2-git', async (browser, ok) => {
+run('git', async (browser, ok) => {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'kunai-s2-'));
   // No upkeep in the background: it would still write while `work` is deleted.
   const git = (cwd, args, extra = {}) => execFileSync('git', ['-c', 'maintenance.auto=false', '-c', 'gc.auto=0', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: {

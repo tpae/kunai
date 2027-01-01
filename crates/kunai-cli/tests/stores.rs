@@ -267,8 +267,8 @@ fn a_fixture_is_left_as_it_was_by_a_look() {
     assert!(was.iter().all(|b| is.contains(b)), "a record that was signed is as it was signed");
 }
 
-/// The canary writes schema 4 into a store of session 14, and takes away the
-/// pin of schema 3 that session 14's canary left when it was cut off.
+/// The canary writes schema 4 into a store from before it, and takes away the
+/// pin of schema 3 that an older kunai's canary left when it was cut off.
 #[test]
 fn the_canary_runs_on_a_store_of_session_14() {
     let m = manifest("schema-3");
@@ -292,7 +292,7 @@ fn the_canary_runs_on_a_store_of_session_14() {
     sound(&c);
 }
 
-/// Every signed record of schema 4 that session 15's kunai stored, and of the
+/// Every signed record of schema 4 that the first kunai with schema 4 stored, and of the
 /// vectors, has one signature: refusing a second one refuses nothing that is there.
 #[test]
 fn what_session_15_wrote_has_one_signature_each() {
@@ -338,7 +338,7 @@ fn what_session_15_wrote_has_one_signature_each() {
     assert!(n[0] > 10 && n[1] > 5 && n[2] >= 6, "{n:?}");
 }
 
-/// The records that this kunai writes too, by the binaries of session 15.
+/// The records that this kunai writes too, by the first binaries with schema 4.
 #[test]
 fn a_store_of_session_15_goes_on() {
     let m = manifest("schema-4");

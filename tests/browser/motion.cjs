@@ -5,7 +5,7 @@
 // on nothing moves. The keyboard keeps its place, and a screen reader hears
 // one thing and not one for each frame.
 //
-// Usage: node s17-motion.cjs <base-url>
+// Usage: node motion.cjs <base-url>
 //   KUNAI_MOTION_FRAMES=<dir>  keep a short sequence of pictures of each kind
 const { base, person, go, ready, pin, newVersion, sharing, run, assert, fs, path } = require('./lib.cjs');
 
@@ -82,7 +82,7 @@ const kinds = (at) => [
 
 const PHONE = (at) => kinds(at).slice(0, 5).map((k) => ({ ...k, name: `on a phone ${k.name}` }));
 
-run('s17-motion', async (browser, ok) => {
+run('motion', async (browser, ok) => {
   const me = await person(browser, { signedIn: true, bodies: false });
   const { page } = me;
   const text = await pin(page, 'Field notes.md', '# Field notes\n\nTwo herons.\n', { share: false });

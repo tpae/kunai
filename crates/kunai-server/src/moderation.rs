@@ -1,4 +1,4 @@
-//! What an operator does about abuse, from the command line (D248 to D250):
+//! What an operator does about abuse, from the command line:
 //! read reports, remove, block. The commands work on the index and the store
 //! themselves, also beside a running server, which looks for what they
 //! queued every second.

@@ -1,12 +1,12 @@
 // Blocks read from an address that is not the server's: where they come
 // from, how many at a time, what a block that was changed does, and files
-// too large for a browser. Usage: node s8-blocks.cjs <base-url>
+// too large for a browser. Usage: node blocks.cjs <base-url>
 const { base, person, go, verdict, publish, landed, pin, folder, accessible, cliFor, run, clipboard, assert, kunai } = require('./lib.cjs');
 
 const AT = base.replace('localhost', '127.0.0.1');
 const isBlock = (u) => u.startsWith(`${AT}/ipfs/`);
 
-run('s8-blocks', async (browser, ok) => {
+run('blocks', async (browser, ok) => {
   const mid = require('crypto').randomBytes(9 * 1048536 + 5); // does not compress
   const huge = Buffer.alloc(101 * 1024 * 1024, 7);
   const dir = folder('model', { 'README.md': '# Weights\n', 'mid.bin': mid, "it's huge.bin": huge });

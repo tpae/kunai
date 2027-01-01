@@ -87,4 +87,4 @@ printf 'after the disk\n' | "$BIN/kunai" publish - >/dev/null 2>&1 && pass "and 
 sleep 4
 "${DC[@]}" logs litestream 2>&1 | grep -i 'level=ERROR' && fail "litestream complains"
 "${DC[@]}" run --rm --no-deps -T litestream restore -config /etc/litestream.yml -force -o /data/look.db /data/kunai.db >/dev/null 2>&1 && pass "the copying goes on" || fail "no copy after the restore"
-echo "session 11 replica in compose: all checks passed"
+echo "replica in compose: all checks passed"

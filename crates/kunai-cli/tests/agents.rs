@@ -1,5 +1,5 @@
 //! What an agent with a shell uses: `kunai wait`, the first run on a machine
-//! with no key, and the fields of `--json` that SPEC.md lists.
+//! with no key, and the fields of `--json` that docs/agents.md lists.
 
 mod common;
 
@@ -352,7 +352,7 @@ fn publish_and_update_read_standard_input() {
     assert_eq!(m.json(&["get", &pin])["n"], 2);
 }
 
-/// The fields that SPEC.md promises, for a text and for a folder.
+/// The fields that docs/agents.md promises, for a text and for a folder.
 #[test]
 fn json_has_the_fields_that_are_listed() {
     let s: Srv = start();
@@ -365,10 +365,10 @@ fn json_has_the_fields_that_are_listed() {
         for f in fields.split(' ') {
             assert!(v.get(f).is_some(), "{what} lacks {f}: {v}");
         }
-        let spec = include_str!("../../../SPEC.md");
-        let section = spec.split("### JSON output").nth(1).expect("SPEC.md lists the fields").split("\n## ").next().unwrap();
+        let spec = include_str!("../../../docs/agents.md");
+        let section = spec.split("### JSON output").nth(1).expect("docs/agents.md lists the fields").split("\n## ").next().unwrap();
         for f in fields.split(' ') {
-            assert!(section.contains(&format!("`{f}`")), "SPEC.md does not list {f} ({what})");
+            assert!(section.contains(&format!("`{f}`")), "docs/agents.md does not list {f} ({what})");
         }
     }
     let published = "pin n version content address permanent removed_after";

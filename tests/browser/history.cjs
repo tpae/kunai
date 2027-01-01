@@ -1,12 +1,12 @@
-// Review fixes in a real browser: rollback detection (should 3), long
-// histories (should 4) and a removed latest version (should 6).
-// Usage: node fixes.cjs <base-url>   (see scripts/browser-test.sh)
+// Versions in a real browser: rollback detection, long histories and a
+// removed latest version.
+// Usage: node history.cjs <base-url>   (see scripts/browser-test.sh)
 const { base, person, go, verdict, cli, publish, run, assert } = require('./lib.cjs');
 
 const make = (text) => publish('-', text);
 const update = (pin, text) => JSON.parse(cli(['update', pin, '-'], text));
 
-run('fixes', async (browser, ok) => {
+run('history', async (browser, ok) => {
   const { page, clean } = await person(browser);
 
   const p1 = make('version one\n');

@@ -97,7 +97,7 @@ pub async fn sitemap(State(s): State<AppState>) -> Response {
 /// What a page says of itself to search engines and to what draws a preview of
 /// a link. Of anything but a public page that is the same for all: a preview
 /// stands in a chat that others read, and the name of what a link opens is not
-/// for them, nor is the link (D425).
+/// for them, nor is the link.
 fn found(s: &AppState, page: &str, p: Option<&Public>) -> Markup {
     let (title, says) = match p {
         Some(p) => (p.title, p.says),

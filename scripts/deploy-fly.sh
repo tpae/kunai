@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Puts the code that is checked out on kunai.io (docs/runbook-fly.md) and waits until it
+# Puts the code that is checked out on kunai.io (docs/operations/fly.md) and waits until it
 # works: from outside, and by the server's own canary. CI runs it for each merge into main.
 #   scripts/deploy-fly.sh
 # Needs flyctl, signed in or with FLY_API_TOKEN.
@@ -9,7 +9,7 @@ APP=kunai-io
 URL=https://kunai.io
 
 if [ -n "${CI:-}" ] && [ -z "${FLY_API_TOKEN:-}" ]; then
-  echo "no FLY_API_TOKEN among the repository's secrets: docs/runbook-fly.md, step 9" >&2
+  echo "no FLY_API_TOKEN among the repository's secrets: docs/operations/fly.md, step 9" >&2
   exit 1
 fi
 flyctl config validate --strict --config deploy/fly/fly.toml
@@ -21,7 +21,7 @@ for _ in $(seq 40); do
   if curl -fsS -m 5 "$URL/healthz" 2> /dev/null | grep -q '"up":true'; then up=1; break; fi
   sleep 3
 done
-[ -n "$up" ] || { echo "FAIL $URL does not answer. To go back: docs/runbook-fly.md, step 9" >&2; exit 1; }
+[ -n "$up" ] || { echo "FAIL $URL does not answer. To go back: docs/operations/fly.md, step 9" >&2; exit 1; }
 
 # The canary of a server that has just started publishes, reads and unpins within a minute.
 # A deploy token may not be allowed to ask for it: then this says so and does not fail.

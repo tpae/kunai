@@ -1,6 +1,6 @@
 // The list of pins: a long one drawn only where it is in view, the filter,
 // links that were saved while the app still offered to, and pins that were
-// removed elsewhere. Usage: node s7-panel.cjs <base-url>
+// removed elsewhere. Usage: node panel.cjs <base-url>
 const { base, person, go, pin: publish, sharing, sure, accessible, run, assert } = require('./lib.cjs');
 
 const book = (page) => page.evaluateHandle(() => import(document.querySelector('script[type=module]').src.replace(/app\.js$/, 'book.js')));
@@ -8,7 +8,7 @@ const synced = async (page) => { await (await book(page)).evaluate((b) => b.sync
 const names = (page, list) => page.$$eval(`${list} li:not(.wait) .name`, (l) => l.map((x) => x.textContent));
 const has = (page, list, want) => page.waitForFunction(([l, w]) => JSON.stringify([...document.querySelectorAll(`${l} li:not(.wait) .name`)].map((x) => x.textContent)) === JSON.stringify(w), [list, want]);
 
-run('s7-panel', async (browser, ok) => {
+run('panel', async (browser, ok) => {
   const u = await person(browser, { signedIn: true });
   const { page } = u;
   const a = await publish(page, 'alpha.md', '# a\n');

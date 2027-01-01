@@ -32,7 +32,7 @@ pub use crate::store::IMMUTABLE;
 
 /// A pin ID on a cacheable route: only its canonical spelling (`k51…`,
 /// lower-case base36) is accepted, so a cached response has exactly one URL
-/// and a purge of that URL reaches it (DECISIONS D62).
+/// and a purge of that URL reaches it.
 pub fn canonical_pin(s: &str) -> ApiResult<PinId> {
     let p = PinId::parse(s)?;
     if p.to_string() != s {
@@ -245,7 +245,7 @@ pub async fn publish(State(s): State<AppState>, headers: HeaderMap, addr: Option
 }
 
 /// `POST /api/v1/publish/batch`: any number of versions in one commit with one
-/// head and one IPNS record, all or nothing (D116). Under a head of schema 3
+/// head and one IPNS record, all or nothing. Under a head of schema 3
 /// they are commits anywhere in the pin's history, parents first, and the pin
 /// need not exist yet; none at all moves names only. Under one of schema 2
 /// they are a line on top of the pin's head.
@@ -303,7 +303,7 @@ fn incoming(s: &AppState, head: &Head, v: BatchVersion) -> ApiResult<Incoming> {
         return Err(ApiError::bad("origin is reserved and must be null, and so is parents in schema 2"));
     }
     // A single-file version carries its content; a repository version
-    // names its root tree, whose blocks were staged (D79).
+    // names its root tree, whose blocks were staged.
     match (record.is_tree(), &v.content) {
         (true, Some(_)) => {
             return Err(ApiError::bad("a repository version carries no content: stage its blocks, then publish"));
@@ -369,7 +369,7 @@ fn plan_line(row: Option<&PinRow>, head: &Head, vs: &[Incoming], old: Tips) -> A
     Ok(Plan { latest_n: n, last_n: n, named: true, old, new, parents })
 }
 
-/// A publish under a head with names (SPEC.md, "What an instance checks").
+/// A publish under a head with names (docs/protocol.md, "Moving names").
 fn plan_graph(s: &AppState, pin: &str, row: Option<&PinRow>, head: &Head, vs: &[Incoming], old: Tips) -> ApiResult<Plan> {
     let Some(names) = &head.record.names else { return Err(ApiError::bad("the head record has no names")) };
     // Made on the head there is now, or somebody else came first.
@@ -409,7 +409,7 @@ fn plan_graph(s: &AppState, pin: &str, row: Option<&PinRow>, head: &Head, vs: &[
     Ok(Plan { latest_n: at(&head.record.head)?, last_n: names.last, named, old, new: Tips { refs, kept }, parents })
 }
 
-/// What Kubo has to be told when names move (D275).
+/// What Kubo has to be told when names move.
 fn tell_kubo(s: &AppState, tx: &rusqlite::Transaction, pin: &str, head: &str, p: &Plan) -> rusqlite::Result<()> {
     if s.kubo.is_none() {
         return Ok(());
@@ -531,7 +531,7 @@ async fn commit(s: &AppState, ip: &str, head: Head, versions: Vec<BatchVersion>,
     policy::take_publish(s, ip, &pin_s, row.is_none(), sent, staged)?;
 
     // 5. Blocks to the store. What Kubo has to do is queued with the index
-    //    update below; this answer does not wait for it (D122). The blocks'
+    //    update below; this answer does not wait for it. The blocks'
     //    locks are held until the references are committed, so another
     //    pin's unpin cannot delete a shared block in between. A
     //    repository's new blocks are staged rows until the commit, which
@@ -616,7 +616,7 @@ fn published(s: &AppState, pin: &str, last: Option<&(String, String)>, head: &st
 }
 
 /// `POST /api/v1/prune`: remove versions that no name of the pin reaches.
-/// Nothing else does (D271).
+/// Nothing else does.
 pub async fn prune(State(s): State<AppState>, headers: HeaderMap, addr: Option<Extension<ConnectInfo<SocketAddr>>>, body: Bytes) -> ApiResult<Response> {
     let ip = client_ip(&s, &headers, addr.map(|a| (a.0).0));
     limit_ip(&s, &ip)?;
@@ -654,7 +654,7 @@ pub async fn unpin(State(s): State<AppState>, headers: HeaderMap, addr: Option<E
     limit_ip(&s, &ip)?;
     let body = CommandBody::decode(&body)?;
     // Bound to this instance: a command seen here cannot be replayed at
-    // another instance that holds the same pin (D70).
+    // another instance that holds the same pin.
     let (pin, cmd) = repo::signed_command(&s, &body.command, "unpin")?;
     limit_pin(&s, &pin)?;
     let st = s.clone();

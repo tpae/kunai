@@ -120,7 +120,7 @@ fn operator(cfg: &Config) -> String {
     format!("http://{}/healthz", cfg.operator_bind.as_ref().unwrap())
 }
 
-/// Wait until nothing is queued for Kubo (D122).
+/// Wait until nothing is queued for Kubo.
 fn kubo_done(cfg: &Config) {
     let c = reqwest::blocking::Client::new();
     for _ in 0..1200 {
@@ -161,7 +161,7 @@ fn code(url: &str) -> u16 {
     text(url).0
 }
 
-/// What it showed was denied: the link says so (session 9).
+/// What it showed was denied: the link says so.
 fn assert_removed(link: &str) {
     let (code, said) = text(link);
     assert!(code == 410 && said.contains("removed by the instance"), "{code} {said}");
@@ -171,7 +171,7 @@ fn assert_dead(link: &str) {
     assert_eq!(text(link), (404, DEAD.to_string()));
 }
 
-/// The link works, and has no such version (session 13).
+/// The link works, and has no such version.
 fn assert_no_version(link: &str) {
     assert_eq!(text(link), (404, "version_not_found: this link has no version with that number\n".to_string()));
 }
@@ -543,7 +543,7 @@ fn keychain_endpoints() {
     assert_eq!(v["current"]["version"], 2);
 }
 
-/// Milestone 5, server side: the pin page and the static assets.
+/// The pin page and the static assets.
 #[test]
 fn pin_pages() {
     let srv = start(|_| {});
@@ -665,7 +665,7 @@ fn pin_pages() {
     }
 }
 
-// --- Milestone 7: hardening ----------------------------------------------------------------
+// --- Hardening ----------------------------------------------------------------
 
 fn garbage_publish(c: &Client, base: &str, ip: Option<&str>) -> u16 {
     let mut r = c.post(format!("{base}/api/v1/publish")).body(vec![0xa1u8; 1000]);
@@ -1274,7 +1274,7 @@ fn deny_spares_blocks_other_pins_use() {
     }
 
     // A text is denied by its content CID, in every version of the pin that
-    // repeats it. The same text in another pin is another block (D55, D59).
+    // repeats it. The same text in another pin is another block.
     let (s1, s2) = (Seed::generate(), Seed::generate());
     let a = kunai_cli::publish_new(&inst, &s1, b"spam\n", meta_for("text", None), &[]).unwrap();
     let apin = PinId::parse(&a.pin).unwrap();
@@ -2226,7 +2226,7 @@ fn stats_are_off_by_default_and_name_routes_only() {
 
 /// /healthz answers 200 while kunai can serve and accept writes: with only
 /// Kubo down it is degraded, not dead (a restart would not help), and with
-/// an index that takes no writes it is 503 (D129).
+/// an index that takes no writes it is 503.
 #[test]
 fn healthz_is_200_with_only_kubo_down() {
     // A port nothing listens on.

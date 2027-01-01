@@ -6,7 +6,7 @@ use serde_json::json;
 #[derive(Clone, Copy)]
 pub struct Code(pub &'static str);
 
-/// Every code there is. They do not change; SPEC.md, "Errors", says what each means.
+/// Every code there is. They do not change; docs/http-api.md, "Errors", says what each means.
 pub const CODES: &[&str] = &[
     "account_required",
     "bad_request",

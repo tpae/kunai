@@ -1,4 +1,4 @@
-//! Proof of work (D307): what an instance under a flood may ask of a pin that
+//! Proof of work: what an instance under a flood may ask of a pin that
 //! has no account. It names a challenge, and takes the pin with a number for
 //! which SHA-256 of the two begins with so many zero bits. The answer is a
 //! request header; nothing of it is in a record.

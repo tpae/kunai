@@ -10,7 +10,7 @@
 # can write to the repository's releases cannot make one. This script itself
 # comes from the repository, and so does the key below. Whoever can change
 # those can change both; compare the key with docs/releases.md in a copy
-# that you had before (D294).
+# that you had before.
 set -eu
 
 # Put here by scripts/release-sign.sh key.

@@ -1,4 +1,4 @@
-//! Repository uploads (SPEC "Uploading a repository"): find what the pin
+//! Repository uploads (docs/protocol.md, "Uploading a repository"): find what the pin
 //! lacks with `have`, walking down from the root and stopping at every
 //! block the pin already holds; stage the rest in parallel batches; then
 //! publish the version, which names only the root. An interrupted upload

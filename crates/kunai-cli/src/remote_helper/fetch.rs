@@ -441,7 +441,7 @@ impl Session {
             deep.insert(l.to.at, if limit.is_some() && !relative { 1 } else { 0 });
             walk.from(l.to.at)?;
         }
-        // Blocks come while the walk goes on (D284).
+        // Blocks come while the walk goes on.
         let (mut streamed, mut begun) = (Streams(None), false);
         // Into an empty repository: versions after each, and the first of all.
         let (mut after, mut first): (HashMap<Cid, Vec<Cid>>, Option<Cid>) = Default::default();

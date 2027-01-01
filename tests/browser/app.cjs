@@ -1,7 +1,7 @@
 // What a page may run and what it keeps: every file of the app by its hash,
 // also in the folder worker, text that becomes HTML or a script's address in
 // one place only, and a seed that is not in the browser's storage as bytes.
-// Usage: node s11-app.cjs <base-url>
+// Usage: node app.cjs <base-url>
 const { base, person, go, ready, pin: publish, kunai, run, assert, fs, os, path } = require('./lib.cjs');
 
 /// Everything in the app's storage, as text in which bytes can be found.
@@ -28,7 +28,7 @@ const stored = (page) => page.evaluate(async () => {
   return { dump: all.map(([k, v]) => `${k}: ${text(v)}`).join('\n'), more: JSON.stringify([{ ...localStorage }, { ...sessionStorage }]) };
 });
 
-run('s11-app', async (browser, ok) => {
+run('app', async (browser, ok) => {
   const u = await person(browser, { expected: /integrity|Failed to load resource|trusted|Trusted|TypeError|s11/ });
   const { page } = u;
   const { own } = await publish(page, 'a.md', '# One\n', { share: false });

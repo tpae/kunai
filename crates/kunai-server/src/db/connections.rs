@@ -3,7 +3,7 @@
 use super::*;
 
 /// One connection writes. Reads have connections of their own, which the
-/// write-ahead log lets work beside it and beside each other (D257). A read
+/// write-ahead log lets work beside it and beside each other. A read
 /// that starts after a write was committed sees it.
 pub(super) struct Conns {
     pub(super) write: Mutex<Connection>,
@@ -27,7 +27,7 @@ impl WeakDb {
     }
 }
 
-/// Gets commits onto the disk, many with one flush (D319). SQLite writes a
+/// Gets commits onto the disk, many with one flush. SQLite writes a
 /// commit to its log and does not wait (`synchronous = NORMAL`). Whoever
 /// wrote gives the connection back and then waits here until the log was
 /// flushed after their commit; those who wait while a flush runs share the next.

@@ -4,7 +4,7 @@
 # reaches one is refused, every address below a link, what a link that was
 # turned off answers, that no token reaches the server's log or files, and
 # the formats of the key file.
-# The browser side is tests/browser/m6-links.cjs.
+# The browser side is tests/browser/links.cjs.
 # KUNAI_KUBO_CONTAINER, KUNAI_KUBO_RPC_PORT and KUNAI_KUBO_GW_PORT move Kubo.
 set -euo pipefail
 export KUNAI_CALENDARS=off # no test speaks to the public calendars

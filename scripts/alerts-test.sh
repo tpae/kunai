@@ -9,7 +9,7 @@ set -euo pipefail
 export KUNAI_CALENDARS=off # no test speaks to the public calendars
 cd "$(dirname "$0")/.."
 IMAGE=${KUNAI_PROMETHEUS_IMAGE:-prom/prometheus@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c} # v3.17.0
-WORK=$(mktemp -d) PORT=${KUNAI_ALERTS_PORT:-18190} NAME=kunai-s11-prometheus
+WORK=$(mktemp -d) PORT=${KUNAI_ALERTS_PORT:-18190} NAME=kunai-test-prometheus
 PIDS=()
 export KUNAI_MINIO_PORT=$((PORT + 4)) KUNAI_MINIO_CONTAINER=kunai-alerts-minio
 cleanup() { scripts/minio.sh stop || true; for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null || true; done; docker rm -f "$NAME" >/dev/null 2>&1 || true; rm -rf "${WORK:?}"; }
@@ -69,4 +69,4 @@ echo hello | target/debug/kunai --instance "$KUNAI_PUBLIC_URL" publish - >/dev/n
 sleep 1; find "$KUNAI_DATA/store/ipns" -type f -delete
 fires KunaiIndexAndStoreDisagree; pass "KunaiIndexAndStoreDisagree fires for a record that the store lost"
 kill "$LS"; fires KunaiReplicaDown; pass "KunaiReplicaDown fires for a Litestream that is stopped"
-echo "session 11 alerts: all checks passed"
+echo "alerts: all checks passed"

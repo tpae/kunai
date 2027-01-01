@@ -1,5 +1,5 @@
 //! `kunai stamp`, `kunai proof` and `kunai compare`: OpenTimestamps proofs
-//! that a version existed by a Bitcoin block (D364; the format is
+//! that a version existed by a Bitcoin block (the format is
 //! `kunai_core::ots`).
 //!
 //! What goes to a calendar is a value that hides the version (`ots::Asked`) and

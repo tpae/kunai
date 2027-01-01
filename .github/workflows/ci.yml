@@ -84,6 +84,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
+      # What the runner has for Android, .NET and Haskell is most of a small disk. Without
+      # this a build and its cache fill it, or the large files of gate load do.
+      - &room
+        name: Room on the disk
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h /
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - *rust
       - *cache
@@ -130,13 +137,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 180 # with nothing in the cache it was still compiling after 60
     steps:
-      # What the runner has for Android, .NET and Haskell is most of a small disk. Without
-      # this the large files of gate load filled it, and kunai refused new pins.
-      - &room
-        name: Room on the disk
-        run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
-          df -h /
+      - *room
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - *rust
       - *cache

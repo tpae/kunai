@@ -1,5 +1,5 @@
 # kunai.io on Fly.io: one Machine with kunai-server and Kubo, and one disk.
-# Steps: docs/runbook-fly.md. From the top of the repository:
+# Steps: docs/operations/fly.md. From the top of the repository:
 #   fly deploy . --config deploy/fly/fly.toml --ha=false
 app = "kunai-io"
 primary_region = "sjc"

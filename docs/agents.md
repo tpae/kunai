@@ -23,7 +23,7 @@ curl -s https://kunai.io/agents.txt
 
 ## The command line
 
-Install `kunai` as the [README](../README.md#install-the-cli) says. The first
+Install `kunai` as the [README](../README.md#install) says. The first
 `kunai publish` makes a key on the machine, says where the file is, and works
 from then on. Set the instance once if it is not `https://kunai.io`:
 
@@ -193,3 +193,25 @@ command -v kunai
 - **Timestamps.** `share` and `stamp` send one hash to public OpenTimestamps
   calendars, and `proof` asks two public block explorers for a block header. Set
   `KUNAI_CALENDARS=off` to send none.
+
+### JSON output
+
+`--json` prints one JSON value on standard output and nothing else there; what is said to people stays on standard error. These fields are stable. More may be added.
+
+| Command | Fields |
+| --- | --- |
+| `publish`, `update` | `pin`, `n` (the version's number), `version` (CID), `content` (CID), `address`, `permanent` (the version's own address), `removed_after` (Unix seconds or null). `publish --share` adds `share`, as `kunai share` prints it. `fork` prints the same, with `forked_from`: `pin`, `version`. Folders add `sent` and `summary` |
+| `share` | `link`, `id`, `short`, `path` (empty for the whole pin), `expires` and `window` (or null) |
+| `links` | `links`, a list of `id`, `short`, `path`, `follows`, `version`, `label`, `fork`, `created`, `expires`, `window`, `first_used`, `last_used`, `ends`; and `limit` |
+| `unshare` | `revoked` (the ID) |
+| `get` of a text | `pin`, `n`, `latest`, `version`, `content`, `signer`, `title`, `mime`, `lang`, `created`, `permalink`, `text` |
+| `get` of a file in a folder | `path`, `kind`, `size`, `text` (null when it is not text of one block) |
+| `get` of a folder | A list of `name`, `kind`, `size`, `cid` |
+| `wait` | `changed` (true), `pin`, `n`, `latest`, `version`, `created`, `kind` (`text`, `file`, `dir`), `path`, and `size` and `text`, or `entries` as for a folder. When the time ran out: `changed` (false) and `n` |
+| `history` | A list, newest first, of `n`, `version`, `content`, `created`, `title`, `available`. With `--path`: `n`, `version`, `created`, `change`, `kind`, `size`, `git` |
+| `verify` | `source`, `pin`, `signer`, `version`, `n`, `latest`, `content`, `checked`, `history`, `content_id` (`id`, `kind`: `blob` or `tree`, `read`: whether kunai computed it from the content itself), `proof` (the fields of `proof` from `state` on), `after`, `forked_from` and `named_sources` as for `proof` |
+| `stamp` | `pin`, `n`, `version`, `state` (`pending` or `complete`), `block`, `time`, `existed_by` (or null), `calendars`, `sent` (whether calendars were asked to stamp it now), `failed` (a list of `calendar` and `why`), `file`, `uploaded`, `warnings`. `stamp --upgrade` without a pin: `proofs`, a list of these |
+| `proof` | `pin`, `n`, `version`, `author_says`, `state` (`complete` or `pending`), `block`, `block_hash`, `time` (Unix seconds), `existed_by`, `calendars`, `sources` (of the block's header), and `error` and `message` (null). `after` (null, or `block`, `block_hash`, `time`, `not_before`, `sources`, `error`, `message`), `forked_from` (null, or one of the following) and `named_sources`: a list of `pin`, `version`, `content`, `signed` (null when the record is not there), `author_says`, `proof`. When a check fails: `error` (the code) and `message`, and the exit code is 1 |
+| `compare` | `a` and `b`, each with the fields of `proof` and `content` (as `content_id` above); `earlier` (`a`, `b`, `tie`, or null when a completed proof is missing), `same_content`, `says`. `state` may be `none` or `failed` here; with a failed one the exit code is 1 |
+| `key agent` | `agent`, `file`, and `seed` only with `--print`. Without a name, a list of `agent`, `since` |
+| `pins` | A list of `pin`, `kind`, `n`, `size`, `updated`, `name`, `favorite` and more |

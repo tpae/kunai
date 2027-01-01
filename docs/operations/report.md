@@ -16,12 +16,12 @@ reported it gave you the link.
    | It is | Do |
    | --- | --- |
    | Nothing wrong | `report close <n>` |
-   | One bad pin | [Remove it](runbook-removal.md) |
+   | One bad pin | [Remove it](removal.md) |
    | Malware, phishing, spam in numbers | `owned <pin>` for the rest of the account. `block <account> --reason "…"`, then remove each. A pin in no account shows only itself |
    | About a crime, or a letter from an authority | Keep the output of step 3 and `removals` if you may; get advice; then remove |
 
 5. `report close <n>` erases the link, and with it your access. Do it soon: until then the
-   link's token is on your disk ([threat-model.md](threat-model.md)).
+   link's token is on your disk ([threat-model.md](../threat-model.md)).
 
 ## A copy of something you took down
 
@@ -47,7 +47,7 @@ What to answer somebody who writes that a copy is still there:
 > cannot remove copies that are kept somewhere else.
 
 For somebody whose own text was copied: the date in a pin is what its author says. A
-[timestamp](../SPEC.md#timestamps) shows which of two pins can prove the earlier date, not who wrote the text. That
+[timestamp](../protocol.md#timestamps) shows which of two pins can prove the earlier date, not who wrote the text. That
 is for them to settle, or a court; you decide only what stays on your instance.
 
 ## Who answers

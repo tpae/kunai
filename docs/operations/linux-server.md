@@ -1,37 +1,35 @@
-# Runbook: put kunai.io on the internet
+# Runbook: an instance on a Linux server
 
-The plan is Fly.io: [runbook-fly.md](runbook-fly.md). This is the other way, on a Linux server.
-
-The first launch, as a private trial: one server, and only accounts you let in may publish.
-The reasons are in [self-hosting.md](self-hosting.md#put-it-on-the-internet-step-by-step), what is
-still open in [production-readiness.md](production-readiness.md).
+One server with Docker, on the internet with HTTPS, and at first only accounts you let in may publish. `kunai.example`
+stands for your domain. The reasons for each step are in
+[self-hosting.md](../self-hosting.md#put-it-on-the-internet-step-by-step). kunai.io itself runs on [Fly.io](fly.md).
 
 | File | What |
 | --- | --- |
-| `deploy/kunai.io.env.example` | The settings. Copied to `deploy/.env` on the server |
-| `deploy/kunai.io.plans.toml` | The limits, and who may publish: anybody, as for kunai.io today. Set `accounts = "listed"` for a private trial |
+| `deploy/server.env.example` | The settings. Copied to `deploy/.env` on the server |
+| `deploy/plans.example.toml` | The limits, and who may publish. Copied to `deploy/plans.toml`. There, set `accounts = "listed"` to let in only accounts you name, `"optional"` for everybody ([plans.md](../plans.md)) |
 | `deploy/compose.https.yaml`, `deploy/Caddyfile` | HTTPS, with a certificate that renews itself |
 | `deploy/systemd/` | The nightly backup |
 
-**Not tried yet:** Caddy in front of the stack, and the timer. Steps 5 and 6 are their test.
+Caddy in front of the stack and the timer have had less use than the rest. Steps 5 and 6 are their test, so do not skip them.
 
 ## 1. The server and the DNS
 
 - Linux with Docker and Docker Compose, 2 cores, 2 GB of memory, and a disk for all content.
   Building the image needs more memory than running it: 4 GB is safer.
 - Firewall: 22 from you, 80 and 443 (TCP), 443 (UDP), 4001 (TCP and UDP) from everybody. Nothing else.
-- DNS of `kunai.io`: an `A` record with the server's IPv4 address, and an `AAAA` record only if
-  the server has IPv6. Wait until `dig +short kunai.io` shows it: the certificate depends on it.
+- DNS of `kunai.example`: an `A` record with the server's IPv4 address, and an `AAAA` record only if
+  the server has IPv6. Wait until `dig +short kunai.example` shows it: the certificate depends on it.
 
 ## 2. The code and the settings
 
 ```bash
 sudo git clone https://github.com/tpae/kunai /opt/kunai && cd /opt/kunai
-sudo cp deploy/kunai.io.env.example deploy/.env && sudo chmod 600 deploy/.env
+sudo cp deploy/server.env.example deploy/.env && sudo chmod 600 deploy/.env
+sudo cp deploy/plans.example.toml deploy/plans.toml
 ```
 
-The repository is private, so the server needs a read-only deploy key or a token for the clone.
-Fill in `deploy/.env`: `KUNAI_CONTACT_EMAIL`, and the backup's bucket and keys.
+Fill in `deploy/.env`: `KUNAI_DOMAIN`, `KUNAI_PUBLIC_URL`, `KUNAI_CONTACT_EMAIL`, and the backup's bucket and keys.
 
 ## 3. Build, check, start
 
@@ -50,7 +48,7 @@ The last one says `"status": "ok"`, and after some minutes that the canary worke
 
 ## 4. Let people in
 
-Each person runs `KUNAI_INSTANCE=https://kunai.io kunai account` and sends you the ID it shows
+Each person runs `KUNAI_INSTANCE=https://kunai.example kunai account` and sends you the ID it shows
 (`k51…`). It is no secret. Then:
 
 ```bash
@@ -64,8 +62,8 @@ They publish with `kunai publish --account`. Anybody can open a share link they 
 From another network:
 
 ```bash
-curl -s https://kunai.io/healthz                       # up, accepting_pins
-curl -sI http://kunai.io/ | head -1                    # a redirect to https
+curl -s https://kunai.example/healthz                       # up, accepting_pins
+curl -sI http://kunai.example/ | head -1                    # a redirect to https
 curl -s -m 5 http://<the server's address>:8090/healthz   # must not answer
 curl -s -m 5 http://<the server's address>:8080/healthz   # must not answer
 ```
@@ -94,20 +92,20 @@ sudo systemctl start kunai-backup.service && systemctl status kunai-backup.servi
 ```
 
 It ended with `status=0/SUCCESS`, and the bucket has a `kunai.db`. Then
-[restore it](runbook-restore.md) once on another machine.
+[restore it](restore.md) once on another machine.
 
-Let the same monitor, or another one, ask for `https://kunai.io/healthz` every minute.
+Let the same monitor, or another one, ask for `https://kunai.example/healthz` every minute.
 
 ## 7. Before strangers
 
-`accounts = "optional"` in the plans file and a restart open kunai.io to everybody. First: the
-contact in [SECURITY.md](../SECURITY.md), terms and [the way to handle a report](runbook-report.md),
-[alerts](self-hosting.md#alerts) that reach somebody, and the other rows of
-[production-readiness.md](production-readiness.md) that are *high*. Once HTTPS has worked for some
+`accounts = "optional"` in the plans file and a restart open the instance to everybody. First: a contact
+address that somebody reads, terms, [the way to handle a report](report.md),
+[alerts](../self-hosting.md#alerts) that reach somebody, and a look at the
+[known limitations](../threat-model.md#known-limitations). Once HTTPS has worked for some
 weeks, raise `max-age` in the Caddyfile.
 
 ## The way back
 
 `$KUNAI_COMPOSE down` stops everything and keeps the data. Never add `-v`: it deletes the volumes.
-A new version: [runbook-upgrade.md](runbook-upgrade.md), with `$KUNAI_COMPOSE` in place of
+A new version: [docs/operations/upgrade.md](upgrade.md), with `$KUNAI_COMPOSE` in place of
 `docker compose -f deploy/compose.yaml`.

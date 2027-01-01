@@ -3,7 +3,7 @@
 A new kunai-server brings the index and the block store to its versions when it starts, and
 an older one refuses them afterwards. So the way back is the backup.
 
-1. Read [CHANGELOG.md](../CHANGELOG.md) from your version to the new one.
+1. Read [CHANGELOG.md](../../CHANGELOG.md) from your version to the new one.
 2. Back up, and see it end with 0: `scripts/backup.sh /srv/kunai-before-upgrade`
 3. Build the new version next to the running one, keeping the old image:
    ```bash

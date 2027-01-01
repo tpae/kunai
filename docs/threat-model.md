@@ -2,8 +2,7 @@
 
 Who might attack kunai, what each of them can do today, and what kunai promises
 against each. It describes the code as it is. What is missing is listed as
-missing; [production-readiness.md](production-readiness.md) says how bad each gap
-is.
+missing, here and under [Known limitations](#known-limitations).
 
 ## What is protected
 
@@ -82,7 +81,7 @@ instance's page.
 list of pins had, 9 at the most. The page reads them before it is painted, so that an owner does not first see a stranger's page. Whoever can
 read the storage learns that there is a key and roughly how many pins it has, which the sealed seed in IndexedDB and the size of the
 account's records beside it say already. No name, address, link or key is in them. Signing out removes both, and the next person on the device gets the page
-that everybody gets; `tests/browser/s17-key.cjs` compares the two. A flag set by hand shows empty outlines and then the same
+that everybody gets; `tests/browser/key.cjs` compares the two. A flag set by hand shows empty outlines and then the same
 "private" page. It opens nothing.
 
 When one page changes to the next, the browser holds a picture of the old bar and title until the new page has its own, for a second at
@@ -144,20 +143,20 @@ a link to a path; write; extend the link; learn who else has one.
 
 **Kunai promises** that what they are shown was signed by the pin's key, and that the
 owner cannot show two readers different contents under one version: a block's nonce
-commits to its key and text, and readers check it (D244). It does not promise that
+commits to its key and text, and readers check it. It does not promise that
 there is no newer version, only that a client never goes back behind one it has seen.
 
 A link opened in a browser or with plain HTTP sends its token to the instance, which decrypts in memory
 to answer. `kunai get`, `kunai wait` and `git clone` send only a lookup ID made from it.
 
-**A pin made in the browser has a link from the start** (D416), so the instance could read it from then until the link ends or is turned
+**A pin made in the browser has a link from the start**, so the instance could read it from then until the link ends or is turned
 off. `kunai publish` makes no link unless it is told to. For something the instance must never be able to read, use that and share nothing.
 
-**A fork** ([SPEC.md](../SPEC.md#forks)). A link says whether its reader may make one. That is a permission and no barrier: whoever can read can copy, and somebody who writes their own
+**A fork** ([protocol.md](protocol.md#forks)). A link says whether its reader may make one. That is a permission and no barrier: whoever can read can copy, and somebody who writes their own
 tool can leave out where the copy is from. What kunai's tools do is ask for the permission and write the origin down where every reader of the fork finds it. "Forked from" is the word of whoever made the
 fork: a pin can name an origin it was never made from. The same holds for sources.
 
-**Following a link** ([SPEC.md](../SPEC.md#following-a-link)) shows the instance more than reading it once: that somebody waits, from which address and for how
+**Following a link** ([protocol.md](protocol.md#following-a-link)) shows the instance more than reading it once: that somebody waits, from which address and for how
 long, and which version they had. By plain HTTP the token is in the server's memory for as long as the request is held, up to
 `KUNAI_WAIT_MAX`; nothing that it opens is, until there is a new version. The tag of an answer names the version and, for a link to a
 branch or tag, the hash of its name that the signed head shows to anyone; whoever sees a client's `If-None-Match` learns no more than from a version's CID. A reader
@@ -179,17 +178,17 @@ program of the user can. The command line of a running program is visible to oth
 
 ## Calendars and block explorers
 
-Other parties that kunai speaks to for [timestamps](../SPEC.md#timestamps), when an owner stamps or shares, and when somebody checks a completed proof.
+Other parties that kunai speaks to for [timestamps](protocol.md#timestamps), when an owner stamps or shares, and when somebody checks a completed proof.
 
 **A calendar learns** a hash that is different for every stamp, when it was sent, and the address it came from: the owner's machine, or the instance when it was asked to stamp. The hash opens nothing.
-It is the version's digest hashed with 16 random bytes (D372), so a calendar that also has the version's CID cannot tell that this version was stamped. It can once it has the proof, which holds those bytes: who can read the link can read the proof. What was stamped by session 14 was the digest itself, and a calendar may have kept it.
+It is the version's digest hashed with 16 random bytes, so a calendar that also has the version's CID cannot tell that this version was stamped. It can once it has the proof, which holds those bytes: who can read the link can read the proof.
 It never gets a name, a title, a pin ID, a link or a token. **It can** refuse, answer late, or promise and never deliver. **It cannot** make a proof that checks for something that did not exist by then.
 
 **A block explorer learns** a block height and the address of whoever checks; and with `publish --after`, that somebody at this address wants the newest block. That is off unless asked for. One that lies is found by the second one. **Two that lie together** can make up a header, and with it a date: the work in a header is not checked. Whoever needs more than that sets a node of their own.
 
 **What a completed proof shows** is that the pin's key had signed this exact version by then. It does not show who wrote the content, nor that nobody had it before: anybody can sign and stamp what they copied. `created` in a version is what its signer says.
 
-**A stranger** who knows a pin's ID or a version's CID is not told whether it has a proof, which would say that it was shared (D373). What they can see: a version that
+**A stranger** who knows a pin's ID or a version's CID is not told whether it has a proof, which would say that it was shared. What they can see: a version that
 names a block it was made after, which is in the clear, and that a pin's signed head grew by a step of its padding, which a name or a proof can each cause.
 
 **A link holder** can have the proof of the version that their link shows, and with a link to the whole pin those of every version that the head names. So they learn when each was stamped,
@@ -214,7 +213,7 @@ it does not do. Revoking alone does not lock out a kept key.
 
 ## An agent with a seed of its own
 
-Has a file made by `kunai key agent`, or its content ([SPEC.md](../SPEC.md#agent-seeds)).
+Has a file made by `kunai key agent`, or its content ([protocol.md](protocol.md#agent-seeds)).
 
 **Can:** everything with the pins made with that seed: read, change, share, remove them, sign as them for ever. Derive seeds for agents of its own. Pass the seed on.
 Fill the plan of its own account, or of its address if it has none.
@@ -282,7 +281,7 @@ client that has not seen a newer one; ending links, or keeping revoked ones aliv
 browser opened; make the CLI go back behind a version it has seen; make the CLI send
 the seed or a token.
 
-**Recovery:** [runbook-compromise.md](runbook-compromise.md). Seeds used in the browser
+**Recovery:** [docs/operations/compromise.md](operations/compromise.md). Seeds used in the browser
 while the server was compromised must be taken as known, and since a seed cannot be
 rotated, their owners have to publish again with new ones.
 
@@ -298,7 +297,7 @@ has **no password**; whoever can reach it is the operator, which is why it must 
 loopback or private address. It refuses requests under a name with a dot, so a web page
 cannot reach it through the operator's browser. A stolen shell on the box, or the block
 store's or Cloudflare's credentials, are the operator's powers in part or whole:
-[runbook-operator-key.md](runbook-operator-key.md).
+[docs/operations/operator-key.md](operations/operator-key.md).
 
 **Kunai promises** a visitor that the server as published logs no token, path, seed or
 client address. It cannot promise that an operator runs that server.
@@ -335,7 +334,7 @@ Nothing the instance stores, logs or is sent says that one pin is a fork of anot
 
 ## Compression
 
-Since layout 4 ([SPEC.md](../SPEC.md#compression)) a block's text is compressed before it is sealed. The sealed
+Since layout 4 ([protocol.md](protocol.md#compression)) a block's text is compressed before it is sealed. The sealed
 size then depends on what the text says, not only on how long it is. The server, the CDN and any stranger who knows
 a block's name see that size. This is what follows.
 
@@ -381,7 +380,7 @@ make the server do that: it holds one piece of a file at a time, and the bytes s
 
 ## Where a large file is cut
 
-Large files are cut into pieces where their content says ([SPEC.md](../SPEC.md#cutting)). Done plainly, the sizes
+Large files are cut into pieces where their content says ([protocol.md](protocol.md#cutting)). Done plainly, the sizes
 of the pieces would name the file: anybody with the same file would get the same sizes. Here the places depend on a
 key of the file's own, so two pins, two paths and two epochs cut the same file differently. What remains:
 
@@ -393,7 +392,7 @@ key of the file's own, so two pins, two paths and two epochs cut the same file d
 
 ## Small blocks in one object
 
-In an object store kunai keeps small blocks together in packs ([SPEC.md](../SPEC.md#packs)). Hashes, records and answers are the same as without.
+In an object store kunai keeps small blocks together in packs ([architecture.md](architecture.md#packs)). Hashes, records and answers are the same as without.
 
 - **Whoever can read the bucket or list it** (the store's operator, somebody with its keys) sees which small blocks arrived together, so which of them
   belong to one publish. Before, the store saw the same from the times at which objects were written, and still does for large blocks. Packs have random names and
@@ -402,3 +401,60 @@ In an object store kunai keeps small blocks together in packs ([SPEC.md](../SPEC
   Where a bucket is itself public, a pack could be read by whoever knows its random name; packs are off by default there.
 - **A removed block** is gone from the address when the removal is answered. Its sealed bytes stay in the pack, which nothing serves, until that is written again: after a
   minute, and within an hour as long as the store answers. A takedown writes the packs again before the command ends. Somebody with the bucket's keys can read the bytes until then; so could they before the removal.
+
+## Known limitations
+
+What is missing or untested today, beside what is said above. Fixes are welcome.
+
+**Keys**
+
+- The instance serves the code that handles the seed in a browser. See [above](#the-browser-the-server-serves-the-code-that-handles-the-seed).
+- A seed cannot be changed, and an agent's seed cannot be taken back. The pin's ID is a key derived from the seed.
+- A seed that is lost, with no recovery phrase and no passkey, is lost with all its pins.
+- A link given as an argument shows in the machine's list of programs while the command runs. `-` and `KUNAI_LINK` avoid it.
+
+**Content**
+
+- What is removed from an instance stays in its backups until they expire, and on any IPFS node that fetched it.
+- The secret scanner reads files. Commit messages and file names are not scanned, and it knows patterns, not every secret.
+- Nothing finds a fork made by a tool that leaves its origin out.
+- An operator cannot look into pins. Abuse is found by reports, which hand over a link.
+- Nothing keeps a model from following an instruction in a text it reads. The tools only mark such text.
+
+**Operation**
+
+- One server, one database file with one writer. Two servers cannot share the work.
+- A migration has no way back but the backup.
+- How IPNS behaves on the public DHT with many pins has not been measured, nor have Kubo's announcements of very large sets.
+- Kubo falls behind in long bursts of publishes. The instance goes on serving.
+- The cache rules for a CDN in front of a bucket were tested against a stand-in, and only in part with Cloudflare itself.
+- Power was never cut in a test: [durability.md](durability.md) is checked from the order of system calls.
+- No independent test of load from many addresses was made.
+
+**The web app**
+
+- It is tested in Chromium. Firefox and Safari were not tested automatically, nor was a screen reader.
+- An upload of a folder that is cancelled in the browser starts over. The command line goes on where it was.
+
+**Dependencies**
+
+- `chrono` has the advisory RUSTSEC-2026-0543, which `deny.toml` explains and allows.
+
+## Open questions about the cryptography
+
+Nobody outside the project has reviewed the cryptography. The constructions are in [protocol.md](protocol.md), a second
+implementation in Python is in `crates/kunai-core/vectors`, and `cargo test -p kunai-core` runs the vectors and hostile input. These are the
+questions that we would ask a reviewer first. `K` is a node key.
+
+1. Is there a reduction, or an attack, for `K` as the key of both XChaCha20-Poly1305 and HMAC-SHA256?
+2. Is checking the nonce on opening enough for key commitment at a level worth claiming, and does the order (open, then check) matter? Text is
+   not released before the check, but a file of many pieces is written piece by piece.
+3. Does an 8-byte public tag, `HKDF` of a node key, help an attacker who can guess names but has no key?
+4. Is a chain of up to 512 HKDFs without salt sound as a tree of pseudorandom functions, when names are chosen by an attacker who may hold sibling keys?
+5. One Ed25519 key signs for two protocols, ours and IPNS. Is separation by prefix enough, when IPNS's prefix is not ours to change?
+6. Random nonces are random in schema 4 too. Should they be synthetic (HMAC with extra randomness)? The commitment does not help against a repeated nonce.
+7. What should a design with seed rotation look like, given that the pin's ID is a key derived from the seed?
+8. Is a 16-byte `HKDF` output of the root key enough as a public handle for a branch name, given that names like `refs/heads/main` are
+   guessed at once, and that the handle stays until the pin is re-keyed?
+9. Is `HKDF(K, label ‖ n ‖ associated data)` a sound use of `info` for a value that has to bind?
+10. Should a name be reserved now for a quantum-safe signature beside the Ed25519 one?

@@ -4,7 +4,9 @@
 
 - `scripts/verify.sh <gate>` runs the tests of one part; `scripts/README.md`
   says what each script is for. A failing test comes before a change.
-- SPEC.md is what the code does, DECISIONS.md why. Change them with the code.
+- What the code does is in `docs/`: [architecture.md](docs/architecture.md), [protocol.md](docs/protocol.md) (the format),
+  [http-api.md](docs/http-api.md). Change them with the code. [CONTRIBUTING.md](CONTRIBUTING.md) has the setup and the layout.
+- When something fails: [docs/troubleshooting.md](docs/troubleshooting.md).
 - Never commit build output, and never print or commit a key.
 
 ## Using Kunai

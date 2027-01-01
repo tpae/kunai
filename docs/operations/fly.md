@@ -1,7 +1,7 @@
-# Runbook: put kunai.io on Fly.io
+# Runbook: kunai.io on Fly.io
 
-One Machine with kunai and Kubo, one disk, the files in R2: an open alpha, live since 2026-12-31.
-What is still open: [production-readiness.md](production-readiness.md).
+How kunai.io runs: one Machine with kunai and Kubo, one disk, the files in R2. It is an open alpha. To run your own this way,
+change the names of the app, the domain and the bucket in the files below.
 
 | File | What |
 | --- | --- |
@@ -10,12 +10,7 @@ What is still open: [production-readiness.md](production-readiness.md).
 | `deploy/fly/kunai.env` | The settings, without secrets |
 | `deploy/kunai.io.plans.toml` | The limits, and who may publish: anybody, `accounts = "optional"` |
 
-Tried on Fly on 2026-12-31, at kunai.io with its certificate and with the files in R2: both containers
-see the disk, data lasts through a restart, visitors are told apart, and an account that was let in
-published a file of 24 MiB and a folder, shared them, changed one and removed them. Not tried yet:
-backups, a restore.
-
-It is an open alpha: anybody may publish, within the limits of `deploy/kunai.io.plans.toml`.
+Backups and a restore have not been tried on Fly yet. Anybody may publish, within the limits of `deploy/kunai.io.plans.toml`.
 
 All commands are run at the top of the repository. Set this first:
 
@@ -69,7 +64,7 @@ fly logs
 ## 4. The disk is the disk
 
 Containers that say `/data is not` a disk have refused to start: stop here, and use
-[a server of your own](runbook-kunai-io.md) or ask Fly. If they run, prove that data lasts:
+[a server of your own](linux-server.md) or ask Fly. If they run, prove that data lasts:
 
 ```bash
 fly ssh console --container kunai -C "df -h /data"        # about 20 GB
@@ -145,7 +140,7 @@ fly ssh console --container kunai -C "sh /etc/kunai/run.sh resync-kubo"
 ```
 
 Try it once on a second app before you need it. What comes back and what does not:
-[self-hosting.md](self-hosting.md#restoring).
+[self-hosting.md](../self-hosting.md#restoring).
 
 Let a monitor ask for `https://kunai.io/healthz` every minute.
 
@@ -161,11 +156,11 @@ It needs a token that can do nothing but deploy this app. Once, and again before
 fly tokens create deploy -a kunai-io --name github-ci --expiry 8760h | gh secret set FLY_API_TOKEN --repo tpae/kunai
 ```
 
-Before a merge that changes the format of the data ([CHANGELOG.md](../CHANGELOG.md) says so), back up:
+Before a merge that changes the format of the data ([CHANGELOG.md](../../CHANGELOG.md) says so), back up:
 a server that has brought the data to a new version cannot be followed by an older one, and then the
-way back is the backup ([runbook-upgrade.md](runbook-upgrade.md)). Otherwise the way back is to revert
+way back is the backup ([docs/operations/upgrade.md](upgrade.md)). Otherwise the way back is to revert
 the merge on `main`, which deploys again.
 
 ## 10. Before strangers
 
-As in [the other runbook](runbook-kunai-io.md#7-before-strangers).
+As in [the runbook for a Linux server](linux-server.md#7-before-strangers).

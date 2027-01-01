@@ -4,5 +4,4 @@ web/node_modules
 .git
 deploy/.env
 .claude
-docs/screens
 fuzz/corpus

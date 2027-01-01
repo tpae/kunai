@@ -5,9 +5,9 @@ and whoever has one has it too. Find the one that leaked, close it, then look at
 
 | Leaked | What it can do | Close it |
 | --- | --- | --- |
-| **A shell on the box**, or Docker access | Everything | [Server compromise](runbook-compromise.md), not this page |
+| **A shell on the box**, or Docker access | Everything | [Server compromise](compromise.md), not this page |
 | **The repository, its releases or a CI token** | Put code on the machine of everybody who installs or updates the CLI, and on your server at the next build | Revoke it. Take the releases down until you have compared them with a build of your own (`scripts/release-build.sh`), tell people, and treat machines that installed in between as compromised |
-| **DNS or the domain's account, or a TLS key** | Be your instance: serve other code to browsers, and take seeds | Take the account back, revoke the certificate, look at Certificate Transparency for others. Then [server compromise](runbook-compromise.md) from step 4 for the time it was open |
+| **DNS or the domain's account, or a TLS key** | Be your instance: serve other code to browsers, and take seeds | Take the account back, revoke the certificate, look at Certificate Transparency for others. Then [server compromise](compromise.md) from step 4 for the time it was open |
 | **The CDN's account** (not only the purge token) | The same, if it terminates TLS | The same |
 | `KUNAI_CF_TOKEN` | Purge the cache, if it was made for that alone. A token with more rights is the line above | Make a new one with *Cache Purge* on one zone. Restart kunai |
 | **The block store's key** | Read ciphertext (public anyway), and **delete or replace blocks**. A replaced block is refused by every client | New key, restart, `fsck --read`, and restore what is missing |

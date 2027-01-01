@@ -1,6 +1,6 @@
 # Runbook: back up
 
-What a backup holds and why: [self-hosting.md](self-hosting.md#backups).
+What a backup holds and why: [self-hosting.md](../self-hosting.md#backups).
 
 **Every night**, from cron or a timer, with somebody told when it does not end with 0:
 
@@ -20,7 +20,7 @@ scripts/backup.sh s3://my-backups/kunai || echo "kunai backup failed" | mail -s 
 | --- | --- |
 | Blocks are not in the store | `kunai-server fsck`, then look for the block in an older backup: `restore` puts back what is missing |
 | The disk or bucket is full, or refuses | Fix that and run it again. What was copied is not copied twice, and the earlier backup is still good |
-| The stored data is of an older version | A new version's command ran against the old server. Finish the [upgrade](runbook-upgrade.md) first |
+| The stored data is of an older version | A new version's command ran against the old server. Finish the [upgrade](upgrade.md) first |
 
 **Every quarter**, restore one on another machine and open a pin of your own there. A backup that
 was never restored is a guess.

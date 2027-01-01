@@ -3,3 +3,4 @@ target/
 fuzz/target/
 node_modules/
 /deploy/.env
+/deploy/plans.toml

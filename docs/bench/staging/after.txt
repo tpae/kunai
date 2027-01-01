@@ -1,5 +1,0 @@
-     0 blocks staged before: 5.2 ms a request of 60 blocks (4.1 to 7.5); working out the staged total 0.02 ms
- 10000 blocks staged before: 7.1 ms a request of 60 blocks (6.1 to 14.8); working out the staged total 0.02 ms
- 20000 blocks staged before: 7.4 ms a request of 60 blocks (5.9 to 20.8); working out the staged total 0.03 ms
- 40000 blocks staged before: 8.7 ms a request of 60 blocks (7.4 to 22.3); working out the staged total 0.02 ms
- 80000 blocks staged before: 9.2 ms a request of 60 blocks (7.9 to 24.7); working out the staged total 0.03 ms

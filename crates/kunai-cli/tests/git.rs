@@ -1571,7 +1571,7 @@ fn generate(root: &Path) {
 /// Prints the times: the baseline for later performance work.
 #[test]
 #[ignore = "builds a 200 MiB repository; run scripts/git-scale-test.sh"]
-fn session_1_scale_repository() {
+fn a_repository_at_scale() {
     let work = tempfile::tempdir().unwrap();
     let src = work.path().join("repo");
     generate(&src);

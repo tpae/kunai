@@ -4,6 +4,6 @@
 set -euo pipefail
 export KUNAI_CALENDARS=off # no test speaks to the public calendars
 cd "$(dirname "$0")/.."
-cargo test -q --release -p kunai-cli --test git -- --ignored session_1_scale_repository --nocapture 2>&1 | grep -v ' WARN '
+cargo test -q --release -p kunai-cli --test git -- --ignored a_repository_at_scale --nocapture 2>&1 | grep -v ' WARN '
 echo "report: target/git-scale-report.json"
 cat target/git-scale-report.json
